@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "P1",
+  "revision": 2,
+  "revision_notes": "Supersedes revision 1 for S0 timing methodology: checksum and semantic verification are now excluded from pipeline timings and reported separately. Input data, seed, sizes, semantics and output checksum are unchanged; timings from the two revisions are not directly comparable.",
+  "stage": "S0",
+  "seed": 20261020,
+  "sizes": {
+    "smoke": 257,
+    "medium": 100000,
+    "large": 1000000
+  },
+  "variants": ["default", "arrow", "mixed"],
+  "input": {
+    "source": "seeded in-memory Arrow tables with pandas schema metadata",
+    "generator": "pandas_probe.py::_input_data",
+    "columns": ["url", "group", "quantity", "measurement"],
+    "url_templates": [
+      "https://example.test/東京/a",
+      "https://example.test/東京/b",
+      "https://example.test/café",
+      "https://example.test/naïve",
+      "https://example.test/Αθήνα",
+      "https://example.test/plain",
+      "https://example.test/a.b",
+      null
+    ],
+    "group_prefixes": ["alpha", "東京", "café", "Αθήνα", "beta"],
+    "group_cardinality": 4096,
+    "group_null_every": 17,
+    "quantity_null_every": 11,
+    "measurement_null_every": 19,
+    "index": "event_id = 1000 + floor(input_position / 2); duplicate labels intentional",
+    "arrow_chunks": "unequal chunks with an empty middle chunk",
+    "default": "pandas inferred string and NumPy numeric dtypes",
+    "arrow": "explicit ArrowDtype large_string, int64, float64 columns",
+    "mixed": "explicit string[pyarrow], pandas nullable Int64, NumPy float64"
+  },
+  "semantics": {
+    "predicate": "url.str.contains('東京', regex=False, na=False)",
+    "selection": "positional rows in original order; duplicate index labels remain distinct",
+    "factorize": "selected group values, first occurrence order, null code -1",
+    "counts": "non-null group counts in dictionary order",
+    "sort": "stable ascending group order, nulls last",
+    "output": "selected sorted pandas frame plus int64 factor_code, dictionary and counts",
+    "preserve": ["index values and name", "input column order", "input dtypes", "nulls", "Unicode text"]
+  },
+  "output_oracle": {
+    "method": "independent Python literal predicate, first-seen dictionary and stable sorted positions",
+    "sha256": "canonical UTF-8 JSON header followed by one normalized JSON row per line",
+    "smoke_sha256": "717be3d7be79e1caf16973af5178be10e3fa8d87fddd0dae1e32f580b3333981",
+    "missing_values": "normalized to JSON null for cross-dtype logical comparison",
+    "dtype_comparison": "checked separately against each source frame; not discarded by checksum",
+    "fully_consumed": true
+  },
+  "timing": {
+    "scope": "CPU incumbent only; one iteration is the sum of complete pipelines for all three variants",
+    "includes": ["Arrow table to pandas", "predicate", "selection", "factorization and materialized dictionary/counts", "stable sort and eager pandas result materialization"],
+    "excludes_and_reports": ["seeded fixture generation", "producer table preparation", "independent oracle preparation", "output checksum and semantic verification"],
+    "stop_condition": "The pandas result frame, dictionary and counts are eagerly materialized; checksum traversal and semantic verification run after the pipeline timer stops.",
+    "verification_diagnostic": "verification_ms records checksum traversal and semantic checks separately, per variant and summed per iteration; it is never included in iterations_ms or phases_ms.",
+    "phases": ["ingest", "predicate", "selection", "factorization", "sort"],
+    "default_repeats": 3,
+    "regime": "sequential reference runs; no cold/warm/idle performance qualification",
+    "limitations": "No Parquet decode, Metal execution, speedup claim, or release performance gate. Results are fully verified outside the measured pipeline; verification overhead is diagnostic only."
+  }
+}

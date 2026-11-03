@@ -1,0 +1,4301 @@
+{
+  "schema_version": 1,
+  "stage": "S0",
+  "created_at": "2026-10-20T15:04:01.829951+00:00",
+  "size": "medium",
+  "repeat": 20,
+  "contracts": {
+    "harness": [
+      {
+        "name": "source_identity_unchanged",
+        "status": "pass",
+        "details": {
+          "unchanged": true,
+          "note": "Source/build/package/workload identity checked before and after execution"
+        }
+      }
+    ],
+    "native": [
+      {
+        "name": "native_descriptor_contract",
+        "status": "pass",
+        "details": {
+          "output": "Test project /private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0\n    Start 1: descriptor_contract\n1/2 Test #1: descriptor_contract ..............   Passed    0.00 sec\n    Start 2: c_header\n2/2 Test #2: c_header .........................   Passed    0.00 sec\n\n100% tests passed, 0 tests failed out of 2\n\nTotal Test time (real) =   0.01 sec\n",
+          "stderr": ""
+        }
+      }
+    ],
+    "pandas": [
+      {
+        "name": "pandas.dtype_variants",
+        "status": "pass",
+        "details": {
+          "variants": {
+            "default": {
+              "dtypes": {
+                "url": "<StringDtype(na_value=nan)>",
+                "group": "<StringDtype(na_value=nan)>",
+                "quantity": "dtype('float64')",
+                "measurement": "dtype('float64')",
+                "factor_code": "dtype('int64')"
+              },
+              "selected_rows": 12,
+              "input_chunks": {
+                "url": 1,
+                "group": 1,
+                "quantity": 1,
+                "measurement": 1
+              }
+            },
+            "arrow": {
+              "dtypes": {
+                "url": "large_string[pyarrow]",
+                "group": "large_string[pyarrow]",
+                "quantity": "int64[pyarrow]",
+                "measurement": "double[pyarrow]",
+                "factor_code": "dtype('int64')"
+              },
+              "selected_rows": 12,
+              "input_chunks": {
+                "url": 3,
+                "group": 3,
+                "quantity": 3,
+                "measurement": 3
+              }
+            },
+            "mixed": {
+              "dtypes": {
+                "url": "<StringDtype(na_value=<NA>)>",
+                "group": "<StringDtype(na_value=<NA>)>",
+                "quantity": "Int64Dtype()",
+                "measurement": "dtype('float64')",
+                "factor_code": "dtype('int64')"
+              },
+              "selected_rows": 12,
+              "input_chunks": {
+                "url": 3,
+                "group": 3,
+                "quantity": 1,
+                "measurement": 1
+              }
+            }
+          },
+          "logical_output_sha256": "0d3a69032988b5e104e8a52e8c66fec31a5c24fc97e934eea2da510a10381a95"
+        }
+      },
+      {
+        "name": "pandas.metadata_roundtrip",
+        "status": "pass",
+        "details": {
+          "duplicate_multiindex": true,
+          "ordered_categories_and_unused_level": true,
+          "timezone": "America/New_York",
+          "selected_positions": [
+            3,
+            0,
+            1
+          ]
+        }
+      },
+      {
+        "name": "pandas.chunked_factorization",
+        "status": "pass",
+        "details": {
+          "chunk_lengths": [
+            1,
+            0,
+            7
+          ],
+          "encoded_chunk_lengths": [
+            1,
+            7
+          ],
+          "codes": [
+            0,
+            -1,
+            1,
+            0,
+            2,
+            1,
+            -1,
+            3
+          ],
+          "dictionary": [
+            "b",
+            "a",
+            "東京",
+            "café"
+          ],
+          "counts": [
+            2,
+            2,
+            1,
+            1
+          ],
+          "null_code": -1
+        }
+      },
+      {
+        "name": "pandas.arrow_capsule_lifetime",
+        "status": "pass",
+        "details": {
+          "offset": 3,
+          "logical_length": 9,
+          "exports": 2,
+          "buffer_aliasing": true,
+          "producer_deleted": true,
+          "scope": "CPU Arrow capsules; no Metal ownership claim"
+        }
+      },
+      {
+        "name": "pandas.numpy_slice_lifetime",
+        "status": "pass",
+        "details": {
+          "byte_offset": 8,
+          "read_only": true,
+          "producer_deleted": true
+        }
+      }
+    ],
+    "graph": [
+      {
+        "name": "graph.source_ingress_and_offset_gaps",
+        "status": "pass",
+        "details": {
+          "evidence_kind": "source inspection only; not a native descriptor proof",
+          "anchors": {
+            "cpu_ndarray_ingress": {
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph/src/python/bindings.cpp",
+              "lines": [
+                36,
+                38,
+                40
+              ],
+              "sha256": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de"
+            },
+            "buffer_without_offset": {
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph/src/runtime/runtime.hpp",
+              "lines": [
+                36
+              ],
+              "sha256": "d9b5d531b9dc15d33f053e864c78adfc9bfcf7e534f2db2bfa8ae592b5d4b969"
+            },
+            "zero_offset_binding": {
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph/src/runtime/runtime.cpp",
+              "lines": [
+                276
+              ],
+              "sha256": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e"
+            },
+            "indirect_offset_binding": {
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph/src/runtime/runtime.cpp",
+              "lines": [
+                325
+              ],
+              "sha256": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e"
+            },
+            "stable_csr_fill": {
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph/src/graph/build.cpp",
+              "lines": [
+                85
+              ],
+              "sha256": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c"
+            },
+            "stored_edge_limit": {
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph/src/graph/build.cpp",
+              "lines": [
+                21
+              ],
+              "sha256": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c"
+            }
+          },
+          "native_adapter_implemented": false
+        }
+      },
+      {
+        "name": "graph.build_provenance",
+        "status": "pass",
+        "details": {
+          "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+          "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+          "version": "0.1.1",
+          "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+          "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+          "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "environment": {},
+          "binary_source_match_verified": true,
+          "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+          "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+          "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+          "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+          "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes"
+        }
+      },
+      {
+        "name": "graph.sorted_exact_ids",
+        "status": "pass",
+        "details": {
+          "exact_int64_above_2pow53": true,
+          "string_order": "sorted",
+          "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+          "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+          "version": "0.1.1",
+          "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+          "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+          "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "environment": {},
+          "binary_source_match_verified": true,
+          "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+          "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+          "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+          "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+          "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes"
+        }
+      },
+      {
+        "name": "graph.edges_snapshot_isolates",
+        "status": "pass",
+        "details": {
+          "stored_edge_counts_directed_undirected": {
+            "True": 4,
+            "False": 7
+          },
+          "snapshot": true,
+          "isolated_and_edgeless": true
+        }
+      },
+      {
+        "name": "graph.checked_limits",
+        "status": "pass",
+        "details": {
+          "rejections": [
+            "num_vertices: must be in [0, 2**31) (int32 id limit)",
+            "src/dst: vertex ids must be in [0, num_vertices)",
+            "edge weights must be finite and >= 0",
+            "edge weights must be finite and >= 0",
+            "src/dst: mixing signed and unsigned 64-bit integer ids would promote to float64 and corrupt large ids; cast both arrays to a common integer dtype (int64 or uint64) first"
+          ],
+          "huge_allocation_attempted": false,
+          "stored_edge_ceiling_evidence": "source inspection; no billion-edge allocation"
+        }
+      },
+      {
+        "name": "graph.canonical_order_transpose",
+        "status": "pass",
+        "details": {
+          "user_of_canon": [
+            0,
+            1,
+            3,
+            2,
+            4
+          ],
+          "uses_private_debug_api": true,
+          "csr_row_payload_not_exposed": true
+        }
+      },
+      {
+        "name": "graph.proposed_adapter_gap",
+        "status": "pass",
+        "details": {
+          "proposed_adapters_present": {
+            "from_arrow": false,
+            "from_csr": false
+          },
+          "evidence_kind": "capability-gap check",
+          "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+          "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+          "version": "0.1.1",
+          "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+          "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+          "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "environment": {},
+          "binary_source_match_verified": true,
+          "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+          "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+          "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+          "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+          "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes"
+        }
+      },
+      {
+        "name": "graph.native_descriptor_cpu_boundary",
+        "status": "pass",
+        "details": {
+          "scope": "S0 retained native descriptor -> CPU view -> existing Graph.from_edges -> host results",
+          "src_descriptor": {
+            "abi_version": 1,
+            "struct_size": 128,
+            "status": 0,
+            "allocation_id": 1,
+            "device_id": 4294971638,
+            "byte_offset": 16,
+            "byte_length": 20,
+            "capacity": 16384,
+            "owner_refs": 1,
+            "producer_complete": true,
+            "native_owner_gil_independent": true
+          },
+          "dst_descriptor": {
+            "abi_version": 1,
+            "struct_size": 128,
+            "status": 0,
+            "allocation_id": 1,
+            "device_id": 4294971638,
+            "byte_offset": 64,
+            "byte_length": 20,
+            "capacity": 16384,
+            "owner_refs": 1,
+            "producer_complete": true,
+            "native_owner_gil_independent": true
+          },
+          "input_offsets": [
+            16,
+            64
+          ],
+          "input_alias": true,
+          "input_owner_survives_producer": true,
+          "independent_khop_oracle": true,
+          "isolated_seed_and_duplicate_edges": true,
+          "arrow_output_alias": true,
+          "mlx_staging_buffer_alias": true,
+          "output_owners_survive_graph_and_producer": true,
+          "owner_counts_restored": true,
+          "copy_bytes": {
+            "input_fixture_write": 40,
+            "descriptor_to_cpu_view": 0,
+            "known_python_graph_snapshot": 40,
+            "internal_graph_build_and_result_materialization": null,
+            "host_result_to_arrow": 0,
+            "host_result_to_shared_metal": 32,
+            "shared_metal_to_mlx": 0
+          },
+          "copy_accounting_complete": false,
+          "native_graph_importer_implemented": false,
+          "new_graph_constructor_implemented": false,
+          "algorithm_execution": {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.078459,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          }
+        }
+      }
+    ],
+    "geo": [
+      {
+        "name": "geoarrow_native_layouts_and_selection",
+        "status": "pass",
+        "details": {
+          "cases": [
+            {
+              "kind": "point",
+              "interleaved": true,
+              "arrow_type": "fixed_size_list<xy: double not null>[2]",
+              "offset_levels": 0,
+              "c_stream_buffer_aliasing": true
+            },
+            {
+              "kind": "polygon",
+              "interleaved": true,
+              "arrow_type": "list<rings: list<vertices: fixed_size_list<xy: double not null>[2] not null> not null>",
+              "offset_levels": 2,
+              "c_stream_buffer_aliasing": true
+            },
+            {
+              "kind": "multipolygon",
+              "interleaved": true,
+              "arrow_type": "list<polygons: list<rings: list<vertices: fixed_size_list<xy: double not null>[2] not null> not null> not null>",
+              "offset_levels": 3,
+              "c_stream_buffer_aliasing": true
+            },
+            {
+              "kind": "point",
+              "interleaved": false,
+              "arrow_type": "struct<x: double not null, y: double not null>",
+              "offset_levels": 0,
+              "c_stream_buffer_aliasing": true
+            },
+            {
+              "kind": "polygon",
+              "interleaved": false,
+              "arrow_type": "list<rings: list<vertices: struct<x: double not null, y: double not null> not null> not null>",
+              "offset_levels": 2,
+              "c_stream_buffer_aliasing": true
+            },
+            {
+              "kind": "multipolygon",
+              "interleaved": false,
+              "arrow_type": "list<polygons: list<rings: list<vertices: struct<x: double not null, y: double not null> not null> not null> not null>",
+              "offset_levels": 3,
+              "c_stream_buffer_aliasing": true
+            }
+          ],
+          "metadata_includes": [
+            "CRS",
+            "edges",
+            "field",
+            "schema"
+          ],
+          "execution_of_spherical_edges_tested": false,
+          "modules": {
+            "pyarrow": {
+              "version": "20.0.0",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+            },
+            "geopandas": {
+              "version": "1.1.4",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+            },
+            "shapely": {
+              "version": "2.1.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+            }
+          }
+        }
+      },
+      {
+        "name": "geoarrow_empty_chunk_c_stream_take",
+        "status": "pass",
+        "details": {
+          "chunk_lengths": [
+            1,
+            0,
+            3
+          ],
+          "slice_offsets": [
+            0,
+            1,
+            1
+          ],
+          "post_c_stream_take": true,
+          "explicit_compatibility_route": true,
+          "raw_diagnostic": {
+            "status": "fail",
+            "error_type": "ArrowIndexError",
+            "error": "buffer slice would exceed buffer length",
+            "empty_chunk": {
+              "offset": 1,
+              "buffer_sizes": [
+                null,
+                0
+              ]
+            }
+          },
+          "normalization": {
+            "policy": "canonicalize_empty_chunks_after_import_v1",
+            "input_chunk_layout": [
+              [
+                {
+                  "length": 1,
+                  "offset": 0
+                },
+                {
+                  "length": 0,
+                  "offset": 1
+                },
+                {
+                  "length": 3,
+                  "offset": 1
+                }
+              ],
+              [
+                {
+                  "length": 1,
+                  "offset": 0
+                },
+                {
+                  "length": 0,
+                  "offset": 1
+                },
+                {
+                  "length": 3,
+                  "offset": 1
+                }
+              ]
+            ],
+            "output_chunk_layout": [
+              [
+                {
+                  "length": 1,
+                  "offset": 0
+                },
+                {
+                  "length": 0,
+                  "offset": 0
+                },
+                {
+                  "length": 3,
+                  "offset": 1
+                }
+              ],
+              [
+                {
+                  "length": 1,
+                  "offset": 0
+                },
+                {
+                  "length": 0,
+                  "offset": 0
+                },
+                {
+                  "length": 3,
+                  "offset": 1
+                }
+              ]
+            ],
+            "normalized_chunks": [
+              {
+                "column": 0,
+                "chunk": 1,
+                "old_offset": 1,
+                "new_offset": 0,
+                "type": "int64"
+              },
+              {
+                "column": 1,
+                "chunk": 1,
+                "old_offset": 1,
+                "new_offset": 0,
+                "type": "fixed_size_list<xy: double not null>[2]"
+              }
+            ],
+            "chunk_count_and_lengths_preserved": true,
+            "schema_metadata_preserved": true,
+            "normalization_payload_copied_bytes": 0,
+            "normalization_new_logical_buffer_bytes": 0,
+            "metadata_objects_allocated": true,
+            "nonempty_buffers_retained": true,
+            "copy_accounting_scope": "normalization only; producer-side export conversions are not observable",
+            "import_route": "public_arrow_c_stream",
+            "producer_chunking_claimed_preserved": false,
+            "pyarrow_version": "20.0.0"
+          },
+          "modules": {
+            "pyarrow": {
+              "version": "20.0.0",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+            },
+            "geopandas": {
+              "version": "1.1.4",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+            },
+            "shapely": {
+              "version": "2.1.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+            }
+          }
+        }
+      },
+      {
+        "name": "geoarrow_point_z_m_retention",
+        "status": "pass",
+        "details": {
+          "cases": [
+            {
+              "dimensions": "xyz",
+              "layout": "fixed_size_list<xyz: double not null>[3]"
+            },
+            {
+              "dimensions": "xyz",
+              "layout": "struct<x: double not null, y: double not null, z: double not null>"
+            },
+            {
+              "dimensions": "xym",
+              "layout": "fixed_size_list<xym: double not null>[3]"
+            },
+            {
+              "dimensions": "xym",
+              "layout": "struct<x: double not null, y: double not null, m: double not null>"
+            },
+            {
+              "dimensions": "xyzm",
+              "layout": "fixed_size_list<xyzm: double not null>[4]"
+            },
+            {
+              "dimensions": "xyzm",
+              "layout": "struct<x: double not null, y: double not null, z: double not null, m: double not null>"
+            }
+          ],
+          "domain_2d_conversion_not_claimed": true,
+          "modules": {
+            "pyarrow": {
+              "version": "20.0.0",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+            },
+            "pyarrow.compute": {
+              "version": "unknown",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/compute.py"
+            }
+          }
+        }
+      },
+      {
+        "name": "geospatial_fp64_local_view_and_exact_boundary",
+        "status": "pass",
+        "details": {
+          "original_dtype": "float64",
+          "compute_dtype": "float32",
+          "origin": [
+            -74.0,
+            40.010000000000005
+          ],
+          "boundary_tolerance": 7.450580596923828e-09,
+          "premature_fp32_cast_detected": true,
+          "exact_boundary_originals_verified": true,
+          "device_only_exact_boundary_rejected": true,
+          "native_geometry_adapter_implemented": false,
+          "modules": {
+            "numpy": {
+              "version": "2.5.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+            },
+            "mlx.core": {
+              "version": "0.32.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+            },
+            "shapely": {
+              "version": "2.1.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+            }
+          },
+          "domain": {
+            "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+            "files_sha256": {
+              "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+              "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+              "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+              "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+              "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+              "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+              "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+              "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+              "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+              "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+              "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+              "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+              "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+            },
+            "module": {
+              "mlx_geospatial": {
+                "version": "0.1.1",
+                "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "geoarrow_native_ready_buffer_geometry",
+        "status": "pass",
+        "details": {
+          "scope": "S0 ready descriptors -> native GeoArrow -> existing domain conversion",
+          "geometry_types": [
+            "Point",
+            "MultiPolygon"
+          ],
+          "native_descriptors": [
+            {
+              "abi_version": 1,
+              "struct_size": 128,
+              "status": 0,
+              "allocation_id": 3,
+              "device_id": 4294971638,
+              "byte_offset": 16,
+              "byte_length": 64,
+              "capacity": 80,
+              "owner_refs": 1,
+              "producer_complete": true,
+              "native_owner_gil_independent": true
+            },
+            {
+              "abi_version": 1,
+              "struct_size": 128,
+              "status": 0,
+              "allocation_id": 4,
+              "device_id": 4294971638,
+              "byte_offset": 16,
+              "byte_length": 20,
+              "capacity": 36,
+              "owner_refs": 1,
+              "producer_complete": true,
+              "native_owner_gil_independent": true
+            },
+            {
+              "abi_version": 1,
+              "struct_size": 128,
+              "status": 0,
+              "allocation_id": 5,
+              "device_id": 4294971638,
+              "byte_offset": 16,
+              "byte_length": 16,
+              "capacity": 32,
+              "owner_refs": 1,
+              "producer_complete": true,
+              "native_owner_gil_independent": true
+            },
+            {
+              "abi_version": 1,
+              "struct_size": 128,
+              "status": 0,
+              "allocation_id": 6,
+              "device_id": 4294971638,
+              "byte_offset": 16,
+              "byte_length": 20,
+              "capacity": 36,
+              "owner_refs": 1,
+              "producer_complete": true,
+              "native_owner_gil_independent": true
+            },
+            {
+              "abi_version": 1,
+              "struct_size": 128,
+              "status": 0,
+              "allocation_id": 7,
+              "device_id": 4294971638,
+              "byte_offset": 16,
+              "byte_length": 320,
+              "capacity": 336,
+              "owner_refs": 1,
+              "producer_complete": true,
+              "native_owner_gil_independent": true
+            }
+          ],
+          "producer_deleted_before_use": true,
+          "canonical_immutable": true,
+          "canonical_metadata_and_full_offsets_retained": true,
+          "owner_released_exactly_once": true,
+          "canonical_dtype": "float64",
+          "compute_dtype": "float32",
+          "origin": [
+            4.0,
+            4.0
+          ],
+          "fixture_initialization_copied_bytes": 440,
+          "native_descriptor_to_arrow_payload_copied_bytes": 0,
+          "domain_conversion": "current GeoPandas/Shapely polygon ingestion and fp64-to-local-fp32 conversion allocate",
+          "null_policy": "canonical validity retained; raw coordinate view is not a nullable domain adapter",
+          "native_geometry_adapter_implemented": false,
+          "asynchronous_exchange_tested": false,
+          "modules": {
+            "numpy": {
+              "version": "2.5.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+            },
+            "pyarrow": {
+              "version": "20.0.0",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+            },
+            "geopandas": {
+              "version": "1.1.4",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+            },
+            "shapely": {
+              "version": "2.1.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+            },
+            "mlx.core": {
+              "version": "0.32.2",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+            },
+            "_ma_s0_native": {
+              "version": "unknown",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so"
+            }
+          },
+          "domain": {
+            "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+            "files_sha256": {
+              "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+              "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+              "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+              "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+              "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+              "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+              "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+              "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+              "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+              "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+              "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+              "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+              "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+            },
+            "module": {
+              "mlx_geospatial": {
+                "version": "0.1.1",
+                "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "interop": [
+      {
+        "name": "metal_independent_queues_offsets_event_value",
+        "status": "pass",
+        "details": {
+          "correct": true,
+          "target_value": 7,
+          "source_offset": 32,
+          "destination_offset": 64,
+          "distinct_queues": true,
+          "wrapped": true
+        }
+      },
+      {
+        "name": "foreign_vm_regions_copy_fallback",
+        "status": "pass",
+        "details": {
+          "single_region": false,
+          "copied_bytes": 32768,
+          "exact": true,
+          "proposed_copy_false_policy": "reject; production importer not implemented"
+        }
+      },
+      {
+        "name": "arrow_metal_slice_owner",
+        "status": "pass",
+        "details": {
+          "alias": true,
+          "slice_byte_offset": 12,
+          "length": 9,
+          "wrapped_bytes": 128,
+          "copied_bytes": 0,
+          "owner_survives_producer": true,
+          "released_once": true
+        }
+      },
+      {
+        "name": "metal_mlx_dtype_matrix",
+        "status": "pass",
+        "details": {
+          "matrix": [
+            {
+              "dtype": "int8",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 2,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "int16",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 4,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "int32",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 8,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "int64",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 16,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "uint8",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 2,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "uint16",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 4,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "uint32",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 8,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "uint64",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 16,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "float16",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 4,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "float32",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 8,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "float64",
+              "route": "rejected",
+              "error": "Cannot convert Metal DLPack dtype to mlx dtype."
+            },
+            {
+              "dtype": "bool",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 2,
+              "alias": true,
+              "copied_bytes": 0
+            },
+            {
+              "dtype": "complex64",
+              "route": "shared_metal",
+              "shape": [
+                4
+              ],
+              "byte_offset": 16,
+              "alias": true,
+              "copied_bytes": 0
+            }
+          ],
+          "device": "kDLMetal ordinal 0",
+          "storage": "shared",
+          "bool_note": "unpacked one-byte bool; Arrow bitmaps require conversion",
+          "bfloat16": "not probed; not admitted by this S0 matrix"
+        }
+      },
+      {
+        "name": "metal_mlx_shapes_lifetime",
+        "status": "pass",
+        "details": {
+          "strided_alias": true,
+          "independent_exports": 2,
+          "owner_release_exact": true,
+          "negative_stride_rejected": "Cannot convert DLPack arrays with negative strides to mlx array.",
+          "empty_supported": true,
+          "shape_bounds_alignment_rejected": true
+        }
+      },
+      {
+        "name": "metal_mlx_immutable_copy_policy",
+        "status": "pass",
+        "details": {
+          "raw_copy_false_mutates_source": true,
+          "raw_behavior": "diagnostic only; borrowed-buffer mutation is not an admitted route",
+          "strict_route": "mx.from_dlpack(producer, copy=True)",
+          "strict_source_unchanged": true,
+          "owned_buffer_aliases_source": false,
+          "copied_payload_bytes": 16,
+          "policy": "immutable canonical inputs require owned copies for arbitrary MLX computation; copy=False is explicit mutable/exclusive exchange, not read-only enforcement"
+        }
+      }
+    ],
+    "memory": [
+      {
+        "name": "memory_reservation_protocol",
+        "status": "pass",
+        "details": {
+          "alias_charged_once": true,
+          "atomic_failure": true,
+          "unused_reservation_released": true,
+          "overflow_checked": true,
+          "final": {
+            "live_bytes": 0,
+            "reserved_bytes": 0,
+            "external_headroom": 512,
+            "total_bytes": 512,
+            "peak_declared_bytes": 3584,
+            "allocations": 0,
+            "aliases": 0
+          },
+          "scope": "executable protocol model; no production allocation interception"
+        }
+      },
+      {
+        "name": "memory_real_shared_allocation_aliases",
+        "status": "pass",
+        "details": {
+          "registered_unique_bytes": 4096,
+          "aliased_views": 3,
+          "native_descriptor": {
+            "abi_version": 1,
+            "struct_size": 128,
+            "status": 0,
+            "allocation_id": 28,
+            "device_id": 4294971638,
+            "byte_offset": 32,
+            "byte_length": 128,
+            "capacity": 4096,
+            "owner_refs": 2,
+            "producer_complete": true,
+            "native_owner_gil_independent": true
+          },
+          "counters_observed": {
+            "arrow_pool_delta_bytes": 0,
+            "mlx_active_delta_bytes": 0
+          },
+          "native_owner_survived_producer": true,
+          "owner_release_exact": true,
+          "final": {
+            "live_bytes": 0,
+            "reserved_bytes": 0,
+            "external_headroom": 1024,
+            "total_bytes": 1024,
+            "peak_declared_bytes": 5120,
+            "allocations": 0,
+            "aliases": 0
+          },
+          "accounting_scope": "controlled allocations only; external graph/Arrow/MLX heaps not intercepted",
+          "policy": "unregistered allocations require conservative declared headroom; counters are not complete"
+        }
+      }
+    ],
+    "applications": [
+      {
+        "name": "application.fixture_integrity",
+        "status": "pass",
+        "details": {
+          "airports": 871,
+          "routes": 6554,
+          "countries": 9,
+          "checked_in_files": {
+            "airports.csv": {
+              "bytes": 78748,
+              "sha256": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e"
+            },
+            "routes.csv": {
+              "bytes": 178657,
+              "sha256": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+            },
+            "countries.geojson": {
+              "bytes": 146375,
+              "sha256": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d"
+            }
+          },
+          "memory_budget": {
+            "max_single_fixture_bytes": 262144,
+            "max_total_fixture_bytes": 524288,
+            "max_airport_rows": 1024,
+            "max_route_rows": 8192,
+            "max_zones": 16,
+            "max_coordinate_pairs": 8192,
+            "admission_reservation_bytes": 268435456,
+            "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+            "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+          }
+        }
+      },
+      {
+        "name": "application.P1_REAL.oracle",
+        "status": "pass",
+        "details": {
+          "output_sha256": "38487504d4b2e5fdf4e9f254c5c22bc95a871118f02262a27a2daadd51496384"
+        }
+      },
+      {
+        "name": "application.G1_REAL.oracle",
+        "status": "pass",
+        "details": {
+          "output_sha256": "3f7e1a4e07d20f35d28cc9c59dd55d8fa5f308196b690008559037f28dff23e3"
+        }
+      },
+      {
+        "name": "application.GEO1_REAL.oracle",
+        "status": "pass",
+        "details": {
+          "output_sha256": "360d1f1424d1a622e1efdbfe7c46d9a54007170f101ea06176ae9d02ad74df60",
+          "oracle": "Shapely/GEOS float64"
+        }
+      }
+    ]
+  },
+  "workloads": [
+    {
+      "id": "P1",
+      "status": "pass",
+      "rows": 100000,
+      "seed": 20261020,
+      "iterations_ms": [
+        48.76991700000001,
+        46.546959,
+        46.230041,
+        42.662290999999996,
+        43.900707999999995,
+        43.579083999999995,
+        44.153833000000006,
+        43.456289999999996,
+        44.704125000000005,
+        43.374666,
+        42.419499,
+        44.71875,
+        42.587875,
+        43.191459,
+        43.628625,
+        42.983125,
+        44.408167000000006,
+        43.014917,
+        44.119459,
+        42.863667
+      ],
+      "phases_ms": {
+        "default.ingest": [
+          0.993917,
+          0.727125,
+          0.656042,
+          0.467708,
+          0.412917,
+          0.611791,
+          0.438667,
+          0.527042,
+          0.574791,
+          0.497208,
+          0.440792,
+          0.397833,
+          0.501167,
+          0.419709,
+          0.501625,
+          0.46325,
+          0.422,
+          0.452167,
+          0.402959,
+          0.47775
+        ],
+        "default.predicate": [
+          3.96275,
+          4.022333,
+          4.345417,
+          3.904291,
+          3.830833,
+          3.93075,
+          3.860125,
+          4.016125,
+          4.037709,
+          3.844875,
+          3.867625,
+          3.841208,
+          3.869875,
+          3.8665,
+          3.934833,
+          3.883667,
+          3.862041,
+          3.908875,
+          3.827709,
+          3.890667
+        ],
+        "default.selection": [
+          0.902417,
+          0.803333,
+          0.89475,
+          0.799916,
+          0.781709,
+          0.843167,
+          0.785417,
+          0.858375,
+          0.8485,
+          0.798083,
+          0.781458,
+          0.789125,
+          0.864709,
+          0.784916,
+          0.82925,
+          0.793542,
+          0.780709,
+          0.816792,
+          0.782583,
+          0.827958
+        ],
+        "default.factorization": [
+          2.221375,
+          2.189959,
+          2.502875,
+          2.186375,
+          2.125917,
+          2.197,
+          2.120708,
+          2.257125,
+          2.219583,
+          2.145792,
+          2.103834,
+          2.098167,
+          2.166458,
+          2.115791,
+          2.203042,
+          2.10675,
+          2.0915,
+          2.261542,
+          2.099458,
+          2.148458
+        ],
+        "default.sort": [
+          5.696584,
+          5.48875,
+          5.407584,
+          4.874875,
+          4.819792,
+          4.897792,
+          4.820291,
+          5.107625,
+          5.036875,
+          5.228209,
+          4.845292,
+          4.818917,
+          4.855833,
+          4.8355,
+          4.881375,
+          4.841042,
+          5.296084,
+          5.061875,
+          4.802167,
+          4.842208
+        ],
+        "arrow.ingest": [
+          0.477125,
+          0.546584,
+          0.379417,
+          0.323042,
+          0.476458,
+          0.377917,
+          0.305167,
+          0.335417,
+          0.391792,
+          0.3925,
+          0.276541,
+          0.522292,
+          0.310209,
+          0.289709,
+          0.362959,
+          0.282583,
+          0.374667,
+          0.303958,
+          0.373708,
+          0.304417
+        ],
+        "arrow.predicate": [
+          4.148334,
+          3.866959,
+          4.004125,
+          3.772292,
+          3.783333,
+          3.785541,
+          3.779625,
+          3.778958,
+          3.949958,
+          3.843,
+          3.745417,
+          3.819333,
+          3.77475,
+          3.791709,
+          3.786416,
+          3.936875,
+          3.841208,
+          3.792458,
+          3.779083,
+          3.772917
+        ],
+        "arrow.selection": [
+          1.648125,
+          1.158791,
+          1.194708,
+          1.140625,
+          1.144208,
+          1.146042,
+          1.120917,
+          1.157834,
+          1.194666,
+          1.146667,
+          1.102292,
+          1.136625,
+          1.143667,
+          1.1145,
+          1.17175,
+          1.231875,
+          1.136958,
+          1.126041,
+          1.181417,
+          1.138333
+        ],
+        "arrow.factorization": [
+          8.020375,
+          8.158917,
+          8.065292,
+          7.701208,
+          8.203125,
+          8.03925,
+          7.902875,
+          7.850875,
+          8.317958,
+          7.830291,
+          7.792,
+          8.157042,
+          7.641708,
+          7.774416,
+          8.175375,
+          7.7645,
+          8.213666,
+          7.851459,
+          8.198542,
+          7.825
+        ],
+        "arrow.sort": [
+          6.049,
+          5.46425,
+          5.356083,
+          4.960584,
+          5.231459,
+          5.038125,
+          4.929416,
+          4.964084,
+          5.081916,
+          5.054833,
+          4.931208,
+          5.700667,
+          4.941042,
+          4.935,
+          5.071958,
+          4.998083,
+          5.151791,
+          4.915666,
+          5.027292,
+          4.950167
+        ],
+        "mixed.ingest": [
+          0.966084,
+          0.78525,
+          0.70975,
+          0.617458,
+          0.594083,
+          0.569958,
+          0.84075,
+          0.593042,
+          0.671916,
+          0.598125,
+          0.6055,
+          0.795875,
+          0.558042,
+          0.606458,
+          0.574459,
+          0.587084,
+          0.615583,
+          0.572959,
+          0.806959,
+          0.630709
+        ],
+        "mixed.predicate": [
+          4.20925,
+          4.154417,
+          4.077458,
+          3.865083,
+          3.902417,
+          3.878666,
+          4.254792,
+          3.873709,
+          4.066167,
+          3.893041,
+          3.906625,
+          4.035791,
+          3.856917,
+          3.897166,
+          3.896167,
+          3.932167,
+          4.026292,
+          3.885541,
+          4.20125,
+          3.933792
+        ],
+        "mixed.selection": [
+          1.250709,
+          1.257625,
+          1.077417,
+          1.00975,
+          1.019709,
+          1.060375,
+          1.193125,
+          1.042625,
+          1.091125,
+          1.023333,
+          0.999541,
+          1.127375,
+          1.013583,
+          1.01325,
+          1.062042,
+          1.041416,
+          1.073708,
+          1.006375,
+          1.140875,
+          1.020416
+        ],
+        "mixed.factorization": [
+          2.510916,
+          2.494291,
+          2.270041,
+          2.124,
+          2.146625,
+          2.236667,
+          2.418375,
+          2.141125,
+          2.220583,
+          2.135125,
+          2.088042,
+          2.301833,
+          2.147292,
+          2.143083,
+          2.21825,
+          2.136084,
+          2.21075,
+          2.119666,
+          2.322,
+          2.134209
+        ],
+        "mixed.sort": [
+          5.679083,
+          5.402917,
+          5.264291,
+          4.901208,
+          5.412625,
+          4.946125,
+          5.366,
+          4.936584,
+          4.983583,
+          4.926417,
+          4.921125,
+          5.154709,
+          4.929417,
+          5.58975,
+          4.941458,
+          4.96675,
+          5.293667,
+          4.922416,
+          5.156125,
+          4.952584
+        ]
+      },
+      "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+      "checks": {
+        "all_variants_match_oracle": true,
+        "fully_consumed": true,
+        "dtypes_and_index_preserved": true
+      },
+      "details": {
+        "size": "medium",
+        "repeat": 20,
+        "execution": "CPU incumbent",
+        "speedup_claim": false,
+        "hooks_activated": false,
+        "workload_revision": 2,
+        "manifest_sha256": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+        "timing_scope": {
+          "scope": "CPU incumbent only; one iteration is the sum of complete pipelines for all three variants",
+          "includes": [
+            "Arrow table to pandas",
+            "predicate",
+            "selection",
+            "factorization and materialized dictionary/counts",
+            "stable sort and eager pandas result materialization"
+          ],
+          "excludes_and_reports": [
+            "seeded fixture generation",
+            "producer table preparation",
+            "independent oracle preparation",
+            "output checksum and semantic verification"
+          ],
+          "stop_condition": "The pandas result frame, dictionary and counts are eagerly materialized; checksum traversal and semantic verification run after the pipeline timer stops.",
+          "verification_diagnostic": "verification_ms records checksum traversal and semantic checks separately, per variant and summed per iteration; it is never included in iterations_ms or phases_ms.",
+          "phases": [
+            "ingest",
+            "predicate",
+            "selection",
+            "factorization",
+            "sort"
+          ],
+          "default_repeats": 3,
+          "regime": "sequential reference runs; no cold/warm/idle performance qualification",
+          "limitations": "No Parquet decode, Metal execution, speedup claim, or release performance gate. Results are fully verified outside the measured pipeline; verification overhead is diagnostic only."
+        },
+        "verification_ms": [
+          396.668625,
+          402.96166600000004,
+          387.16725099999996,
+          375.145957,
+          384.71020799999997,
+          373.515292,
+          383.235208,
+          383.79445699999997,
+          394.4471659999999,
+          381.509167,
+          374.88366800000006,
+          390.05145799999997,
+          375.446541,
+          387.950209,
+          379.725918,
+          373.02662499999997,
+          383.67454,
+          374.63362500000005,
+          380.63154299999997,
+          375.597791
+        ],
+        "fixture_and_oracle_preparation_ms": 368.535042,
+        "versions": {
+          "pandas": "3.0.5",
+          "pyarrow": "20.0.0"
+        },
+        "variants": {
+          "default": {
+            "iterations_ms": [
+              13.787458,
+              13.239042,
+              13.815833,
+              12.237917,
+              11.975042,
+              12.486042,
+              12.029375,
+              12.772916,
+              12.7225,
+              12.519,
+              12.043291,
+              11.949375,
+              12.262458,
+              12.027,
+              12.355375,
+              12.093042,
+              12.4585,
+              12.506334,
+              11.918959,
+              12.191875
+            ],
+            "verification_ms": [
+              123.210209,
+              124.079,
+              121.854709,
+              119.279541,
+              122.368417,
+              117.28154099999999,
+              117.430334,
+              123.686666,
+              124.48070799999999,
+              122.243541,
+              117.43637500000001,
+              119.338208,
+              119.034917,
+              119.116583,
+              120.54091700000001,
+              117.43816600000001,
+              123.728207,
+              117.600375,
+              117.588709,
+              118.685375
+            ],
+            "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+            "dtypes": {
+              "url": "<StringDtype(na_value=nan)>",
+              "group": "<StringDtype(na_value=nan)>",
+              "quantity": "dtype('float64')",
+              "measurement": "dtype('float64')",
+              "factor_code": "dtype('int64')"
+            },
+            "selected_rows": 24778,
+            "checks": {
+              "input_dtypes_preserved": true,
+              "ingest_dtypes_preserved": true,
+              "index_name_preserved": true,
+              "column_order_preserved": true,
+              "count_conservation": true,
+              "oracle_match": true,
+              "selected_rows_match": true
+            }
+          },
+          "arrow": {
+            "iterations_ms": [
+              20.35675,
+              19.204417,
+              19.00875,
+              17.902458,
+              18.844416,
+              18.394917,
+              18.04175,
+              18.091916,
+              18.942875,
+              18.273291,
+              17.851416,
+              19.346167,
+              17.815834,
+              17.909625,
+              18.57675,
+              18.221833,
+              18.724125,
+              17.993667,
+              18.564333,
+              17.995125
+            ],
+            "verification_ms": [
+              135.145333,
+              136.372375,
+              134.090792,
+              128.636875,
+              132.383875,
+              128.697542,
+              135.251833,
+              128.48325,
+              138.27737499999998,
+              131.389209,
+              128.345584,
+              136.410499,
+              128.321374,
+              131.585668,
+              129.100917,
+              128.91608399999998,
+              131.833542,
+              128.970042,
+              133.255209,
+              129.266166
+            ],
+            "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+            "dtypes": {
+              "url": "large_string[pyarrow]",
+              "group": "large_string[pyarrow]",
+              "quantity": "int64[pyarrow]",
+              "measurement": "double[pyarrow]",
+              "factor_code": "dtype('int64')"
+            },
+            "selected_rows": 24778,
+            "checks": {
+              "input_dtypes_preserved": true,
+              "ingest_dtypes_preserved": true,
+              "index_name_preserved": true,
+              "column_order_preserved": true,
+              "count_conservation": true,
+              "oracle_match": true,
+              "selected_rows_match": true
+            }
+          },
+          "mixed": {
+            "iterations_ms": [
+              14.625709,
+              14.1035,
+              13.405458,
+              12.521916,
+              13.08125,
+              12.698125,
+              14.082708,
+              12.591458,
+              13.03875,
+              12.582375,
+              12.524792,
+              13.423208,
+              12.509583,
+              13.254834,
+              12.6965,
+              12.66825,
+              13.225542,
+              12.514916,
+              13.636167,
+              12.676667
+            ],
+            "verification_ms": [
+              138.313083,
+              142.51029100000002,
+              131.22175000000001,
+              127.229541,
+              129.957916,
+              127.536209,
+              130.553041,
+              131.624541,
+              131.689083,
+              127.876417,
+              129.101709,
+              134.302751,
+              128.09025,
+              137.24795799999998,
+              130.084084,
+              126.672375,
+              128.112791,
+              128.063208,
+              129.787625,
+              127.64625
+            ],
+            "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+            "dtypes": {
+              "url": "<StringDtype(na_value=<NA>)>",
+              "group": "<StringDtype(na_value=<NA>)>",
+              "quantity": "Int64Dtype()",
+              "measurement": "dtype('float64')",
+              "factor_code": "dtype('int64')"
+            },
+            "selected_rows": 24778,
+            "checks": {
+              "input_dtypes_preserved": true,
+              "ingest_dtypes_preserved": true,
+              "index_name_preserved": true,
+              "column_order_preserved": true,
+              "count_conservation": true,
+              "oracle_match": true,
+              "selected_rows_match": true
+            }
+          }
+        }
+      },
+      "summary_ms": {
+        "count": 20,
+        "median": 43.6038545,
+        "p95": 46.546959,
+        "minimum": 42.419499,
+        "maximum": 48.76991700000001,
+        "stdev": 1.5658432017065986
+      }
+    },
+    {
+      "id": "G1",
+      "status": "pass",
+      "rows": 262144,
+      "seed": 1729,
+      "iterations_ms": [
+        44.778917,
+        42.152417,
+        41.91075,
+        41.924459,
+        41.775166,
+        41.790333,
+        41.301625,
+        41.996916,
+        45.323833,
+        44.939458,
+        42.180667,
+        41.789791,
+        41.742709,
+        42.650334,
+        41.776417,
+        41.511959,
+        41.349292,
+        41.539,
+        41.560042,
+        41.8285
+      ],
+      "phases_ms": {
+        "arrow_to_numpy": [
+          0.182208,
+          0.115042,
+          0.133,
+          0.113959,
+          0.115541,
+          0.115708,
+          0.115166,
+          0.113916,
+          0.164167,
+          0.106666,
+          0.10425,
+          0.104958,
+          0.107334,
+          0.102125,
+          0.103542,
+          0.108625,
+          0.104458,
+          0.105416,
+          0.103084,
+          0.112583
+        ],
+        "id_mapping_build_snapshot": [
+          41.550209,
+          39.032125,
+          38.696958,
+          38.863708,
+          38.6685,
+          38.664833,
+          38.23975,
+          38.623792,
+          41.880416,
+          41.036959,
+          39.121083,
+          38.773167,
+          38.724916,
+          39.558667,
+          38.668125,
+          38.459417,
+          38.409125,
+          38.390375,
+          38.429041,
+          38.761209
+        ],
+        "first_query_including_lazy_transpose": [
+          2.970291,
+          2.893542,
+          3.007167,
+          2.878083,
+          2.925292,
+          2.944375,
+          2.874875,
+          3.161208,
+          3.207625,
+          3.668958,
+          2.873375,
+          2.840416,
+          2.83775,
+          2.917583,
+          2.936792,
+          2.888083,
+          2.805125,
+          2.962459,
+          2.959709,
+          2.893
+        ],
+        "arrow_output": [
+          0.076209,
+          0.111708,
+          0.073625,
+          0.068709,
+          0.065833,
+          0.065417,
+          0.071834,
+          0.098,
+          0.071625,
+          0.126875,
+          0.081959,
+          0.07125,
+          0.072709,
+          0.071959,
+          0.067958,
+          0.055834,
+          0.030584,
+          0.08075,
+          0.068208,
+          0.061708
+        ],
+        "repeated_query": [
+          0.249,
+          0.172375,
+          0.162291,
+          0.210959,
+          0.150375,
+          0.166375,
+          0.204167,
+          0.204833,
+          0.177958,
+          0.220291,
+          0.216792,
+          0.169,
+          0.191541,
+          0.173041,
+          0.210041,
+          0.209542,
+          0.180916,
+          0.169875,
+          0.212417,
+          0.170833
+        ]
+      },
+      "output_sha256": "7c1cbeeea6c4922a61a5e29ef89f4695dc9b5eaae0368660d0b5d5897591ebb1",
+      "checks": {
+        "independent_khop_oracle": true,
+        "external_ids_exact": true,
+        "repeated_query_exact": true,
+        "output_hash_repeatable": true
+      },
+      "details": {
+        "size": "medium",
+        "manifest_sha256": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+        "fixture_status": "synthetic contract baseline; not the required real-user release workload",
+        "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+        "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+        "version": "0.1.1",
+        "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+        "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+        "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+        "environment": {},
+        "binary_source_match_verified": true,
+        "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+        "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+        "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+        "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+        "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+        "numpy_version": "2.5.2",
+        "pyarrow_version": "20.0.0",
+        "timing_contract": {
+          "includes": [
+            "Arrow-to-NumPy conversion",
+            "public Graph.from_edges including factorization/build/snapshot copies",
+            "first public k_hop including lazy transpose",
+            "Arrow result materialization"
+          ],
+          "excludes": [
+            "fixture generation",
+            "independent correctness oracle",
+            "output hashing",
+            "separately reported repeated query"
+          ],
+          "phase_limit": "No public separate factorization/CSR/transpose timers; report combined phases rather than instrument private execution",
+          "execution": "unchanged existing process mode; record actual last_run_info and MG_* environment"
+        },
+        "telemetry": [
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.924167,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.217333,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.851167,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.153125,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.969458,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.145583,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.836375,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.184833,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.888083,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.139708,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.904917,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.1555,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.824958,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.181541,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 3.110875,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.177292,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 3.146834,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.16075,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 3.610834,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.188667,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.8215,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.184666,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.802375,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.154583,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.79425,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.175541,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.877458,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.154708,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.894291,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.18475,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.84725,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.185667,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.769,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.163875,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.922041,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.157791,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.924791,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.193,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 2.859958,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.16,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          }
+        ],
+        "known_arrow_conversion_copied_bytes": [
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304,
+          4194304
+        ],
+        "internal_graph_copy_bytes": null,
+        "peak_memory_bytes": null,
+        "memory_accounting_complete": false,
+        "output_vertex_rows": 600,
+        "output_edge_rows": 951,
+        "input_chunks_per_column": 8
+      },
+      "summary_ms": {
+        "count": 20,
+        "median": 41.8094165,
+        "p95": 44.939458,
+        "minimum": 41.301625,
+        "maximum": 45.323833,
+        "stdev": 1.214988339537544
+      }
+    },
+    {
+      "id": "GEO1",
+      "status": "pass",
+      "rows": 65536,
+      "seed": 20261020,
+      "iterations_ms": [
+        30.63633106648922,
+        18.904125317931175,
+        18.059417605400085,
+        17.819460481405258,
+        18.773168325424194,
+        18.517833203077316,
+        19.38004232943058,
+        18.26625131070614,
+        18.897375091910362,
+        18.601251766085625,
+        20.121293142437935,
+        19.12141591310501,
+        19.39566619694233,
+        19.086750224232674,
+        19.598709419369698,
+        22.358374670147896,
+        21.49408496916294,
+        24.232374504208565,
+        20.435169339179993,
+        20.809458568692207
+      ],
+      "phases_ms": {
+        "attribute_filter": [
+          0.44449977576732635,
+          0.40400028228759766,
+          0.37475302815437317,
+          0.3649163991212845,
+          0.36358460783958435,
+          0.3613326698541641,
+          0.3955420106649399,
+          0.3544595092535019,
+          0.34516677260398865,
+          0.35254284739494324,
+          0.3731250762939453,
+          0.3552474081516266,
+          0.3519579768180847,
+          0.36891549825668335,
+          0.35629235208034515,
+          0.36579184234142303,
+          0.46596117317676544,
+          0.46070851385593414,
+          0.46883709728717804,
+          0.47733448445796967
+        ],
+        "native_ingest": [
+          11.066250503063202,
+          13.384999707341194,
+          12.809500098228455,
+          12.749793007969856,
+          12.760668992996216,
+          13.244416564702988,
+          14.00783471763134,
+          13.127418234944344,
+          13.38791660964489,
+          13.48370686173439,
+          13.84228840470314,
+          13.923915103077888,
+          14.063747599720955,
+          13.727499172091484,
+          14.194207265973091,
+          16.155583783984184,
+          14.652375131845474,
+          17.87653937935829,
+          14.642331749200821,
+          14.981500804424286
+        ],
+        "polygon_ingest": [
+          1.3170819729566574,
+          1.2620426714420319,
+          1.162249594926834,
+          1.12837553024292,
+          2.0181238651275635,
+          1.135706901550293,
+          1.194959506392479,
+          1.1350009590387344,
+          1.1137109249830246,
+          1.224292442202568,
+          2.205958589911461,
+          1.1324156075716019,
+          1.1327918618917465,
+          1.1592917144298553,
+          1.0909158736467361,
+          1.1259987950325012,
+          2.2141654044389725,
+          1.197291538119316,
+          1.1342912912368774,
+          1.1932067573070526
+        ],
+        "local_conversion": [
+          0.30408427119255066,
+          0.18016807734966278,
+          0.17850100994110107,
+          0.16062520444393158,
+          0.1748315989971161,
+          0.21399930119514465,
+          0.20741857588291168,
+          0.18354132771492004,
+          0.16953982412815094,
+          0.20670704543590546,
+          0.177040696144104,
+          0.17291679978370667,
+          0.18004141747951508,
+          0.1788754016160965,
+          0.2103317528963089,
+          0.29054097831249237,
+          0.2156682312488556,
+          0.23595988750457764,
+          0.21837465465068817,
+          0.210542231798172
+        ],
+        "index_build": [
+          1.762164756655693,
+          1.7937514930963516,
+          1.7871670424938202,
+          1.7688758671283722,
+          1.7645005136728287,
+          1.9715409725904465,
+          1.784246414899826,
+          1.7819162458181381,
+          1.8462501466274261,
+          1.827957108616829,
+          1.7708353698253632,
+          1.7627924680709839,
+          1.7667897045612335,
+          2.010999247431755,
+          1.978626474738121,
+          2.0852088928222656,
+          1.8056649714708328,
+          2.1915417164564133,
+          1.7841681838035583,
+          2.0457077771425247
+        ],
+        "first_query": [
+          13.933416455984116,
+          0.8748769760131836,
+          0.893833115696907,
+          0.8515007793903351,
+          0.8634570986032486,
+          0.6605815142393112,
+          0.9150002151727676,
+          0.8922498673200607,
+          0.975877046585083,
+          0.5610845983028412,
+          0.8775424212217331,
+          0.9025409817695618,
+          0.9409990161657333,
+          0.6374586373567581,
+          0.8851643651723862,
+          1.0887496173381805,
+          0.9156689047813416,
+          1.1110436171293259,
+          1.008458435535431,
+          0.893792137503624
+        ],
+        "attribute_gather": [
+          1.1638738214969635,
+          0.5154181271791458,
+          0.4352480173110962,
+          0.44025108218193054,
+          0.46625174582004547,
+          0.5023330450057983,
+          0.48804283142089844,
+          0.42808428406715393,
+          0.6320010870695114,
+          0.5212072283029556,
+          0.48083439469337463,
+          0.48341788351535797,
+          0.5095414817333221,
+          0.558832660317421,
+          0.5032103508710861,
+          0.640207901597023,
+          0.5942918360233307,
+          0.6546676158905029,
+          0.7097925990819931,
+          0.5524568259716034
+        ],
+        "mlx_features": [
+          0.5287919193506241,
+          0.43220818042755127,
+          0.36466680467128754,
+          0.300748273730278,
+          0.3021266311407089,
+          0.3599580377340317,
+          0.3328341990709305,
+          0.3082919865846634,
+          0.3593750298023224,
+          0.36291591823101044,
+          0.33279135823249817,
+          0.33383071422576904,
+          0.38145482540130615,
+          0.3737490624189377,
+          0.31146034598350525,
+          0.4574581980705261,
+          0.4377923905849457,
+          0.3793351352214813,
+          0.364791601896286,
+          0.3587920218706131
+        ],
+        "output_materialize": [
+          0.1091640442609787,
+          0.05329214036464691,
+          0.05116872489452362,
+          0.05237571895122528,
+          0.05649961531162262,
+          0.06508268415927887,
+          0.05179271101951599,
+          0.05299970507621765,
+          0.0632070004940033,
+          0.05858391523361206,
+          0.058418139815330505,
+          0.05179271101951599,
+          0.06508082151412964,
+          0.06774812936782837,
+          0.06512366235256195,
+          0.14345720410346985,
+          0.18533505499362946,
+          0.11908262968063354,
+          0.09987503290176392,
+          0.0915825366973877
+        ],
+        "cached_query": [
+          0.5852505564689636,
+          0.44341571629047394,
+          0.4332922399044037,
+          0.4157479852437973,
+          0.5074162036180496,
+          0.43641775846481323,
+          0.4456266760826111,
+          0.41937455534935,
+          0.48620812594890594,
+          0.4587918519973755,
+          0.4565846174955368,
+          0.44449977576732635,
+          1.0328348726034164,
+          0.4819165915250778,
+          0.43350085616111755,
+          0.6786230951547623,
+          0.6781648844480515,
+          0.7202085107564926,
+          0.8198339492082596,
+          0.4843343049287796
+        ]
+      },
+      "output_sha256": "4a5a0e729fff8e583e04ffecf06bd0d3f945b5967aa1fd15a9449d93e3c20eab",
+      "checks": {
+        "row_alignment": true,
+        "analytic_zone_labels": true,
+        "float32_features": true,
+        "cached_query_equal": true,
+        "repeat_determinism": true,
+        "fully_evaluated": true
+      },
+      "details": {
+        "size": "medium",
+        "repeat": 20,
+        "manifest_sha256": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+        "native_geometry_adapter_implemented": false,
+        "speedup_claimed": false,
+        "timing_contract": "Each iteration constructs new PolygonSet and GridIndex; phase endpoints evaluate MLX results. Cached query is measured after and excluded from one-shot total. Fixture creation and correctness hashing are excluded. Process/JIT/cache state is not reset, so these are fresh-object iterations, not isolated cold-process runs.",
+        "decode_contract": "Native input has no WKB decode. GeoPandas.from_arrow materialization is included in native_ingest. GeoParquet/WKB end-to-end timing is a later separate fixture; no decode speedup is claimed.",
+        "modules": {
+          "numpy": {
+            "version": "2.5.2",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+          },
+          "pyarrow": {
+            "version": "20.0.0",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+          },
+          "geopandas": {
+            "version": "1.1.4",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+          },
+          "shapely": {
+            "version": "2.1.2",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+          },
+          "mlx.core": {
+            "version": "0.32.2",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+          }
+        },
+        "domain": {
+          "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+          "files_sha256": {
+            "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+            "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+            "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+            "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+            "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+            "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+            "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+            "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+            "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+            "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+            "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+            "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+            "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+          },
+          "module": {
+            "mlx_geospatial": {
+              "version": "0.1.1",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+            }
+          }
+        },
+        "query": {
+          "backend": "gpu",
+          "predicate": "intersects",
+          "all_matches": false,
+          "exact_boundary": false
+        },
+        "selected_rows": 43690,
+        "zone_count": 1024,
+        "wkb_decode_performed": false,
+        "exact_refinement_performed": false
+      },
+      "summary_ms": {
+        "count": 20,
+        "median": 19.250729121267796,
+        "p95": 24.232374504208565,
+        "minimum": 17.819460481405258,
+        "maximum": 30.63633106648922,
+        "stdev": 2.9091497727515545
+      }
+    },
+    {
+      "id": "P1_REAL",
+      "status": "pass",
+      "rows": 871,
+      "seed": null,
+      "iterations_ms": [
+        6.035625,
+        5.684501,
+        6.408999000000001,
+        5.338875,
+        5.3996249999999995,
+        5.349832999999999,
+        4.968583,
+        5.042207,
+        4.809583,
+        4.491375,
+        4.740083,
+        5.303959,
+        5.695334000000001,
+        4.744459,
+        5.130583,
+        5.500208000000001,
+        4.555209,
+        4.900708999999999,
+        4.255333,
+        4.2684999999999995
+      ],
+      "phases_ms": {
+        "default.ingest": [
+          0.663458,
+          0.70575,
+          0.563541,
+          0.504208,
+          0.506125,
+          0.499625,
+          0.564416,
+          0.552625,
+          0.504375,
+          0.319125,
+          0.417333,
+          0.470625,
+          0.447708,
+          0.467875,
+          0.468875,
+          0.491583,
+          0.519042,
+          0.443708,
+          0.476875,
+          0.375792
+        ],
+        "default.filter": [
+          0.729791,
+          0.584,
+          0.560667,
+          0.45875,
+          0.462542,
+          0.531,
+          0.489791,
+          0.472917,
+          0.410167,
+          0.423583,
+          0.411458,
+          0.578583,
+          0.483042,
+          0.484625,
+          0.574083,
+          0.541917,
+          0.458375,
+          0.52325,
+          0.42425,
+          0.408375
+        ],
+        "default.factorize_count": [
+          0.357416,
+          0.219917,
+          0.209959,
+          0.183875,
+          0.179584,
+          0.228583,
+          0.195333,
+          0.188125,
+          0.168083,
+          0.169333,
+          0.158417,
+          0.216208,
+          0.200708,
+          0.198417,
+          0.2185,
+          0.2055,
+          0.180083,
+          0.211125,
+          0.163417,
+          0.161917
+        ],
+        "default.stable_sort": [
+          0.552958,
+          0.449791,
+          0.50125,
+          0.414584,
+          0.419209,
+          0.47775,
+          0.416917,
+          0.403917,
+          0.410833,
+          0.413292,
+          0.38625,
+          0.474,
+          0.433541,
+          0.44025,
+          0.431917,
+          0.463375,
+          0.405083,
+          0.459083,
+          0.391,
+          0.38975
+        ],
+        "arrow.ingest": [
+          0.583875,
+          0.528542,
+          0.543709,
+          0.543292,
+          0.560583,
+          0.544666,
+          0.497709,
+          0.481792,
+          0.338625,
+          0.391708,
+          0.470208,
+          0.534584,
+          0.528458,
+          0.458417,
+          0.472875,
+          0.520166,
+          0.415417,
+          0.508708,
+          0.299084,
+          0.432417
+        ],
+        "arrow.filter": [
+          0.586833,
+          0.568417,
+          0.83275,
+          0.552583,
+          0.57575,
+          0.521125,
+          0.524375,
+          0.497625,
+          0.475125,
+          0.489167,
+          0.477375,
+          0.590208,
+          0.6835,
+          0.491792,
+          0.549125,
+          0.5805,
+          0.457375,
+          0.531958,
+          0.433125,
+          0.483792
+        ],
+        "arrow.factorize_count": [
+          0.194959,
+          0.200209,
+          0.233084,
+          0.202417,
+          0.196167,
+          0.195458,
+          0.171458,
+          0.170208,
+          0.16575,
+          0.170875,
+          0.158667,
+          0.21125,
+          0.233541,
+          0.169667,
+          0.191083,
+          0.205167,
+          0.16125,
+          0.186708,
+          0.16425,
+          0.16425
+        ],
+        "arrow.stable_sort": [
+          0.472708,
+          0.480083,
+          0.570083,
+          0.527958,
+          0.504583,
+          0.473458,
+          0.468125,
+          0.44825,
+          0.434125,
+          0.449375,
+          0.425542,
+          0.489833,
+          0.548291,
+          0.444084,
+          0.476792,
+          0.497292,
+          0.436625,
+          0.4535,
+          0.411375,
+          0.426292
+        ],
+        "mixed.ingest": [
+          0.582416,
+          0.57375,
+          0.701375,
+          0.560167,
+          0.579833,
+          0.5515,
+          0.48625,
+          0.511375,
+          0.589458,
+          0.489292,
+          0.592917,
+          0.512458,
+          0.606917,
+          0.443166,
+          0.481541,
+          0.6065,
+          0.419292,
+          0.456458,
+          0.367083,
+          0.35075
+        ],
+        "mixed.filter": [
+          0.608459,
+          0.5795,
+          0.837125,
+          0.612792,
+          0.627292,
+          0.55725,
+          0.488833,
+          0.562083,
+          0.545125,
+          0.503541,
+          0.526708,
+          0.517542,
+          0.656917,
+          0.470459,
+          0.548292,
+          0.592625,
+          0.460958,
+          0.449792,
+          0.450125,
+          0.441542
+        ],
+        "mixed.factorize_count": [
+          0.177791,
+          0.2025,
+          0.234916,
+          0.206167,
+          0.211709,
+          0.199417,
+          0.165084,
+          0.196084,
+          0.18725,
+          0.1705,
+          0.173666,
+          0.174625,
+          0.240917,
+          0.170417,
+          0.175125,
+          0.214833,
+          0.156458,
+          0.159416,
+          0.158917,
+          0.156041
+        ],
+        "mixed.stable_sort": [
+          0.4525,
+          0.476292,
+          0.489875,
+          0.481667,
+          0.477,
+          0.4625,
+          0.417375,
+          0.464041,
+          0.492042,
+          0.423167,
+          0.455459,
+          0.429667,
+          0.495459,
+          0.420375,
+          0.441791,
+          0.46525,
+          0.404417,
+          0.405375,
+          0.447375,
+          0.399875
+        ]
+      },
+      "output_sha256": "38487504d4b2e5fdf4e9f254c5c22bc95a871118f02262a27a2daadd51496384",
+      "checks": {
+        "three_dtype_variants": true,
+        "index_and_dtypes": true,
+        "independent_oracle": true,
+        "fully_materialized": true
+      },
+      "details": {
+        "repeat": 20,
+        "fixture": "aviation-v1",
+        "fixture_kind": "observed",
+        "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+        "memory_budget": {
+          "max_single_fixture_bytes": 262144,
+          "max_total_fixture_bytes": 524288,
+          "max_airport_rows": 1024,
+          "max_route_rows": 8192,
+          "max_zones": 16,
+          "max_coordinate_pairs": 8192,
+          "admission_reservation_bytes": 268435456,
+          "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+          "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+        },
+        "timing": "One iteration sums all three dtype variants, ending after eager DataFrame/dictionary/counts materialization. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+        "verification_ms": [
+          13.571583,
+          13.235001,
+          13.965959,
+          13.937916000000001,
+          14.015166,
+          13.960250000000002,
+          13.248916,
+          13.016915999999998,
+          12.940124,
+          13.018,
+          13.596250000000001,
+          13.732792,
+          14.4825,
+          13.055751,
+          13.631333,
+          14.084751,
+          12.903291999999999,
+          13.866375000000001,
+          12.903126,
+          12.823792
+        ],
+        "speedup_claim": false,
+        "native_adapter_implemented": false,
+        "modules": {
+          "pandas": {
+            "version": "3.0.5",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pandas/__init__.py"
+          },
+          "pyarrow": {
+            "version": "20.0.0",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+          }
+        },
+        "variant_dtypes": {
+          "default": {
+            "airport_id": "dtype('int64')",
+            "name": "<StringDtype(na_value=nan)>",
+            "city": "<StringDtype(na_value=nan)>",
+            "country": "<StringDtype(na_value=nan)>",
+            "iata": "<StringDtype(na_value=nan)>",
+            "icao": "<StringDtype(na_value=nan)>",
+            "longitude": "dtype('float64')",
+            "latitude": "dtype('float64')",
+            "altitude_ft": "dtype('int64')",
+            "factor_code": "dtype('int64')"
+          },
+          "arrow": {
+            "airport_id": "int64[pyarrow]",
+            "name": "large_string[pyarrow]",
+            "city": "large_string[pyarrow]",
+            "country": "large_string[pyarrow]",
+            "iata": "large_string[pyarrow]",
+            "icao": "large_string[pyarrow]",
+            "longitude": "double[pyarrow]",
+            "latitude": "double[pyarrow]",
+            "altitude_ft": "int64[pyarrow]",
+            "factor_code": "dtype('int64')"
+          },
+          "mixed": {
+            "airport_id": "dtype('int64')",
+            "name": "<StringDtype(na_value=<NA>)>",
+            "city": "<StringDtype(na_value=<NA>)>",
+            "country": "<StringDtype(na_value=<NA>)>",
+            "iata": "<StringDtype(na_value=<NA>)>",
+            "icao": "<StringDtype(na_value=<NA>)>",
+            "longitude": "dtype('float64')",
+            "latitude": "dtype('float64')",
+            "altitude_ft": "Int64Dtype()",
+            "factor_code": "dtype('int64')"
+          }
+        },
+        "selected_rows": 633
+      },
+      "summary_ms": {
+        "count": 20,
+        "median": 5.0863949999999996,
+        "p95": 6.035625,
+        "minimum": 4.255333,
+        "maximum": 6.408999000000001,
+        "stdev": 0.5689391307898621
+      }
+    },
+    {
+      "id": "G1_REAL",
+      "status": "pass",
+      "rows": 6554,
+      "seed": null,
+      "iterations_ms": [
+        1.407834,
+        1.070458,
+        0.992875,
+        0.994292,
+        1.01575,
+        1.028292,
+        0.989917,
+        1.549458,
+        1.377125,
+        1.344458,
+        1.36025,
+        1.29125,
+        1.390208,
+        1.533875,
+        1.418375,
+        1.29325,
+        1.266042,
+        1.407833,
+        1.436541,
+        1.377375
+      ],
+      "phases_ms": {
+        "arrow_to_numpy": [
+          0.039541,
+          0.007625,
+          0.006208,
+          0.005459,
+          0.006167,
+          0.005166,
+          0.006125,
+          0.021791,
+          0.020334,
+          0.017417,
+          0.019209,
+          0.019584,
+          0.010958,
+          0.008792,
+          0.028958,
+          0.025958,
+          0.016459,
+          0.011042,
+          0.024542,
+          0.020417
+        ],
+        "build_and_factorize": [
+          0.948375,
+          0.717375,
+          0.664833,
+          0.6655,
+          0.719583,
+          0.703208,
+          0.672458,
+          1.053084,
+          0.931791,
+          0.908416,
+          0.891833,
+          0.865459,
+          0.842167,
+          0.979,
+          0.950917,
+          0.869833,
+          0.843459,
+          0.876542,
+          0.971083,
+          0.907083
+        ],
+        "query_with_lazy_transpose": [
+          0.329542,
+          0.25175,
+          0.2585,
+          0.262958,
+          0.235208,
+          0.252292,
+          0.253208,
+          0.331458,
+          0.285042,
+          0.28775,
+          0.313833,
+          0.278666,
+          0.42975,
+          0.344458,
+          0.298959,
+          0.2715,
+          0.277375,
+          0.349833,
+          0.295416,
+          0.307917
+        ],
+        "arrow_output": [
+          0.084875,
+          0.038041,
+          0.026917,
+          0.02875,
+          0.024834,
+          0.02675,
+          0.026917,
+          0.072292,
+          0.068709,
+          0.072458,
+          0.0635,
+          0.067583,
+          0.038083,
+          0.126041,
+          0.074542,
+          0.068,
+          0.06925,
+          0.092875,
+          0.07175,
+          0.070291
+        ]
+      },
+      "output_sha256": "3f7e1a4e07d20f35d28cc9c59dd55d8fa5f308196b690008559037f28dff23e3",
+      "checks": {
+        "independent_reachability": true,
+        "original_edge_identity": true,
+        "fully_materialized": true
+      },
+      "details": {
+        "repeat": 20,
+        "fixture": "aviation-v1",
+        "fixture_kind": "observed",
+        "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+        "memory_budget": {
+          "max_single_fixture_bytes": 262144,
+          "max_total_fixture_bytes": 524288,
+          "max_airport_rows": 1024,
+          "max_route_rows": 8192,
+          "max_zones": 16,
+          "max_coordinate_pairs": 8192,
+          "admission_reservation_bytes": 268435456,
+          "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+          "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+        },
+        "timing": "Arrow-to-NumPy, existing graph ID mapping/build, first public query including lazy transpose, and Arrow output materialization included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+        "verification_ms": [
+          1.906417,
+          1.938209,
+          1.895583,
+          1.883959,
+          1.893042,
+          1.886708,
+          2.017791,
+          2.006875,
+          2.011458,
+          2.026625,
+          1.986625,
+          2.130709,
+          1.901584,
+          2.104,
+          2.04825,
+          2.000333,
+          2.057292,
+          2.068166,
+          2.026375,
+          2.001167
+        ],
+        "speedup_claim": false,
+        "native_adapter_implemented": false,
+        "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+        "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+        "version": "0.1.1",
+        "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+        "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+        "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+        "environment": {},
+        "binary_source_match_verified": true,
+        "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+        "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+        "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+        "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+        "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+        "telemetry": [
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.274292,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.228833,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.237833,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.243042,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.218167,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.227042,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.23125,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.278084,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.23175,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.240666,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.252666,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.228917,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.345458,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.283959,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.243375,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.225,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.230917,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.284125,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.243875,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          },
+          {
+            "op": "k_hop",
+            "path": "cpu",
+            "iterations": 2,
+            "ms": 0.258708,
+            "converged": null,
+            "final_delta_l1": null,
+            "stop_reason": "not_applicable"
+          }
+        ],
+        "vertices": 223,
+        "reached_vertices": 207,
+        "selected_edges": 6494
+      },
+      "summary_ms": {
+        "count": 20,
+        "median": 1.352354,
+        "p95": 1.533875,
+        "minimum": 0.989917,
+        "maximum": 1.549458,
+        "stdev": 0.18927987221652828
+      }
+    },
+    {
+      "id": "GEO1_REAL",
+      "status": "pass",
+      "rows": 871,
+      "seed": null,
+      "iterations_ms": [
+        10.428208,
+        8.7955,
+        8.341958,
+        7.284833,
+        6.395541,
+        6.199667,
+        6.025042,
+        6.039,
+        6.034833,
+        6.111125,
+        6.475667,
+        6.312666,
+        6.388,
+        6.787958,
+        6.710125,
+        6.675042,
+        6.677458,
+        6.911667,
+        6.914,
+        6.928625
+      ],
+      "phases_ms": {
+        "attribute_filter": [
+          0.127084,
+          0.144875,
+          0.115625,
+          0.095333,
+          0.080541,
+          0.086292,
+          0.080917,
+          0.085291,
+          0.080041,
+          0.080708,
+          0.089667,
+          0.088458,
+          0.086917,
+          0.11175,
+          0.094584,
+          0.104875,
+          0.097125,
+          0.091584,
+          0.0895,
+          0.10225
+        ],
+        "geoarrow_to_geopandas": [
+          2.668334,
+          2.0335,
+          2.181458,
+          1.943667,
+          1.821208,
+          1.891125,
+          1.64775,
+          1.770083,
+          1.742959,
+          1.701542,
+          2.005333,
+          1.832916,
+          2.010042,
+          2.1805,
+          1.999583,
+          2.027416,
+          2.050625,
+          2.181208,
+          2.157125,
+          2.221708
+        ],
+        "point_coordinates": [
+          0.099458,
+          0.082208,
+          0.088667,
+          0.083708,
+          0.084333,
+          0.0805,
+          0.111291,
+          0.078625,
+          0.074666,
+          0.077959,
+          0.087792,
+          0.082708,
+          0.08175,
+          0.0915,
+          0.117375,
+          0.082334,
+          0.090375,
+          0.086375,
+          0.095042,
+          0.079208
+        ],
+        "polygon_ingest": [
+          0.773583,
+          0.595458,
+          0.538125,
+          0.465625,
+          0.489292,
+          0.466208,
+          0.47225,
+          0.459125,
+          0.44625,
+          0.4465,
+          0.480291,
+          0.479458,
+          0.4645,
+          0.550417,
+          0.522584,
+          0.4805,
+          0.539625,
+          0.522,
+          0.560833,
+          0.4765
+        ],
+        "index_build": [
+          0.178083,
+          0.128959,
+          0.131042,
+          0.114292,
+          0.121917,
+          0.118208,
+          0.107333,
+          0.117041,
+          0.149458,
+          0.110667,
+          0.120834,
+          0.122125,
+          0.120166,
+          0.139125,
+          0.125459,
+          0.121042,
+          0.136875,
+          0.128125,
+          0.139125,
+          0.115291
+        ],
+        "query_local_conversion_exact_refinement": [
+          5.780666,
+          5.050875,
+          4.675875,
+          4.059708,
+          3.233167,
+          3.033667,
+          3.079125,
+          3.039916,
+          3.062,
+          3.147917,
+          3.149208,
+          3.163666,
+          2.980084,
+          3.175208,
+          3.262292,
+          3.252,
+          3.162375,
+          3.303,
+          3.242333,
+          3.343417
+        ],
+        "gather_mlx_features": [
+          0.715333,
+          0.626417,
+          0.495833,
+          0.424084,
+          0.463333,
+          0.425417,
+          0.426333,
+          0.396625,
+          0.375417,
+          0.438625,
+          0.420209,
+          0.438292,
+          0.51425,
+          0.407166,
+          0.468875,
+          0.486542,
+          0.470583,
+          0.474458,
+          0.483584,
+          0.477875
+        ],
+        "output_materialize": [
+          0.066,
+          0.040041,
+          0.02825,
+          0.0275,
+          0.027959,
+          0.026291,
+          0.026208,
+          0.026125,
+          0.026375,
+          0.036375,
+          0.039125,
+          0.030667,
+          0.051625,
+          0.041417,
+          0.032042,
+          0.036917,
+          0.033667,
+          0.041708,
+          0.041083,
+          0.035084
+        ]
+      },
+      "output_sha256": "360d1f1424d1a622e1efdbfe7c46d9a54007170f101ea06176ae9d02ad74df60",
+      "checks": {
+        "geos_oracle": true,
+        "original_airport_identity": true,
+        "float32_features": true,
+        "fully_materialized": true
+      },
+      "details": {
+        "repeat": 20,
+        "fixture": "aviation-v1",
+        "fixture_kind": "observed",
+        "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+        "memory_budget": {
+          "max_single_fixture_bytes": 262144,
+          "max_total_fixture_bytes": 524288,
+          "max_airport_rows": 1024,
+          "max_route_rows": 8192,
+          "max_zones": 16,
+          "max_coordinate_pairs": 8192,
+          "admission_reservation_bytes": 268435456,
+          "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+          "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+        },
+        "timing": "Attribute selection, native geometry materialization, polygon/index construction, query including local conversion/exact refinement, MLX feature evaluation and host output included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+        "verification_ms": [
+          0.364375,
+          0.374625,
+          0.331084,
+          0.317625,
+          0.330666,
+          0.322625,
+          0.328542,
+          0.350583,
+          0.324,
+          0.346917,
+          0.344666,
+          0.347375,
+          0.377625,
+          0.347083,
+          0.3605,
+          0.357708,
+          0.35375,
+          0.363667,
+          0.350042,
+          0.371625
+        ],
+        "speedup_claim": false,
+        "native_adapter_implemented": false,
+        "modules": {
+          "numpy": {
+            "version": "2.5.2",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+          },
+          "pyarrow": {
+            "version": "20.0.0",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+          },
+          "geopandas": {
+            "version": "1.1.4",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+          },
+          "shapely": {
+            "version": "2.1.2",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+          },
+          "mlx.core": {
+            "version": "0.32.2",
+            "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+          }
+        },
+        "domain": {
+          "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+          "files_sha256": {
+            "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+            "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+            "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+            "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+            "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+            "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+            "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+            "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+            "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+            "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+            "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+            "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+            "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+          },
+          "module": {
+            "mlx_geospatial": {
+              "version": "0.1.1",
+              "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+            }
+          }
+        },
+        "known_label_snapshot_copied_bytes": [
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852,
+          1852
+        ],
+        "selected_rows": 463,
+        "unmatched_rows": 33,
+        "exact_boundary": true,
+        "zone_count": 9
+      },
+      "summary_ms": {
+        "count": 20,
+        "median": 6.67625,
+        "p95": 8.7955,
+        "minimum": 6.025042,
+        "maximum": 10.428208,
+        "stdev": 1.0958936299895012
+      }
+    }
+  ],
+  "provenance_before": {
+    "sources": {
+      "metal_arrow": "188e6eb001716ab15dfdda5de0426e683db46377c5e207caf60ba30d2efc0bb6",
+      "metal_graph": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+      "mlx_geospatial": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7"
+    },
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": null,
+      "nanobind": "2.13.0"
+    },
+    "workloads": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+      "s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+      "s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+    },
+    "native_binaries": {
+      "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so": "4bedaa0d2934755aca8cd46a759bc397383d0e07780b300a9322253b91af732a"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON",
+      "Python_EXECUTABLE": "/tmp/metal-arrow-s0.V5idzo/venv/bin/python"
+    },
+    "metal_cpp_headers": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "graph_build_evidence": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+      "sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f"
+    },
+    "application_fixture_sha256": {
+      "aviation/airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+      "aviation/countries.geojson": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d",
+      "aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+      "aviation/routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    }
+  },
+  "physical": {
+    "status": "pass",
+    "details": {
+      "device_initialization_ms": 0.002625,
+      "first_blit_submit_wait_ms": 1.375416,
+      "bytes": 16777216,
+      "repeat": 20,
+      "idle_ms": 100,
+      "owned_allocate_ms": [
+        0.094333,
+        0.049417,
+        0.061125,
+        0.034959,
+        0.033292,
+        0.027583,
+        0.073583,
+        0.047375,
+        0.036083,
+        0.041958,
+        0.038167,
+        0.039459,
+        0.049709,
+        0.043042,
+        0.033958,
+        0.031375,
+        0.033709,
+        0.039083,
+        0.040459,
+        0.033208
+      ],
+      "mmap_and_wrap_ms": [
+        0.030417,
+        0.019958,
+        0.041917,
+        0.0175,
+        0.013584,
+        0.016083,
+        0.029958,
+        0.020916,
+        0.017333,
+        0.020459,
+        0.0175,
+        0.018167,
+        0.021084,
+        0.023166,
+        0.02025,
+        0.01475,
+        0.017166,
+        0.021666,
+        0.020166,
+        0.016958
+      ],
+      "first_cpu_write_ms": [
+        1.656417,
+        1.362666,
+        1.67625,
+        1.473791,
+        1.39575,
+        1.509541,
+        1.398833,
+        1.616084,
+        1.55275,
+        1.476375,
+        1.373208,
+        1.340625,
+        1.33325,
+        1.400083,
+        1.878416,
+        1.416917,
+        1.785292,
+        1.570375,
+        1.492167,
+        1.321625
+      ],
+      "cpu_copy_ms": [
+        1.858292,
+        1.810375,
+        2.021584,
+        2.007334,
+        1.8125,
+        1.8505,
+        1.826625,
+        2.011083,
+        1.948875,
+        1.984375,
+        2.039917,
+        1.72725,
+        1.830625,
+        1.799625,
+        1.9225,
+        2.008625,
+        2.120917,
+        1.905084,
+        2.07975,
+        1.740333
+      ],
+      "warm_blit_submit_wait_ms": [
+        0.331417,
+        0.326708,
+        0.320625,
+        0.327,
+        0.321917,
+        0.481958,
+        0.323625,
+        0.323875,
+        0.320959,
+        0.32175,
+        0.320416,
+        0.319334,
+        0.317459,
+        0.321542,
+        0.317041,
+        0.317417,
+        0.331875,
+        0.32075,
+        0.318208,
+        0.318875
+      ],
+      "idle_blit_submit_wait_ms": [
+        1.012042,
+        1.433167,
+        1.531542
+      ],
+      "exact": true,
+      "interpretation": "Physical single-process calibration, not release speedup evidence. Wrap includes mmap/region check; CPU copy includes destination first touch. Blit includes encode, submission and bounded completion polling (100 us sleeps). Idle gap is only 100 ms. Device initialization may already be warm after contract probes."
+    }
+  },
+  "environment": {
+    "python": "3.13.11 (main, Dec  5 2025, 16:06:33) [Clang 17.0.0 (clang-1700.4.4.1)]",
+    "executable": "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+    "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "xcode": "Xcode 16.3\nBuild version 16E140",
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": null,
+      "nanobind": "2.13.0"
+    },
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "VECLIB_MAXIMUM_THREADS": null,
+      "MG_FORCE_CPU": null
+    },
+    "sources": {
+      "metal_arrow": {
+        "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow",
+        "available": true,
+        "git_root": null,
+        "git_head": null,
+        "dirty": null,
+        "source_sha256": "188e6eb001716ab15dfdda5de0426e683db46377c5e207caf60ba30d2efc0bb6",
+        "file_count": 37,
+        "files": {
+          "CMakeLists.txt": "f14e32ba5773ff464fdba607f396718c9b1930c82fb1a29827566c841a815fbe",
+          "bench/__init__.py": "8d0ec530b60917435412a0061bb8a39e135723232d20d241c7ac666fa6a97588",
+          "bench/data/aviation/ODbL-1.0.txt": "607680718977f6f6c9607972afd98f208573f19251315ed1362a8589b51beaf5",
+          "bench/data/aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+          "bench/data/aviation/rebuild.py": "adc7ca5a9d6732ce1af093f64ac301b0878c0feceda7f3880a9bf0d8d5d55f3c",
+          "bench/s0/__init__.py": "fce7e9b10ec987a4a52e3ee7274701b364485a6a0d10f6d0b0f2b3cb0b1e8d5b",
+          "bench/s0/application_probe.py": "151378833b61360499dc8ce3b323f1d613fd8e90e700c1126d7e0b6cb83ba1fa",
+          "bench/s0/arrow_compat.py": "12f3beb4148b308a873f7867054e3d99ed742a0aaf02fa7637d9891470ffb0ec",
+          "bench/s0/build_graph.py": "c0553b2bf90587b7b5362db2890f674cf8cde42bb285e2dc6f1990c67f1ec2af",
+          "bench/s0/geo_probe.py": "905299f999f82b353962debbb219a8124fc13e5482e43a39c9ff19998a1c866b",
+          "bench/s0/graph_probe.py": "3d0e7e32e8c3a2fad60043d3063a8c3702e8840d3b354d745f903e80402d7faa",
+          "bench/s0/memory_probe.py": "32c6b309c63631414ee645176ca0fd3483aeb93a6cad946090d96466298efa8a",
+          "bench/s0/mlx_probe.py": "18cbe33b76c435c793e601344276d3b6bbf993eaeee77f7769e92018d378c3b1",
+          "bench/s0/pandas_probe.py": "3c09c54b8ae9b0c547c7a24fda8ba57b62fdc34de878c549c7750d949b9a1525",
+          "bench/s0/profile.py": "3563c2a64c91bfbeca9e599ef23be9e2efdaf66752bac5413bd1b6b2cbbfcc60",
+          "bench/s0/report.py": "a99a48ebe240217100581dc22e03a425868d1cb8d2e970486d1f08ea92b07849",
+          "bench/s0/run.py": "10142c16e5bbe8cb133c7966697530ca8a6d93ffc26b39861b2849ae6ddb4746",
+          "bench/workloads/geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+          "bench/workloads/graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+          "bench/workloads/pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+          "bench/workloads/s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+          "bench/workloads/s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6",
+          "include/ma.h": "3a0caf70b22735a6e297dd7a08667c049a6b62bb42f1cc9c451f4bbb345be307",
+          "probes/native/buffer_contract.cpp": "ad7bcfe7da1f82bf9a9d042885edc86911d63dc1444b5ca12d4a23750432eae9",
+          "probes/native/metal_probe.cpp": "71ea283ddb2cf93be4056a9f8d7c1f4ea56ee7b3060424673794489095250265",
+          "requirements-s0.txt": "f32307f66738fb985869442e50e72b548a3d59a574804eaa2f49851d0554e58c",
+          "tests/native/c_header_test.c": "ac6d1e43ca09f9df349e166ed3f798ddb3473e6960006faeb05ad3b6ebac7811",
+          "tests/native/contract_test.cpp": "a3d0311ff74ab68d69919c6cf09c0ff79a24140038416882f1f8a07c4da241f3",
+          "tests/s0/test_application_probe.py": "12c706eedb5ce1c1f55892dae9162b748272f296e8ac5221eb2788f568c5f47a",
+          "tests/s0/test_arrow_compat.py": "51b64885cbd0d2481106827014d0ffc51f1a54152a768708f0ab66be61714f89",
+          "tests/s0/test_geo_probe.py": "b778ddd79423088e3f4cf9409ad6dd89bda9fd4e45ff470743052d37d95596dd",
+          "tests/s0/test_graph_probe.py": "75be1fdd75e53a71194266f76036d983c642fc3026b1bd5a3554f80d7e1735fe",
+          "tests/s0/test_memory_probe.py": "8b96730a23772471d41075969b8bff40bac9ce59785d2c151ae448eb1e29d18c",
+          "tests/s0/test_mlx_probe.py": "0c8cf6739df5bb9bca1a35590999d55a168f6860bb1edc92a9ffb23c2ae03be7",
+          "tests/s0/test_pandas_probe.py": "b38f3241e0cc8356eadd57f784dd97eb28600f0bc9e93b4ba68beb6871d96e90",
+          "tests/s0/test_profile.py": "b4c40be49e3b56e5100dc1d76b3f21009120ec5cd583d729a4c6b02236557cf3",
+          "tests/s0/test_report.py": "ba31d3abe6b096dbfb4149519ad94a9b324c09ab78284ce41a26574f4db3452f"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "metal_graph": {
+        "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+        "available": true,
+        "git_root": null,
+        "git_head": null,
+        "dirty": null,
+        "source_sha256": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+        "file_count": 67,
+        "files": {
+          ".github/scripts/verify-production-wheels.py": "bc827199b83c82f2a9a09a20a6dae2359ca6bb30dda1f0d1c2ed4fddd6c01c48",
+          ".github/wheel-build-requirements.txt": "6f20621dfb830a00f5896110d122d681b8fa93f712a5e8844729d167d14460f6",
+          "CMakeLists.txt": "fedc1b50124b99fdbf5330a77b7893b6acccfc69da87f26968bb0eb0b77888b1",
+          "bench/run.py": "141fe9cc40547a8e9ee5bd31c2220e704130cc2d6feab1c9a6537576f7b5a774",
+          "examples/hipporag_ppr.py": "8b1b3bdb1b8202f48b4f105bf20cdb6f41c7bc1906ac1bfde7e659b0cf93b023",
+          "examples/repo_map.py": "7aa4de0767cd91c5274f54053d84e9a73e555c22245e98d4c92ffb9971b92a42",
+          "include/mg.h": "6e0471ebf52ee0ee48f4750a7d60596b92f751a32018a534a2004df9646bed98",
+          "media/banner-src-v0.1.1/make_banner.py": "9ad6de50dff8f6e1fdb507ef4805b15e9b53d07ec35c564f1a9dfc441c4a67fe",
+          "pyproject.toml": "06ffbf56cc3969b525115bc92678c03e1f6319041fc288533c4a71f449f107a9",
+          "python/metal_graph/__init__.py": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "python/metal_graph/_ids.py": "1445d6354f92e31c48e7ad1312b57b3ba773ac41b98ebc83d31b292b7860d283",
+          "python/metal_graph/experimental.py": "751e076ba7a77cc2bb5c92f0cade9df2be491c799731c7d658e86747da0bb814",
+          "src/algos/algos.hpp": "e71fb28317b9e08ec708680d074aa49d36acb63a2420a4d1098f3aafd2407979",
+          "src/algos/bfs.cpp": "b4f81b48cca80c30e2a29e471216892352a629b0f030f595078d7ef910354236",
+          "src/algos/boundary.hpp": "90c9c0bb27741c33a94771c3a55c93adff96c68aaa42782ced0df011288f3f3e",
+          "src/algos/cpu/cpu_bfs.cpp": "1d6cf38b81e0593d2432748c37cb0f209792d68a94df3c0e0e55a9a49fec4837",
+          "src/algos/cpu/cpu_hits.cpp": "8d297477eb35806947eca1294c49d7029c497cbda8f42415a1b6f5cc05b19ae0",
+          "src/algos/cpu/cpu_khop.cpp": "c3da6e60a3975e40b4bd56c6c30938f5fe00a983033f8ddfe58cdc1a6ee50570",
+          "src/algos/cpu/cpu_pagerank.cpp": "6e7e21c84b9edb04f292c8c618f3b4df1ea5946646fcef9b813cf070327a280b",
+          "src/algos/cpu/cpu_wcc.cpp": "3b32d2a6455a9541dc9147dcf960150c04d51f0715ce5087f3f4bd167a27937b",
+          "src/algos/hits.cpp": "03d1c4236bd6a4935f4c9cf527e403c40efdad091a4e03a810958ee9d988b779",
+          "src/algos/khop.cpp": "d1b6e49681cf312496e4b32940dfa75068b2dbfc22ac9ae2578497fc55e2d004",
+          "src/algos/pagerank.cpp": "b00a29f820a3f2f040b263a41a76ae6e0dbb5c20c72ed3edd5f7d9bf71f1f314",
+          "src/algos/wcc.cpp": "4298b389fdf3b5c12252706a621008530ec73f718733add78eb23a3aaa7117ab",
+          "src/c_api/mg_c.cpp": "3068f0eb8c55e62b4e31fea79785048f5b4b36c47b1b8f4f7ed4282fc43c8f5b",
+          "src/common/mg_common.hpp": "f069d70a876393e4a3abfa5f7c70028d55f8b22b5b26ab501d52c1a29363c972",
+          "src/engines/bfs_batch_schedule.hpp": "f75bab208f09d929112e87c1f1d305874b837745228ef233d22722acc2199c87",
+          "src/engines/frontier_engine.cpp": "bb6b8809072469f51d35f79a9b6018ceaede72f2eb3f46da4bc1184f21356a1c",
+          "src/engines/frontier_engine.hpp": "5daafaee72d25aa21628d8ada568259deecc678e3247273187f11dfa4061dc38",
+          "src/engines/reduce_engine.cpp": "26a849b9222f2e2f61664fc4e85261717c8af62c367d445bc4bc2d74cd8e5d7b",
+          "src/engines/reduce_engine.hpp": "933b5287a5c74481b212e0d2096444507a735d776827def9528e7685358c785a",
+          "src/engines/scan_engine.cpp": "77243c67b63933fa7e26cde24ad6a58c00b96a8409c8a11fc2d6a641932e3055",
+          "src/engines/scan_engine.hpp": "75b5dc56cf94f0e01b1e1df53bee3cc6287271bc563eb011f276b688c0175a8b",
+          "src/engines/spmv_engine.cpp": "c8785361ef68353d034a6993c86fb18b3ad013e734bb695d373d4bad3df77f6d",
+          "src/engines/spmv_engine.hpp": "0c419a94a6055becf3b77e94fbeb6531bae1ce0ab34da7b544b359821ba06b81",
+          "src/graph/build.cpp": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c",
+          "src/graph/graph.hpp": "c3bfc0e0cf150e4c50a5221e7d197dfb4cf61ea7a10f4a7494fa66908821f5e8",
+          "src/kernels/frontier.metal": "3fbed1db2547bee4b1dc7b887e6f51feb13ad679e9c99f58698c80fd506e3469",
+          "src/kernels/mg_common_msl.h": "c4e936c2ee1831dd436b2d90c7585e68d70f758161440d11dcbc09ad4745fa7c",
+          "src/kernels/mg_params.h": "8af9afe877314ea4aefc0d7d80aec2c0b5a849c87fb8506f1b6b9fbf9f855e53",
+          "src/kernels/reduce.metal": "930fd49422201a49e5afa1e8ca68e59c03decd2d4a2b7a22f64ba4d01e7fa285",
+          "src/kernels/scan.metal": "fafcee46c87ecc3d12c5db6d112d492c234b6d8f34a46e6737882568cab8294e",
+          "src/kernels/select.metal": "de0cc3eadba494dcaadc19c5e7dd48d2bbd59645e24811b9ee86bf4559b4a619",
+          "src/kernels/spmv.metal": "88bb5f80b82dc0fd4f48e0e2e4b2cfb1616a5a25425601b95d05cbfa6c17bf99",
+          "src/kernels/wcc.metal": "08151c8b07222705d79bdbfe6e26e28b77c0afbfb998809b600e39c2d6dcad76",
+          "src/python/bindings.cpp": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de",
+          "src/runtime/metalcpp_impl.cpp": "4f4611c4f2333bc6b9117e6c6758263d4d7a3b886f0b62efc51554452333696f",
+          "src/runtime/runtime.cpp": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e",
+          "src/runtime/runtime.hpp": "d9b5d531b9dc15d33f053e864c78adfc9bfcf7e534f2db2bfa8ae592b5d4b969",
+          "tests/c/smoke.c": "a70645425434a08324e93042f24c16bc39cadb6b210b09bdb3478cd4b080bf6a",
+          "tests/conftest.py": "09a1793da0011e235722e0561346a7745eae5eb240b28f2347ef64a2ba44f970",
+          "tests/test_bench_report.py": "5b9648f3c2a174b52cafa8e7c0c5c57df6aec8a84825583a15fc933d12649bd4",
+          "tests/test_bfs.py": "a217f413b82ed18c9ad54af32fa3eedb1d6313d67c4047cc5f911dffa54105da",
+          "tests/test_bfs_sparse.py": "ce73ff77f2889f6ce880a1f578ba7b9ef5759a010a7ca3e4a2f908542775640f",
+          "tests/test_hits.py": "00e1ed3b06155912859d2361a1f745c88dbeed64d2dbc3400ba5298c367772e1",
+          "tests/test_ids.py": "c746e1a1e78992c7e95fccfc259654538255c8573f01f389187215c945dca2b6",
+          "tests/test_input_policy.py": "6a0546ae4f1ced269fca6cb29b2532a22902e6060e368ae2f7c6ec88a55c8b20",
+          "tests/test_khop.py": "ba43fc4c838c24412433e385e1c258326e37fca70390ef22b82db40c64f54895",
+          "tests/test_pagerank.py": "1c0e36bd4da5a0474dd84eced423129e5a7ce75238aa475f87b1766df8415d05",
+          "tests/test_planner.py": "04b16b91c2b7792cc4e4f4a24912ab289f32997f9a538b8f17843f0f00fd2b20",
+          "tests/test_ppr_topk.py": "45855cbfe4e1e67fa485635ee44be622a2944982d6382798d740f170bc3df0aa",
+          "tests/test_properties.py": "5553e694faf9835b3345158b4473e72be0dc872fc99ec87dc3fee766583c7d48",
+          "tests/test_scale.py": "646ca81e55c61130d8216183ad72167a40a187e82abaea521ec419a72617a890",
+          "tests/test_topk_gpu.py": "a0864a4e8893da98bb68356a951ba1174c5d02598313835825044c49b6f16d2d",
+          "tests/test_version.py": "d616aa0e598c57b702ee10c6e0cb734c55d9dc7ad90c441aaf3052594fda5611",
+          "tests/test_wcc.py": "b25250a7675b1f1a336d949ed884973b8ef0d03d2976ed66421c1c5c0694de63",
+          "tests/wheel_smoke.py": "4d59f94ed2a95f5adc9e2fc19b1b11f3d9ab9cc06077dc4dd3eb3d247740c2f7"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "mlx_geospatial": {
+        "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+        "available": true,
+        "git_root": null,
+        "git_head": null,
+        "dirty": null,
+        "source_sha256": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7",
+        "file_count": 51,
+        "files": {
+          "bench/bench.py": "ce373a805710323e9c6bc31dcbd1b39a7a86faa24b214ec76d83fd00ee49e2d6",
+          "bench/e2e/bench.py": "5c2c9da30d83a13f65232ed592a9cced96dc19b28215d580596944a91c19f74a",
+          "bench/e2e/reference-benchmark-results.json": "d859a4922c709b1413fe065a7584da266320dcccad3dc8f08e47f5995dc01f26",
+          "bench/e2e/requirements.txt": "3cbf95e0ec5e03beeb4646c51d15acab56be40eef1cf3b753ca24db090526562",
+          "bench/e2e/run_benchmarks.py": "cf1849904ea3fabd262ef7a2d3c4041475fe4f058c460c027bbf7f4f6b169669",
+          "bench/e2e/run_e2e.py": "6724340a7834ddfada7c5421084013b45fcb69ad423dd5678816e11615274b25",
+          "examples/mlx_feature_pipeline.py": "6b2f28bda73471010eae1472a85ca9a56b66d96d7072363fc687d71245beae0c",
+          "launch-video/previous/src/render.py": "5044108b56fbf9065bbbb109c189c6bedf118884e6d6d77cce0e993169bae7e4",
+          "launch-video/previous/src/soundtrack.py": "d4611c31e729fd530a96fc30720b924e1d370eb6df85c65b07ba5a6c454f05f8",
+          "launch-video/previous/src/timeline.json": "7c155d55174328073e47a62e13b1b3129006caf369debe536fa9542d21bb7c18",
+          "launch-video/src/render.py": "dfcf85dd1584651362b9f3ce4b2d0540f35982a2bfdfc8c37357c24a085babf4",
+          "launch-video/src/soundtrack.py": "02ac93780267f698d4840e3ffa82a2f7abfc2f55fbe7436c45780e1a1ca57fbf",
+          "launch-video/src/timeline.json": "e95b217a745df2978fbee7c6ce2996420fd1119c1209186b9c60199e9863fc0d",
+          "mlx_geospatial/__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+          "mlx_geospatial/_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+          "mlx_geospatial/_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+          "mlx_geospatial/_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+          "mlx_geospatial/_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+          "mlx_geospatial/_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+          "mlx_geospatial/_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+          "mlx_geospatial/_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+          "mlx_geospatial/_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+          "mlx_geospatial/_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+          "mlx_geospatial/_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+          "mlx_geospatial/haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+          "mlx_geospatial/join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e",
+          "pyproject.toml": "ea9baeae72d2204ae2fb520a222863d5d280da0af98ccdacc46c7d97d62167f8",
+          "tests/conftest.py": "bf7f376eb6dcf0e65f5c3ce2fd6207334cbcec2a311693cad0ad628bea450bc9",
+          "tests/test_boundary_prefilter.py": "75eeec01fac9567cdbd016c87828e37977cef6402594aabe16249ed38d778a73",
+          "tests/test_boundary_refinement.py": "7ff1df96dfe8b18ebf360bb9f45480df45b5376cf56272f45d53015730b347f2",
+          "tests/test_device_path.py": "c9067b5ac96ed7793d1f88f38008194e9a0304d87025fd80a7980e5c2b762c9d",
+          "tests/test_dispatch_api.py": "4984a1d3dfabbd4efe2ff7a8bcfd7efaaf122eaffefdf44d4e8b12b0f6afbc1b",
+          "tests/test_edge_grid.py": "3ab659983fc25151671f220b7acf475f2f91a2536aa75a911f008775f83c51c7",
+          "tests/test_empty_crs.py": "2264cd967f6c6b5dd898180af2899acd954fe5434b906a18d8121d05b3b2fb4c",
+          "tests/test_fp_contract.py": "afe1125a8957ef04bcb757c6a1a39ce1b848038f4511fa9bdaa641f2343b5664",
+          "tests/test_geos_refinement.py": "4d323f45e1b522f6ea87ac7b2f844207dedf433a15e2d58769bcd01aaabc1adc",
+          "tests/test_haversine.py": "add9247683a3ea54858687d9661676dd72240ef92c30e250cbd10b0ad5edef54",
+          "tests/test_indexed_pip.py": "7c71fd00dc5f7faaacd9ccec056f2c677b2116e5cd4dc5aa2ff30a76b3c54a41",
+          "tests/test_ingest.py": "3f7f57941ed3a7b39298b4e3324932f61d3e1f4476336a7334eb97df4c2e14ef",
+          "tests/test_join.py": "d1e89eb6d40905bf94e1b70321d61b64a6d465e32106519e7bf02530be986f76",
+          "tests/test_kernel_routes.py": "dba46d1f4f7b3894fb363063e8dee17e5890af243bc92a581294ac2985c168de",
+          "tests/test_knn_fused.py": "0f3c4f2ef62fdc138bacd8b0dcdf9724fb4e4886cc78507b3dc4e5944240cbe9",
+          "tests/test_long_boundary_prefilter.py": "60a199f170f5f17d369ad74468fba715bb43bdb8eaa8fbc4b9e122f50cd8b7f4",
+          "tests/test_medium_indexed_pip.py": "47f15785a812ef229cf78e49fbc3a9c69c1a9195a83dd1165e0e7780ca2c80aa",
+          "tests/test_pip_adversarial.py": "ec33fb929ddd861259167a70dce4c879cdfc5dd987b0f4bb8ef1ae04e63ac2df",
+          "tests/test_pip_golden.py": "a9e027beff8f876b86afa7a6be50e8fcbd7064940f645b7316b273499b3509c3",
+          "tests/test_review_fixes.py": "0840f577c406f070d3f47c6b84627d55f24f8abe88a8760883ccb5c8a3fb5434",
+          "tests/test_review_fixes2.py": "018e36cb83b653a2b0902f8b937a600341457057ddd772087ae8c112844f2440",
+          "tests/test_sjoin.py": "5a40bf5577f78b68255d84fd98840a1b8677272275462e7a437a1880974dfe64",
+          "tests/test_sjoin_all_matches.py": "79be02861e8c2df12e9e87167e46862b5ad2caf29db1d4514de064d873d66919",
+          "tests/test_smoke.py": "c917e58d631635d633c0ae6144b85b7a0318f44147327598503e0b0e175aae3a"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      }
+    },
+    "workload_manifest_sha256": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+      "s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+      "s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+    },
+    "application_fixture_sha256": {
+      "aviation/airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+      "aviation/countries.geojson": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d",
+      "aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+      "aviation/routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    },
+    "native_probe_binaries": {
+      "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so": "4bedaa0d2934755aca8cd46a759bc397383d0e07780b300a9322253b91af732a"
+    },
+    "graph_build_evidence": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+      "sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON",
+      "Python_EXECUTABLE": "/tmp/metal-arrow-s0.V5idzo/venv/bin/python"
+    },
+    "cmake_version": "cmake version 4.2.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+    "metal_cpp_headers": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "arrow_cpu_count": 20,
+    "arrow_io_thread_count": 8,
+    "metal_device": {
+      "device_name": "Apple M1 Ultra",
+      "max_recommended_working_set_size": 115448725504,
+      "memory_size": 137438953472,
+      "architecture": "applegpu_g13d",
+      "max_buffer_length": 86586540032,
+      "resource_limit": 499000
+    }
+  },
+  "process_memory": {
+    "peak_rss_bytes": 314851328,
+    "scope": "cumulative process high-water; not per-suite live memory or Metal allocation tracking"
+  },
+  "status": "pass"
+}

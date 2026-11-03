@@ -1,0 +1,43 @@
+[
+  {
+    "label": "sanitize-configure",
+    "command": [
+      "cmake",
+      "-S",
+      ".",
+      "-B",
+      ".build/s1-metal-sanitize"
+    ],
+    "returncode": 0,
+    "seconds": 0.15671012498205528
+  },
+  {
+    "label": "sanitize-build",
+    "command": [
+      "cmake",
+      "--build",
+      ".build/s1-metal-sanitize",
+      "--target",
+      "macore",
+      "ma_pipeline_cache_test",
+      "ma_gpu_test",
+      "-j",
+      "6"
+    ],
+    "returncode": 0,
+    "seconds": 2.0938146249973215
+  },
+  {
+    "label": "sanitize-native",
+    "command": [
+      "ctest",
+      "--test-dir",
+      ".build/s1-metal-sanitize",
+      "-R",
+      "^(pipeline_cache|gpu_primitives)$",
+      "--output-on-failure"
+    ],
+    "returncode": 0,
+    "seconds": 5.082382916996721
+  }
+]

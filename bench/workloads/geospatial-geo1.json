@@ -1,0 +1,27 @@
+{
+  "id": "GEO1",
+  "schema_version": 1,
+  "seed": 20261020,
+  "purpose": "S0 incumbent feasibility baseline; no Metal Arrow adapter or speedup claim",
+  "input": "Native interleaved XY GeoArrow tables generated deterministically outside the timer",
+  "source_env": "MA_S0_GEOSPATIAL_SOURCE",
+  "default_source": "../mlx-spatial",
+  "sizes": {
+    "smoke": {"rows": 512, "grid_side": 4},
+    "medium": {"rows": 65536, "grid_side": 32},
+    "large": {"rows": 1048576, "grid_side": 64}
+  },
+  "coordinates": {"origin_xy": [-74.0, 40.0], "cell_width": 0.01, "crs": "EPSG:4326"},
+  "geometry": "Nonoverlapping planar polygon grid; quarter/half/three-quarter-cell query locations; outside, null and empty points included",
+  "selection": "score = original row ordinal modulo 3; retain score > 0 in original order",
+  "query": {"backend": "gpu", "predicate": "intersects", "all_matches": false, "exact_boundary": false},
+  "precision": "Retain canonical float64 XY, recenter in float64 through existing PolygonSet.to_local, then compute in float32",
+  "attributes": "amount is a seeded integer divided by 16; zone value is (zone ordinal modulo 17 + 1) divided by 8; unmatched zone value is zero",
+  "output": "Original selected row ordinal, int32 zone label, and fully evaluated float32 [amount, zone value, amount * zone value] features",
+  "oracle": "Analytic grid cell/row assignment independent of the spatial kernel, plus exact NumPy float32 feature construction; points are safely away from boundaries",
+  "timed_phases": ["attribute_filter", "native_ingest", "polygon_ingest", "local_conversion", "index_build", "first_query", "attribute_gather", "mlx_features", "output_materialize"],
+  "diagnostic_phases": ["cached_query"],
+  "timing_contract": "Each iteration constructs new PolygonSet and GridIndex; phase endpoints evaluate MLX results. Cached query is measured after and excluded from one-shot total. Fixture creation and correctness hashing are excluded. Process/JIT/cache state is not reset, so these are fresh-object iterations, not isolated cold-process runs.",
+  "decode_contract": "Native input has no WKB decode. GeoPandas.from_arrow materialization is included in native_ingest. GeoParquet/WKB end-to-end timing is a later separate fixture; no decode speedup is claimed.",
+  "limitations": ["No exact-boundary performance measurement in this workload; a small exact-boundary correctness contract is separate", "No allocator or peak-memory admission claim", "No new GeoArrow-to-mlx-geospatial adapter", "Medium and large runs are explicit opt-in"]
+}

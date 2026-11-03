@@ -1,0 +1,396 @@
+#include "gpu_support.hpp"
+#include "ma/detail/gpu.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+// Forced-GPU routes. Each runs its data checks on the GPU, reads their flags
+// after completion, and only then reserves and fills outputs, so rejections,
+// statuses and messages match the native CPU routes. Scratch is Metal storage
+// charged to the context while the call runs.
+namespace ma::detail::gpu {
+using cpu::add;
+using cpu::multiply;
+
+void require_gpu(ma_context* context, uint64_t rows) {
+    if (storage_kind(context) != MA_BUFFER_METAL)
+        throw Error(MA_ENOTSUP, "GPU execution requires a Metal-storage context");
+    if (rows > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU routes support fewer than 2^32 rows");
+    require_runtime();
+}
+uint64_t element_offset(const ma_buffer* buffer, ma_context* context, uint64_t byte_offset, uint64_t width) {
+    const uint64_t bytes = add(device_view(buffer, context).offset, byte_offset, "GPU element offset overflow");
+    if (bytes % width) throw Error(MA_ENOTSUP, "GPU routes require element-aligned value offsets");
+    return bytes / width;
+}
+uint64_t bit_offset(const ma_buffer* buffer, ma_context* context, uint64_t bit) {
+    return add(multiply(device_view(buffer, context).offset, 8, "GPU validity offset overflow"), bit,
+               "GPU validity offset overflow");
+}
+BufferPtr allocate(ma_context* context, uint64_t bytes, Fill fill) {
+    auto reservation = reserve(context, padded_capacity(bytes, context));
+    return allocate_reserved(context, reservation, bytes, fill);
+}
+Binding bind_new(const ma_buffer* buffer, ma_context* context) {
+    if (device_view(buffer, context).offset != 0) throw Error(MA_EBACKEND, "new GPU buffer does not start its resource");
+    return bind(buffer, context);
+}
+uint32_t word(const ma_buffer* buffer, ma_context* context, uint64_t index) {
+    uint32_t value;
+    std::memcpy(&value, read(buffer, context).data + index * sizeof(value), sizeof(value));
+    return value;
+}
+
+void take(ma_context* context, const ma_fixed_width_view& values, const ma_fixed_width_view& indices,
+          ma_fixed_width_result& out) {
+    const uint64_t rows = indices.length, width = values.byte_width;
+    require_gpu(context, rows);
+    const uint64_t output_bytes = multiply(rows, width, "take output size overflow");
+    if (rows == 0) {
+        auto result = allocate(context, 0, Fill::zero);
+        out = {result.release(), nullptr, 0, 0};
+        record_gpu(context, 1, 0, 0, 0);
+        return;
+    }
+
+    MATakeParams params{};
+    params.rows = rows;
+    params.source_rows = values.length;
+    params.index_offset = element_offset(indices.values, context, indices.values_offset, sizeof(int64_t));
+    if (values.values) params.value_offset = element_offset(values.values, context, values.values_offset, width);
+    params.has_index_validity = indices.validity != nullptr;
+    params.has_value_validity = values.validity != nullptr;
+    if (indices.validity)
+        params.index_validity_bit = bit_offset(indices.validity, context, indices.validity_bit_offset);
+    if (values.validity)
+        params.value_validity_bit = bit_offset(values.validity, context, values.validity_bit_offset);
+
+    const uint64_t tiles = groups(rows, MA_GPU_THREADS);
+    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    auto null_counts = allocate(context, multiply(tiles, sizeof(uint32_t), "take scratch size overflow"), Fill::unfilled);
+    const Binding none = bind_new(flags, context); // stands in for absent optional buffers; never read
+    const Binding index_values = bind(indices.values, context);
+    const Binding index_validity = indices.validity ? bind(indices.validity, context) : none;
+    const Binding value_validity = values.validity ? bind(values.validity, context) : none;
+    const Binding source = values.values ? bind(values.values, context) : none;
+    {
+        Batch batch(context);
+        batch.dispatch("ma_take_check", params,
+                       {index_values, index_validity, value_validity, bind_new(null_counts, context), none}, tiles);
+        batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_RANGE)
+        throw Error(MA_EINVAL, "take index is negative or outside the logical source range");
+    uint64_t null_count = 0;
+    const uint8_t* counts = read(null_counts.get(), context).data;
+    for (uint64_t tile = 0; tile < tiles; ++tile) {
+        uint32_t nulls;
+        std::memcpy(&nulls, counts + tile * sizeof(nulls), sizeof(nulls));
+        null_count += nulls;
+    }
+    null_counts.reset();
+
+    const uint64_t validity_bytes = null_count != 0 ? cpu::bitmap_bytes(rows) : 0;
+    uint64_t capacity = padded_capacity(output_bytes, context);
+    if (null_count != 0)
+        capacity = add(capacity, padded_capacity(validity_bytes, context), "take combined output capacity overflow");
+    auto reservation = reserve(context, capacity);
+    auto result_values = allocate_reserved(context, reservation, output_bytes, Fill::unfilled);
+    BufferPtr result_validity;
+    if (null_count != 0) result_validity = allocate_reserved(context, reservation, validity_bytes, Fill::unfilled);
+    {
+        Batch batch(context);
+        batch.dispatch(kernel("ma_take_gather_w", width).c_str(), params,
+                       {index_values, index_validity, value_validity, source, bind_new(result_values, context)}, tiles);
+        if (result_validity)
+            batch.dispatch("ma_take_validity", params,
+                           {index_values, index_validity, value_validity, bind_new(result_validity, context)},
+                           groups(groups(rows, 32), MA_GPU_THREADS));
+        batch.commit_and_wait();
+    }
+    out = {result_values.release(), result_validity.release(), rows, null_count};
+    record_gpu(context, 1, 0, 0, 0);
+}
+
+BufferPtr exclusive_scan_u64(ma_context* context, const ma_buffer* values, uint64_t byte_offset, uint64_t length,
+                             bool include_total) {
+    require_gpu(context, length);
+    const uint64_t output_bytes = multiply(add(length, include_total, "scan output length overflow"),
+                                           sizeof(uint64_t), "scan output size overflow");
+    if (length == 0) { // [] or [0], from zeroed storage
+        auto result = allocate(context, output_bytes, Fill::zero);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    const MAScanParams params{length, element_offset(values, context, byte_offset, sizeof(uint64_t)),
+                              groups(length, MA_SCAN_TILE), include_total ? 1u : 0u, 0};
+    auto sums = allocate(context, multiply(params.tiles + 1, sizeof(uint64_t), "scan scratch size overflow"),
+                         Fill::unfilled);
+    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    const Binding input = bind(values, context);
+    {
+        Batch batch(context);
+        batch.dispatch("ma_scan_u64_reduce", params, {input, bind_new(sums, context), bind_new(flags, context)},
+                       params.tiles);
+        batch.dispatch("ma_scan_u64_partials", params, {bind_new(sums, context), bind_new(flags, context)}, 1);
+        batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_OVERFLOW) throw Error(MA_EOVERFLOW, "uint64 scan total overflow");
+    auto result = allocate(context, output_bytes, Fill::unfilled);
+    {
+        Batch batch(context);
+        batch.dispatch("ma_scan_u64_apply", params, {input, bind_new(sums, context), bind_new(result, context)},
+                       params.tiles);
+        batch.commit_and_wait();
+    }
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
+void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_fixed_width_view* values,
+                uint32_t key_bits, ma_sort_pairs_result& out) {
+    const uint64_t count = keys.length, key_width = keys.byte_width;
+    const uint64_t value_width = values ? values->byte_width : sizeof(uint64_t);
+    require_gpu(context, count);
+    const uint64_t key_bytes = multiply(count, key_width, "sort key size overflow");
+    const uint64_t value_bytes = multiply(count, value_width, "sort value size overflow");
+    if (count == 0) {
+        auto reservation = reserve(context, add(padded_capacity(0, context), padded_capacity(0, context),
+                                                "sort output capacity overflow"));
+        auto sorted_keys = allocate_reserved(context, reservation, 0, Fill::zero);
+        auto sorted_values = allocate_reserved(context, reservation, 0, Fill::zero);
+        out = {sorted_keys.release(), sorted_values.release(), 0};
+        record_gpu(context, 1, 0, 0, 0);
+        return;
+    }
+
+    const uint64_t tiles = groups(count, MA_RADIX_TILE);
+    const uint32_t digits = (key_bits + 7) / 8;
+    const MARadixParams params{count,
+                               element_offset(keys.values, context, keys.values_offset, key_width),
+                               values ? element_offset(values->values, context, values->values_offset, value_width) : 0,
+                               static_cast<uint32_t>(tiles), 0, key_bits, digits, values ? 0u : 1u, 0};
+    auto histogram = allocate(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    const Binding input_keys = bind(keys.values, context);
+    // Without values the first pass writes source positions and never reads this.
+    const Binding input_values = values ? bind(values->values, context) : bind_new(flags, context);
+    {
+        Batch batch(context);
+        batch.dispatch(kernel("ma_radix_global_k", key_width).c_str(), params,
+                       {input_keys, bind_new(histogram, context), bind_new(flags, context)},
+                       std::min(tiles, histogram_groups));
+        batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, "sort key has bits above key_bits");
+    // A digit shared by every key would scatter in place: skip its pass.
+    std::vector<uint32_t> passes;
+    for (uint32_t digit = 0; digit < digits; ++digit) {
+        bool shared = false;
+        for (uint32_t bucket = 0; bucket < MA_RADIX_BUCKETS && !shared; ++bucket)
+            shared = word(histogram, context, digit * MA_RADIX_BUCKETS + bucket) == count;
+        if (!shared) passes.push_back(digit);
+    }
+    histogram.reset();
+
+    // Digit-major tile counts, scanned in place into scatter offsets; a second
+    // key/value copy only when passes must ping-pong.
+    const uint64_t offset_count = MA_RADIX_BUCKETS * tiles;
+    const MAScanParams scan{offset_count, 0, groups(offset_count, MA_SCAN_TILE), 0, 0};
+    BufferPtr offsets, offset_sums, key_scratch, value_scratch;
+    if (!passes.empty()) {
+        offsets = allocate(context, multiply(offset_count, sizeof(uint64_t), "sort scratch size overflow"),
+                           Fill::unfilled);
+        offset_sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+                               Fill::unfilled);
+    }
+    if (passes.size() > 1) {
+        key_scratch = allocate(context, key_bytes, Fill::unfilled);
+        value_scratch = allocate(context, value_bytes, Fill::unfilled);
+    }
+    auto reservation = reserve(context, add(padded_capacity(key_bytes, context), padded_capacity(value_bytes, context),
+                                            "sort output capacity overflow"));
+    auto sorted_keys = allocate_reserved(context, reservation, key_bytes, Fill::unfilled);
+    auto sorted_values = allocate_reserved(context, reservation, value_bytes, Fill::unfilled);
+    {
+        Batch batch(context);
+        const Binding output_keys = bind_new(sorted_keys, context), output_values = bind_new(sorted_values, context);
+        if (passes.empty()) {
+            MARadixParams copy = params;
+            copy.value_offset = params.key_offset;
+            batch.dispatch(kernel("ma_copy_w", key_width).c_str(), copy, {input_keys, output_keys},
+                           groups(count, MA_GPU_THREADS));
+            if (values)
+                batch.dispatch(kernel("ma_copy_w", value_width).c_str(), params, {input_values, output_values},
+                               groups(count, MA_GPU_THREADS));
+            else
+                batch.dispatch("ma_iota_u64", params, {output_values}, groups(count, MA_GPU_THREADS));
+        } else {
+            const std::string tile_kernel = kernel("ma_radix_tile_k", key_width);
+            const std::string scatter = kernel("ma_radix_scatter_k", key_width) + kernel("_v", value_width);
+            const Binding counts = bind_new(offsets, context), sums = bind_new(offset_sums, context);
+            const Binding scan_flags = bind_new(flags, context);
+            Binding source_keys = input_keys, source_values = input_values;
+            MARadixParams step = params;
+            for (size_t pass = 0; pass < passes.size(); ++pass) {
+                // Ping-pong so that the last pass writes the outputs.
+                const bool to_output = (passes.size() - 1 - pass) % 2 == 0;
+                const Binding target_keys = to_output ? output_keys : bind_new(key_scratch, context);
+                const Binding target_values = to_output ? output_values : bind_new(value_scratch, context);
+                step.shift = passes[pass] * 8;
+                batch.dispatch(tile_kernel.c_str(), step, {source_keys, counts}, tiles);
+                batch.dispatch("ma_scan_u64_reduce", scan, {counts, sums, scan_flags}, scan.tiles);
+                batch.dispatch("ma_scan_u64_partials", scan, {sums, scan_flags}, 1);
+                batch.dispatch("ma_scan_u64_apply", scan, {counts, sums, counts}, scan.tiles);
+                batch.dispatch(scatter.c_str(), step, {source_keys, source_values, counts, target_keys, target_values},
+                               tiles);
+                source_keys = target_keys;
+                source_values = target_values;
+                step.key_offset = step.value_offset = 0;
+                step.iota_values = 0;
+            }
+        }
+        batch.commit_and_wait();
+    }
+    out = {sorted_keys.release(), sorted_values.release(), count};
+    record_gpu(context, 1, 0, 0, 0);
+}
+
+void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_width, uint32_t key_bits,
+                    BufferPtr& positions, uint64_t count) {
+    if (!count) return;
+    const uint64_t tiles = groups(count, MA_RADIX_TILE);
+    const uint32_t digits = (key_bits + 7) / 8;
+    // With a permutation so far, sort the keys in its order.
+    BufferPtr gathered;
+    if (positions) gathered = allocate(context, multiply(count, key_width, "sort scratch size overflow"), Fill::unfilled);
+    const ma_buffer* source = positions ? gathered.get() : keys;
+    auto histogram = allocate(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    MARadixParams params{count, 0, 0, static_cast<uint32_t>(tiles), 0, key_bits, digits, positions ? 0u : 1u, 0};
+    {
+        Batch batch(context);
+        if (positions) {
+            MATakeParams take{};
+            take.rows = take.source_rows = count;
+            batch.dispatch(kernel("ma_take_gather_w", key_width).c_str(), take,
+                           {bind_new(positions, context), bind_new(flags, context), bind_new(flags, context),
+                            bind_new(keys, context), bind_new(gathered, context)},
+                           groups(count, MA_GPU_THREADS));
+        }
+        batch.dispatch(kernel("ma_radix_global_k", key_width).c_str(), params,
+                       {bind_new(source, context), bind_new(histogram, context), bind_new(flags, context)},
+                       std::min(tiles, histogram_groups));
+        batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EBACKEND, "internal sort key exceeds its bits");
+    std::vector<uint32_t> passes;
+    for (uint32_t digit = 0; digit < digits; ++digit) {
+        bool shared = false;
+        for (uint32_t bucket = 0; bucket < MA_RADIX_BUCKETS && !shared; ++bucket)
+            shared = word(histogram, context, digit * MA_RADIX_BUCKETS + bucket) == count;
+        if (!shared) passes.push_back(digit);
+    }
+    histogram.reset();
+    if (passes.empty()) return; // every digit shared: the order stands
+
+    const uint64_t offset_count = MA_RADIX_BUCKETS * tiles;
+    const MAScanParams scan{offset_count, 0, groups(offset_count, MA_SCAN_TILE), 0, 0};
+    auto offsets = allocate(context, multiply(offset_count, sizeof(uint64_t), "sort scratch size overflow"),
+                            Fill::unfilled);
+    auto offset_sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+                                Fill::unfilled);
+    const uint64_t key_bytes = multiply(count, key_width, "sort scratch size overflow");
+    const uint64_t position_bytes = multiply(count, sizeof(uint64_t), "sort output size overflow");
+    auto final_keys = allocate(context, key_bytes, Fill::unfilled);
+    BufferPtr key_scratch, value_scratch;
+    if (passes.size() > 1) {
+        key_scratch = allocate(context, key_bytes, Fill::unfilled);
+        value_scratch = allocate(context, position_bytes, Fill::unfilled);
+    }
+    auto sorted = allocate(context, position_bytes, Fill::unfilled);
+    {
+        Batch batch(context);
+        const std::string tile_kernel = kernel("ma_radix_tile_k", key_width);
+        const std::string scatter = kernel("ma_radix_scatter_k", key_width) + "_v8";
+        const Binding counts = bind_new(offsets, context), sums = bind_new(offset_sums, context);
+        const Binding scan_flags = bind_new(flags, context);
+        Binding source_keys = bind_new(source, context);
+        Binding source_values = positions ? bind_new(positions, context) : scan_flags; // iota: never read
+        MARadixParams step = params;
+        for (size_t pass = 0; pass < passes.size(); ++pass) {
+            // Ping-pong so that the last pass writes the sorted positions.
+            const bool last = (passes.size() - 1 - pass) % 2 == 0;
+            const Binding target_keys = bind_new(last ? final_keys : key_scratch, context);
+            const Binding target_values = bind_new(last ? sorted : value_scratch, context);
+            step.shift = passes[pass] * 8;
+            batch.dispatch(tile_kernel.c_str(), step, {source_keys, counts}, tiles);
+            batch.dispatch("ma_scan_u64_reduce", scan, {counts, sums, scan_flags}, scan.tiles);
+            batch.dispatch("ma_scan_u64_partials", scan, {sums, scan_flags}, 1);
+            batch.dispatch("ma_scan_u64_apply", scan, {counts, sums, counts}, scan.tiles);
+            batch.dispatch(scatter.c_str(), step, {source_keys, source_values, counts, target_keys, target_values},
+                           tiles);
+            source_keys = target_keys;
+            source_values = target_values;
+            step.iota_values = 0;
+        }
+        batch.commit_and_wait();
+    }
+    positions = std::move(sorted);
+}
+
+BufferPtr invert_permutation(ma_context* context, const ma_fixed_width_view& permutation) {
+    const uint64_t count = permutation.length, width = permutation.byte_width;
+    require_gpu(context, count);
+    const uint64_t bytes = multiply(count, width, "inversion output size overflow");
+    if (count == 0) {
+        auto result = allocate(context, 0, Fill::zero);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    const MAPermuteParams params{count, count,
+                                 element_offset(permutation.values, context, permutation.values_offset, width)};
+    const uint64_t seen_bytes = multiply(groups(count, 32), sizeof(uint32_t), "inversion scratch size overflow");
+    // Each check initializes both from the host.
+    auto seen = allocate(context, seen_bytes, Fill::unfilled);
+    auto flags = allocate(context, 2 * sizeof(uint32_t), Fill::unfilled);
+    const Binding source = bind(permutation.values, context);
+    const std::string check = kernel("ma_invert_check_w", width);
+    // Returns the error bits and the first out-of-range row among `rows`.
+    const auto run_check = [&](uint64_t rows) {
+        const uint32_t initial[2] = {0, UINT32_MAX};
+        std::memcpy(mutable_data(flags.get()), initial, sizeof(initial));
+        std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(seen_bytes));
+        MAPermuteParams step = params;
+        step.rows = rows;
+        Batch batch(context);
+        batch.dispatch(check.c_str(), step, {source, bind_new(seen, context), bind_new(flags, context)},
+                       groups(rows, MA_GPU_THREADS));
+        batch.commit_and_wait();
+        return std::pair{word(flags, context), word(flags, context, 1)};
+    };
+    const auto [errors, first_out_of_range] = run_check(count);
+    if (errors) {
+        // Report what a sequential scan meets first. Rows before the first
+        // out-of-range entry are in range, so a repeat precedes that entry
+        // exactly when checking only those rows finds one.
+        bool repeat = (errors & MA_GPU_ERROR_REPEAT) != 0;
+        if (repeat && (errors & MA_GPU_ERROR_RANGE))
+            repeat = (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;
+        throw Error(MA_EINVAL, repeat ? "permutation repeats an entry" : "permutation entry is outside its length");
+    }
+    seen.reset();
+    auto result = allocate(context, bytes, Fill::unfilled);
+    {
+        Batch batch(context);
+        batch.dispatch(kernel("ma_invert_scatter_w", width).c_str(), params, {source, bind_new(result, context)},
+                       groups(count, MA_GPU_THREADS));
+        batch.commit_and_wait();
+    }
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+} // namespace ma::detail::gpu

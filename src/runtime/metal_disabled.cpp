@@ -1,0 +1,45 @@
+#include "ma/detail/backend.hpp"
+#include "ma/detail/gpu.hpp"
+
+namespace ma::detail {
+RawAllocation allocate_metal(uint64_t) {
+    throw Error(MA_ENOTSUP, "Metal storage is disabled in this build");
+}
+} // namespace ma::detail
+
+namespace ma::detail::gpu {
+namespace {
+[[noreturn]] void disabled() { throw Error(MA_ENOTSUP, "GPU execution is disabled in this build"); }
+} // namespace
+void take(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&, ma_fixed_width_result&) { disabled(); }
+BufferPtr exclusive_scan_u64(ma_context*, const ma_buffer*, uint64_t, uint64_t, bool) { disabled(); }
+void sort_pairs(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view*, uint32_t, ma_sort_pairs_result&) {
+    disabled();
+}
+BufferPtr invert_permutation(ma_context*, const ma_fixed_width_view&) { disabled(); }
+void sort_positions(ma_context*, const ma_buffer*, uint32_t, uint32_t, BufferPtr&, uint64_t) { disabled(); }
+BufferPtr histogram(ma_context*, const ma_fixed_width_view&, uint64_t, uint32_t) { disabled(); }
+BufferPtr positions(ma_context*, const ma_fixed_width_view&, uint32_t, bool, uint32_t) { disabled(); }
+BufferPtr gather(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&) { disabled(); }
+void symmetrize_coo(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&, const ma_fixed_width_view*,
+                    uint64_t, uint64_t, uint32_t, ma_coo_result&) {
+    disabled();
+}
+void coo_to_csr(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&, const ma_fixed_width_view*,
+                const ma_coo_to_csr_options&, ma_csr_result&) {
+    disabled();
+}
+BufferPtr segment_boundaries(ma_context*, const ma_fixed_width_view&) { disabled(); }
+void segment_reduce(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&,
+                    const ma_segment_reduce_options&, ma_fixed_width_result&) {
+    disabled();
+}
+std::vector<std::vector<ArrayPtr>> take(ma_context*, const std::vector<ChunkedView>&, uint64_t, const ChunkedView&,
+                                       bool) {
+    disabled();
+}
+Filtered filter(ma_context*, const std::vector<ChunkedView>&, const ChunkedView&, uint32_t) { disabled(); }
+std::vector<ArrayPtr> combine(ma_context*, const std::vector<ChunkedView>&) { disabled(); }
+BufferPtr sort_indices(ma_context*, std::vector<Key>&, uint64_t, uint32_t) { disabled(); }
+Inverted invert_permutation(ma_context*, const Rows&, const Schema&) { disabled(); }
+} // namespace ma::detail::gpu

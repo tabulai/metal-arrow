@@ -1,0 +1,39 @@
+[
+  {
+    "label": "cpu-configure",
+    "command": [
+      "cmake",
+      "-S",
+      ".",
+      "-B",
+      ".build/s1-cpu",
+      "-DMA_ENABLE_METAL=OFF",
+      "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+    ],
+    "returncode": 0,
+    "seconds": 0.1610102080157958
+  },
+  {
+    "label": "cpu-build",
+    "command": [
+      "cmake",
+      "--build",
+      ".build/s1-cpu",
+      "-j",
+      "6"
+    ],
+    "returncode": 0,
+    "seconds": 0.705214999965392
+  },
+  {
+    "label": "cpu-native",
+    "command": [
+      "ctest",
+      "--test-dir",
+      ".build/s1-cpu",
+      "--output-on-failure"
+    ],
+    "returncode": 0,
+    "seconds": 0.9694545830134302
+  }
+]

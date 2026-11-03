@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "status": "pass",
+  "validated_at": "2026-10-23T18:35:01.327731+00:00",
+  "hardware": "Apple M4 Max",
+  "scope": "Local correctness follow-up; historical benchmark and closure records unchanged",
+  "checks": [
+    {
+      "name": "metal_native",
+      "passed": 33,
+      "failed": 0,
+      "skipped": 0,
+      "log": "metal-native.log"
+    },
+    {
+      "name": "cpu_native",
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0,
+      "log": "cpu-native.log"
+    },
+    {
+      "name": "asan_ubsan_focused",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "log": "sanitize-native.log"
+    },
+    {
+      "name": "s1_python",
+      "passed": 137,
+      "failed": 0,
+      "skipped": 0,
+      "log": "s1-python.log"
+    },
+    {
+      "name": "s0_python",
+      "passed": 89,
+      "failed": 0,
+      "skipped": 0,
+      "log": "s0-python.log"
+    },
+    {
+      "name": "s0_graph_python",
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0,
+      "log": "s0-graph-python.log"
+    }
+  ],
+  "configurations": {
+    "s1": {
+      "CMAKE_BUILD_TYPE:STRING": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS:STRING": "",
+      "CMAKE_EXE_LINKER_FLAGS:STRING": "-L/opt/homebrew/opt/libomp/lib",
+      "CMAKE_SHARED_LINKER_FLAGS:STRING": "-L/opt/homebrew/opt/libomp/lib",
+      "MA_ENABLE_METAL:BOOL": "ON"
+    },
+    "s1-cpu": {
+      "CMAKE_BUILD_TYPE:STRING": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS:STRING": "",
+      "CMAKE_EXE_LINKER_FLAGS:STRING": "-L/opt/homebrew/opt/libomp/lib",
+      "CMAKE_SHARED_LINKER_FLAGS:STRING": "-L/opt/homebrew/opt/libomp/lib",
+      "MA_ENABLE_METAL:BOOL": "OFF"
+    },
+    "s1-metal-sanitize": {
+      "CMAKE_BUILD_TYPE:STRING": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS:STRING": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+      "CMAKE_EXE_LINKER_FLAGS:STRING": "-fsanitize=address,undefined",
+      "CMAKE_SHARED_LINKER_FLAGS:STRING": "-fsanitize=address,undefined",
+      "MA_ENABLE_METAL:BOOL": "ON"
+    }
+  },
+  "selected_environment": {
+    "MA_S1_LIBRARY": null,
+    "MA_S1_ARROW_STORAGE": null,
+    "MA_S1_POISON": null,
+    "MA_S0_GRAPH_SOURCE": null,
+    "MA_S0_GRAPH_PROVENANCE": null,
+    "MA_MG_ORACLE": null
+  },
+  "source_sha256": {
+    "CMakeLists.txt": "3176493038400f07a9a1a083be8ad97b92ada405dd5990bd5c5c634660a01026",
+    "src/runtime/metal_compute.cpp": "8f5e6912aab64fafa229ad0fd9a050c4572e7c6c7980c410bbbf69416c5ae875",
+    "src/runtime/pipeline_cache.hpp": "4a09e05929809e4ddadbe71e602186516665435b0b0ea8014e1bad0d0fb9254e",
+    "tests/native/pipeline_cache_test.cpp": "ed4ecb77a07e300c491d163d19b4afb4fa32d14706acef139a25c58b0af78260",
+    "bench/s0/graph_probe.py": "bdfad214f52e241ad2de506fae6c51a08c100b96def88bb8144007b14dfc3c41",
+    "tests/s0/test_graph_probe.py": "67fc1649521ecd6d9332edee9b996f5e50eaf22a3b70613dc32fa769d62ce52d"
+  },
+  "documentation_sha256": {
+    "docs/s1/pandas-review-2026-10-23.md": "48ea0fe50e6f29c874d7a9a06dbc51e53c93ab34eaac1ba22da651b247445780",
+    "docs/PROGRESS.md": "0fcb4f6156c1f60fe7fa099eeae7557a790492993908027e8e7dc2bbbd076ceb",
+    "bench/results/README.md": "058fd84e3af501e35fe3a02ce2626968bda904d2a4d0a9352cd97f135f8f91e3",
+    "bench/results/review-fixes-2026-10-23/README.md": "11ca9221dfd47cdcce94712309b0992399e21700294a4eacb4a9e3ab20c50532"
+  },
+  "binary_sha256": {
+    ".build/s1/libmetalarrow.dylib": "0e4371a41b028d7d5a900c3aa993b285a8a110828baf4efcd5fb67610a6e02ba",
+    ".build/s1-cpu/libmetalarrow.dylib": "1d25445c52546a2be4d540741e79077cbeda94256134f5f1e6c9b1b5f106a919",
+    ".build/s1-metal-sanitize/libmetalarrow.dylib": "a5214854755731c301e5f89e0b23c6759f1fb72aae4931f04cf90b4c457ae430",
+    ".build/mg-oracle/mg_build_oracle": "5fdf0ecb05344f1723c9d377ce18475e9e9e238fe3721ee608b70f5ab749c477"
+  },
+  "graph_provenance_reverified": true,
+  "graph_provenance_sha256": "677efd141020d23c45f71aff47c992bde82ce38584297f106917dab461e304f1",
+  "graph_extension_sha256": "9adebe9692559341cff99984a5c7a8246db76a188a33d1c8484a66f51a7955b9",
+  "evidence_sha256": {
+    "README.md": "11ca9221dfd47cdcce94712309b0992399e21700294a4eacb4a9e3ab20c50532",
+    "cpu-build.log": "5d9ce92da63be93a236f8b2c07088d214fa725402a3a111cdffb725f0985fe73",
+    "cpu-configure.log": "bd33602c5af36bd0fdfc798f3e114aef4e23153c38ff62c147653d7fa621cc11",
+    "cpu-native.log": "502eef1b0f5796e5ee28ad6903191785c1759dbbed1c3e24f4d65d8e5c5fb584",
+    "cpu-validation.json": "dc6644ff4d6489c5bfb912d6d22ee22774368976e9c596c31e4f2c3a7b6566dc",
+    "metal-build.log": "e928bcdd7b67ca1df6502df4de85e667264c77c78f3426d9589bbb4fc6bf9910",
+    "metal-native.log": "3e76c8358b9d069df4b3dab9732b0c99f50ab902f658e92b9825bd4f95ce7d94",
+    "s0-graph-build-provenance.json": "677efd141020d23c45f71aff47c992bde82ce38584297f106917dab461e304f1",
+    "s0-graph-build-summary.json": "8f4f9eedc9a8ca88f41b21e04494905ec24968707906eebb819414a7c44aafec",
+    "s0-graph-build.log": "fb531b78290fbf17981bb4f87771472156d71d9a01f1fd567f6e96ee1d3909df",
+    "s0-graph-compile.log": "ea2550296c5979755290bf13b95c168765b0730965647c1b30b837e6a7326fb8",
+    "s0-graph-configure.log": "336a0d481ecf8ac002673a80ced8823ab23f5d2ce2bbf78f1337d8ddd10e3b84",
+    "s0-graph-native-boundary.json": "de20721eda22fb89d0724c6b2ec3daf491253191d6d4e95ceae848e85d303df7",
+    "s0-graph-python-summary.json": "ac28018c1f9e6a20b0e57747e59751665f0222c71b2b8279141a7636935a9d84",
+    "s0-graph-python.log": "b90fe29d8d43a88625acfbdb9e5968779bddaf92f2f810f677d4d355451decf8",
+    "s0-python-before-endpoint-fix-summary.json": "83437b0a728e872241ac0eb4fcc24aa3d1b593ede54171cf3087f7b69cf1ff1c",
+    "s0-python-before-endpoint-fix.log": "dcdf449c4c0377a83a882c248dd1feb5b816f4fa985dc6ac6356f13b41644766",
+    "s0-python-summary.json": "de592ccb9fdd62a3796a2d6717e5ba334f1e8c8f6f0566a6aabe8040e3e6dffb",
+    "s0-python.log": "a845e5cc1c2e3d3ca5f59993de5fa92043caa7b3697d5afa6ac750fae27e729c",
+    "s1-oracle-build.log": "7bfd3d6c47167b8757aa064249b16c18dcefc879a186e2518dd6301986d301ea",
+    "s1-oracle-provenance.txt": "e1ef4a84d32e6c686bda27bbb2424d082984f99d680107f503da72c640a83b05",
+    "s1-python.log": "64bcc98369ec3bfb1c304802971ccd3156424fa2d9541363c6097f40211826ba",
+    "s1-validation.json": "78c02f5adb9b7b5a31e28e0c461752f07e56e3dd526255263c905ef983f3b351",
+    "sanitize-build.log": "79bc074cbceaf1c762fda7ec272ddbbdb42a28c3fa7d4fb6528834c09c527d4c",
+    "sanitize-configure.log": "8620fbce68ef197b5cb310ead44c9991c78f75902be740b271b5da7cd6b46f48",
+    "sanitize-native.log": "d907a11c621ab719b81d1975d5de10d2dcd47e1f94cf3864810f617e0f625aee",
+    "sanitize-validation.json": "8416a6de8d9373d456a06fdea22d728a6d92715f4b02975bcaddb6e1c44b7864"
+  }
+}

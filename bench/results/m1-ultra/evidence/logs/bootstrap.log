@@ -1,0 +1,119 @@
++ cd /tmp/metal-arrow-s0.V5idzo/metal-arrow
++ /usr/bin/sw_vers
++ /usr/bin/xcodebuild -version
++ /usr/sbin/sysctl hw.memsize hw.model machdep.cpu.brand_string
++ /opt/homebrew/bin/cmake --version
++ /opt/homebrew/opt/python@3.13/bin/python3.13 --version
++ /opt/homebrew/opt/python@3.13/bin/python3.13 -m venv /tmp/metal-arrow-s0.V5idzo/venv
++ /tmp/metal-arrow-s0.V5idzo/venv/bin/python -m pip install --only-binary=:all: -r requirements-s0.txt
+Collecting numpy==2.5.2 (from -r requirements-s0.txt (line 4))
+  Downloading numpy-2.5.2-cp313-cp313-macosx_14_0_arm64.whl.metadata (6.6 kB)
+Collecting pandas==3.0.5 (from -r requirements-s0.txt (line 5))
+  Downloading pandas-3.0.5-cp313-cp313-macosx_11_0_arm64.whl.metadata (79 kB)
+Collecting pyarrow==20.0.0 (from -r requirements-s0.txt (line 6))
+  Downloading pyarrow-20.0.0-cp313-cp313-macosx_12_0_arm64.whl.metadata (3.3 kB)
+Collecting mlx==0.32.2 (from -r requirements-s0.txt (line 7))
+  Downloading mlx-0.32.2-cp313-cp313-macosx_26_0_arm64.whl.metadata (5.9 kB)
+Collecting geopandas==1.1.4 (from -r requirements-s0.txt (line 8))
+  Downloading geopandas-1.1.4-py3-none-any.whl.metadata (2.3 kB)
+Collecting shapely==2.1.2 (from -r requirements-s0.txt (line 9))
+  Downloading shapely-2.1.2-cp313-cp313-macosx_11_0_arm64.whl.metadata (6.8 kB)
+Collecting nanobind==2.13.0 (from -r requirements-s0.txt (line 10))
+  Downloading nanobind-2.13.0-py3-none-any.whl.metadata (1.8 kB)
+Collecting python-dateutil>=2.8.2 (from pandas==3.0.5->-r requirements-s0.txt (line 5))
+  Downloading python_dateutil-2.9.0.post0-py2.py3-none-any.whl.metadata (8.4 kB)
+Collecting mlx-metal==0.32.2 (from mlx==0.32.2->-r requirements-s0.txt (line 7))
+  Downloading mlx_metal-0.32.2-py3-none-macosx_26_0_arm64.whl.metadata (5.1 kB)
+Collecting pyogrio>=0.7.2 (from geopandas==1.1.4->-r requirements-s0.txt (line 8))
+  Downloading pyogrio-0.13.0-cp311-abi3-macosx_12_0_arm64.whl.metadata (5.8 kB)
+Collecting packaging (from geopandas==1.1.4->-r requirements-s0.txt (line 8))
+  Downloading packaging-26.3-py3-none-any.whl.metadata (3.5 kB)
+Collecting pyproj>=3.5.0 (from geopandas==1.1.4->-r requirements-s0.txt (line 8))
+  Downloading pyproj-3.8.0-cp313-cp313-macosx_14_0_arm64.whl.metadata (40 kB)
+Collecting certifi (from pyogrio>=0.7.2->geopandas==1.1.4->-r requirements-s0.txt (line 8))
+  Downloading certifi-2026.10.19-py3-none-any.whl.metadata (2.5 kB)
+Collecting six>=1.5 (from python-dateutil>=2.8.2->pandas==3.0.5->-r requirements-s0.txt (line 5))
+  Downloading six-1.17.0-py2.py3-none-any.whl.metadata (1.7 kB)
+Downloading numpy-2.5.2-cp313-cp313-macosx_14_0_arm64.whl (5.3 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 5.3/5.3 MB 77.6 MB/s  0:00:00
+Downloading pandas-3.0.5-cp313-cp313-macosx_11_0_arm64.whl (9.9 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 9.9/9.9 MB 47.6 MB/s  0:00:00
+Downloading pyarrow-20.0.0-cp313-cp313-macosx_12_0_arm64.whl (30.8 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 30.8/30.8 MB 110.1 MB/s  0:00:00
+Downloading mlx-0.32.2-cp313-cp313-macosx_26_0_arm64.whl (619 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 619.4/619.4 kB 32.2 MB/s  0:00:00
+Downloading geopandas-1.1.4-py3-none-any.whl (343 kB)
+Downloading shapely-2.1.2-cp313-cp313-macosx_11_0_arm64.whl (1.6 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.6/1.6 MB 68.3 MB/s  0:00:00
+Downloading nanobind-2.13.0-py3-none-any.whl (269 kB)
+Downloading mlx_metal-0.32.2-py3-none-macosx_26_0_arm64.whl (64.4 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 64.4/64.4 MB 108.4 MB/s  0:00:00
+Downloading pyogrio-0.13.0-cp311-abi3-macosx_12_0_arm64.whl (24.7 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 24.7/24.7 MB 100.9 MB/s  0:00:00
+Downloading pyproj-3.8.0-cp313-cp313-macosx_14_0_arm64.whl (5.0 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 5.0/5.0 MB 74.6 MB/s  0:00:00
+Downloading python_dateutil-2.9.0.post0-py2.py3-none-any.whl (229 kB)
+Downloading six-1.17.0-py2.py3-none-any.whl (11 kB)
+Downloading certifi-2026.10.19-py3-none-any.whl (136 kB)
+Downloading packaging-26.3-py3-none-any.whl (129 kB)
+Installing collected packages: nanobind, six, pyarrow, packaging, numpy, mlx-metal, certifi, shapely, python-dateutil, pyproj, pyogrio, mlx, pandas, geopandas
+
+Successfully installed certifi-2026.10.19 geopandas-1.1.4 mlx-0.32.2 mlx-metal-0.32.2 nanobind-2.13.0 numpy-2.5.2 packaging-26.3 pandas-3.0.5 pyarrow-20.0.0 pyogrio-0.13.0 pyproj-3.8.0 python-dateutil-2.9.0.post0 shapely-2.1.2 six-1.17.0
++ /tmp/metal-arrow-s0.V5idzo/venv/bin/python -m pip freeze
++ /tmp/metal-arrow-s0.V5idzo/venv/bin/python -m pip check
++ cmake -S . -B .build/s0 -DMA_S0_METAL_PROBE=ON -DPython_EXECUTABLE=/tmp/metal-arrow-s0.V5idzo/venv/bin/python -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_OSX_ARCHITECTURES=arm64
+-- The C compiler identification is AppleClang 17.0.0.17000013
+-- The CXX compiler identification is AppleClang 17.0.0.17000013
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Found Python: /tmp/metal-arrow-s0.V5idzo/venv/bin/python (found suitable version "3.13.11", minimum required is "3.10") found components: Interpreter Development.Module
+-- Configuring done (3.2s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0
++ cmake --build .build/s0 --parallel 4
+[  5%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_internals.cpp.o
+[ 21%] Building CXX object CMakeFiles/ma_contract.dir/probes/native/buffer_contract.cpp.o
+[ 21%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_func.cpp.o
+[ 21%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_type.cpp.o
+[ 26%] Linking CXX static library libma_contract.a
+[ 26%] Built target ma_contract
+[ 31%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_enum.cpp.o
+[ 36%] Building CXX object CMakeFiles/ma_contract_test.dir/tests/native/contract_test.cpp.o
+[ 42%] Linking CXX executable ma_contract_test
+[ 47%] Building C object CMakeFiles/ma_c_header_test.dir/tests/native/c_header_test.c.o
+[ 47%] Built target ma_contract_test
+[ 57%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_static_property.cpp.o
+[ 57%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_ndarray.cpp.o
+[ 63%] Linking CXX executable ma_c_header_test
+[ 68%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/common.cpp.o
+[ 68%] Built target ma_c_header_test
+[ 73%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/error.cpp.o
+[ 78%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/trampoline.cpp.o
+[ 84%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/implicit.cpp.o
+[ 89%] Linking CXX static library libnanobind-static.a
+[ 89%] Built target nanobind-static
+[ 94%] Building CXX object CMakeFiles/_ma_s0_native.dir/probes/native/metal_probe.cpp.o
+[100%] Linking CXX shared module python/_ma_s0_native.cpython-313-darwin.so
+[100%] Built target _ma_s0_native
++ ctest --test-dir .build/s0 --output-on-failure
+Test project /tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0
+    Start 1: descriptor_contract
+1/2 Test #1: descriptor_contract ..............   Passed    0.15 sec
+    Start 2: c_header
+2/2 Test #2: c_header .........................   Passed    0.15 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.31 sec
++ /tmp/metal-arrow-s0.V5idzo/venv/bin/python -m bench.s0.build_graph --source /tmp/metal-arrow-s0.V5idzo/metal-graph --output .build/s0-graph --jobs 4
+/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json
++ /tmp/metal-arrow-s0.V5idzo/venv/bin/python -c 'import json; import mlx.core as mx; from bench.s0.mlx_probe import native; m=native(); print(json.dumps({"native_module":m.__file__,"BufferView":hasattr(m,"BufferView"),"counters":m.counters(),"metal_available":mx.metal.is_available()}))'
++ printf 'bootstrap finished; final benchmark sync and authorization pending\n'

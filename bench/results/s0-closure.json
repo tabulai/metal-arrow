@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-10-20T15:08:23.117523+00:00",
+  "stage": "S0",
+  "status": "pass",
+  "decision": "S0 complete for the two named reference environments; conditional go to S1. S1 has not started.",
+  "source_sha256": {
+    "metal_arrow": "188e6eb001716ab15dfdda5de0426e683db46377c5e207caf60ba30d2efc0bb6",
+    "metal_graph": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+    "mlx_geospatial": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7"
+  },
+  "capability_manifest_sha256": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+  "frozen_manifest_note": "The pre-run capability manifest retains pending_final_reports; this record resolves those gates without changing the benchmark input.",
+  "cross_host_output_checksums_equal": true,
+  "all_profiles_match_corresponding_baseline_checksums": true,
+  "reference_environments": [
+    {
+      "host": "m4",
+      "device": {
+        "device_name": "Apple M4 Max",
+        "max_recommended_working_set_size": 115448725504,
+        "memory_size": 137438953472,
+        "architecture": "applegpu_g16s",
+        "max_buffer_length": 86586540032,
+        "resource_limit": 499000
+      },
+      "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.6.2\nBuildVersion:\t\t25G83",
+      "python": "3.13.3 (v3.13.3:6280bb54784, Apr  8 2025, 10:47:54) [Clang 15.0.0 (clang-1500.3.9.4)]",
+      "xcode": "Xcode 26.4\nBuild version 17E192",
+      "packages": {
+        "numpy": "2.5.2",
+        "pandas": "3.0.5",
+        "pyarrow": "20.0.0",
+        "mlx": "0.32.2",
+        "geopandas": "1.1.4",
+        "shapely": "2.1.2",
+        "geoarrow-pyarrow": null,
+        "metal-graph": null,
+        "mlx-geospatial": "0.1.0.dev0",
+        "nanobind": "2.13.0"
+      },
+      "python_tests": 89,
+      "native_tests": 2
+    },
+    {
+      "host": "m1",
+      "device": {
+        "device_name": "Apple M1 Ultra",
+        "max_recommended_working_set_size": 115448725504,
+        "memory_size": 137438953472,
+        "architecture": "applegpu_g13d",
+        "max_buffer_length": 86586540032,
+        "resource_limit": 499000
+      },
+      "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+      "python": "3.13.11 (main, Dec  5 2025, 16:06:33) [Clang 17.0.0 (clang-1700.4.4.1)]",
+      "xcode": "Xcode 16.3\nBuild version 16E140",
+      "packages": {
+        "numpy": "2.5.2",
+        "pandas": "3.0.5",
+        "pyarrow": "20.0.0",
+        "mlx": "0.32.2",
+        "geopandas": "1.1.4",
+        "shapely": "2.1.2",
+        "geoarrow-pyarrow": null,
+        "metal-graph": null,
+        "mlx-geospatial": null,
+        "nanobind": "2.13.0"
+      },
+      "python_tests": 89,
+      "native_tests": 2
+    }
+  ],
+  "gates": [
+    {
+      "id": "S0.1",
+      "requirement": "Arrow/Metal/MLX representation, ownership, legal VM and safe-copy boundary",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": [
+        "arrow_metal_slice_owner",
+        "metal_mlx_dtype_matrix",
+        "metal_mlx_shapes_lifetime",
+        "metal_mlx_immutable_copy_policy",
+        "foreign_vm_regions_copy_fallback",
+        "metal_independent_queues_offsets_event_value"
+      ]
+    },
+    {
+      "id": "S0.2",
+      "requirement": "Native graph descriptor prototype and offset binding audit against current CPU behavior",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": [
+        "graph.build_provenance",
+        "graph.native_descriptor_cpu_boundary",
+        "graph.source_ingress_and_offset_gaps",
+        "graph.sorted_exact_ids",
+        "graph.edges_snapshot_isolates",
+        "graph.checked_limits"
+      ]
+    },
+    {
+      "id": "S0.3",
+      "requirement": "Native geometry ownership/metadata/topology and fp64 domain conversion",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": [
+        "geoarrow_native_ready_buffer_geometry",
+        "geoarrow_native_layouts_and_selection",
+        "geoarrow_empty_chunk_c_stream_take",
+        "geoarrow_point_z_m_retention",
+        "geospatial_fp64_local_view_and_exact_boundary"
+      ]
+    },
+    {
+      "id": "S0.4",
+      "requirement": "Checked sizes, required CPU/GPU inventory and shared reservation/accounting protocol",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": [
+        "native_descriptor_contract",
+        "memory_reservation_protocol",
+        "memory_real_shared_allocation_aliases"
+      ]
+    },
+    {
+      "id": "S0.5",
+      "requirement": "Optional hook experiment decision",
+      "status": "excluded",
+      "disposition": "Optional Arrow hooks remain no-go; experiments not claimed.",
+      "required_records": []
+    },
+    {
+      "id": "S0.6",
+      "requirement": "Physical allocation/wrapping, first-touch, warm/idle submission and CPU bandwidth measurements",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": [
+        "physical"
+      ]
+    },
+    {
+      "id": "S0.workloads",
+      "requirement": "All three incumbent baselines, real and stress manifests, budgets, schemas, oracles and source identities",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": [
+        "source_identity_unchanged"
+      ]
+    },
+    {
+      "id": "S0.decisions",
+      "requirement": "Go/no-go decisions, scope limits and detailed stage estimates recorded before tuning",
+      "status": "pass",
+      "disposition": "Required named records, profiles or scope documents verified.",
+      "required_records": []
+    }
+  ],
+  "evidence": [
+    {
+      "path": "bench/results/s0-closure-m4-smoke.json",
+      "sha256": "0a8ddeda59e2681ace545a4ab94ce0a8868c1d1a0930d65dbd76e275531b5e30",
+      "markdown_sha256": "b9688b4f94f2e9febf2904797c6e9f45acce7666cfd77405469aa2cb843b54ef",
+      "status": "pass",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 3
+    },
+    {
+      "path": "bench/results/s0-closure-m4-medium.json",
+      "sha256": "213c847cba5e7a801ae4c8a275add4d7a14227913482fe7f207f581a4a89a082",
+      "markdown_sha256": "9bcf7a31ab48a4dbd7406c0acfaf871af79a296a34a9c06ecdc8cfcd897369f2",
+      "status": "pass",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 20
+    },
+    {
+      "path": "bench/results/s0-closure-m4-large.json",
+      "sha256": "ca5564cc8db1c1c89e5f7016c9193e28804f06f2ea613ff7dc29f37b247deba4",
+      "markdown_sha256": "4bf4e8e0f986507377d9b3bed4300f95b06c0e1c87e221a6574f06e0e715793a",
+      "status": "pass",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 3
+    },
+    {
+      "path": "bench/results/s0-profile-m4-medium.json",
+      "sha256": "95b7b01f6d636ad72c02cee360814f16e263b961af9314d5e16a797c3d875a8f",
+      "markdown_sha256": "f2ff1f158e0d81cc1e45fc67e535717a322d9eba12fb3006ef57a28ccc57c6b8",
+      "status": "pass",
+      "processes": 3,
+      "peak_rss_bytes": {
+        "pandas": 175620096,
+        "graph": 160825344,
+        "geo": 173178880,
+        "applications": 154337280
+      }
+    },
+    {
+      "path": "bench/results/s0-profile-m4-large.json",
+      "sha256": "a75704875b5646f25389d1bdeca7701f2b2c69c0f6fc25c0c1e9a0620c2b6303",
+      "markdown_sha256": "c721f099d295ee07a436b5aebaa6480ed8a8ea94886868654533b8fe9e4f3736",
+      "status": "pass",
+      "processes": 3,
+      "peak_rss_bytes": {
+        "pandas": 750911488,
+        "graph": 967524352,
+        "geo": 559284224,
+        "applications": 157892608
+      }
+    },
+    {
+      "path": "bench/results/s0-profile-m4-graph-cpu.json",
+      "sha256": "ac20022a769cfc53fb1fb9a1489a179a68005e39b117db5c2fb45b5d58c70c25",
+      "markdown_sha256": "ecbe3b74e789cc5422b17e4b46cd6477221958c3f2cf5786884ff80fdc1e4f0d",
+      "status": "pass",
+      "processes": 3,
+      "peak_rss_bytes": {
+        "graph": 153698304
+      }
+    },
+    {
+      "path": "bench/results/m1-ultra/s0-closure-m1-smoke.json",
+      "sha256": "8f791c55d8700d9b3d3419470bbf77bfca156fbb9ddb385d9b07556630fea27d",
+      "markdown_sha256": "9601f1b49db83376bfd31f0344b68459d682160e37e9afea0109a7ee8c25ead7",
+      "status": "pass",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 3
+    },
+    {
+      "path": "bench/results/m1-ultra/s0-closure-m1-medium.json",
+      "sha256": "70a7cf120740b737e9b0b2745129b16a9b8068bc633ca23592d809a3d2095e69",
+      "markdown_sha256": "816ec1ebba9b41421736fe7422d38a3bf00ca39a733209412d958f5061b792ae",
+      "status": "pass",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 20
+    },
+    {
+      "path": "bench/results/m1-ultra/s0-closure-m1-large.json",
+      "sha256": "baecfaf30e82dd729ca9090b97acdd448dc290fd9197e9cf8e424af14d73b97d",
+      "markdown_sha256": "cb62ee90f8da197987637ad9e31e4500110118a858f14d860562198be3c95a11",
+      "status": "pass",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 3
+    },
+    {
+      "path": "bench/results/m1-ultra/s0-profile-m1-medium.json",
+      "sha256": "9fdbaae1bc4ab1439ae8271bc1903c0b2ad88de45bcd86ef1a6a987946102ea8",
+      "markdown_sha256": "9a41d5b8947e376ff44380109482eddbd46a9d20c7a2758036c58610fb77b580",
+      "status": "pass",
+      "processes": 3,
+      "peak_rss_bytes": {
+        "pandas": 177127424,
+        "graph": 164265984,
+        "geo": 172851200,
+        "applications": 156991488
+      }
+    },
+    {
+      "path": "bench/results/m1-ultra/s0-profile-m1-large.json",
+      "sha256": "40dd7535a049f4f527e0a08090e037efee196de549ebe4f22d2721aa86c96cc1",
+      "markdown_sha256": "157156d65809ced56554d51b512328ffaa5990ce90d73e20495b32e85180926f",
+      "status": "pass",
+      "processes": 1,
+      "peak_rss_bytes": {
+        "pandas": 752451584,
+        "graph": 968474624,
+        "geo": 561528832,
+        "applications": 157286400
+      }
+    },
+    {
+      "path": "bench/results/m1-ultra/s0-profile-m1-graph-cpu.json",
+      "sha256": "3cc26e667db21ad7d6081da7dce00314236009f2e790b69a3f76d4de48154626",
+      "markdown_sha256": "5580a1033baa102965641b2adecfd86c53f78a1dbbada9657c7535a7d1a656a7",
+      "status": "pass",
+      "processes": 3,
+      "peak_rss_bytes": {
+        "graph": 155664384
+      }
+    },
+    {
+      "path": "bench/results/s0-2026-10-20-graph-build.json",
+      "sha256": "51094e26a46f0fc13faa8a7ecca63083dc4cc44b4ba5c1329f7ed67a5520aeff",
+      "status": "pass",
+      "kind": "verified_graph_build"
+    },
+    {
+      "path": "bench/results/m1-ultra/evidence/graph-build-provenance.json",
+      "sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+      "status": "pass",
+      "kind": "verified_graph_build"
+    },
+    {
+      "path": "bench/results/s0-validation-m4.json",
+      "sha256": "90fe9b4ef70e7d117d36dca979e643d2076c2588c6acf849ab34f0db65338e23",
+      "status": "pass",
+      "kind": "validation_receipt"
+    },
+    {
+      "path": "bench/results/m1-ultra/validation-receipt.json",
+      "sha256": "1275dba9f3668e2cc33e36ad98ea65b40314cb77d1c81f317f55d7f4068c5239",
+      "status": "pass",
+      "kind": "validation_receipt"
+    }
+  ],
+  "unqualified": [
+    "macOS 15 runtime",
+    "physically lower-RAM hardware and actual memory pressure",
+    "production allocator coordination and full allocation accounting",
+    "S1 native CPU/GPU algorithms",
+    "S2 production consumer adapters",
+    "S2/S3 speedup, contention, long-idle, installation and soak gates"
+  ],
+  "excluded": [
+    "Optional Arrow hooks",
+    "Generic asynchronous Arrow/DLPack Metal synchronization"
+  ],
+  "scope_documents": {
+    "docs/s0/closure-scope.md": "a9c7f362e1aace444f79c19d0ff9f8f6c4dc50d98573292c50755ff313f21935",
+    "docs/s0/decisions.md": "32d6e9e9b43dd95dd767d19ae0f6302c2bd9da36a3313a5e0ed53c1cc9902d1e",
+    "docs/s0/application-workloads.md": "5c765ccb6b83b2f5f859c441c941c6f268d9fd418c3c904cb42130c93b170f40",
+    "docs/s0/graph-contract.md": "7b6e9ea8cad1b611be4b09a6d2c75c44c3b3a44dcf9f9e0072e83feb5928f340",
+    "docs/s0/geospatial-contract.md": "bcadaa6243a4646e6bc73b2e30a04e3deb6207cc1ab6da06391181f424eeb013"
+  }
+}

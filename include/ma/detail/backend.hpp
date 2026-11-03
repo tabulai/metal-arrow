@@ -1,0 +1,25 @@
+#pragma once
+#include "ma_runtime.h"
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace ma::detail {
+class Error : public std::runtime_error {
+public:
+    ma_status status;
+    Error(ma_status code, const std::string& message)
+        : std::runtime_error(message), status(code) {}
+};
+struct RawAllocation {
+    std::shared_ptr<void> owner;
+    void* host = nullptr;
+    void* metal = nullptr;
+    uint64_t device_id = 0;
+    uint64_t capacity = 0;
+};
+// Called only after checked capacity and budget reservation. Never called for
+// CPU storage. A disabled build returns MA_ENOTSUP without driver initialization.
+RawAllocation allocate_metal(uint64_t capacity);
+}

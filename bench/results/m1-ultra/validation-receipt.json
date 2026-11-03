@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "status": "pass",
+  "created_at": "2026-10-20T15:06:11.881629+00:00",
+  "remote_stage": "/tmp/metal-arrow-s0.V5idzo",
+  "hardware_raw": "hw.memsize: 137438953472\nhw.model: Mac13,2\nmachdep.cpu.brand_string: Apple M1 Ultra\n",
+  "uname_raw": "Darwin BOJANs-Mac-Studio-860.local 25.5.0 Darwin Kernel Version 25.5.0: Mon Apr 27 20:38:56 PDT 2026; root:xnu-12377.121.6~2/RELEASE_ARM64_T6000 arm64\n",
+  "sw_vers_raw": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80\n",
+  "python_unit_tests": 89,
+  "python_unit_tests_seconds": 14.911,
+  "native_tests": 2,
+  "all_tests_passed_without_skips": true,
+  "graph_build_proof_verified": true,
+  "final_source_identity_unchanged": true,
+  "frozen_sources": {
+    "metal-arrow": {
+      "source_sha256": "188e6eb001716ab15dfdda5de0426e683db46377c5e207caf60ba30d2efc0bb6",
+      "file_count": 37
+    },
+    "metal-graph": {
+      "source_sha256": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+      "file_count": 67
+    },
+    "mlx-spatial": {
+      "source_sha256": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7",
+      "file_count": 51
+    }
+  },
+  "reports": {
+    "s0-closure-m1-large.json": {
+      "status": "pass",
+      "sha256": "baecfaf30e82dd729ca9090b97acdd448dc290fd9197e9cf8e424af14d73b97d",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 3
+    },
+    "s0-closure-m1-medium.json": {
+      "status": "pass",
+      "sha256": "70a7cf120740b737e9b0b2745129b16a9b8068bc633ca23592d809a3d2095e69",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 20
+    },
+    "s0-closure-m1-smoke.json": {
+      "status": "pass",
+      "sha256": "8f791c55d8700d9b3d3419470bbf77bfca156fbb9ddb385d9b07556630fea27d",
+      "contracts": 32,
+      "workloads": 6,
+      "repeat": 3
+    },
+    "s0-profile-m1-graph-cpu.json": {
+      "status": "pass",
+      "sha256": "3cc26e667db21ad7d6081da7dce00314236009f2e790b69a3f76d4de48154626",
+      "suites": [
+        "graph"
+      ],
+      "processes": 3,
+      "peak_rss_bytes": {
+        "graph": 155664384
+      }
+    },
+    "s0-profile-m1-large.json": {
+      "status": "pass",
+      "sha256": "40dd7535a049f4f527e0a08090e037efee196de549ebe4f22d2721aa86c96cc1",
+      "suites": [
+        "pandas",
+        "graph",
+        "geo",
+        "applications"
+      ],
+      "processes": 1,
+      "peak_rss_bytes": {
+        "pandas": 752451584,
+        "graph": 968474624,
+        "geo": 561528832,
+        "applications": 157286400
+      }
+    },
+    "s0-profile-m1-medium.json": {
+      "status": "pass",
+      "sha256": "9fdbaae1bc4ab1439ae8271bc1903c0b2ad88de45bcd86ef1a6a987946102ea8",
+      "suites": [
+        "pandas",
+        "graph",
+        "geo",
+        "applications"
+      ],
+      "processes": 3,
+      "peak_rss_bytes": {
+        "pandas": 177127424,
+        "graph": 164265984,
+        "geo": 172851200,
+        "applications": 156991488
+      }
+    }
+  },
+  "execution_policy": "All tests and performance workloads ran sequentially on the remote host; no same-host performance concurrency",
+  "bootstrap_summary": "evidence/logs/bootstrap-summary.json",
+  "validation_commands": "evidence/validate-frozen.sh",
+  "optional_large_profile_commands": "evidence/validate-large-profile.sh",
+  "memory_limit_note": "Observed and polled process RSS budgets, not a runtime GPU allocator guarantee"
+}

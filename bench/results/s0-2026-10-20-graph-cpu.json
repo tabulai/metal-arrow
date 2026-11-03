@@ -1,0 +1,604 @@
+{
+  "schema_version": 1,
+  "stage": "S0",
+  "created_at": "2026-10-20T13:34:47.872313+00:00",
+  "size": "smoke",
+  "repeat": 3,
+  "contracts": {
+    "harness": [
+      {
+        "name": "source_identity_unchanged",
+        "status": "pass",
+        "details": {
+          "unchanged": true,
+          "note": "Source/build/package/workload identity checked before and after execution"
+        }
+      }
+    ],
+    "graph": [
+      {
+        "name": "graph.source_ingress_and_offset_gaps",
+        "status": "pass",
+        "details": {
+          "evidence_kind": "source inspection only; not a native descriptor proof",
+          "anchors": {
+            "cpu_ndarray_ingress": {
+              "path": "/Users/tunguz/Programming/metal-graph/src/python/bindings.cpp",
+              "lines": [
+                36,
+                38,
+                40
+              ],
+              "sha256": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de"
+            },
+            "buffer_without_offset": {
+              "path": "/Users/tunguz/Programming/metal-graph/src/runtime/runtime.hpp",
+              "lines": [
+                36
+              ],
+              "sha256": "d9b5d531b9dc15d33f053e864c78adfc9bfcf7e534f2db2bfa8ae592b5d4b969"
+            },
+            "zero_offset_binding": {
+              "path": "/Users/tunguz/Programming/metal-graph/src/runtime/runtime.cpp",
+              "lines": [
+                276
+              ],
+              "sha256": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e"
+            },
+            "indirect_offset_binding": {
+              "path": "/Users/tunguz/Programming/metal-graph/src/runtime/runtime.cpp",
+              "lines": [
+                325
+              ],
+              "sha256": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e"
+            },
+            "stable_csr_fill": {
+              "path": "/Users/tunguz/Programming/metal-graph/src/graph/build.cpp",
+              "lines": [
+                85
+              ],
+              "sha256": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c"
+            },
+            "stored_edge_limit": {
+              "path": "/Users/tunguz/Programming/metal-graph/src/graph/build.cpp",
+              "lines": [
+                21
+              ],
+              "sha256": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c"
+            }
+          },
+          "native_adapter_implemented": false
+        }
+      },
+      {
+        "name": "graph.sorted_exact_ids",
+        "status": "pass",
+        "details": {
+          "exact_int64_above_2pow53": true,
+          "string_order": "sorted",
+          "module_path": "/Users/tunguz/Programming/metal-graph/python/metal_graph/__init__.py",
+          "extension_path": "/Users/tunguz/Programming/metal-graph/python/metal_graph/_core.cpython-313-darwin.so",
+          "version": "0.1.1",
+          "source_requested": "/Users/tunguz/Programming/metal-graph",
+          "extension_sha256": "d4a49ff8722d3cc440f0035c3ab35780b0240480d61f93ed4d4c461ed0af13be",
+          "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "environment": {
+            "MG_FORCE_CPU": "1"
+          },
+          "source_root": "/Users/tunguz/Programming/metal-graph",
+          "source_revision": "2a92d55fca051f4901c85355d94c874ea9e7f007",
+          "source_worktree_status": "?? announcements/\n?? media/",
+          "binary_source_match_verified": false
+        }
+      },
+      {
+        "name": "graph.edges_snapshot_isolates",
+        "status": "pass",
+        "details": {
+          "stored_edge_counts_directed_undirected": {
+            "True": 4,
+            "False": 7
+          },
+          "snapshot": true,
+          "isolated_and_edgeless": true
+        }
+      },
+      {
+        "name": "graph.checked_limits",
+        "status": "pass",
+        "details": {
+          "rejections": [
+            "num_vertices: must be in [0, 2**31) (int32 id limit)",
+            "src/dst: vertex ids must be in [0, num_vertices)",
+            "edge weights must be finite and >= 0",
+            "edge weights must be finite and >= 0",
+            "src/dst: mixing signed and unsigned 64-bit integer ids would promote to float64 and corrupt large ids; cast both arrays to a common integer dtype (int64 or uint64) first"
+          ],
+          "huge_allocation_attempted": false,
+          "stored_edge_ceiling_evidence": "source inspection; no billion-edge allocation"
+        }
+      },
+      {
+        "name": "graph.canonical_order_transpose",
+        "status": "pass",
+        "details": {
+          "user_of_canon": [
+            0,
+            1,
+            3,
+            2,
+            4
+          ],
+          "uses_private_debug_api": true,
+          "csr_row_payload_not_exposed": true
+        }
+      },
+      {
+        "name": "graph.proposed_adapter_gap",
+        "status": "pass",
+        "details": {
+          "proposed_adapters_present": {
+            "from_arrow": false,
+            "from_csr": false
+          },
+          "evidence_kind": "capability-gap check",
+          "module_path": "/Users/tunguz/Programming/metal-graph/python/metal_graph/__init__.py",
+          "extension_path": "/Users/tunguz/Programming/metal-graph/python/metal_graph/_core.cpython-313-darwin.so",
+          "version": "0.1.1",
+          "source_requested": "/Users/tunguz/Programming/metal-graph",
+          "extension_sha256": "d4a49ff8722d3cc440f0035c3ab35780b0240480d61f93ed4d4c461ed0af13be",
+          "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "environment": {
+            "MG_FORCE_CPU": "1"
+          },
+          "source_root": "/Users/tunguz/Programming/metal-graph",
+          "source_revision": "2a92d55fca051f4901c85355d94c874ea9e7f007",
+          "source_worktree_status": "?? announcements/\n?? media/",
+          "binary_source_match_verified": false
+        }
+      }
+    ]
+  },
+  "workloads": [
+    {
+      "id": "G1",
+      "status": "pass",
+      "rows": 4096,
+      "seed": 1729,
+      "iterations_ms": [
+        0.500166,
+        0.350709,
+        0.272833
+      ],
+      "phases_ms": {
+        "arrow_to_numpy": [
+          0.049916,
+          0.006792,
+          0.004541
+        ],
+        "id_mapping_build_snapshot": [
+          0.33825,
+          0.260708,
+          0.217917
+        ],
+        "first_query_including_lazy_transpose": [
+          0.087,
+          0.058959,
+          0.039042
+        ],
+        "arrow_output": [
+          0.025,
+          0.02425,
+          0.011333
+        ],
+        "repeated_query": [
+          0.061625,
+          0.034416,
+          0.031583
+        ]
+      },
+      "output_sha256": "b07ae45fb0c98d3ea405bad833ead9cc8c52e243830baf262dc567eccf456493",
+      "checks": {
+        "independent_khop_oracle": true,
+        "external_ids_exact": true,
+        "repeated_query_exact": true,
+        "output_hash_repeatable": true
+      },
+      "details": {
+        "size": "smoke",
+        "manifest_sha256": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+        "fixture_status": "synthetic contract baseline; not the required real-user release workload",
+        "module_path": "/Users/tunguz/Programming/metal-graph/python/metal_graph/__init__.py",
+        "extension_path": "/Users/tunguz/Programming/metal-graph/python/metal_graph/_core.cpython-313-darwin.so",
+        "version": "0.1.1",
+        "source_requested": "/Users/tunguz/Programming/metal-graph",
+        "extension_sha256": "d4a49ff8722d3cc440f0035c3ab35780b0240480d61f93ed4d4c461ed0af13be",
+        "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+        "environment": {
+          "MG_FORCE_CPU": "1"
+        },
+        "source_root": "/Users/tunguz/Programming/metal-graph",
+        "source_revision": "2a92d55fca051f4901c85355d94c874ea9e7f007",
+        "source_worktree_status": "?? announcements/\n?? media/",
+        "binary_source_match_verified": false,
+        "numpy_version": "2.5.2",
+        "pyarrow_version": "20.0.0",
+        "timing_contract": {
+          "includes": [
+            "Arrow-to-NumPy conversion",
+            "public Graph.from_edges including factorization/build/snapshot copies",
+            "first public k_hop including lazy transpose",
+            "Arrow result materialization"
+          ],
+          "excludes": [
+            "fixture generation",
+            "independent correctness oracle",
+            "output hashing",
+            "separately reported repeated query"
+          ],
+          "phase_limit": "No public separate factorization/CSR/transpose timers; report combined phases rather than instrument private execution",
+          "execution": "unchanged existing process mode; record actual last_run_info and MG_* environment"
+        },
+        "telemetry": [
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.067584,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.052959,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.049,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.028833,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          },
+          {
+            "first": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.03325,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            },
+            "repeated": {
+              "op": "k_hop",
+              "path": "cpu",
+              "iterations": 2,
+              "ms": 0.027125,
+              "converged": null,
+              "final_delta_l1": null,
+              "stop_reason": "not_applicable"
+            }
+          }
+        ],
+        "known_arrow_conversion_copied_bytes": [
+          65536,
+          65536,
+          65536
+        ],
+        "internal_graph_copy_bytes": null,
+        "peak_memory_bytes": null,
+        "memory_accounting_complete": false,
+        "output_vertex_rows": 234,
+        "output_edge_rows": 3455,
+        "input_chunks_per_column": 8
+      },
+      "summary_ms": {
+        "count": 3,
+        "median": 0.350709,
+        "p95": 0.500166,
+        "minimum": 0.272833,
+        "maximum": 0.500166,
+        "stdev": 0.11552947611901188
+      }
+    }
+  ],
+  "provenance_before": {
+    "sources": {
+      "metal_arrow": "b722ad93312603fa3dbb5f1573cdda0375dbe5a8482cb7cc750cd5a5c362c12b",
+      "metal_graph": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+      "mlx_geospatial": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7"
+    },
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": "0.1.0.dev0",
+      "nanobind": "2.13.0"
+    },
+    "workloads": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de"
+    },
+    "native_binaries": {
+      "/Users/tunguz/Programming/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so": "546aa9afacac60db4f31a058f61d10762609b4dc387c7502bf22616f0db7df59"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/Users/tunguz/Programming/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON"
+    },
+    "metal_cpp_headers": {
+      "path": "/Users/tunguz/Programming/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2"
+  },
+  "environment": {
+    "python": "3.13.3 (v3.13.3:6280bb54784, Apr  8 2025, 10:47:54) [Clang 15.0.0 (clang-1500.3.9.4)]",
+    "executable": "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.6.2\nBuildVersion:\t\t25G83",
+    "compiler": "Apple clang version 21.0.0 (clang-2100.0.123.102)\nTarget: arm64-apple-darwin25.6.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "xcode": "Xcode 26.4\nBuild version 17E192",
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": "0.1.0.dev0",
+      "nanobind": "2.13.0"
+    },
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "VECLIB_MAXIMUM_THREADS": null,
+      "MG_FORCE_CPU": "1"
+    },
+    "sources": {
+      "metal_arrow": {
+        "path": "/Users/tunguz/Programming/metal-arrow",
+        "available": true,
+        "git_root": "/Users/tunguz/Programming",
+        "git_head": "acdf439d276ed82210164f22b6b85eef3483c631",
+        "dirty": true,
+        "source_sha256": "b722ad93312603fa3dbb5f1573cdda0375dbe5a8482cb7cc750cd5a5c362c12b",
+        "file_count": 23,
+        "files": {
+          "CMakeLists.txt": "8cc47d7c5af0188ba4ecc317dc588692a84e55c60da84d625d599ac45fcf8b56",
+          "bench/__init__.py": "8d0ec530b60917435412a0061bb8a39e135723232d20d241c7ac666fa6a97588",
+          "bench/s0/__init__.py": "fce7e9b10ec987a4a52e3ee7274701b364485a6a0d10f6d0b0f2b3cb0b1e8d5b",
+          "bench/s0/geo_probe.py": "5e99c17b88937289e46c0e4609d0f5fdf97ad2f7316f1a043e89794fb9ddb5f7",
+          "bench/s0/graph_probe.py": "d9f0b2e2b8f0430ae040a1a1813cef4e7271f6602783bf7f171a66b1b9e2c069",
+          "bench/s0/mlx_probe.py": "8ccf59b518c349d5abf6e99a6cef94f19e9379c2c0b330b33954adb2a88cd4c7",
+          "bench/s0/pandas_probe.py": "3c09c54b8ae9b0c547c7a24fda8ba57b62fdc34de878c549c7750d949b9a1525",
+          "bench/s0/report.py": "a72a68df1f94b2e38597a0b73330fe0cf52a1a7b8dbad1dff4dd43c0b784d4bf",
+          "bench/s0/run.py": "dd9a533f3d1a2c122fde465a485fcd87cff4eca8101f0779d1c2c779a5500738",
+          "bench/workloads/geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+          "bench/workloads/graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+          "bench/workloads/pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+          "include/ma.h": "3a0caf70b22735a6e297dd7a08667c049a6b62bb42f1cc9c451f4bbb345be307",
+          "probes/native/buffer_contract.cpp": "ad7bcfe7da1f82bf9a9d042885edc86911d63dc1444b5ca12d4a23750432eae9",
+          "probes/native/metal_probe.cpp": "bb49ac4edbc50476a47fde5c395a28b7d90443ddb57eaf5174fce5b86f816409",
+          "requirements-s0.txt": "f32307f66738fb985869442e50e72b548a3d59a574804eaa2f49851d0554e58c",
+          "tests/native/c_header_test.c": "ac6d1e43ca09f9df349e166ed3f798ddb3473e6960006faeb05ad3b6ebac7811",
+          "tests/native/contract_test.cpp": "a3d0311ff74ab68d69919c6cf09c0ff79a24140038416882f1f8a07c4da241f3",
+          "tests/s0/test_geo_probe.py": "a16012aa6760dbeda56b6cd4dd1eeeaff678a0c87992c65694bdc97f14c16073",
+          "tests/s0/test_graph_probe.py": "74a0a21be1651274b260e911c866b67e75f6ea08ebe947a76cdfc7e1ec5b8a02",
+          "tests/s0/test_mlx_probe.py": "0c8cf6739df5bb9bca1a35590999d55a168f6860bb1edc92a9ffb23c2ae03be7",
+          "tests/s0/test_pandas_probe.py": "b38f3241e0cc8356eadd57f784dd97eb28600f0bc9e93b4ba68beb6871d96e90",
+          "tests/s0/test_report.py": "1d8873d0b27d5369905c94ff5279b14ac42911f0da8aa214cdd17d2b9a7a7e2f"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "metal_graph": {
+        "path": "/Users/tunguz/Programming/metal-graph",
+        "available": true,
+        "git_root": "/Users/tunguz/Programming/metal-graph",
+        "git_head": "2a92d55fca051f4901c85355d94c874ea9e7f007",
+        "dirty": true,
+        "source_sha256": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+        "file_count": 67,
+        "files": {
+          ".github/scripts/verify-production-wheels.py": "bc827199b83c82f2a9a09a20a6dae2359ca6bb30dda1f0d1c2ed4fddd6c01c48",
+          ".github/wheel-build-requirements.txt": "6f20621dfb830a00f5896110d122d681b8fa93f712a5e8844729d167d14460f6",
+          "CMakeLists.txt": "fedc1b50124b99fdbf5330a77b7893b6acccfc69da87f26968bb0eb0b77888b1",
+          "bench/run.py": "141fe9cc40547a8e9ee5bd31c2220e704130cc2d6feab1c9a6537576f7b5a774",
+          "examples/hipporag_ppr.py": "8b1b3bdb1b8202f48b4f105bf20cdb6f41c7bc1906ac1bfde7e659b0cf93b023",
+          "examples/repo_map.py": "7aa4de0767cd91c5274f54053d84e9a73e555c22245e98d4c92ffb9971b92a42",
+          "include/mg.h": "6e0471ebf52ee0ee48f4750a7d60596b92f751a32018a534a2004df9646bed98",
+          "media/banner-src-v0.1.1/make_banner.py": "9ad6de50dff8f6e1fdb507ef4805b15e9b53d07ec35c564f1a9dfc441c4a67fe",
+          "pyproject.toml": "06ffbf56cc3969b525115bc92678c03e1f6319041fc288533c4a71f449f107a9",
+          "python/metal_graph/__init__.py": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "python/metal_graph/_ids.py": "1445d6354f92e31c48e7ad1312b57b3ba773ac41b98ebc83d31b292b7860d283",
+          "python/metal_graph/experimental.py": "751e076ba7a77cc2bb5c92f0cade9df2be491c799731c7d658e86747da0bb814",
+          "src/algos/algos.hpp": "e71fb28317b9e08ec708680d074aa49d36acb63a2420a4d1098f3aafd2407979",
+          "src/algos/bfs.cpp": "b4f81b48cca80c30e2a29e471216892352a629b0f030f595078d7ef910354236",
+          "src/algos/boundary.hpp": "90c9c0bb27741c33a94771c3a55c93adff96c68aaa42782ced0df011288f3f3e",
+          "src/algos/cpu/cpu_bfs.cpp": "1d6cf38b81e0593d2432748c37cb0f209792d68a94df3c0e0e55a9a49fec4837",
+          "src/algos/cpu/cpu_hits.cpp": "8d297477eb35806947eca1294c49d7029c497cbda8f42415a1b6f5cc05b19ae0",
+          "src/algos/cpu/cpu_khop.cpp": "c3da6e60a3975e40b4bd56c6c30938f5fe00a983033f8ddfe58cdc1a6ee50570",
+          "src/algos/cpu/cpu_pagerank.cpp": "6e7e21c84b9edb04f292c8c618f3b4df1ea5946646fcef9b813cf070327a280b",
+          "src/algos/cpu/cpu_wcc.cpp": "3b32d2a6455a9541dc9147dcf960150c04d51f0715ce5087f3f4bd167a27937b",
+          "src/algos/hits.cpp": "03d1c4236bd6a4935f4c9cf527e403c40efdad091a4e03a810958ee9d988b779",
+          "src/algos/khop.cpp": "d1b6e49681cf312496e4b32940dfa75068b2dbfc22ac9ae2578497fc55e2d004",
+          "src/algos/pagerank.cpp": "b00a29f820a3f2f040b263a41a76ae6e0dbb5c20c72ed3edd5f7d9bf71f1f314",
+          "src/algos/wcc.cpp": "4298b389fdf3b5c12252706a621008530ec73f718733add78eb23a3aaa7117ab",
+          "src/c_api/mg_c.cpp": "3068f0eb8c55e62b4e31fea79785048f5b4b36c47b1b8f4f7ed4282fc43c8f5b",
+          "src/common/mg_common.hpp": "f069d70a876393e4a3abfa5f7c70028d55f8b22b5b26ab501d52c1a29363c972",
+          "src/engines/bfs_batch_schedule.hpp": "f75bab208f09d929112e87c1f1d305874b837745228ef233d22722acc2199c87",
+          "src/engines/frontier_engine.cpp": "bb6b8809072469f51d35f79a9b6018ceaede72f2eb3f46da4bc1184f21356a1c",
+          "src/engines/frontier_engine.hpp": "5daafaee72d25aa21628d8ada568259deecc678e3247273187f11dfa4061dc38",
+          "src/engines/reduce_engine.cpp": "26a849b9222f2e2f61664fc4e85261717c8af62c367d445bc4bc2d74cd8e5d7b",
+          "src/engines/reduce_engine.hpp": "933b5287a5c74481b212e0d2096444507a735d776827def9528e7685358c785a",
+          "src/engines/scan_engine.cpp": "77243c67b63933fa7e26cde24ad6a58c00b96a8409c8a11fc2d6a641932e3055",
+          "src/engines/scan_engine.hpp": "75b5dc56cf94f0e01b1e1df53bee3cc6287271bc563eb011f276b688c0175a8b",
+          "src/engines/spmv_engine.cpp": "c8785361ef68353d034a6993c86fb18b3ad013e734bb695d373d4bad3df77f6d",
+          "src/engines/spmv_engine.hpp": "0c419a94a6055becf3b77e94fbeb6531bae1ce0ab34da7b544b359821ba06b81",
+          "src/graph/build.cpp": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c",
+          "src/graph/graph.hpp": "c3bfc0e0cf150e4c50a5221e7d197dfb4cf61ea7a10f4a7494fa66908821f5e8",
+          "src/kernels/frontier.metal": "3fbed1db2547bee4b1dc7b887e6f51feb13ad679e9c99f58698c80fd506e3469",
+          "src/kernels/mg_common_msl.h": "c4e936c2ee1831dd436b2d90c7585e68d70f758161440d11dcbc09ad4745fa7c",
+          "src/kernels/mg_params.h": "8af9afe877314ea4aefc0d7d80aec2c0b5a849c87fb8506f1b6b9fbf9f855e53",
+          "src/kernels/reduce.metal": "930fd49422201a49e5afa1e8ca68e59c03decd2d4a2b7a22f64ba4d01e7fa285",
+          "src/kernels/scan.metal": "fafcee46c87ecc3d12c5db6d112d492c234b6d8f34a46e6737882568cab8294e",
+          "src/kernels/select.metal": "de0cc3eadba494dcaadc19c5e7dd48d2bbd59645e24811b9ee86bf4559b4a619",
+          "src/kernels/spmv.metal": "88bb5f80b82dc0fd4f48e0e2e4b2cfb1616a5a25425601b95d05cbfa6c17bf99",
+          "src/kernels/wcc.metal": "08151c8b07222705d79bdbfe6e26e28b77c0afbfb998809b600e39c2d6dcad76",
+          "src/python/bindings.cpp": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de",
+          "src/runtime/metalcpp_impl.cpp": "4f4611c4f2333bc6b9117e6c6758263d4d7a3b886f0b62efc51554452333696f",
+          "src/runtime/runtime.cpp": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e",
+          "src/runtime/runtime.hpp": "d9b5d531b9dc15d33f053e864c78adfc9bfcf7e534f2db2bfa8ae592b5d4b969",
+          "tests/c/smoke.c": "a70645425434a08324e93042f24c16bc39cadb6b210b09bdb3478cd4b080bf6a",
+          "tests/conftest.py": "09a1793da0011e235722e0561346a7745eae5eb240b28f2347ef64a2ba44f970",
+          "tests/test_bench_report.py": "5b9648f3c2a174b52cafa8e7c0c5c57df6aec8a84825583a15fc933d12649bd4",
+          "tests/test_bfs.py": "a217f413b82ed18c9ad54af32fa3eedb1d6313d67c4047cc5f911dffa54105da",
+          "tests/test_bfs_sparse.py": "ce73ff77f2889f6ce880a1f578ba7b9ef5759a010a7ca3e4a2f908542775640f",
+          "tests/test_hits.py": "00e1ed3b06155912859d2361a1f745c88dbeed64d2dbc3400ba5298c367772e1",
+          "tests/test_ids.py": "c746e1a1e78992c7e95fccfc259654538255c8573f01f389187215c945dca2b6",
+          "tests/test_input_policy.py": "6a0546ae4f1ced269fca6cb29b2532a22902e6060e368ae2f7c6ec88a55c8b20",
+          "tests/test_khop.py": "ba43fc4c838c24412433e385e1c258326e37fca70390ef22b82db40c64f54895",
+          "tests/test_pagerank.py": "1c0e36bd4da5a0474dd84eced423129e5a7ce75238aa475f87b1766df8415d05",
+          "tests/test_planner.py": "04b16b91c2b7792cc4e4f4a24912ab289f32997f9a538b8f17843f0f00fd2b20",
+          "tests/test_ppr_topk.py": "45855cbfe4e1e67fa485635ee44be622a2944982d6382798d740f170bc3df0aa",
+          "tests/test_properties.py": "5553e694faf9835b3345158b4473e72be0dc872fc99ec87dc3fee766583c7d48",
+          "tests/test_scale.py": "646ca81e55c61130d8216183ad72167a40a187e82abaea521ec419a72617a890",
+          "tests/test_topk_gpu.py": "a0864a4e8893da98bb68356a951ba1174c5d02598313835825044c49b6f16d2d",
+          "tests/test_version.py": "d616aa0e598c57b702ee10c6e0cb734c55d9dc7ad90c441aaf3052594fda5611",
+          "tests/test_wcc.py": "b25250a7675b1f1a336d949ed884973b8ef0d03d2976ed66421c1c5c0694de63",
+          "tests/wheel_smoke.py": "4d59f94ed2a95f5adc9e2fc19b1b11f3d9ab9cc06077dc4dd3eb3d247740c2f7"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "mlx_geospatial": {
+        "path": "/Users/tunguz/Programming/mlx-spatial",
+        "available": true,
+        "git_root": "/Users/tunguz/Programming/mlx-spatial",
+        "git_head": "e7af5bacfa832446a168baaa6cbfd8882302a587",
+        "dirty": true,
+        "source_sha256": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7",
+        "file_count": 51,
+        "files": {
+          "bench/bench.py": "ce373a805710323e9c6bc31dcbd1b39a7a86faa24b214ec76d83fd00ee49e2d6",
+          "bench/e2e/bench.py": "5c2c9da30d83a13f65232ed592a9cced96dc19b28215d580596944a91c19f74a",
+          "bench/e2e/reference-benchmark-results.json": "d859a4922c709b1413fe065a7584da266320dcccad3dc8f08e47f5995dc01f26",
+          "bench/e2e/requirements.txt": "3cbf95e0ec5e03beeb4646c51d15acab56be40eef1cf3b753ca24db090526562",
+          "bench/e2e/run_benchmarks.py": "cf1849904ea3fabd262ef7a2d3c4041475fe4f058c460c027bbf7f4f6b169669",
+          "bench/e2e/run_e2e.py": "6724340a7834ddfada7c5421084013b45fcb69ad423dd5678816e11615274b25",
+          "examples/mlx_feature_pipeline.py": "6b2f28bda73471010eae1472a85ca9a56b66d96d7072363fc687d71245beae0c",
+          "launch-video/previous/src/render.py": "5044108b56fbf9065bbbb109c189c6bedf118884e6d6d77cce0e993169bae7e4",
+          "launch-video/previous/src/soundtrack.py": "d4611c31e729fd530a96fc30720b924e1d370eb6df85c65b07ba5a6c454f05f8",
+          "launch-video/previous/src/timeline.json": "7c155d55174328073e47a62e13b1b3129006caf369debe536fa9542d21bb7c18",
+          "launch-video/src/render.py": "dfcf85dd1584651362b9f3ce4b2d0540f35982a2bfdfc8c37357c24a085babf4",
+          "launch-video/src/soundtrack.py": "02ac93780267f698d4840e3ffa82a2f7abfc2f55fbe7436c45780e1a1ca57fbf",
+          "launch-video/src/timeline.json": "e95b217a745df2978fbee7c6ce2996420fd1119c1209186b9c60199e9863fc0d",
+          "mlx_geospatial/__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+          "mlx_geospatial/_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+          "mlx_geospatial/_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+          "mlx_geospatial/_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+          "mlx_geospatial/_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+          "mlx_geospatial/_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+          "mlx_geospatial/_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+          "mlx_geospatial/_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+          "mlx_geospatial/_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+          "mlx_geospatial/_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+          "mlx_geospatial/_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+          "mlx_geospatial/haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+          "mlx_geospatial/join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e",
+          "pyproject.toml": "ea9baeae72d2204ae2fb520a222863d5d280da0af98ccdacc46c7d97d62167f8",
+          "tests/conftest.py": "bf7f376eb6dcf0e65f5c3ce2fd6207334cbcec2a311693cad0ad628bea450bc9",
+          "tests/test_boundary_prefilter.py": "75eeec01fac9567cdbd016c87828e37977cef6402594aabe16249ed38d778a73",
+          "tests/test_boundary_refinement.py": "7ff1df96dfe8b18ebf360bb9f45480df45b5376cf56272f45d53015730b347f2",
+          "tests/test_device_path.py": "c9067b5ac96ed7793d1f88f38008194e9a0304d87025fd80a7980e5c2b762c9d",
+          "tests/test_dispatch_api.py": "4984a1d3dfabbd4efe2ff7a8bcfd7efaaf122eaffefdf44d4e8b12b0f6afbc1b",
+          "tests/test_edge_grid.py": "3ab659983fc25151671f220b7acf475f2f91a2536aa75a911f008775f83c51c7",
+          "tests/test_empty_crs.py": "2264cd967f6c6b5dd898180af2899acd954fe5434b906a18d8121d05b3b2fb4c",
+          "tests/test_fp_contract.py": "afe1125a8957ef04bcb757c6a1a39ce1b848038f4511fa9bdaa641f2343b5664",
+          "tests/test_geos_refinement.py": "4d323f45e1b522f6ea87ac7b2f844207dedf433a15e2d58769bcd01aaabc1adc",
+          "tests/test_haversine.py": "add9247683a3ea54858687d9661676dd72240ef92c30e250cbd10b0ad5edef54",
+          "tests/test_indexed_pip.py": "7c71fd00dc5f7faaacd9ccec056f2c677b2116e5cd4dc5aa2ff30a76b3c54a41",
+          "tests/test_ingest.py": "3f7f57941ed3a7b39298b4e3324932f61d3e1f4476336a7334eb97df4c2e14ef",
+          "tests/test_join.py": "d1e89eb6d40905bf94e1b70321d61b64a6d465e32106519e7bf02530be986f76",
+          "tests/test_kernel_routes.py": "dba46d1f4f7b3894fb363063e8dee17e5890af243bc92a581294ac2985c168de",
+          "tests/test_knn_fused.py": "0f3c4f2ef62fdc138bacd8b0dcdf9724fb4e4886cc78507b3dc4e5944240cbe9",
+          "tests/test_long_boundary_prefilter.py": "60a199f170f5f17d369ad74468fba715bb43bdb8eaa8fbc4b9e122f50cd8b7f4",
+          "tests/test_medium_indexed_pip.py": "47f15785a812ef229cf78e49fbc3a9c69c1a9195a83dd1165e0e7780ca2c80aa",
+          "tests/test_pip_adversarial.py": "ec33fb929ddd861259167a70dce4c879cdfc5dd987b0f4bb8ef1ae04e63ac2df",
+          "tests/test_pip_golden.py": "a9e027beff8f876b86afa7a6be50e8fcbd7064940f645b7316b273499b3509c3",
+          "tests/test_review_fixes.py": "0840f577c406f070d3f47c6b84627d55f24f8abe88a8760883ccb5c8a3fb5434",
+          "tests/test_review_fixes2.py": "018e36cb83b653a2b0902f8b937a600341457057ddd772087ae8c112844f2440",
+          "tests/test_sjoin.py": "5a40bf5577f78b68255d84fd98840a1b8677272275462e7a437a1880974dfe64",
+          "tests/test_sjoin_all_matches.py": "79be02861e8c2df12e9e87167e46862b5ad2caf29db1d4514de064d873d66919",
+          "tests/test_smoke.py": "c917e58d631635d633c0ae6144b85b7a0318f44147327598503e0b0e175aae3a"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      }
+    },
+    "workload_manifest_sha256": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de"
+    },
+    "native_probe_binaries": {
+      "/Users/tunguz/Programming/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so": "546aa9afacac60db4f31a058f61d10762609b4dc387c7502bf22616f0db7df59"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/Users/tunguz/Programming/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON"
+    },
+    "cmake_version": "cmake version 4.4.0\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+    "metal_cpp_headers": {
+      "path": "/Users/tunguz/Programming/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "arrow_cpu_count": 16,
+    "arrow_io_thread_count": 8
+  },
+  "process_memory": {
+    "peak_rss_bytes": 105037824,
+    "scope": "cumulative process high-water; not per-suite live memory or Metal allocation tracking"
+  },
+  "status": "pass"
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "stage": "S0",
+  "description": "Frozen process observation budgets for isolated incumbent profiles; not a Metal Arrow runtime allocator",
+  "sizes": {
+    "smoke": {"process_rss_limit_bytes": 1073741824},
+    "medium": {"process_rss_limit_bytes": 1073741824},
+    "large": {"process_rss_limit_bytes": 4294967296}
+  },
+  "cold_processes": 3,
+  "rss_sampling_interval_ms": 100,
+  "worker_timeout_seconds": 300,
+  "memory_scope": "Worker cumulative RSS high-water plus sampled resident memory. MLX and Arrow counters are separate observations; overlapping metrics must not be summed.",
+  "limits": [
+    "RSS polling can detect and terminate a worker after an exceedance, not prevent every allocation or capture every transient peak.",
+    "GPU heaps and unregistered foreign allocations are not completely measured by process RSS or MLX/Arrow counters.",
+    "These limits are workload observation budgets selected before engine tuning, not user production memory guarantees.",
+    "The native memory contract tests independently exercise strict reservation, alias accounting and rollback under a tiny declared budget."
+  ]
+}

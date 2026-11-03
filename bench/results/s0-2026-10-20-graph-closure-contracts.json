@@ -1,0 +1,232 @@
+{
+  "stage": "S0",
+  "scope": "graph build provenance and descriptor compatibility; no performance qualification",
+  "contracts": [
+    {
+      "name": "graph.source_ingress_and_offset_gaps",
+      "status": "pass",
+      "details": {
+        "evidence_kind": "source inspection only; not a native descriptor proof",
+        "anchors": {
+          "cpu_ndarray_ingress": {
+            "path": "/Users/tunguz/Programming/metal-graph/src/python/bindings.cpp",
+            "lines": [
+              36,
+              38,
+              40
+            ],
+            "sha256": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de"
+          },
+          "buffer_without_offset": {
+            "path": "/Users/tunguz/Programming/metal-graph/src/runtime/runtime.hpp",
+            "lines": [
+              36
+            ],
+            "sha256": "d9b5d531b9dc15d33f053e864c78adfc9bfcf7e534f2db2bfa8ae592b5d4b969"
+          },
+          "zero_offset_binding": {
+            "path": "/Users/tunguz/Programming/metal-graph/src/runtime/runtime.cpp",
+            "lines": [
+              276
+            ],
+            "sha256": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e"
+          },
+          "indirect_offset_binding": {
+            "path": "/Users/tunguz/Programming/metal-graph/src/runtime/runtime.cpp",
+            "lines": [
+              325
+            ],
+            "sha256": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e"
+          },
+          "stable_csr_fill": {
+            "path": "/Users/tunguz/Programming/metal-graph/src/graph/build.cpp",
+            "lines": [
+              85
+            ],
+            "sha256": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c"
+          },
+          "stored_edge_limit": {
+            "path": "/Users/tunguz/Programming/metal-graph/src/graph/build.cpp",
+            "lines": [
+              21
+            ],
+            "sha256": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c"
+          }
+        },
+        "native_adapter_implemented": false
+      }
+    },
+    {
+      "name": "graph.build_provenance",
+      "status": "pass",
+      "details": {
+        "module_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/python/metal_graph/__init__.py",
+        "extension_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/python/metal_graph/_core.cpython-313-darwin.so",
+        "version": "0.1.1",
+        "source_requested": "/Users/tunguz/Programming/metal-graph",
+        "extension_sha256": "4075b2580c400a741872e9ec20b72979145c97ccb9fb0d4d2cbb0ee1bf19fc94",
+        "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+        "environment": {},
+        "binary_source_match_verified": true,
+        "build_evidence_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/provenance.json",
+        "build_evidence_sha256": "51094e26a46f0fc13faa8a7ecca63083dc4cc44b4ba5c1329f7ed67a5520aeff",
+        "source_root": "/Users/tunguz/Programming/metal-graph",
+        "build_dir": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/build",
+        "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes"
+      }
+    },
+    {
+      "name": "graph.sorted_exact_ids",
+      "status": "pass",
+      "details": {
+        "exact_int64_above_2pow53": true,
+        "string_order": "sorted",
+        "module_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/python/metal_graph/__init__.py",
+        "extension_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/python/metal_graph/_core.cpython-313-darwin.so",
+        "version": "0.1.1",
+        "source_requested": "/Users/tunguz/Programming/metal-graph",
+        "extension_sha256": "4075b2580c400a741872e9ec20b72979145c97ccb9fb0d4d2cbb0ee1bf19fc94",
+        "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+        "environment": {},
+        "binary_source_match_verified": true,
+        "build_evidence_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/provenance.json",
+        "build_evidence_sha256": "51094e26a46f0fc13faa8a7ecca63083dc4cc44b4ba5c1329f7ed67a5520aeff",
+        "source_root": "/Users/tunguz/Programming/metal-graph",
+        "build_dir": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/build",
+        "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes"
+      }
+    },
+    {
+      "name": "graph.edges_snapshot_isolates",
+      "status": "pass",
+      "details": {
+        "stored_edge_counts_directed_undirected": {
+          "True": 4,
+          "False": 7
+        },
+        "snapshot": true,
+        "isolated_and_edgeless": true
+      }
+    },
+    {
+      "name": "graph.checked_limits",
+      "status": "pass",
+      "details": {
+        "rejections": [
+          "num_vertices: must be in [0, 2**31) (int32 id limit)",
+          "src/dst: vertex ids must be in [0, num_vertices)",
+          "edge weights must be finite and >= 0",
+          "edge weights must be finite and >= 0",
+          "src/dst: mixing signed and unsigned 64-bit integer ids would promote to float64 and corrupt large ids; cast both arrays to a common integer dtype (int64 or uint64) first"
+        ],
+        "huge_allocation_attempted": false,
+        "stored_edge_ceiling_evidence": "source inspection; no billion-edge allocation"
+      }
+    },
+    {
+      "name": "graph.canonical_order_transpose",
+      "status": "pass",
+      "details": {
+        "user_of_canon": [
+          0,
+          1,
+          3,
+          2,
+          4
+        ],
+        "uses_private_debug_api": true,
+        "csr_row_payload_not_exposed": true
+      }
+    },
+    {
+      "name": "graph.proposed_adapter_gap",
+      "status": "pass",
+      "details": {
+        "proposed_adapters_present": {
+          "from_arrow": false,
+          "from_csr": false
+        },
+        "evidence_kind": "capability-gap check",
+        "module_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/python/metal_graph/__init__.py",
+        "extension_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/python/metal_graph/_core.cpython-313-darwin.so",
+        "version": "0.1.1",
+        "source_requested": "/Users/tunguz/Programming/metal-graph",
+        "extension_sha256": "4075b2580c400a741872e9ec20b72979145c97ccb9fb0d4d2cbb0ee1bf19fc94",
+        "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+        "environment": {},
+        "binary_source_match_verified": true,
+        "build_evidence_path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/provenance.json",
+        "build_evidence_sha256": "51094e26a46f0fc13faa8a7ecca63083dc4cc44b4ba5c1329f7ed67a5520aeff",
+        "source_root": "/Users/tunguz/Programming/metal-graph",
+        "build_dir": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/runs/20261020T144653Z-5535b8d4/build",
+        "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes"
+      }
+    },
+    {
+      "name": "graph.native_descriptor_cpu_boundary",
+      "status": "pass",
+      "details": {
+        "scope": "S0 retained native descriptor -> CPU view -> existing Graph.from_edges -> host results",
+        "src_descriptor": {
+          "abi_version": 1,
+          "struct_size": 128,
+          "status": 0,
+          "allocation_id": 1,
+          "device_id": 4294968462,
+          "byte_offset": 16,
+          "byte_length": 20,
+          "capacity": 16384,
+          "owner_refs": 1,
+          "producer_complete": true,
+          "native_owner_gil_independent": true
+        },
+        "dst_descriptor": {
+          "abi_version": 1,
+          "struct_size": 128,
+          "status": 0,
+          "allocation_id": 1,
+          "device_id": 4294968462,
+          "byte_offset": 64,
+          "byte_length": 20,
+          "capacity": 16384,
+          "owner_refs": 1,
+          "producer_complete": true,
+          "native_owner_gil_independent": true
+        },
+        "input_offsets": [
+          16,
+          64
+        ],
+        "input_alias": true,
+        "input_owner_survives_producer": true,
+        "independent_khop_oracle": true,
+        "isolated_seed_and_duplicate_edges": true,
+        "arrow_output_alias": true,
+        "mlx_staging_buffer_alias": true,
+        "output_owners_survive_graph_and_producer": true,
+        "owner_counts_restored": true,
+        "copy_bytes": {
+          "input_fixture_write": 40,
+          "descriptor_to_cpu_view": 0,
+          "known_python_graph_snapshot": 40,
+          "internal_graph_build_and_result_materialization": null,
+          "host_result_to_arrow": 0,
+          "host_result_to_shared_metal": 32,
+          "shared_metal_to_mlx": 0
+        },
+        "copy_accounting_complete": false,
+        "native_graph_importer_implemented": false,
+        "new_graph_constructor_implemented": false,
+        "algorithm_execution": {
+          "op": "k_hop",
+          "path": "cpu",
+          "iterations": 2,
+          "ms": 0.042125,
+          "converged": null,
+          "final_delta_l1": null,
+          "stop_reason": "not_applicable"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,425 @@
+// The context buffer cache: Metal storage reuses idle buffers of the same
+// capacity, re-initializes them like new ones and keeps them charged until
+// eviction. CPU storage never caches. Run with --metal for the Metal cases.
+#include "ma_runtime.h"
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <vector>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s failed line %d: %s\n", __FILE__, __LINE__, #x); std::abort(); } } while (0)
+
+namespace {
+using Bytes = std::vector<uint8_t>;
+const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE)); // Metal capacities round to pages
+
+ma_context* create(uint32_t kind, uint64_t limit, uint32_t flags = 0, uint64_t external = 0) {
+    ma_context_options options{};
+    options.struct_size = sizeof(options);
+    options.abi_version = MA_RUNTIME_ABI_VERSION;
+    options.storage_kind = kind;
+    options.flags = flags;
+    options.memory_limit_bytes = limit;
+    options.external_reservation_bytes = external;
+    ma_context* result = nullptr;
+    CHECK(ma_context_create(&options, &result) == MA_OK);
+    return result;
+}
+struct Context {
+    ma_context* handle;
+    explicit Context(uint32_t kind, uint64_t limit = 64 << 20, uint32_t flags = 0) : handle(create(kind, limit, flags)) {}
+    ~Context() { ma_context_release(handle); }
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+};
+ma_memory_info memory(ma_context* ctx) {
+    ma_memory_info info{};
+    info.struct_size = sizeof(info);
+    info.abi_version = MA_RUNTIME_ABI_VERSION;
+    CHECK(ma_context_memory_info(ctx, &info) == MA_OK);
+    CHECK(info.total_bytes == info.owned_bytes + info.borrowed_bytes + info.reserved_bytes + info.cached_bytes +
+                                  info.external_bytes);
+    CHECK(info.total_bytes <= info.limit_bytes && info.peak_bytes <= info.limit_bytes);
+    return info;
+}
+ma_execution_info counters(ma_context* ctx) {
+    ma_execution_info info{};
+    info.struct_size = sizeof(info);
+    info.abi_version = MA_RUNTIME_ABI_VERSION;
+    CHECK(ma_context_execution_info(ctx, &info) == MA_OK);
+    return info;
+}
+uint64_t cache_limit(ma_context* ctx) {
+    uint64_t value = 1;
+    CHECK(ma_context_cache_limit(ctx, &value) == MA_OK);
+    return value;
+}
+ma_buffer* zeros(ma_context* ctx, uint64_t bytes) {
+    ma_buffer* result = nullptr;
+    CHECK(ma_buffer_zeros(ctx, bytes, &result) == MA_OK);
+    return result;
+}
+ma_buffer* copy(ma_context* ctx, const Bytes& data) {
+    ma_buffer* result = nullptr;
+    CHECK(ma_buffer_copy_from_host(ctx, data.data(), data.size(), &result) == MA_OK);
+    return result;
+}
+Bytes bytes(const ma_buffer* buffer) {
+    const void* data = nullptr;
+    uint64_t size = 0;
+    CHECK(ma_buffer_data(buffer, &data, &size) == MA_OK);
+    const auto* begin = static_cast<const uint8_t*>(data);
+    return size ? Bytes(begin, begin + size) : Bytes{};
+}
+// The allocation behind a buffer, read through a short-lived export.
+struct Backing {
+    const void* metal;
+    const uint8_t* host;
+    uint64_t capacity, id;
+    Bytes all; // every capacity byte, padding included
+};
+Backing backing(const ma_buffer* buffer) {
+    ma_buffer_view view{};
+    CHECK(ma_buffer_export(buffer, &view) == MA_OK);
+    const auto* host = static_cast<const uint8_t*>(view.host_base);
+    Backing result{view.metal_buffer, host, view.capacity, view.allocation_id, Bytes(host, host + view.capacity)};
+    view.release(view.owner);
+    return result;
+}
+// Logical sizes whose padded capacity is exactly `pages` pages.
+uint64_t logical(uint64_t pages) { return pages * page - 64; }
+bool all_equal(const uint8_t* begin, const uint8_t* end, uint8_t value) {
+    for (; begin != end; ++begin)
+        if (*begin != value) return false;
+    return true;
+}
+
+void limits_and_options() {
+    {
+        Context ctx(MA_BUFFER_METAL);
+        CHECK(cache_limit(ctx.handle) == (64u << 20) / 4); // a quarter of the budget by default
+        CHECK(ma_context_set_cache_limit(ctx.handle, 5 * page) == MA_OK && cache_limit(ctx.handle) == 5 * page);
+        CHECK(ma_context_set_cache_limit(ctx.handle, 0) == MA_OK && cache_limit(ctx.handle) == 0);
+        CHECK(ma_context_cache_limit(ctx.handle, nullptr) == MA_EINVAL);
+    }
+    auto* external = create(MA_BUFFER_METAL, 64 << 20, 0, 16 << 20);
+    CHECK(cache_limit(external) == (48u << 20) / 4); // the budget left after external headroom
+    ma_context_release(external);
+    uint64_t value = 0;
+    CHECK(ma_context_cache_limit(nullptr, &value) == MA_EINVAL);
+    CHECK(ma_context_set_cache_limit(nullptr, 0) == MA_EINVAL);
+    CHECK(ma_context_trim(nullptr) == MA_EINVAL);
+
+    ma_context_options options{};
+    options.struct_size = sizeof(options);
+    options.abi_version = MA_RUNTIME_ABI_VERSION;
+    options.storage_kind = MA_BUFFER_METAL;
+    options.memory_limit_bytes = 1 << 20;
+    ma_context* rejected = nullptr;
+    options.flags = MA_CONTEXT_POISON_UNWRITTEN << 1; // undefined bits are refused
+    CHECK(ma_context_create(&options, &rejected) == MA_EINVAL && !rejected);
+    options.flags = MA_CONTEXT_POISON_UNWRITTEN;
+    CHECK(ma_context_create(&options, &rejected) == MA_OK && rejected);
+    ma_context_release(rejected);
+}
+
+void reuse_by_capacity() {
+    Context ctx(MA_BUFFER_METAL);
+    const auto start = counters(ctx.handle);
+    auto* first = zeros(ctx.handle, logical(3));
+    const auto original = backing(first);
+    CHECK(original.capacity == 3 * page);
+    ma_buffer_release(first);
+    auto info = memory(ctx.handle);
+    CHECK(info.owned_bytes == 0 && info.cached_bytes == 3 * page && info.allocation_count == 0);
+    CHECK(info.total_bytes == 3 * page && info.reserved_bytes == 0);
+
+    // The same page-rounded capacity is served from the cache under a new identity.
+    auto* second = zeros(ctx.handle, logical(3) - 100);
+    const auto reused = backing(second);
+    CHECK(reused.metal == original.metal && reused.host == original.host && reused.capacity == 3 * page);
+    CHECK(reused.id != original.id);
+    auto after = counters(ctx.handle);
+    CHECK(after.native_allocations == start.native_allocations + 1 && after.cached_reuses == start.cached_reuses + 1);
+    info = memory(ctx.handle);
+    CHECK(info.cached_bytes == 0 && info.owned_bytes == 3 * page && info.allocation_count == 1);
+
+    // Another capacity allocates natively, even with a larger buffer cached.
+    ma_buffer_release(second);
+    auto* smaller = zeros(ctx.handle, logical(2));
+    CHECK(backing(smaller).metal != original.metal);
+    after = counters(ctx.handle);
+    CHECK(after.native_allocations == start.native_allocations + 2 && after.cached_reuses == start.cached_reuses + 1);
+    ma_buffer_release(smaller);
+    CHECK(memory(ctx.handle).cached_bytes == 5 * page);
+
+    // Among equal capacities, the most recently cached buffer is reused first.
+    auto* a = zeros(ctx.handle, logical(1));
+    auto* b = zeros(ctx.handle, logical(1));
+    const auto newest = backing(b).metal;
+    ma_buffer_release(a);
+    ma_buffer_release(b);
+    auto* c = zeros(ctx.handle, logical(1));
+    CHECK(backing(c).metal == newest);
+    ma_buffer_release(c);
+}
+
+void reused_storage_is_reinitialized() {
+    Context ctx(MA_BUFFER_METAL);
+    const Bytes dirty(logical(2), 0x5a);
+    auto* first = copy(ctx.handle, dirty);
+    const auto original = backing(first);
+    CHECK(all_equal(original.all.data() + dirty.size(), original.all.data() + original.capacity, 0));
+    ma_buffer_release(first);
+
+    // A shorter zeroed request reads zero across the whole capacity, including
+    // formerly dirty bytes that are now padding.
+    auto* zeroed = zeros(ctx.handle, logical(2) - 5000);
+    const auto cleared = backing(zeroed);
+    CHECK(cleared.metal == original.metal && all_equal(cleared.all.data(), cleared.all.data() + cleared.capacity, 0));
+    ma_buffer_release(zeroed);
+
+    // A shorter copy rewrites its bytes; stale bytes beyond it become zero padding.
+    ma_buffer_release(copy(ctx.handle, dirty));
+    const Bytes shorter(logical(2) - 5000, 0x11);
+    auto* rewritten = copy(ctx.handle, shorter);
+    const auto padded = backing(rewritten);
+    CHECK(padded.metal == original.metal && padded.capacity == 2 * page);
+    CHECK(bytes(rewritten) == shorter);
+    CHECK(all_equal(padded.all.data() + shorter.size(), padded.all.data() + padded.capacity, 0));
+    ma_buffer_release(rewritten);
+}
+
+// Poison fills storage a producer promised to overwrite; correct producers
+// hide it completely, and zeroed storage is unaffected.
+void poison_is_invisible_to_complete_producers(uint32_t kind) {
+    Context ctx(kind, 64 << 20, MA_CONTEXT_POISON_UNWRITTEN);
+    const Bytes data(5000, 0x3c);
+    for (int round = 0; round < 3; ++round) { // fresh, then reused (Metal)
+        auto* copied = copy(ctx.handle, data);
+        const auto view = backing(copied);
+        CHECK(bytes(copied) == data && all_equal(view.all.data() + data.size(), view.all.data() + view.capacity, 0));
+        ma_buffer_release(copied);
+        auto* zeroed = zeros(ctx.handle, data.size());
+        const auto cleared = backing(zeroed);
+        CHECK(all_equal(cleared.all.data(), cleared.all.data() + cleared.capacity, 0));
+        ma_buffer_release(zeroed);
+    }
+    // Native CPU primitives write every output byte.
+    const std::vector<uint64_t> values{5, 1, 4, 2, 3};
+    const Bytes raw(reinterpret_cast<const uint8_t*>(values.data()),
+                    reinterpret_cast<const uint8_t*>(values.data() + values.size()));
+    auto* input = copy(ctx.handle, raw);
+    ma_buffer* scanned = nullptr;
+    CHECK(ma_cpu_exclusive_scan_u64(ctx.handle, input, 0, 5, 1, MA_EXECUTION_CPU, &scanned) == MA_OK);
+    const std::vector<uint64_t> prefixes{0, 5, 6, 10, 12, 15};
+    CHECK(bytes(scanned) == Bytes(reinterpret_cast<const uint8_t*>(prefixes.data()),
+                                  reinterpret_cast<const uint8_t*>(prefixes.data() + prefixes.size())));
+    ma_fixed_width_view keys{sizeof(keys), MA_RUNTIME_ABI_VERSION, input, nullptr, 0, 0, 5, 8, 0};
+    ma_sort_pairs_result sorted{};
+    CHECK(ma_cpu_sort_pairs(ctx.handle, &keys, nullptr, 3, MA_EXECUTION_CPU, &sorted) == MA_OK);
+    const std::vector<uint64_t> order{1, 3, 4, 2, 0};
+    CHECK(bytes(sorted.values) == Bytes(reinterpret_cast<const uint8_t*>(order.data()),
+                                        reinterpret_cast<const uint8_t*>(order.data() + order.size())));
+    for (auto* buffer : {input, scanned, sorted.keys, sorted.values}) ma_buffer_release(buffer);
+}
+
+void eviction_under_budget_pressure() {
+    Context ctx(MA_BUFFER_METAL, 10 * page);
+    CHECK(ma_context_set_cache_limit(ctx.handle, 10 * page) == MA_OK);
+    std::vector<const void*> cached;
+    std::vector<ma_buffer*> held;
+    for (int index = 0; index < 4; ++index) {
+        held.push_back(zeros(ctx.handle, logical(2)));
+        cached.push_back(backing(held.back()).metal);
+    }
+    for (auto* buffer : held) ma_buffer_release(buffer); // cached oldest first: 0, 1, 2, 3
+    CHECK(memory(ctx.handle).cached_bytes == 8 * page);
+
+    // Six pages fit only after evicting the two least recently cached buffers.
+    auto* big = zeros(ctx.handle, logical(6));
+    auto info = memory(ctx.handle);
+    CHECK(info.cached_bytes == 4 * page && info.owned_bytes == 6 * page && info.total_bytes == 10 * page);
+    // Admission precedes reuse: this reservation evicts buffer 2, then the
+    // allocation reuses buffer 3, the most recently cached.
+    auto* again = zeros(ctx.handle, logical(2));
+    CHECK(backing(again).metal == cached[3]);
+    info = memory(ctx.handle);
+    CHECK(info.cached_bytes == 0 && info.owned_bytes == 8 * page && info.total_bytes == 8 * page);
+    const auto before_next = counters(ctx.handle);
+    auto* next = zeros(ctx.handle, logical(2)); // nothing cached: a native allocation
+    CHECK(counters(ctx.handle).native_allocations == before_next.native_allocations + 1);
+    info = memory(ctx.handle);
+    CHECK(info.cached_bytes == 0 && info.owned_bytes == 10 * page);
+
+    // With nothing left to evict, admission fails and changes nothing.
+    ma_buffer* refused = reinterpret_cast<ma_buffer*>(uintptr_t{0x10});
+    CHECK(ma_buffer_zeros(ctx.handle, 1, &refused) == MA_EOOM && refused == reinterpret_cast<ma_buffer*>(uintptr_t{0x10}));
+    info = memory(ctx.handle);
+    CHECK(info.owned_bytes == 10 * page && info.reserved_bytes == 0 && info.peak_bytes == 10 * page);
+    for (auto* buffer : {big, again, next}) ma_buffer_release(buffer);
+    info = memory(ctx.handle);
+    CHECK(info.owned_bytes == 0 && info.cached_bytes == 10 * page && info.allocation_count == 0);
+}
+
+void cache_limit_bounds_idle_storage() {
+    Context ctx(MA_BUFFER_METAL);
+    CHECK(ma_context_set_cache_limit(ctx.handle, 3 * page) == MA_OK);
+    auto* a = zeros(ctx.handle, logical(2));
+    auto* b = zeros(ctx.handle, logical(2));
+    const auto kept = backing(b).metal;
+    ma_buffer_release(a);
+    ma_buffer_release(b); // evicts a to stay within three pages
+    CHECK(memory(ctx.handle).cached_bytes == 2 * page);
+    auto* reused = zeros(ctx.handle, logical(2));
+    CHECK(backing(reused).metal == kept);
+    ma_buffer_release(reused);
+
+    // A buffer larger than the limit is freed rather than cached.
+    ma_buffer_release(zeros(ctx.handle, logical(4)));
+    CHECK(memory(ctx.handle).cached_bytes == 2 * page);
+    // Shrinking the limit evicts down to it; zero disables caching.
+    CHECK(ma_context_set_cache_limit(ctx.handle, page) == MA_OK);
+    CHECK(memory(ctx.handle).cached_bytes == 0 && memory(ctx.handle).total_bytes == 0);
+    CHECK(ma_context_set_cache_limit(ctx.handle, 0) == MA_OK);
+    const auto before = counters(ctx.handle);
+    for (int round = 0; round < 3; ++round) ma_buffer_release(zeros(ctx.handle, logical(1)));
+    const auto after = counters(ctx.handle);
+    CHECK(after.native_allocations == before.native_allocations + 3 && after.cached_reuses == before.cached_reuses);
+    CHECK(memory(ctx.handle).total_bytes == 0);
+}
+
+void trim_and_context_release() {
+    auto* ctx = create(MA_BUFFER_METAL, 64 << 20);
+    for (uint64_t pages = 1; pages <= 3; ++pages) ma_buffer_release(zeros(ctx, logical(pages)));
+    CHECK(memory(ctx).cached_bytes == 6 * page);
+    CHECK(ma_context_trim(ctx) == MA_OK);
+    auto info = memory(ctx);
+    CHECK(info.cached_bytes == 0 && info.total_bytes == 0);
+
+    // Releasing the context frees its cache; surviving buffers free directly later.
+    const Bytes pattern(3000, 0x77);
+    auto* survivor = copy(ctx, pattern);
+    ma_buffer_release(zeros(ctx, logical(2)));
+    ma_context_release(ctx);
+    CHECK(bytes(survivor) == pattern);
+    ma_buffer_release(survivor);
+}
+
+void live_views_are_never_cached() {
+    Context ctx(MA_BUFFER_METAL);
+    auto* owner = zeros(ctx.handle, logical(2));
+    const auto original = backing(owner).metal;
+    ma_buffer_view exported{};
+    CHECK(ma_buffer_export(owner, &exported) == MA_OK);
+    ma_buffer* slice = nullptr;
+    CHECK(ma_buffer_slice(owner, 64, 128, &slice) == MA_OK);
+    ma_buffer_release(owner);
+    // The export and the slice keep the allocation live: nothing to reuse.
+    auto* fresh = zeros(ctx.handle, logical(2));
+    CHECK(backing(fresh).metal != original);
+    exported.release(exported.owner);
+    auto* still = zeros(ctx.handle, logical(2));
+    CHECK(backing(still).metal != original);
+    ma_buffer_release(slice);
+    auto* reused = zeros(ctx.handle, logical(2));
+    CHECK(backing(reused).metal == original);
+    for (auto* buffer : {fresh, still, reused}) ma_buffer_release(buffer);
+}
+
+void concurrent_reuse_never_aliases_live_buffers() {
+    Context ctx(MA_BUFFER_METAL, 1ull << 30);
+    std::atomic<int> failures{0};
+    std::vector<std::thread> threads;
+    for (int thread = 0; thread < 8; ++thread)
+        threads.emplace_back([&, thread] {
+            ma_buffer* previous = nullptr;
+            Bytes expected;
+            for (int round = 0; round < 300; ++round) {
+                const Bytes data(logical(1 + round % 3), static_cast<uint8_t>(thread * 31 + round));
+                ma_buffer* current = nullptr;
+                if (ma_buffer_copy_from_host(ctx.handle, data.data(), data.size(), &current) != MA_OK) {
+                    failures.fetch_add(1);
+                    break;
+                }
+                // Neither the new buffer nor the one still held may share storage.
+                if (bytes(current) != data || (previous && bytes(previous) != expected)) failures.fetch_add(1);
+                ma_buffer_release(previous);
+                previous = current;
+                expected = data;
+            }
+            ma_buffer_release(previous);
+        });
+    for (auto& thread : threads) thread.join();
+    CHECK(failures.load() == 0);
+    const auto info = memory(ctx.handle);
+    CHECK(info.owned_bytes == 0 && info.reserved_bytes == 0 && info.allocation_count == 0);
+    CHECK(info.cached_bytes <= cache_limit(ctx.handle) && info.total_bytes == info.cached_bytes);
+    CHECK(counters(ctx.handle).cached_reuses > 0);
+}
+
+void fork_leaves_the_cache_alone() {
+    Context ctx(MA_BUFFER_METAL);
+    auto* first = zeros(ctx.handle, logical(2));
+    const auto original = backing(first).metal;
+    ma_buffer_release(first);
+    const auto child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        alarm(10);
+        auto* sentinel = reinterpret_cast<ma_buffer*>(uintptr_t{0x20});
+        ma_buffer* out = sentinel;
+        CHECK(ma_buffer_zeros(ctx.handle, logical(2), &out) == MA_ESTATE && out == sentinel);
+        CHECK(ma_context_trim(ctx.handle) == MA_ESTATE);
+        CHECK(ma_context_set_cache_limit(ctx.handle, 0) == MA_ESTATE);
+        auto* fresh = create(MA_BUFFER_METAL, 1 << 20);
+        CHECK(ma_buffer_zeros(fresh, 64, &out) == MA_ESTATE && out == sentinel);
+        _exit(0);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    auto* reused = zeros(ctx.handle, logical(2));
+    CHECK(backing(reused).metal == original);
+    ma_buffer_release(reused);
+}
+
+void cpu_storage_never_caches() {
+    Context ctx(MA_BUFFER_CPU);
+    CHECK(cache_limit(ctx.handle) == 0);
+    CHECK(ma_context_set_cache_limit(ctx.handle, page) == MA_ENOTSUP && cache_limit(ctx.handle) == 0);
+    CHECK(ma_context_set_cache_limit(ctx.handle, 0) == MA_OK && ma_context_trim(ctx.handle) == MA_OK);
+    const auto before = counters(ctx.handle);
+    for (int round = 0; round < 3; ++round) ma_buffer_release(zeros(ctx.handle, 1000));
+    const auto after = counters(ctx.handle);
+    CHECK(after.native_allocations == before.native_allocations + 3 && after.cached_reuses == 0);
+    const auto info = memory(ctx.handle);
+    CHECK(info.cached_bytes == 0 && info.total_bytes == 0);
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const bool metal = argc == 2 && std::strcmp(argv[1], "--metal") == 0;
+    cpu_storage_never_caches();
+    poison_is_invisible_to_complete_producers(MA_BUFFER_CPU);
+    if (!metal) {
+        std::puts("CPU storage never caches buffers; poison stays invisible to complete producers");
+        return 0;
+    }
+    limits_and_options();
+    reuse_by_capacity();
+    reused_storage_is_reinitialized();
+    poison_is_invisible_to_complete_producers(MA_BUFFER_METAL);
+    eviction_under_budget_pressure();
+    cache_limit_bounds_idle_storage();
+    trim_and_context_release();
+    live_views_are_never_cached();
+    concurrent_reuse_never_aliases_live_buffers();
+    fork_leaves_the_cache_alone();
+    std::puts("Metal buffer cache reuse, re-initialization, accounting, eviction and lifetime checks passed");
+}

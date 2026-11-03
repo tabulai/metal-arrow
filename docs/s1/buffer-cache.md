@@ -1,0 +1,157 @@
+# S1 buffer cache: reusing Metal storage
+
+The eighth S1 increment stops GPU routes from paying for fresh allocations on
+every call. Each Metal-storage context keeps a cache of idle buffers and reuses
+them for later allocations of the same capacity. Producers that overwrite every
+byte also stop zero-filling their outputs. The decision record is
+[ADR 0004](../adr/0004-context-buffer-cache.md); the API is in
+[`ma_runtime.h`](../../include/ma_runtime.h) and the implementation in
+`src/runtime/storage.cpp`.
+
+## Why
+
+The [first GPU measurements](../../bench/results/s1-gpu/m4/gpu-primitives.md) put
+wall time at 2-6.5x the GPU busy time. Fresh Metal storage zero-fills at about
+29 GB/s because every page faults in, against about 270 GB/s for reused CPU
+heap memory. Each GiB of new outputs and scratch then costs 48-58 ms of host
+time per call.
+
+## Cache contract
+
+- **What is cached.** Owned Metal storage, when its last reference goes away:
+  the buffer handle, slices and exports. Live storage is never cached, and
+  borrowed or CPU storage never is.
+- **Reuse.** An allocation of exactly the same page-rounded capacity takes the
+  most recently cached buffer, under a new allocation ID. Charged capacities
+  are identical to a fresh allocation.
+- **Contents.** Reused storage reads like new storage (below).
+- **Accounting.** Cached bytes stay charged to the context, as `cached_bytes`
+  inside `total_bytes`; `owned_bytes` and `allocation_count` cover live
+  storage only.
+- **Limit.** A quarter of `memory_limit_bytes` minus
+  `external_reservation_bytes` by default. `ma_context_cache_limit` reads it;
+  `ma_context_set_cache_limit` changes it, where shrinking evicts and 0 disables
+  caching.
+- **Eviction.** Least recently cached first: when an admission needs room
+  (before `MA_EOOM`), when the cache would exceed its limit, and when Metal
+  refuses an allocation (then one retry). `ma_context_trim` frees everything
+  cached. Releasing the last context handle frees the cache; buffers that
+  outlive their context free their storage directly.
+- **CPU storage** never caches: the limit is 0 and a nonzero limit returns
+  `MA_ENOTSUP`. Reused heap memory is already cheap there.
+
+Admission precedes reuse, so under budget pressure a reservation may evict the
+very buffer it would have reused. Reuse is safe because every route completes
+its GPU work before returning, so no command references storage once it can be
+released.
+
+## Initial contents and poisoning
+
+New storage has a fill policy. Padding from the logical end to the capacity is
+zero either way, so the Arrow padding guarantee holds for reused storage too:
+
+- **`zero`**, the default, zeroes the whole capacity.
+- **`unfilled`** is reserved for producers that write every logical byte, and
+  leaves those bytes uninitialized. It is used for every GPU route output, the
+  scratch that kernels overwrite, the raw CPU primitives' outputs, and copies
+  from host memory or imported descriptors.
+
+Accumulators (error flags, digit histograms) and column-level builders keep
+`zero`.
+
+The context flag `MA_CONTEXT_POISON_UNWRITTEN` fills unfilled bytes with 0xA5.
+A producer that skips a byte then differs from the CPU oracle or the expected
+value, instead of passing by reading zeroed or stale memory. The forced-GPU
+tests run with it.
+
+`ma_context_execution_info` adds `native_allocations` (new CPU or Metal
+allocations) and `cached_reuses` (cache hits), so tests and benchmarks can
+assert where storage came from.
+
+## Tests
+
+`tests/native/buffer_cache_test.cpp` checks, on Metal storage:
+
+- reuse by exact capacity with a new identity, most recently cached first;
+- zeroed and re-padded contents after dirty reuse, and poison hidden by
+  complete producers;
+- eviction order under budget pressure, including the admission-before-reuse
+  case;
+- cache limits, trimming and context release;
+- exports and slices that pin live storage;
+- eight threads reusing buffers without aliasing a live one;
+- an untouched cache across `fork`.
+
+On CPU storage it checks that nothing is cached.
+
+`tests/native/gpu_test.cpp` now poisons every context. A new steady-state case
+requires each route to allocate nothing new on its second and third calls.
+`tests/s1/test_native_gpu.py` checks warm reuse, cached accounting and trimming
+through the C ABI. Three existing Metal-storage assertions that expected
+`total_bytes == 0` after release now expect `total_bytes == cached_bytes`;
+one also checks that a trim returns it to zero.
+
+## Measurements
+
+Same-session records on the M4 Max, from `bench/s1/gpu_primitives.py` with the
+NumPy and PyArrow baselines skipped:
+
+- [before](../../bench/results/s1-reuse/m4/before/gpu-primitives.md), library
+  `ef68f30d`;
+- [after](../../bench/results/s1-reuse/m4/after/gpu-primitives.md), library
+  `221db9c1`;
+- a [control](../../bench/results/s1-reuse/m4/after-no-cache/gpu-primitives.md)
+  from the same build with the cache disabled.
+
+`bench/s1/compare.py` generated the [comparison](../../bench/results/s1-reuse/m4/comparison.md).
+Medians of 20 warm calls at 64M rows, in milliseconds:
+
+| Primitive | GPU before | GPU after (busy) | No cache | Speedup |
+|---|---|---|---|---|
+| checked exclusive scan, uint64 | 32.5 | 4.0 (3.8) | 14.2 | 8.1x |
+| take int64 | 50.5 | 19.0 (18.6) | 29.2 | 2.7x |
+| take int64, 10% nulls on each side | 51.5 | 22.9 (22.5) | 33.1 | 2.2x |
+| sort positions, 32-bit keys | 116.1 | 39.6 (39.2) | 70.3 | 2.9x |
+| sort positions, 64-bit keys | 203.7 | 101.5 (100.9) | 142.5 | 2.0x |
+| invert permutation, uint64 | 52.1 | 19.7 (19.3) | 30.7 | 2.6x |
+
+**Warm calls.** Warm GPU calls allocate nothing: zero new and 3-8 reused buffers
+per call. They finish within 0.2-0.7 ms of GPU busy time at 16M and 64M rows,
+where before wall time was up to 5.4x busy time. The GPU routes are 2.0-3.9x
+faster at 16M rows and 1.2-1.9x faster at 1M.
+
+**Where the gain comes from.** The control splits it: skipping the zero fill
+gives 60-68% at 64M rows, and reuse gives the rest. Reuse also cut the scan's
+GPU busy time from 6.1 to 3.8 ms, so fresh pages cost the GPU as well as the
+host. A reused zeroed Metal buffer fills at 267 GB/s, like reused CPU heap
+memory, against 30 GB/s fresh.
+
+**Native CPU routes.** On Metal storage they are 1-14% faster: outputs are
+reused and written once. On CPU storage they are unchanged within run-to-run
+variation; the scalar CPU scan alone varies about 10% between runs.
+
+**What remains.** The first call in a process still costs 6-9 ms: runtime load,
+pipeline creation and fresh storage. Idle gaps also remain. After 3.5 s of
+idle, a 16M-row call takes 9-32 ms longer than its warm median, because the
+operating system unwires idle pages whether pooled or not.
+
+**Against the earlier baselines.** Compared with the
+[earlier NumPy and PyArrow baselines](../../bench/results/s1-gpu/m4/gpu-primitives.md),
+PyArrow's 1M-row take (0.82 ms) is now level with the GPU route (0.87 ms),
+rather than ahead of it.
+
+These are single-host runs against single-threaded native CPU routes. Polars
+is not measured. AUTO still selects the CPU.
+
+## Limits and next steps
+
+- Reuse needs an identical page-rounded capacity, so shapes that vary between
+  calls allocate fresh storage. Size classes or slab sub-allocation of small
+  buffers would widen reuse, at a measured memory cost.
+- Admission precedes reuse. Capacity-aware reservations would let a reservation
+  claim cached storage instead of evicting it under pressure.
+- Idle unwiring is untouched; the plan keeps residency keep-alive off until
+  its latency, memory and energy costs are measured.
+- Asynchronous submission must track completion before storage can be
+  recycled.
+- `scratch_bytes` is still not tracked separately from owned and reserved bytes.

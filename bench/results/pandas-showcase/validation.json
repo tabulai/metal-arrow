@@ -1,0 +1,62 @@
+{
+  "created_at": "2026-10-23T17:01:33.578317+00:00",
+  "environment": {
+    "python": "3.13.3",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "os": "26.6.2",
+    "hardware": "Apple M4 Max",
+    "gpu": [
+      "Chipset Model: Apple M4 Max",
+      "Total Number of Cores: 40",
+      "Metal Support: Metal 4"
+    ],
+    "physical_memory_bytes": 137438953472,
+    "packages": {
+      "numpy": "2.5.2",
+      "pyarrow": "20.0.0",
+      "pandas": "3.0.5"
+    },
+    "library": "/Users/tunguz/Programming/metal-arrow/.build/s1/libmetalarrow.dylib",
+    "library_sha256": "79d406cb630872ec3ca421507245758b42a521740f98566735b32eb3529a1e52"
+  },
+  "scope": "Local M4 only; examples and review, no native implementation changes",
+  "native": {
+    "command": "ctest --test-dir .build/s1 --output-on-failure",
+    "passed": 32,
+    "failed": 0
+  },
+  "s1_python": {
+    "command": "python3 -B -m unittest discover -s tests/s1 -v",
+    "passed": 137,
+    "failed": 0,
+    "skipped": 0
+  },
+  "new_pandas_tests": {
+    "passed": 15,
+    "failed": 0,
+    "skipped": 0,
+    "path": "tests/s1/test_pandas_gpu_examples.py",
+    "sha256": "772ba9d2aca64579cec3268cf2da95f4ab19a2121780da5f57cb821027e50eb2"
+  },
+  "cpu_only_new_tests": {
+    "passed": 3,
+    "failed": 0,
+    "skipped": 12,
+    "library_sha256": "1d25445c52546a2be4d540741e79077cbeda94256134f5f1e6c9b1b5f106a919"
+  },
+  "s0_python": {
+    "passed": 82,
+    "class_setup_errors": 1,
+    "tests_blocked_by_setup": 7,
+    "reason": "Graph source has changed since the recorded build"
+  },
+  "source_sha256": "13a0ac2e91de35a26148ee7f45123c295d3ae71ebfa542d74510380908ec432a",
+  "artifact_sha256": {
+    "m4/arrow-1m.json": "02a823d43dcac02766d6dd5501d5a460e041fffbf2ffb026ae062def0394488d",
+    "m4/native-tests.log": "ce312801e94c9faf852691dd4c83659490791248cebb094b21bedf796062beaa",
+    "m4/nullable-1024.json": "68a40e8acb56c2e5bdc39d91e7d75d2dd31a4a6382b5e6c96565e0863e1a9d29",
+    "m4/nullable-1m.json": "2423ee4a47f851ffee960e298427fe16dfdbf214dd2a76f80763e9c5a525f856",
+    "m4/s0-tests.log": "2dd54c3e2b71e9668234f55b96f178b1d503c6c9df1656f2f9c6131bcda78ce6",
+    "m4/s1-tests.log": "b3db3c2f56645cd6e442113ea076ceca0817b227afbc9f79abb14f8d11a5e030"
+  }
+}

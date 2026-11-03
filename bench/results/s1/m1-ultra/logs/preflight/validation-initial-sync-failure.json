@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "status": "fail",
+  "created_at": "2026-10-21T00:46:32.198585+00:00",
+  "stage": "S1 first slice",
+  "remote_stage": "/tmp/metal-arrow-s1.KVM1yh",
+  "source_manifest_sha256": "91d1e59021dc0080f9e428628f67e8b89e5008b9db3c61beae4d2a56a4588a2d",
+  "source_file_count": 52,
+  "commands": [],
+  "failures": [
+    "AssertionError: copied source differs from frozen local manifest"
+  ],
+  "environment": {
+    "python": "3.13.11 (main, Dec  5 2025, 16:06:33) [Clang 17.0.0 (clang-1700.4.4.1)]",
+    "python_executable": "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+    "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "variables": {
+      "MA_S0_NATIVE_DIR": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow/.build/s1-metal/python",
+      "MA_S1_LIBRARY": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow/.build/s1-metal/libmetalarrow.dylib",
+      "MA_S0_GRAPH_SOURCE": "/tmp/metal-arrow-s0.V5idzo/metal-graph",
+      "MA_S0_GRAPH_PROVENANCE": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+      "MA_S0_GEOSPATIAL_SOURCE": "/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+      "MA_METAL_CPP_DIR": "/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp"
+    },
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "nanobind": "2.13.0"
+    }
+  },
+  "limitations": [
+    "Remote ASan/UBSan was not rerun; root validated that configuration locally.",
+    "This validates owned shared Metal storage and native CPU primitives; no GPU kernels, foreign Metal wrapping, adapter or performance gain is claimed."
+  ],
+  "source_before_sha256": "f7687fa5f36c3dd1f94124194c818d0b591c9116a6300925ed18b975a4dc4bec",
+  "source_after_sha256": "f7687fa5f36c3dd1f94124194c818d0b591c9116a6300925ed18b975a4dc4bec",
+  "source_identity_unchanged": false,
+  "source_differences": {
+    "CMakeLists.txt": {
+      "expected": "c26691e23b2f8118536dd9cb28c594e76f785b2a5dbd207af480eb65399ab865",
+      "actual": "cffd4a9d477f4a2d3737b0503e13f43ec9ec89faf523096cebb7b14adbd1c456"
+    }
+  },
+  "finished_at": "2026-10-21T00:46:32.243229+00:00"
+}

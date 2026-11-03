@@ -1,0 +1,39 @@
+{
+  "id": "G1",
+  "schema_version": 1,
+  "fixture_status": "synthetic contract baseline; not the required real-user release workload",
+  "generator": "numpy.random.Generator(PCG64(seed)); directed uniform edges with a covering ring, duplicate edges and a self-loop",
+  "seed": 1729,
+  "sizes": {
+    "smoke": {"edges": 4096, "vertices": 256, "chunk_rows": 512},
+    "medium": {"edges": 262144, "vertices": 16384, "chunk_rows": 32768},
+    "large": {"edges": 4194304, "vertices": 262144, "chunk_rows": 524288}
+  },
+  "external_id_base": 9007199254740992,
+  "external_id_stride": 3,
+  "semantics": {
+    "directed": true,
+    "weighted": false,
+    "external_id_order": "sorted exact int64",
+    "duplicates": "preserve original edge IDs",
+    "self_loops": "preserve",
+    "null_endpoints": "absent; rejection is a future adapter requirement",
+    "operation": "k_hop",
+    "seed_user_indices": [0, 7],
+    "k": 2,
+    "direction": "in",
+    "caps": null
+  },
+  "output": {
+    "vertices": {"user_index": "uint32", "external_id": "int64"},
+    "edges": {"input_edge_id": "uint32"},
+    "order": "ascending USER vertex indices and ascending original input edge IDs"
+  },
+  "oracle": "Independent NumPy boolean reachability for k incoming hops; select original edges whose two endpoints are reached; exact array equality",
+  "timing": {
+    "includes": ["Arrow-to-NumPy conversion", "public Graph.from_edges including factorization/build/snapshot copies", "first public k_hop including lazy transpose", "Arrow result materialization"],
+    "excludes": ["fixture generation", "independent correctness oracle", "output hashing", "separately reported repeated query"],
+    "phase_limit": "No public separate factorization/CSR/transpose timers; report combined phases rather than instrument private execution",
+    "execution": "unchanged existing process mode; record actual last_run_info and MG_* environment"
+  }
+}

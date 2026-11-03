@@ -1,0 +1,236 @@
+# Metal Arrow
+
+An Arrow-compatible Metal backend in development for pandas, metal-graph and
+mlx-geospatial. **S1 is in progress** with an experimental native shared library:
+retained CPU/Metal storage, allocation admission, native CPU take/scan,
+[Arrow columns, chunks and native C import/export](docs/s1/arrow-columns.md),
+[schema-preserving column/chunk take and filter](docs/s1/selection.md),
+[tables over independently chunked columns](docs/s1/tables.md),
+[stable sorting and permutation inversion](docs/s1/sorting.md),
+[factorization with dictionary encode/decode](docs/s1/factorization.md), a
+[Metal compute runtime with forced-GPU routes](docs/s1/gpu-execution.md) for the
+raw take, scan, sort and inversion primitives, a
+[per-context Metal buffer cache](docs/s1/buffer-cache.md) that reuses released storage,
+[forced-GPU column, chunk and table routes](docs/s1/gpu-columns.md) for
+selection, sorting and inversion, and
+[construction and segment primitives](docs/s1/construction.md) (histogram,
+stable descending positions, gather, COO symmetrization, stable COO→CSR,
+segment boundaries and integer reductions on both routes; float segment sums on
+the CPU), whose composition reproduces metal-graph's `Graph::build` byte for
+byte.
+Schemas, nested layouts, dictionaries and metadata survive owned snapshot
+imports, independently retained exports, native selection and table streams.
+Python packaging, GPU routes for strings, lists and factorization, measured AUTO
+routing and production consumer adapters are still to come.
+
+**S0 is complete for two reference environments**: feasibility contracts,
+native interchange experiments and incumbent application baselines. The
+[closure record](bench/results/s0-closure.md) preserves that evidence and its limits.
+
+Read the [implementation plan](docs/implementation-plan-v0.1.md),
+[closure scope](docs/s0/closure-scope.md),
+[capability inventory](bench/workloads/s0-capabilities.json), and
+[S0 decisions](docs/s0/decisions.md).
+
+## Build and test the native foundation
+
+The core needs CMake and a C++20 compiler. It links neither Python, libarrow
+nor MLX. CPU storage is the default; add `-DMA_ENABLE_METAL=ON` on Apple Silicon
+to enable owned shared Metal buffers using the sibling metal-graph headers.
+
+```sh
+cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON
+cmake --build .build/s1 -j 6
+ctest --test-dir .build/s1 --output-on-failure
+python3 -B -m unittest discover -s tests/s1 -v
+MA_S1_ARROW_STORAGE=metal python3 -B -m unittest discover -s tests/s1 -p "test_native_[aest]*.py" -v
+```
+
+The final command uses PyArrow as an independent oracle and ctypes to call
+`libmetalarrow`. With `MA_S1_POISON=1` the Python suites create contexts that
+poison unwritten output bytes; ctest registers poisoned native runs too. See the [current Arrow validation evidence](bench/results/s1-arrow/validation.md)
+and the [first foundation checkpoint](bench/results/s1/validation.md).
+`include/ma_runtime.h` provides synchronous immutable storage, explicit import
+copy policies, memory counters and checked operations. Forced GPU execution of
+the raw primitives runs Metal kernels on Metal-storage contexts, matches the
+native CPU route exactly and fails with an unsupported status anywhere else; AUTO
+selects the CPU until measured routing constants exist. See the
+[GPU execution contract](docs/s1/gpu-execution.md); ctest also runs the GPU tests
+under Metal API and shader validation. Metal-storage contexts cache released
+buffers for reuse by later allocations of the same capacity; cached bytes stay
+charged until reused, evicted or trimmed. See the [buffer cache contract](docs/s1/buffer-cache.md).
+Column, chunk and table take, filter, combine, sort_indices and inversion also
+have forced-GPU routes for null, Boolean, fixed-width, struct and dictionary
+layouts. They read chunked inputs through tables of GPU addresses and match the
+CPU results byte for byte, including accounting and retained dictionaries. See
+the [GPU column routes](docs/s1/gpu-columns.md).
+The construction and segment primitives in `ma_runtime.h` have native CPU and
+forced-GPU routes; float segment sums are CPU-only for now. Their composition of
+metal-graph's build is compared with `Graph::build` itself by an opt-in suite
+that needs an oracle linked from the metal-graph checkout:
+
+```sh
+tests/oracle/build_mg_oracle.sh   # builds .build/mg-oracle/mg_build_oracle
+python3 -B -m unittest discover -s tests/s1 -p test_metal_graph_csr.py -v
+```
+
+Without the oracle that suite is skipped as unavailable. See the
+[construction contract](docs/s1/construction.md).
+`include/ma_arrow.h` adds columns, exact schemas, chunk collections and Arrow C
+arrays/streams. Arrow imports snapshot under AUTO/ALWAYS; NEVER rejects. Exports
+share native storage and outlive their original handles. See the
+[Arrow contract](docs/s1/arrow-columns.md) for supported layouts and memory limits.
+Column and chunk take/filter keep the values schema exactly, retain dictionaries
+and validate indices before allocating; see the [selection contract](docs/s1/selection.md)
+for null, chunking and dictionary rules and where they differ from PyArrow. Its
+native CPU routes were rewritten for speed and are measured against PyArrow in the
+[selection comparison](bench/results/s1-cpu-selection/m4/comparison.md).
+Tables keep each column's chunk boundaries; aligned ranges, zero-copy record batch
+streams and explicit coalescing are described in the [table contract](docs/s1/tables.md).
+Stable `sort_indices` on columns, chunks and multi-key tables follows PyArrow 20's
+null, NaN, signed-zero and dictionary rules; raw key/value radix sorting and exact
+permutation inversion serve graph-style buffers. See the [sorting contract](docs/s1/sorting.md).
+Factorization groups by sorting, not hashing, with explicit first/sorted order, null
+policy and PyArrow-bitwise or pandas-numeric float equivalence; dictionary
+encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factorization.md).
+
+## Pandas GPU examples
+
+Three [runnable pandas examples](examples/README.md) demonstrate explicit GPU
+take, nullable-mask filtering and stable multi-key sorting, with exact pandas
+comparisons, dispatch assertions and separate resident/full-round-trip timings:
+
+```sh
+python3 -B -m examples.pandas_gpu --rows 1000000 --repeat 5 --backend arrow
+python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
+```
+
+These use the experimental C ABI from this checkout. Python packaging and a
+production pandas adapter remain planned work; AUTO continues to select CPU.
+
+## Build and test S0
+
+CPU-only C ABI/range checks need CMake and a C++20 compiler:
+
+```sh
+cmake -S . -B .build/s0 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build .build/s0 -j 6
+ctest --test-dir .build/s0 --output-on-failure
+```
+
+The physical Metal probe requires Apple Silicon, Xcode, nanobind and PyArrow
+headers. It uses the sibling metal-graph's existing metal-cpp headers by default.
+Neither libarrow nor MLX is linked into the native probe.
+
+```sh
+cmake -S . -B .build/s0 \
+  -DMA_S0_METAL_PROBE=ON \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build .build/s0 -j 6
+python3 -B -m bench.s0.build_graph
+python3 -B -m unittest discover -s tests/s0 -v
+python3 -B -m bench.s0.run --size smoke --repeat 3 \
+  --output bench/results/s0-smoke.json
+```
+
+Set `-DMA_METAL_CPP_DIR=/absolute/path/to/metal-cpp` for other header locations;
+set `MA_METAL_CPP_DIR` to the same directory when recording a report. Select the
+Python interpreter with CMake's `-DPython_EXECUTABLE=...` if necessary.
+`requirements-s0.txt` records the tested Python versions; installation is not
+performed by any probe.
+
+The graph builder compiles the existing sibling source into a fresh directory
+under `.build/s0-graph`, with a copied importable Python package and a provenance
+record. It hashes source, headers, tools and configuration before/after the build,
+then checks package and binary identity at import. It does not edit or install
+the downstream consumer. The default verified record is selected automatically;
+unverified existing extensions can support behavior checks but cannot pass the
+build-provenance contract.
+
+Consumer and native locations can be selected explicitly:
+
+- `MA_S0_GRAPH_SOURCE`: metal-graph checkout; default `../metal-graph`.
+- `MA_S0_GRAPH_PROVENANCE`: verified graph build record; default
+  `.build/s0-graph/provenance.json` when present.
+- `MA_S0_GEOSPATIAL_SOURCE`: mlx-geospatial checkout; default `../mlx-spatial`.
+- `MA_S0_NATIVE_DIR`: built probe module directory; default `.build/s0/python`.
+
+`--suite pandas|graph|geo|interop|memory|applications` narrows the run.
+`--contracts-only` omits timed workloads. Synthetic stress fixtures have
+`smoke`, `medium` and `large` sizes; the real application fixture has one fixed
+size. Run performance suites sequentially. `MG_FORCE_CPU=1 ... --suite graph`
+forces the incumbent graph CPU path in a fresh process; the separate descriptor
+boundary check still creates controlled Metal buffers.
+
+Every run writes JSON and a Markdown summary (`--output` must end in `.json`).
+Source/package/build/workload identity is checked before and after execution.
+Exit **0** means all requested
+checks passed, **1** means a correctness/capability failure, and **2** means a
+required dependency was unavailable. `--allow-unavailable` relaxes only exit 2.
+Unittest skips for absent optional dependencies do not qualify a GPU environment.
+Green unit tests alone do not establish that all closure gates passed.
+
+## Current S0 boundaries
+
+The [graph](docs/s0/graph-contract.md) and
+[geometry](docs/s0/geospatial-contract.md) prototypes use actual retained
+`ma_buffer_view` descriptors, nonzero offsets and native ownership callbacks.
+They exercise existing consumer APIs through CPU/Arrow views, preserve canonical
+data and record known copies. Direct graph native-buffer adoption, a production
+GeoArrow adapter and complete internal-copy accounting remain later work.
+
+An explicit Arrow compatibility helper normalizes empty sliced chunks at offset
+zero while preserving values, types, metadata and imported chunk structure.
+The pinned PyArrow 20 raw-import failure remains diagnostic evidence; the
+contract now requires the normalized route to work. This is a local import
+policy, with unsupported layouts rejected, not a dependency patch or global
+monkeypatch.
+
+**Immutable MLX inputs require an owned copy.** Experiments with MLX 0.32.2
+observed input donation mutate shared producer storage during computation, even
+when the NumPy view reported `writeable=False`. The initial DLPack policy is
+`mx.from_dlpack(producer, copy=True)` for immutable canonical inputs. Alias and
+lifetime checks do not enforce read-only access. `copy=False` is confined to
+controlled exchange experiments or an explicitly mutable, exclusive allocation.
+The real geometry pipeline takes a separately accounted label snapshot before
+MLX feature computation.
+
+[Frozen aviation data](docs/s0/application-workloads.md) supplies real pandas,
+graph and geometry pipelines alongside synthetic stress fixtures. Source hashes,
+licenses, selection rules, independent oracles, expected outputs and declared
+fixture budgets are checked in. Runs use local data and perform no downloads.
+
+The admission reference model tests reservations, alias accounting, rollback,
+overflow and contention, plus a controlled physical shared allocation. It does
+not intercept consumer allocations. Fresh-process profiling separately records
+RSS high-water/samples and Arrow/MLX counters under
+[declared observation budgets](bench/workloads/s0-profile-policy.json):
+
+```sh
+python3 -B -m bench.s0.profile --suite all --size medium --processes 3 \
+  --output bench/results/s0-profile-m4-medium.json
+```
+
+RSS limits detect and terminate observed overruns; they are not GPU allocation
+admission. Overlapping counters must not be summed, and unknown graph/foreign
+memory remains an explicit gap.
+
+## Closure evidence
+
+The validated local outputs are the
+[smoke](bench/results/s0-closure-m4-smoke.json),
+[medium](bench/results/s0-closure-m4-medium.json) and
+[large](bench/results/s0-closure-m4-large.json) reports, with separate
+[medium](bench/results/s0-profile-m4-medium.json) and
+[large](bench/results/s0-profile-m4-large.json) fresh-process profiles.
+The [closure record](bench/results/s0-closure.json) records verified
+evidence hashes and gate statuses. The [M1 Ultra evidence](bench/results/m1-ultra/validation-receipt.json)
+also passes, with matching source and output checksums. macOS 15 runtime and
+low-memory release qualification remain open.
+
+No benchmark here establishes an accelerated-backend speedup. Reports disclose
+input generation, conversion, materialization, cache/reuse, copy and memory
+accounting boundaries. The S0 probes remain separate from the new S1 core.
+The complete primitive inventory, adapters and cross-allocator admission
+remain S1/S2 work.

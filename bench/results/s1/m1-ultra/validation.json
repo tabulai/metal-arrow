@@ -1,0 +1,333 @@
+{
+  "schema_version": 1,
+  "status": "pass",
+  "created_at": "2026-10-21T00:51:29.890362+00:00",
+  "stage": "S1 first slice",
+  "remote_stage": "/tmp/metal-arrow-s1.KVM1yh",
+  "source_manifest_sha256": "c3771fb644177a6980f9ea03ca15e418a702ca5e950839c828d96d707365290f",
+  "source_file_count": 52,
+  "commands": [
+    {
+      "name": "metal-configure",
+      "argv": [
+        "cmake",
+        "-S",
+        ".",
+        "-B",
+        ".build/s1-metal",
+        "-DMA_ENABLE_METAL=ON",
+        "-DMA_S0_METAL_PROBE=ON",
+        "-DPython_EXECUTABLE=/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+        "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",
+        "-DMA_METAL_CPP_DIR=/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:30.036135+00:00",
+      "log": "logs/metal-configure.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.2604367081075907,
+      "finished_at": "2026-10-21T00:51:30.296663+00:00"
+    },
+    {
+      "name": "metal-build",
+      "argv": [
+        "cmake",
+        "--build",
+        ".build/s1-metal",
+        "--parallel",
+        "4"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:30.296714+00:00",
+      "log": "logs/metal-build.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.889338793233037,
+      "finished_at": "2026-10-21T00:51:31.186193+00:00"
+    },
+    {
+      "name": "metal-ctest",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        ".build/s1-metal",
+        "--output-on-failure"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:31.186260+00:00",
+      "log": "logs/metal-ctest.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.4197900015860796,
+      "finished_at": "2026-10-21T00:51:31.606125+00:00"
+    },
+    {
+      "name": "s1-python",
+      "argv": [
+        "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1",
+        "-v"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:31.606243+00:00",
+      "log": "logs/s1-python.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.49071466736495495,
+      "finished_at": "2026-10-21T00:51:32.097052+00:00"
+    },
+    {
+      "name": "graph-proof",
+      "argv": [
+        "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+        "-B",
+        "-c",
+        "from bench.s0.build_graph import verify_evidence; import os; e=verify_evidence(os.environ[\"MA_S0_GRAPH_PROVENANCE\"],os.environ[\"MA_S0_GRAPH_SOURCE\"]); print(\"verified\", e[\"extension_sha256\"])"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:32.097150+00:00",
+      "log": "logs/graph-proof.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.25451583229005337,
+      "finished_at": "2026-10-21T00:51:32.351721+00:00"
+    },
+    {
+      "name": "s0-regressions",
+      "argv": [
+        "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s0",
+        "-v"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:32.351799+00:00",
+      "log": "logs/s0-regressions.log",
+      "exit_status": 0,
+      "elapsed_seconds": 3.190553415566683,
+      "finished_at": "2026-10-21T00:51:35.542736+00:00"
+    },
+    {
+      "name": "cpu-configure",
+      "argv": [
+        "cmake",
+        "-S",
+        ".",
+        "-B",
+        ".build/s1-cpu",
+        "-DMA_ENABLE_METAL=OFF",
+        "-DMA_S0_METAL_PROBE=OFF",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+        "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0",
+        "-DMA_METAL_CPP_DIR=/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:35.542807+00:00",
+      "log": "logs/cpu-configure.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.09088229201734066,
+      "finished_at": "2026-10-21T00:51:35.633713+00:00"
+    },
+    {
+      "name": "cpu-build",
+      "argv": [
+        "cmake",
+        "--build",
+        ".build/s1-cpu",
+        "--parallel",
+        "4"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:35.633771+00:00",
+      "log": "logs/cpu-build.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.8449302911758423,
+      "finished_at": "2026-10-21T00:51:36.478802+00:00"
+    },
+    {
+      "name": "cpu-ctest",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        ".build/s1-cpu",
+        "--output-on-failure"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:36.478881+00:00",
+      "log": "logs/cpu-ctest.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.2715137917548418,
+      "finished_at": "2026-10-21T00:51:36.750448+00:00"
+    },
+    {
+      "name": "cpu-linkage",
+      "argv": [
+        "otool",
+        "-L",
+        ".build/s1-cpu/libmetalarrow.dylib"
+      ],
+      "cwd": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow",
+      "started_at": "2026-10-21T00:51:36.750900+00:00",
+      "log": "logs/cpu-linkage.log",
+      "exit_status": 0,
+      "elapsed_seconds": 0.04982199892401695,
+      "finished_at": "2026-10-21T00:51:36.800832+00:00"
+    }
+  ],
+  "failures": [],
+  "environment": {
+    "python": "3.13.11 (main, Dec  5 2025, 16:06:33) [Clang 17.0.0 (clang-1700.4.4.1)]",
+    "python_executable": "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+    "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "variables": {
+      "MA_S0_NATIVE_DIR": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow/.build/s1-metal/python",
+      "MA_S1_LIBRARY": "/tmp/metal-arrow-s1.KVM1yh/metal-arrow/.build/s1-metal/libmetalarrow.dylib",
+      "MA_S0_GRAPH_SOURCE": "/tmp/metal-arrow-s0.V5idzo/metal-graph",
+      "MA_S0_GRAPH_PROVENANCE": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+      "MA_S0_GEOSPATIAL_SOURCE": "/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+      "MA_METAL_CPP_DIR": "/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp"
+    },
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "nanobind": "2.13.0"
+    },
+    "uname": {
+      "argv": [
+        "uname",
+        "-a"
+      ],
+      "exit_status": 0,
+      "stdout": "Darwin BOJANs-Mac-Studio-860.local 25.5.0 Darwin Kernel Version 25.5.0: Mon Apr 27 20:38:56 PDT 2026; root:xnu-12377.121.6~2/RELEASE_ARM64_T6000 arm64\n",
+      "stderr": ""
+    },
+    "os": {
+      "argv": [
+        "sw_vers"
+      ],
+      "exit_status": 0,
+      "stdout": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80\n",
+      "stderr": ""
+    },
+    "hardware": {
+      "argv": [
+        "sysctl",
+        "hw.memsize",
+        "hw.model",
+        "machdep.cpu.brand_string"
+      ],
+      "exit_status": 0,
+      "stdout": "hw.memsize: 137438953472\nhw.model: Mac13,2\nmachdep.cpu.brand_string: Apple M1 Ultra\n",
+      "stderr": ""
+    },
+    "xcode": {
+      "argv": [
+        "xcodebuild",
+        "-version"
+      ],
+      "exit_status": 0,
+      "stdout": "Xcode 16.3\nBuild version 16E140\n",
+      "stderr": ""
+    },
+    "compiler": {
+      "argv": [
+        "xcrun",
+        "clang++",
+        "--version"
+      ],
+      "exit_status": 0,
+      "stdout": "Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+      "stderr": ""
+    },
+    "sdk": {
+      "argv": [
+        "xcrun",
+        "--show-sdk-version"
+      ],
+      "exit_status": 0,
+      "stdout": "15.4\n",
+      "stderr": ""
+    },
+    "cmake": {
+      "argv": [
+        "cmake",
+        "--version"
+      ],
+      "exit_status": 0,
+      "stdout": "cmake version 4.2.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n",
+      "stderr": ""
+    }
+  },
+  "limitations": [
+    "Remote ASan/UBSan was not rerun; root validated that configuration locally.",
+    "This validates owned shared Metal storage and native CPU primitives; no GPU kernels, foreign Metal wrapping, adapter or performance gain is claimed."
+  ],
+  "source_before_sha256": "c3771fb644177a6980f9ea03ca15e418a702ca5e950839c828d96d707365290f",
+  "test_counts": {
+    "metal-ctest": 7,
+    "cpu-ctest": 6,
+    "s1-python": 5,
+    "s0-regressions": 89
+  },
+  "tests_passed_without_skips": true,
+  "cpu_core_links_metal": false,
+  "graph_build_proof_verified": true,
+  "built_binaries": {
+    ".build/s1-cpu/libmetalarrow.dylib": "95a71a2afc4bdba45f5ea17d5698036b6bbd98631f4dcc1b12cc7a76b1f882ed",
+    ".build/s1-metal/libmetalarrow.dylib": "c6c3e5dfc5cc396e76e82201aabbacd74d73c216cb77be1abb2d75277549c7f7",
+    ".build/s1-metal/python/_ma_s0_native.cpython-313-darwin.so": "bba54313a8f1681c458f6892a2d66682a25f49240d67f7be7a4800f1288b5ae0"
+  },
+  "source_after_sha256": "c3771fb644177a6980f9ea03ca15e418a702ca5e950839c828d96d707365290f",
+  "source_identity_unchanged": true,
+  "finished_at": "2026-10-21T00:51:36.819187+00:00",
+  "superseded_preflight": {
+    "status": "fail",
+    "reason": "Only CMakeLists.txt changed during initial source staging; preflight stopped before any build/test. The final frozen CMake was synced and the full manifest matched before the passing matrix.",
+    "artifact": "logs/preflight/validation-initial-sync-failure.json"
+  },
+  "previous_passing_matrix": {
+    "source_manifest_sha256": "91d1e59021dc0080f9e428628f67e8b89e5008b9db3c61beae4d2a56a4588a2d",
+    "remote_archive": "/tmp/metal-arrow-s1.KVM1yh/previous-before-import-coverage",
+    "local_archive": ".build/s1-validation-before-import-coverage/m1-ultra",
+    "reason": "Test-only addition verifies sliced CPU descriptor imports into Metal; implementation unchanged."
+  },
+  "additional_coverage": [
+    "Nonzero-offset CPU export imports with AUTO and ALWAYS as independent owned shared Metal snapshots; exact 129-byte copy and zero retained borrowed bytes.",
+    "NEVER rejects without modifying result fields. Both copying policies require simultaneous full source and destination capacities; one byte below combined capacity fails with accounting rollback, exact capacity succeeds.",
+    "Snapshots retain bytes after all source owners are released, with initialized padding."
+  ],
+  "artifact_sha256": {
+    "cpu-CMakeCache.txt": "0721f7d8862728a718ac118fdfffd097768de64b8b52738467f8034bc49cdd17",
+    "logs/cpu-build.log": "d2324245651c20e9370719d33b8b8e9f17c51de7e6d2b704803f2b4657152f11",
+    "logs/cpu-configure.log": "4bf65ab5d0ef9a6a21e0be91fa5c23b3b83fdaea9d6d8237e74d6670123fa317",
+    "logs/cpu-ctest.log": "cb037f300c33aa2835bc52b584665ac2dd46e79b29e4a2194db4ec3eb3f0f905",
+    "logs/cpu-linkage.log": "baceadf3aaf055073750856953134f179f7cc36ed48db28a8c1be216b934ab57",
+    "logs/graph-proof.log": "ba37ed99dcb73b910bff45e18a4e19823fdb7eacb5124cf2b9de3ec1abce3385",
+    "logs/metal-build.log": "72ba0e3b4c17d7490a4dd7400d10f36b9a82a7f54b32c02ec182b097fcc7f9c1",
+    "logs/metal-configure.log": "dca25d9423cf3d3abbfc26968c1f2e8222571a4231c44a4c84905ab3e5261b9b",
+    "logs/metal-ctest.log": "6b1ee9fbdd13f31cb7214b39e6301ce880edab41a6ddc73047a3421df122d88a",
+    "logs/preflight/source-manifest-initial.json": "8d8364992c585b4b50adeb23cf6474430f235a461e4df5d0c6b4f67017be1c34",
+    "logs/preflight/validation-initial-sync-failure.json": "2e0a94f2c36c2b809182cd58d4d1b2b185055406a861a4189c41eb3f6cf47f83",
+    "logs/s0-regressions.log": "eb461fd4b070c6be980597d6fb11eff84796c2b2a7f39ebffb74b9b30945a351",
+    "logs/s1-python.log": "709a4a8a81ab3f37d03785530b5212a827a5de35c82d855c56775e85d14392f2",
+    "metal-CMakeCache.txt": "5b72f5d9533ab67089b10155e3df0a91a333089defdc4e0805f318538a8aa237",
+    "reused-graph-build-provenance.json": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+    "source-manifest.json": "ce26be2ac2b6d553db9a7bcb0e988334b87c5d9d7cb3a48b135c85038a10b113",
+    "source-sync-final-cmake.json": "529eb351a0ee159911b7f579ac0336f34297dc5b092ab3176a5013752508fdc4",
+    "source-sync-import-test.json": "8566ba05624bda4598b882b66a08e0c00fb05f3b67aeffd2fb5007a51ae02877",
+    "source-sync.json": "83db85bd972ec17525e58d39c02ec18301727117551e06a41605b9e7ee462be8",
+    "validate.py": "1e6cbaea1cf29ec5d9da0313bff055645f123674444256c20cda24d4d73ed7ca"
+  }
+}

@@ -1,0 +1,143 @@
+#include "metal_compute.hpp"
+#include "pipeline_cache.hpp"
+#include "../kernels/ma_kernels.h"
+
+#include <dispatch/dispatch.h>
+
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+extern "C" {
+extern const unsigned char ma_metallib_data[];
+extern const size_t ma_metallib_size;
+}
+
+static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof(MARadixParams) == 48 &&
+              sizeof(MAPermuteParams) == 24 && sizeof(MAChunk) == 48 && sizeof(MAColumnTakeParams) == 32 &&
+              sizeof(MAGatherParams) == 40 && sizeof(MAFilterParams) == 16 && sizeof(MASortEncodeParams) == 40 &&
+              sizeof(MAInvertParams) == 24 && sizeof(MAHistogramParams) == 32 &&
+              sizeof(MAIndexGatherParams) == 32 && sizeof(MASymmetrizeParams) == 40 && sizeof(MACsrParams) == 40 &&
+              sizeof(MABoundaryParams) == 16 && sizeof(MASegmentParams) == 64,
+              "kernel parameter layouts changed: update ma_kernels.h and kernels together");
+
+namespace ma::detail::gpu {
+namespace {
+std::string describe(NS::Error* error) {
+    const NS::String* text = error ? error->localizedDescription() : nullptr;
+    const char* bytes = text ? text->utf8String() : nullptr;
+    return bytes ? bytes : "no Metal error description";
+}
+
+struct Runtime {
+    std::shared_ptr<DeviceOwner> device;
+    MTL::CommandQueue* queue = nullptr;
+    MTL::Library* library = nullptr;
+    std::mutex mutex;
+    std::unordered_map<std::string, MTL::ComputePipelineState*> pipelines;
+
+    ~Runtime() {
+        if (::getpid() != metal_process) return; // never enter inherited Metal state
+        for (auto& entry : pipelines) entry.second->release();
+        if (library) library->release();
+        if (queue) queue->release();
+    }
+};
+
+// Created on the first GPU route: CPU execution never initializes Metal.
+Runtime& runtime() {
+    require_original_process();
+    static const std::unique_ptr<Runtime> instance = [] {
+        AutoreleasePool pool;
+        auto result = std::make_unique<Runtime>();
+        result->device = shared_device();
+        result->queue = result->device->device->newCommandQueue();
+        if (!result->queue) throw Error(MA_EBACKEND, "Metal command queue creation failed");
+        dispatch_data_t data = dispatch_data_create(ma_metallib_data, ma_metallib_size, nullptr,
+                                                    DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        NS::Error* error = nullptr;
+        result->library = result->device->device->newLibrary(data, &error);
+        dispatch_release(data);
+        if (!result->library) throw Error(MA_EBACKEND, "embedded Metal library failed to load: " + describe(error));
+        return result;
+    }();
+    return *instance;
+}
+
+MTL::ComputePipelineState* pipeline(const char* name) {
+    auto& state = runtime();
+    {
+        std::lock_guard lock(state.mutex);
+        const auto found = state.pipelines.find(name);
+        if (found != state.pipelines.end()) return found->second;
+    }
+    AutoreleasePool pool;
+    MTL::Function* function = state.library->newFunction(NS::String::string(name, NS::UTF8StringEncoding));
+    if (!function) throw Error(MA_EBACKEND, std::string("Metal kernel is missing: ") + name);
+    NS::Error* error = nullptr;
+    PipelinePtr<MTL::ComputePipelineState> result(state.device->device->newComputePipelineState(function, &error));
+    function->release();
+    if (!result) throw Error(MA_EBACKEND, std::string("Metal pipeline creation failed for ") + name + ": " + describe(error));
+    // Ballot ranking and every threadgroup layout assume 32-lane SIMD groups
+    // in 256-thread threadgroups.
+    if (result->threadExecutionWidth() != MA_GPU_SIMD_WIDTH || result->maxTotalThreadsPerThreadgroup() < MA_GPU_THREADS) {
+        throw Error(MA_ENOTSUP, "this Metal device's SIMD width or threadgroup capacity is unsupported");
+    }
+    return cache_pipeline(state.pipelines, state.mutex, name, std::move(result));
+}
+} // namespace
+
+void require_runtime() { runtime(); }
+
+uint64_t address(const ma_buffer* buffer, ma_context* context) {
+    const auto view = device_view(buffer, context);
+    return static_cast<MTL::Buffer*>(view.resource)->gpuAddress() + view.offset;
+}
+MTL::Buffer* resource(const ma_buffer* buffer, ma_context* context) {
+    return static_cast<MTL::Buffer*>(device_view(buffer, context).resource);
+}
+
+Binding bind(const ma_buffer* buffer, ma_context* context) {
+    return {static_cast<MTL::Buffer*>(device_view(buffer, context).resource)};
+}
+
+Batch::Batch(ma_context* context) : context_(context) {
+    auto& state = runtime();
+    command_ = state.queue->commandBuffer();
+    if (!command_) throw Error(MA_EBACKEND, "Metal command buffer creation failed");
+    encoder_ = command_->computeCommandEncoder(); // serial dispatch: in order, earlier writes visible
+    if (!encoder_) throw Error(MA_EBACKEND, "Metal compute encoder creation failed");
+}
+Batch::~Batch() {
+    // An abandoned batch is ended but never committed: no work is submitted.
+    if (!committed_ && encoder_ && ::getpid() == metal_process) encoder_->endEncoding();
+}
+void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,
+                     uint64_t threadgroups) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (!threadgroups) return;
+    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
+    encoder_->setComputePipelineState(pipeline(kernel));
+    encoder_->setBytes(params, bytes, 0);
+    for (size_t index = 0; index < count; ++index) encoder_->setBuffer(buffers[index].buffer, 0, index + 1);
+    encoder_->dispatchThreadgroups(MTL::Size(threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
+    ++dispatches_;
+}
+void Batch::use(const std::vector<MTL::Buffer*>& buffers) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (buffers.empty()) return;
+    std::vector<const MTL::Resource*> resources(buffers.begin(), buffers.end());
+    encoder_->useResources(resources.data(), resources.size(), MTL::ResourceUsageRead);
+}
+void Batch::commit_and_wait() {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch committed twice");
+    encoder_->endEncoding();
+    committed_ = true;
+    command_->commit();
+    command_->waitUntilCompleted();
+    const double seconds = command_->GPUEndTime() - command_->GPUStartTime();
+    record_gpu(context_, 0, 1, dispatches_, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
+    if (command_->status() != MTL::CommandBufferStatusCompleted)
+        throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command_->error()));
+}
+} // namespace ma::detail::gpu

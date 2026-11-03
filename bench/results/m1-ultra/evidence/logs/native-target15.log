@@ -1,0 +1,39 @@
++ cmake -S . -B .build/s0 -DMA_S0_METAL_PROBE=ON -DPython_EXECUTABLE=/tmp/metal-arrow-s0.V5idzo/venv/bin/python -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+-- Configuring done (0.2s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0
++ cmake --build .build/s0 --parallel 4
+[  5%] Building CXX object CMakeFiles/ma_contract.dir/probes/native/buffer_contract.cpp.o
+[ 10%] Linking CXX static library libma_contract.a
+[ 15%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_internals.cpp.o
+[ 21%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_func.cpp.o
+[ 26%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_type.cpp.o
+[ 26%] Built target ma_contract
+[ 31%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_enum.cpp.o
+[ 36%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_ndarray.cpp.o
+[ 42%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/nb_static_property.cpp.o
+[ 47%] Building CXX object CMakeFiles/ma_contract_test.dir/tests/native/contract_test.cpp.o
+[ 52%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/common.cpp.o
+[ 57%] Linking CXX executable ma_contract_test
+[ 57%] Built target ma_contract_test
+[ 63%] Building C object CMakeFiles/ma_c_header_test.dir/tests/native/c_header_test.c.o
+[ 68%] Linking CXX executable ma_c_header_test
+[ 68%] Built target ma_c_header_test
+[ 73%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/error.cpp.o
+[ 78%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/trampoline.cpp.o
+[ 84%] Building CXX object CMakeFiles/nanobind-static.dir/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/nanobind/src/implicit.cpp.o
+[ 89%] Linking CXX static library libnanobind-static.a
+[ 89%] Built target nanobind-static
+[ 94%] Building CXX object CMakeFiles/_ma_s0_native.dir/probes/native/metal_probe.cpp.o
+[100%] Linking CXX shared module python/_ma_s0_native.cpython-313-darwin.so
+[100%] Built target _ma_s0_native
++ ctest --test-dir .build/s0 --output-on-failure
+Test project /tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0
+    Start 1: descriptor_contract
+1/2 Test #1: descriptor_contract ..............   Passed    0.23 sec
+    Start 2: c_header
+2/2 Test #2: c_header .........................   Passed    0.15 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.39 sec

@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "contract_revision": 1,
+  "stage": "S0",
+  "purpose": "Frozen design inventory and bounded feasibility gate; not runtime capability advertisement",
+  "closure_status": "pending_final_reports",
+  "implementation_status": {
+    "native_host": ["descriptor structural validation", "checked uint64 addition and multiplication"],
+    "native_metal": ["controlled retained buffer producers", "copy/blit/event feasibility", "physical calibration"],
+    "reference_only": ["Arrow empty-chunk compatibility", "memory reservation state machine", "consumer boundary prototypes", "incumbent application baselines"],
+    "s1_engine_primitives_implemented": false,
+    "production_consumer_adapters_implemented": false,
+    "arrow_hooks_implemented": false
+  },
+  "scope": {
+    "candidate_reference_environments": [
+      {"machine": "Apple M4 Max", "physical_ram_bytes": 137438953472, "macos": "26.6.2", "evidence_status": "final_report_required"},
+      {"machine": "Apple M1 Ultra", "physical_ram_bytes": 137438953472, "macos": "26.5.1", "evidence_status": "final_remote_report_required"}
+    ],
+    "exact_builds": "Use each report's Python/package/source/binary/compiler hashes; this file does not qualify every build sharing a version string.",
+    "not_qualified": ["macOS 15 runtime", "physically lower-RAM Apple Silicon", "unmeasured hardware or package builds", "production release"],
+    "constrained_budget_is_physical_pressure_evidence": false,
+    "release_qualification_stage": "S3"
+  },
+  "routing_contract": {
+    "required_native_cpu": "Every operation advertised as required must have a native CPU implementation before its S1 exit; CPU use must not initialize Metal.",
+    "gpu": "Reject an unsupported dtype/layout/option/size or unsafe numerical case with MA_ENOTSUP before publishing output.",
+    "auto": "Choose a declared native CPU/GPU route with identical declared semantics; reserve memory first and report copies/replay.",
+    "python_incumbent": "May be an explicitly labeled adapter fallback; never report it as an implemented native CPU capability.",
+    "failure": "Overflow, invalid indices, invalid geometry offsets, reservation failure and backend failure publish no partial result.",
+    "strict_mlx_import": "Canonical immutable input requires an owned MLX copy or explicit owned snapshot before arbitrary MLX computation; copy=False alias/lifetime success alone does not prove immutability.",
+    "hooks": {"decision": "excluded_no_go", "allowlist": [], "captured_callback_test_performed": false}
+  },
+  "representation_contract": {
+    "lengths_offsets": "Checked signed-int64 Arrow logical lengths/offsets; checked uint64 allocation/range arithmetic; narrower downstream limits checked before conversion.",
+    "validity": "Arrow least-significant-bit-first packed validity; bit offset independent of data byte offset; undefined null payload/padding bytes excluded from equality.",
+    "chunks": "Logical order and first occurrence span all chunks; independent column boundaries are supported or explicitly normalized with reported cost.",
+    "metadata": "Preserve field/schema metadata, dictionaries/order, extension names, timezone, pandas index descriptors and canonical GeoArrow CRS/edge metadata through lossless movement.",
+    "empty_chunks": "Use explicit offset-zero recursive normalization for admitted PyArrow 20 C-stream empty-chunk cases; preserve imported chunk count/order/lengths, type and metadata. Unsupported union/map/run-end/list-view layouts return an error.",
+    "native_owner": "Copy descriptor fields, retain resource/completion owner, apply byte offset once, and keep resources alive through final CPU/GPU use.",
+    "foreign_wrapping": "Only legally eligible single-region ranges may wrap; otherwise budget a copy. copy=False fails rather than implying a legal wrap from readable pages alone."
+  },
+  "required_s1_families": [
+    {
+      "id": "selection_and_movement",
+      "operations": ["slice", "filter", "compact", "take", "gather"],
+      "cpu": "required",
+      "gpu": "required for admitted fixed-width and bitmap layouts",
+      "semantics": "Stable row order. Filter null selection is explicit drop or emit_null. Take indices are bounds-checked; null indices yield null output where admitted. Preserve defined float64 payload bits without float64 arithmetic.",
+      "oracle": "Pinned Arrow values/validity plus independent positional selection",
+      "consumer": ["pandas", "graph", "geospatial"]
+    },
+    {
+      "id": "comparison_and_boolean",
+      "operations": ["equal", "not_equal", "less", "less_equal", "greater", "greater_equal", "is_null", "is_valid", "and_kleene", "or_kleene", "invert"],
+      "cpu": "required",
+      "gpu": "required for admitted integer/boolean and guarded float32 cases",
+      "semantics": "Null comparison propagates null; Kleene AND/OR follow explicit three-valued truth tables. Floating comparisons preserve IEEE NaN and signed-zero semantics; unsupported strict cases route natively to CPU.",
+      "oracle": "Pinned Arrow comparison and Kleene kernels",
+      "consumer": ["pandas", "graph", "geospatial"]
+    },
+    {
+      "id": "ordering",
+      "operations": ["stable_key_value_sort", "permutation_inversion"],
+      "cpu": "required",
+      "gpu": "required for checked 32/64-bit integer keys and indices; floating key variants require comparator proof",
+      "semantics": "Stable equal-key order, explicit ascending/descending and null placement, exact inverse permutation. Signed integer transforms preserve mathematical order. Float NaN placement/payload and signed-zero ties follow the selected pinned Arrow comparator, never a universal hash transform.",
+      "oracle": "Exact permutation from pinned Arrow sort plus stable independent integer sort",
+      "consumer": ["pandas", "graph", "geospatial"]
+    },
+    {
+      "id": "encoding",
+      "operations": ["factorize_first", "factorize_sorted", "dictionary_encode", "dictionary_decode", "membership"],
+      "cpu": "required, including exact graph string IDs",
+      "gpu": "required for admitted fixed-width keys; UTF8 GPU expansion is separately qualified",
+      "semantics": "First-occurrence and sorted policies are distinct and global across chunks. Null code is -1 or a separate validity mask according to the requested API, never an implicit cast. Dictionary order and logical type survive decoding. Exact integer identity never passes through float64. Floating-key equivalence is pinned per consumer; unsupported variants remain CPU.",
+      "oracle": "Independent dictionary/code construction and pinned consumer semantics",
+      "limit": "Any fingerprint/index representation imposes its explicitly checked accumulated-input cap; use another route or fail before narrowing.",
+      "consumer": ["pandas", "graph"]
+    },
+    {
+      "id": "counts_and_scan",
+      "operations": ["histogram", "bincount", "exclusive_scan"],
+      "cpu": "required",
+      "gpu": "required uint32/uint64 count and offset variants",
+      "semantics": "Reject out-of-range bins. Check all prefixes and totals before narrowing/allocation. Exclusive scan returns n prefixes; include_total returns n+1 entries, including [0] for empty input.",
+      "oracle": "Exact Python integer counts and prefixes",
+      "consumer": ["graph", "geospatial", "pandas"]
+    },
+    {
+      "id": "segments",
+      "operations": ["segment_boundaries", "run_lengths", "segmented_count", "segmented_sum", "segmented_min", "segmented_max", "segmented_mean"],
+      "cpu": "required",
+      "gpu": "required checked integer and explicitly qualified deterministic float32 variants",
+      "semantics": "Offsets are monotone and include a checked terminal value. Null handling and min_count are explicit. Count counts valid values. Empty/all-null min/max/mean are null; sum with min_count=0 is zero, otherwise null below min_count. No silent overflow or floating tolerance substitution.",
+      "oracle": "Exact integer/rational reference, pinned null policy, and operation-specific floating contracts",
+      "consumer": ["graph", "geospatial", "pandas"]
+    },
+    {
+      "id": "sparse_structure",
+      "operations": ["stable_coo_to_csr", "stable_coo_to_csc", "transpose", "scatter"],
+      "cpu": "required",
+      "gpu": "required for admitted checked dense-index widths",
+      "semantics": "Preserve duplicate edges, self-loops and declared input order within rows. Return edge permutations; weights/properties follow them. Explicit vertex universe preserves isolated vertices. Plain scatter requires unique destinations; duplicate scatter requires a named reduction. Check consumer edge/vertex limits before allocation.",
+      "oracle": "Stable independent construction and existing graph USER/CANONICAL behavior",
+      "consumer": ["graph", "geospatial"]
+    },
+    {
+      "id": "strings",
+      "operations": ["utf8_length", "literal_contains", "literal_starts_with", "literal_ends_with"],
+      "cpu": "required for admitted UTF8 types and options",
+      "gpu": "required for the qualified literal/UTF8 subset used by P1; unsupported cases route to native CPU",
+      "semantics": "Character length counts Unicode code points, not encoded bytes. Literal matching has no implicit regex, case folding or normalization. Empty literal matches every non-null string. Nulls propagate unless an explicit adapter option fills them. Full regex and Unicode case mapping are outside initial scope.",
+      "oracle": "Pinned Arrow UTF8/literal kernels and independent Unicode examples",
+      "consumer": ["pandas", "graph"]
+    },
+    {
+      "id": "geometry_movement",
+      "operations": ["coordinate_view", "offset_view", "nested_filter", "nested_gather", "selection_materialize"],
+      "cpu": "required",
+      "gpu": "required for initial native Point/Polygon/MultiPolygon layouts",
+      "semantics": "Canonical float64 coordinates retain payload, validity, full ring/part offsets and metadata. Points use coordinate tuple/child gathering rather than invented variable-length offsets. Rebase every required Polygon/MultiPolygon level with checked totals. Null and empty remain distinct. Z/M are retained by movement; an XY compute view is an explicit conversion.",
+      "oracle": "Native GeoArrow round trip and independent nested selection",
+      "consumer": ["geospatial"]
+    },
+    {
+      "id": "arithmetic",
+      "operations": ["integer_add", "integer_subtract", "integer_multiply", "qualified_float32_add_subtract_multiply"],
+      "cpu": "required for declared modes; float64 arithmetic remains CPU",
+      "gpu": "required selected integer variants; float32 eligibility requires underflow/overflow/error guard proof",
+      "semantics": "Checked and wrapping integer modes are distinct. Checked results outside the output type fail; wrapping is explicit modulo 2^width with two's-complement reinterpretation for signed output. Dtype does not change with route. Strict float32 is not silently replaced by FTZ/approximate arithmetic.",
+      "oracle": "Exact Python integers and operation-specific IEEE floating reference",
+      "consumer": ["pandas", "preprocessing"]
+    }
+  ],
+  "numerical_contracts_before_kernel_implementation": {
+    "integer": "Validate mathematically exact results and prefixes. A GPU intermediate that cannot be proven safe requires bounded native CPU replay, not a different overflow result caused solely by evaluation order.",
+    "float_payload_movement": "Bit-preserve defined values, including NaN payload, infinities, signed zero and subnormal bits; do not execute floating arithmetic to copy fp64.",
+    "floating_sort_hash": "Separate comparator/equivalence policies per operation and consumer. Exact permutation/codes must match the pinned reference; floating variants are not admitted from an integer-only test.",
+    "float32_elementwise": "Strict operation ordering, safe compilation and contraction disabled where necessary. Freeze rounding, NaN, signed-zero and overflow behavior against the selected operation. Detect subnormal operands from bits; prove conservative underflow/cancellation guards before GPU eligibility. A zero result after FTZ is not evidence of exactness.",
+    "float32_segment_reduction": {
+      "policy": "Named deterministic balanced-tree mode distinct from exact Arrow hooks; tree and chunk-independent logical ordering must be specified with the first kernel.",
+      "reference": "Higher-precision/exact sum of the input float32 dyadic values; do not use a single relative epsilon near cancellation.",
+      "finite_normal_sum_bound": "For a balanced tree of depth k, u=2^-24 and k*u<1, absolute error <= gamma_k*sum(abs(x)), gamma_k=(k*u)/(1-k*u), only when no intermediate/result overflows or underflows. Any reference rounding uncertainty must be included explicitly.",
+      "mean": "Bound sum error divided by valid count plus final division error; define count conversion before implementation. Counts not exactly representable in the chosen compute format require a separate proved policy or native CPU route.",
+      "special_values": "NaN, infinity, signed zero, subnormal operands/results and empty/all-null behavior need explicit cases. Unsupported strict GPU cases use native CPU; an approximate FTZ mode would require separate opt-in and is not initially advertised.",
+      "required_tests": ["cancellation", "normal inputs with subnormal results", "minimum-normal boundaries", "very different magnitudes", "overflow", "NaN/infinity", "signed zero", "chunk-boundary changes", "repeat determinism"]
+    },
+    "geometry_local_frame": "Preserve canonical fp64; subtract shared origin in fp64 before float32 cast. Existing domain origin/tolerance contract applies; exact boundary refinement retains original fp64 points and polygons.",
+    "freeze_rule": "No kernel starts with an unspecified comparator, null policy, overflow mode, reduction tree or tolerance. Concrete per-operation test vectors and floating tolerances are part of that S1 kernel's entry contract, as allowed by plan section 11; this file does not claim those kernels or tests already exist."
+  },
+  "s0_exit_gates": [
+    {"id": "S0.1", "requirement": "Arrow/Metal/MLX representation, ownership, legal VM and safe-copy boundary", "decision": "conditional_go_owned_and_explicit_copy_routes", "required_records": ["arrow_metal_slice_owner", "metal_mlx_dtype_matrix", "metal_mlx_shapes_lifetime", "metal_mlx_immutable_copy_policy", "foreign_vm_regions_copy_fallback", "metal_independent_queues_offsets_event_value"]},
+    {"id": "S0.2", "requirement": "Native graph descriptor prototype and offset binding audit against current CPU behavior", "decision": "conditional_go_existing_cpu_ingress_prototype", "required_records": ["graph.build_provenance", "graph.native_descriptor_cpu_boundary", "graph.source_ingress_and_offset_gaps", "graph.sorted_exact_ids", "graph.edges_snapshot_isolates", "graph.checked_limits"]},
+    {"id": "S0.3", "requirement": "Native geometry ownership/metadata/topology and fp64 domain conversion", "decision": "conditional_go_explicit_compatibility_and_derived_views", "required_records": ["geoarrow_native_ready_buffer_geometry", "geoarrow_native_layouts_and_selection", "geoarrow_empty_chunk_c_stream_take", "geoarrow_point_z_m_retention", "geospatial_fp64_local_view_and_exact_boundary"]},
+    {"id": "S0.4", "requirement": "Checked sizes, required CPU/GPU inventory and shared reservation/accounting protocol", "decision": "conditional_go_model_and_physical_alias_evidence", "required_records": ["native_descriptor_contract", "memory_reservation_protocol", "memory_real_shared_allocation_aliases"], "limitation": "Not production allocator interception or a complete physical heap measurement."},
+    {"id": "S0.5", "requirement": "Optional hook experiment decision", "decision": "excluded_no_go", "required_records": [], "disposition": "No shim or captured-reference test exists. Optional hooks cannot block the explicit backend; all experiment prerequisites remain mandatory before any future hook admission."},
+    {"id": "S0.6", "requirement": "Physical allocation/wrapping, first-touch, warm/idle submission and CPU bandwidth measurements", "decision": "pending_final_physical_reports", "required_records": ["physical"], "limitation": "Both available machines have 128 GiB. Physical lower-RAM tests were conditional on availability and remain unmeasured; constrained reservations are not substitutes."},
+    {"id": "S0.workloads", "requirement": "All three incumbent baselines, real and stress manifests, budgets, schemas, oracles and source identities", "decision": "pending_final_profile_reports", "required_workloads": ["P1", "G1", "GEO1", "P1_REAL", "G1_REAL", "GEO1_REAL"], "required_records": ["source_identity_unchanged"]},
+    {"id": "S0.decisions", "requirement": "Go/no-go decisions, scope limits and detailed stage estimates recorded before tuning", "decision": "pending_final_closure_record", "required_documents": ["docs/s0/closure-scope.md", "docs/s0/decisions.md", "docs/s0/graph-contract.md", "docs/s0/geospatial-contract.md", "docs/s0/application-workloads.md"]}
+  ],
+  "evidence_policy": {
+    "root": "bench/results/",
+    "consolidated_gate": "bench/results/s0-closure.json",
+    "intended_final_reports": [
+      "bench/results/s0-closure-m4-smoke.json",
+      "bench/results/s0-closure-m4-medium.json",
+      "bench/results/s0-closure-m4-large.json",
+      "bench/results/s0-profile-m4-medium.json",
+      "bench/results/s0-profile-m4-large.json",
+      "bench/results/m1-ultra/s0-closure-m1-smoke.json",
+      "bench/results/m1-ultra/s0-closure-m1-medium.json",
+      "bench/results/m1-ultra/s0-closure-m1-large.json",
+      "bench/results/m1-ultra/s0-profile-m1-medium.json"
+    ],
+    "final_reports": "The closure owner must identify exact final local/remote/profile JSON and Markdown reports and verify their source fingerprints. Older smoke/medium reports remain historical evidence, not automatic evidence for new contracts.",
+    "pass": "Every required enabled record/workload passes on each advertised environment. Required unavailable or failed records block that environment.",
+    "expected_limitations": "Negative capability probes may pass only by asserting the documented rejection/copy policy; raw unsafe behavior remains a diagnostic, not a silently discarded failure.",
+    "no_performance_claim": "S0 baseline timing is not speedup, production memory qualification, or S2/S3 acceptance."
+  }
+}

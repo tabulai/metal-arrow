@@ -1,0 +1,78 @@
+{
+  "name": "graph.native_descriptor_cpu_boundary",
+  "status": "pass",
+  "details": {
+    "scope": "S0 retained native descriptor -> CPU view -> existing Graph.from_edges -> host results",
+    "src_descriptor": {
+      "abi_version": 1,
+      "struct_size": 128,
+      "status": 0,
+      "allocation_id": 1,
+      "device_id": 4294968462,
+      "byte_offset": 16,
+      "byte_length": 20,
+      "capacity": 16384,
+      "owner_refs": 1,
+      "producer_complete": true,
+      "native_owner_gil_independent": true
+    },
+    "dst_descriptor": {
+      "abi_version": 1,
+      "struct_size": 128,
+      "status": 0,
+      "allocation_id": 1,
+      "device_id": 4294968462,
+      "byte_offset": 64,
+      "byte_length": 20,
+      "capacity": 16384,
+      "owner_refs": 1,
+      "producer_complete": true,
+      "native_owner_gil_independent": true
+    },
+    "input_offsets": [
+      16,
+      64
+    ],
+    "input_alias": true,
+    "input_owner_survives_producer": true,
+    "independent_khop_oracle": true,
+    "isolated_seed_and_duplicate_edges": true,
+    "arrow_output_alias": true,
+    "mlx_staging_buffer_alias": true,
+    "output_owners_survive_graph_and_producer": true,
+    "owner_counts_restored": true,
+    "python_endpoint_snapshots": {
+      "_src_idx": {
+        "dtype": "uint32",
+        "elements": 5,
+        "copied_bytes": 20
+      },
+      "_dst_idx": {
+        "dtype": "uint32",
+        "elements": 5,
+        "copied_bytes": 20
+      }
+    },
+    "copy_bytes": {
+      "input_fixture_write": 40,
+      "descriptor_to_cpu_view": 0,
+      "known_python_graph_snapshot": 40,
+      "internal_graph_build_and_result_materialization": null,
+      "host_result_to_arrow": 0,
+      "host_result_to_shared_metal": 32,
+      "shared_metal_to_mlx": 0
+    },
+    "copy_accounting_complete": false,
+    "native_graph_importer_implemented": false,
+    "new_graph_constructor_implemented": false,
+    "algorithm_execution": {
+      "op": "k_hop",
+      "path": "cpu",
+      "iterations": 2,
+      "ms": 0.0515,
+      "converged": null,
+      "final_delta_l1": null,
+      "stop_reason": "not_applicable"
+    }
+  }
+}

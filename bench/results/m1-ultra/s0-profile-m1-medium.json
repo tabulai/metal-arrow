@@ -1,0 +1,2893 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-10-20T15:04:39.524670+00:00",
+  "stage": "S0",
+  "size": "medium",
+  "processes": 3,
+  "suites": {
+    "pandas": {
+      "runs": [
+        {
+          "status": "pass",
+          "suite": "pandas",
+          "results": [
+            {
+              "id": "P1",
+              "status": "pass",
+              "rows": 100000,
+              "seed": 20261020,
+              "iterations_ms": [
+                47.244499999999995
+              ],
+              "phases_ms": {
+                "default.ingest": [
+                  1.096208
+                ],
+                "default.predicate": [
+                  4.391542
+                ],
+                "default.selection": [
+                  1.109166
+                ],
+                "default.factorization": [
+                  2.469667
+                ],
+                "default.sort": [
+                  5.414083
+                ],
+                "arrow.ingest": [
+                  0.4985
+                ],
+                "arrow.predicate": [
+                  3.926417
+                ],
+                "arrow.selection": [
+                  1.5705
+                ],
+                "arrow.factorization": [
+                  8.115958
+                ],
+                "arrow.sort": [
+                  5.096292
+                ],
+                "mixed.ingest": [
+                  0.909459
+                ],
+                "mixed.predicate": [
+                  4.13175
+                ],
+                "mixed.selection": [
+                  1.20275
+                ],
+                "mixed.factorization": [
+                  2.329333
+                ],
+                "mixed.sort": [
+                  4.956792
+                ]
+              },
+              "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+              "checks": {
+                "all_variants_match_oracle": true,
+                "fully_consumed": true,
+                "dtypes_and_index_preserved": true
+              },
+              "details": {
+                "size": "medium",
+                "repeat": 1,
+                "execution": "CPU incumbent",
+                "speedup_claim": false,
+                "hooks_activated": false,
+                "workload_revision": 2,
+                "manifest_sha256": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+                "timing_scope": {
+                  "scope": "CPU incumbent only; one iteration is the sum of complete pipelines for all three variants",
+                  "includes": [
+                    "Arrow table to pandas",
+                    "predicate",
+                    "selection",
+                    "factorization and materialized dictionary/counts",
+                    "stable sort and eager pandas result materialization"
+                  ],
+                  "excludes_and_reports": [
+                    "seeded fixture generation",
+                    "producer table preparation",
+                    "independent oracle preparation",
+                    "output checksum and semantic verification"
+                  ],
+                  "stop_condition": "The pandas result frame, dictionary and counts are eagerly materialized; checksum traversal and semantic verification run after the pipeline timer stops.",
+                  "verification_diagnostic": "verification_ms records checksum traversal and semantic checks separately, per variant and summed per iteration; it is never included in iterations_ms or phases_ms.",
+                  "phases": [
+                    "ingest",
+                    "predicate",
+                    "selection",
+                    "factorization",
+                    "sort"
+                  ],
+                  "default_repeats": 3,
+                  "regime": "sequential reference runs; no cold/warm/idle performance qualification",
+                  "limitations": "No Parquet decode, Metal execution, speedup claim, or release performance gate. Results are fully verified outside the measured pipeline; verification overhead is diagnostic only."
+                },
+                "verification_ms": [
+                  383.343666
+                ],
+                "fixture_and_oracle_preparation_ms": 355.374208,
+                "versions": {
+                  "pandas": "3.0.5",
+                  "pyarrow": "20.0.0"
+                },
+                "variants": {
+                  "default": {
+                    "iterations_ms": [
+                      14.495
+                    ],
+                    "verification_ms": [
+                      123.900417
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "<StringDtype(na_value=nan)>",
+                      "group": "<StringDtype(na_value=nan)>",
+                      "quantity": "dtype('float64')",
+                      "measurement": "dtype('float64')",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  },
+                  "arrow": {
+                    "iterations_ms": [
+                      19.214042
+                    ],
+                    "verification_ms": [
+                      130.373167
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "large_string[pyarrow]",
+                      "group": "large_string[pyarrow]",
+                      "quantity": "int64[pyarrow]",
+                      "measurement": "double[pyarrow]",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  },
+                  "mixed": {
+                    "iterations_ms": [
+                      13.535458
+                    ],
+                    "verification_ms": [
+                      129.07008199999999
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "<StringDtype(na_value=<NA>)>",
+                      "group": "<StringDtype(na_value=<NA>)>",
+                      "quantity": "Int64Dtype()",
+                      "measurement": "dtype('float64')",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "peak_rss_bytes": 177127424,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 22719680,
+              "backend": "mimalloc"
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 1053.949123248458,
+          "process_wall_ms": 1245.3359570354223,
+          "sampled_peak_rss_bytes": 177127424,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "pandas",
+          "results": [
+            {
+              "id": "P1",
+              "status": "pass",
+              "rows": 100000,
+              "seed": 20261020,
+              "iterations_ms": [
+                46.918792
+              ],
+              "phases_ms": {
+                "default.ingest": [
+                  1.115459
+                ],
+                "default.predicate": [
+                  4.19625
+                ],
+                "default.selection": [
+                  1.184791
+                ],
+                "default.factorization": [
+                  2.36825
+                ],
+                "default.sort": [
+                  5.133791
+                ],
+                "arrow.ingest": [
+                  0.359375
+                ],
+                "arrow.predicate": [
+                  3.889291
+                ],
+                "arrow.selection": [
+                  1.554959
+                ],
+                "arrow.factorization": [
+                  8.084458
+                ],
+                "arrow.sort": [
+                  4.98825
+                ],
+                "mixed.ingest": [
+                  1.129208
+                ],
+                "mixed.predicate": [
+                  4.149792
+                ],
+                "mixed.selection": [
+                  1.160584
+                ],
+                "mixed.factorization": [
+                  2.354583
+                ],
+                "mixed.sort": [
+                  5.22125
+                ]
+              },
+              "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+              "checks": {
+                "all_variants_match_oracle": true,
+                "fully_consumed": true,
+                "dtypes_and_index_preserved": true
+              },
+              "details": {
+                "size": "medium",
+                "repeat": 1,
+                "execution": "CPU incumbent",
+                "speedup_claim": false,
+                "hooks_activated": false,
+                "workload_revision": 2,
+                "manifest_sha256": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+                "timing_scope": {
+                  "scope": "CPU incumbent only; one iteration is the sum of complete pipelines for all three variants",
+                  "includes": [
+                    "Arrow table to pandas",
+                    "predicate",
+                    "selection",
+                    "factorization and materialized dictionary/counts",
+                    "stable sort and eager pandas result materialization"
+                  ],
+                  "excludes_and_reports": [
+                    "seeded fixture generation",
+                    "producer table preparation",
+                    "independent oracle preparation",
+                    "output checksum and semantic verification"
+                  ],
+                  "stop_condition": "The pandas result frame, dictionary and counts are eagerly materialized; checksum traversal and semantic verification run after the pipeline timer stops.",
+                  "verification_diagnostic": "verification_ms records checksum traversal and semantic checks separately, per variant and summed per iteration; it is never included in iterations_ms or phases_ms.",
+                  "phases": [
+                    "ingest",
+                    "predicate",
+                    "selection",
+                    "factorization",
+                    "sort"
+                  ],
+                  "default_repeats": 3,
+                  "regime": "sequential reference runs; no cold/warm/idle performance qualification",
+                  "limitations": "No Parquet decode, Metal execution, speedup claim, or release performance gate. Results are fully verified outside the measured pipeline; verification overhead is diagnostic only."
+                },
+                "verification_ms": [
+                  386.89191700000003
+                ],
+                "fixture_and_oracle_preparation_ms": 335.184625,
+                "versions": {
+                  "pandas": "3.0.5",
+                  "pyarrow": "20.0.0"
+                },
+                "variants": {
+                  "default": {
+                    "iterations_ms": [
+                      14.013542
+                    ],
+                    "verification_ms": [
+                      123.995709
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "<StringDtype(na_value=nan)>",
+                      "group": "<StringDtype(na_value=nan)>",
+                      "quantity": "dtype('float64')",
+                      "measurement": "dtype('float64')",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  },
+                  "arrow": {
+                    "iterations_ms": [
+                      18.882542
+                    ],
+                    "verification_ms": [
+                      130.740667
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "large_string[pyarrow]",
+                      "group": "large_string[pyarrow]",
+                      "quantity": "int64[pyarrow]",
+                      "measurement": "double[pyarrow]",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  },
+                  "mixed": {
+                    "iterations_ms": [
+                      14.022708
+                    ],
+                    "verification_ms": [
+                      132.155541
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "<StringDtype(na_value=<NA>)>",
+                      "group": "<StringDtype(na_value=<NA>)>",
+                      "quantity": "Int64Dtype()",
+                      "measurement": "dtype('float64')",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "peak_rss_bytes": 175636480,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 22719680,
+              "backend": "mimalloc"
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 1061.2634997814894,
+          "process_wall_ms": 1230.9758756309748,
+          "sampled_peak_rss_bytes": 175636480,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "pandas",
+          "results": [
+            {
+              "id": "P1",
+              "status": "pass",
+              "rows": 100000,
+              "seed": 20261020,
+              "iterations_ms": [
+                45.867917
+              ],
+              "phases_ms": {
+                "default.ingest": [
+                  1.036625
+                ],
+                "default.predicate": [
+                  4.0335
+                ],
+                "default.selection": [
+                  1.230833
+                ],
+                "default.factorization": [
+                  2.393666
+                ],
+                "default.sort": [
+                  5.124708
+                ],
+                "arrow.ingest": [
+                  0.380208
+                ],
+                "arrow.predicate": [
+                  3.880041
+                ],
+                "arrow.selection": [
+                  1.566417
+                ],
+                "arrow.factorization": [
+                  7.953875
+                ],
+                "arrow.sort": [
+                  4.971625
+                ],
+                "mixed.ingest": [
+                  0.850458
+                ],
+                "mixed.predicate": [
+                  4.140916
+                ],
+                "mixed.selection": [
+                  1.179917
+                ],
+                "mixed.factorization": [
+                  2.16325
+                ],
+                "mixed.sort": [
+                  4.943583
+                ]
+              },
+              "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+              "checks": {
+                "all_variants_match_oracle": true,
+                "fully_consumed": true,
+                "dtypes_and_index_preserved": true
+              },
+              "details": {
+                "size": "medium",
+                "repeat": 1,
+                "execution": "CPU incumbent",
+                "speedup_claim": false,
+                "hooks_activated": false,
+                "workload_revision": 2,
+                "manifest_sha256": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+                "timing_scope": {
+                  "scope": "CPU incumbent only; one iteration is the sum of complete pipelines for all three variants",
+                  "includes": [
+                    "Arrow table to pandas",
+                    "predicate",
+                    "selection",
+                    "factorization and materialized dictionary/counts",
+                    "stable sort and eager pandas result materialization"
+                  ],
+                  "excludes_and_reports": [
+                    "seeded fixture generation",
+                    "producer table preparation",
+                    "independent oracle preparation",
+                    "output checksum and semantic verification"
+                  ],
+                  "stop_condition": "The pandas result frame, dictionary and counts are eagerly materialized; checksum traversal and semantic verification run after the pipeline timer stops.",
+                  "verification_diagnostic": "verification_ms records checksum traversal and semantic checks separately, per variant and summed per iteration; it is never included in iterations_ms or phases_ms.",
+                  "phases": [
+                    "ingest",
+                    "predicate",
+                    "selection",
+                    "factorization",
+                    "sort"
+                  ],
+                  "default_repeats": 3,
+                  "regime": "sequential reference runs; no cold/warm/idle performance qualification",
+                  "limitations": "No Parquet decode, Metal execution, speedup claim, or release performance gate. Results are fully verified outside the measured pipeline; verification overhead is diagnostic only."
+                },
+                "verification_ms": [
+                  381.864334
+                ],
+                "fixture_and_oracle_preparation_ms": 328.996833,
+                "versions": {
+                  "pandas": "3.0.5",
+                  "pyarrow": "20.0.0"
+                },
+                "variants": {
+                  "default": {
+                    "iterations_ms": [
+                      13.827375
+                    ],
+                    "verification_ms": [
+                      120.361416
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "<StringDtype(na_value=nan)>",
+                      "group": "<StringDtype(na_value=nan)>",
+                      "quantity": "dtype('float64')",
+                      "measurement": "dtype('float64')",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  },
+                  "arrow": {
+                    "iterations_ms": [
+                      18.757792
+                    ],
+                    "verification_ms": [
+                      128.487
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "large_string[pyarrow]",
+                      "group": "large_string[pyarrow]",
+                      "quantity": "int64[pyarrow]",
+                      "measurement": "double[pyarrow]",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  },
+                  "mixed": {
+                    "iterations_ms": [
+                      13.28275
+                    ],
+                    "verification_ms": [
+                      133.015918
+                    ],
+                    "output_sha256": "4f15b87264092387f628b97feb4d132a5e7973be5d540f078fcee0db41aeb973",
+                    "dtypes": {
+                      "url": "<StringDtype(na_value=<NA>)>",
+                      "group": "<StringDtype(na_value=<NA>)>",
+                      "quantity": "Int64Dtype()",
+                      "measurement": "dtype('float64')",
+                      "factor_code": "dtype('int64')"
+                    },
+                    "selected_rows": 24778,
+                    "checks": {
+                      "input_dtypes_preserved": true,
+                      "ingest_dtypes_preserved": true,
+                      "index_name_preserved": true,
+                      "column_order_preserved": true,
+                      "count_conservation": true,
+                      "oracle_match": true,
+                      "selected_rows_match": true
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "peak_rss_bytes": 172670976,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 22719680,
+              "backend": "mimalloc"
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 1048.1136664748192,
+          "process_wall_ms": 1248.7791683524847,
+          "sampled_peak_rss_bytes": 172638208,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "output_checksums_consistent": true,
+      "status": "pass",
+      "process_wall_summary_ms": {
+        "count": 3,
+        "median": 1245.3359570354223,
+        "p95": 1248.7791683524847,
+        "minimum": 1230.9758756309748,
+        "maximum": 1248.7791683524847,
+        "stdev": 9.443029826668235
+      },
+      "peak_rss_bytes": 177127424
+    },
+    "graph": {
+      "runs": [
+        {
+          "status": "pass",
+          "suite": "graph",
+          "results": [
+            {
+              "id": "G1",
+              "status": "pass",
+              "rows": 262144,
+              "seed": 1729,
+              "iterations_ms": [
+                70.400458
+              ],
+              "phases_ms": {
+                "arrow_to_numpy": [
+                  0.535333
+                ],
+                "id_mapping_build_snapshot": [
+                  66.646542
+                ],
+                "first_query_including_lazy_transpose": [
+                  3.134958
+                ],
+                "arrow_output": [
+                  0.083625
+                ],
+                "repeated_query": [
+                  0.178708
+                ]
+              },
+              "output_sha256": "7c1cbeeea6c4922a61a5e29ef89f4695dc9b5eaae0368660d0b5d5897591ebb1",
+              "checks": {
+                "independent_khop_oracle": true,
+                "external_ids_exact": true,
+                "repeated_query_exact": true,
+                "output_hash_repeatable": true
+              },
+              "details": {
+                "size": "medium",
+                "manifest_sha256": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+                "fixture_status": "synthetic contract baseline; not the required real-user release workload",
+                "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+                "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+                "version": "0.1.1",
+                "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+                "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+                "environment": {},
+                "binary_source_match_verified": true,
+                "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+                "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+                "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+                "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+                "numpy_version": "2.5.2",
+                "pyarrow_version": "20.0.0",
+                "timing_contract": {
+                  "includes": [
+                    "Arrow-to-NumPy conversion",
+                    "public Graph.from_edges including factorization/build/snapshot copies",
+                    "first public k_hop including lazy transpose",
+                    "Arrow result materialization"
+                  ],
+                  "excludes": [
+                    "fixture generation",
+                    "independent correctness oracle",
+                    "output hashing",
+                    "separately reported repeated query"
+                  ],
+                  "phase_limit": "No public separate factorization/CSR/transpose timers; report combined phases rather than instrument private execution",
+                  "execution": "unchanged existing process mode; record actual last_run_info and MG_* environment"
+                },
+                "telemetry": [
+                  {
+                    "first": {
+                      "op": "k_hop",
+                      "path": "cpu",
+                      "iterations": 2,
+                      "ms": 3.028959,
+                      "converged": null,
+                      "final_delta_l1": null,
+                      "stop_reason": "not_applicable"
+                    },
+                    "repeated": {
+                      "op": "k_hop",
+                      "path": "cpu",
+                      "iterations": 2,
+                      "ms": 0.159708,
+                      "converged": null,
+                      "final_delta_l1": null,
+                      "stop_reason": "not_applicable"
+                    }
+                  }
+                ],
+                "known_arrow_conversion_copied_bytes": [
+                  4194304
+                ],
+                "internal_graph_copy_bytes": null,
+                "peak_memory_bytes": null,
+                "memory_accounting_complete": false,
+                "output_vertex_rows": 600,
+                "output_edge_rows": 951,
+                "input_chunks_per_column": 8
+              }
+            }
+          ],
+          "peak_rss_bytes": 163397632,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 4194304,
+              "backend": "mimalloc"
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 715.3232917189598,
+          "process_wall_ms": 902.5974180549383,
+          "sampled_peak_rss_bytes": 159973376,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "graph",
+          "results": [
+            {
+              "id": "G1",
+              "status": "pass",
+              "rows": 262144,
+              "seed": 1729,
+              "iterations_ms": [
+                74.793667
+              ],
+              "phases_ms": {
+                "arrow_to_numpy": [
+                  0.669667
+                ],
+                "id_mapping_build_snapshot": [
+                  71.088917
+                ],
+                "first_query_including_lazy_transpose": [
+                  2.938083
+                ],
+                "arrow_output": [
+                  0.097
+                ],
+                "repeated_query": [
+                  0.176375
+                ]
+              },
+              "output_sha256": "7c1cbeeea6c4922a61a5e29ef89f4695dc9b5eaae0368660d0b5d5897591ebb1",
+              "checks": {
+                "independent_khop_oracle": true,
+                "external_ids_exact": true,
+                "repeated_query_exact": true,
+                "output_hash_repeatable": true
+              },
+              "details": {
+                "size": "medium",
+                "manifest_sha256": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+                "fixture_status": "synthetic contract baseline; not the required real-user release workload",
+                "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+                "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+                "version": "0.1.1",
+                "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+                "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+                "environment": {},
+                "binary_source_match_verified": true,
+                "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+                "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+                "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+                "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+                "numpy_version": "2.5.2",
+                "pyarrow_version": "20.0.0",
+                "timing_contract": {
+                  "includes": [
+                    "Arrow-to-NumPy conversion",
+                    "public Graph.from_edges including factorization/build/snapshot copies",
+                    "first public k_hop including lazy transpose",
+                    "Arrow result materialization"
+                  ],
+                  "excludes": [
+                    "fixture generation",
+                    "independent correctness oracle",
+                    "output hashing",
+                    "separately reported repeated query"
+                  ],
+                  "phase_limit": "No public separate factorization/CSR/transpose timers; report combined phases rather than instrument private execution",
+                  "execution": "unchanged existing process mode; record actual last_run_info and MG_* environment"
+                },
+                "telemetry": [
+                  {
+                    "first": {
+                      "op": "k_hop",
+                      "path": "cpu",
+                      "iterations": 2,
+                      "ms": 2.845916,
+                      "converged": null,
+                      "final_delta_l1": null,
+                      "stop_reason": "not_applicable"
+                    },
+                    "repeated": {
+                      "op": "k_hop",
+                      "path": "cpu",
+                      "iterations": 2,
+                      "ms": 0.1525,
+                      "converged": null,
+                      "final_delta_l1": null,
+                      "stop_reason": "not_applicable"
+                    }
+                  }
+                ],
+                "known_arrow_conversion_copied_bytes": [
+                  4194304
+                ],
+                "internal_graph_copy_bytes": null,
+                "peak_memory_bytes": null,
+                "memory_accounting_complete": false,
+                "output_vertex_rows": 600,
+                "output_edge_rows": 951,
+                "input_chunks_per_column": 8
+              }
+            }
+          ],
+          "peak_rss_bytes": 164265984,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 4194304,
+              "backend": "mimalloc"
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 730.8143768459558,
+          "process_wall_ms": 890.1662491261959,
+          "sampled_peak_rss_bytes": 154533888,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "graph",
+          "results": [
+            {
+              "id": "G1",
+              "status": "pass",
+              "rows": 262144,
+              "seed": 1729,
+              "iterations_ms": [
+                78.882833
+              ],
+              "phases_ms": {
+                "arrow_to_numpy": [
+                  0.4445
+                ],
+                "id_mapping_build_snapshot": [
+                  75.28575
+                ],
+                "first_query_including_lazy_transpose": [
+                  3.053083
+                ],
+                "arrow_output": [
+                  0.0995
+                ],
+                "repeated_query": [
+                  0.213833
+                ]
+              },
+              "output_sha256": "7c1cbeeea6c4922a61a5e29ef89f4695dc9b5eaae0368660d0b5d5897591ebb1",
+              "checks": {
+                "independent_khop_oracle": true,
+                "external_ids_exact": true,
+                "repeated_query_exact": true,
+                "output_hash_repeatable": true
+              },
+              "details": {
+                "size": "medium",
+                "manifest_sha256": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+                "fixture_status": "synthetic contract baseline; not the required real-user release workload",
+                "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+                "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+                "version": "0.1.1",
+                "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+                "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+                "environment": {},
+                "binary_source_match_verified": true,
+                "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+                "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+                "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+                "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+                "numpy_version": "2.5.2",
+                "pyarrow_version": "20.0.0",
+                "timing_contract": {
+                  "includes": [
+                    "Arrow-to-NumPy conversion",
+                    "public Graph.from_edges including factorization/build/snapshot copies",
+                    "first public k_hop including lazy transpose",
+                    "Arrow result materialization"
+                  ],
+                  "excludes": [
+                    "fixture generation",
+                    "independent correctness oracle",
+                    "output hashing",
+                    "separately reported repeated query"
+                  ],
+                  "phase_limit": "No public separate factorization/CSR/transpose timers; report combined phases rather than instrument private execution",
+                  "execution": "unchanged existing process mode; record actual last_run_info and MG_* environment"
+                },
+                "telemetry": [
+                  {
+                    "first": {
+                      "op": "k_hop",
+                      "path": "cpu",
+                      "iterations": 2,
+                      "ms": 2.96175,
+                      "converged": null,
+                      "final_delta_l1": null,
+                      "stop_reason": "not_applicable"
+                    },
+                    "repeated": {
+                      "op": "k_hop",
+                      "path": "cpu",
+                      "iterations": 2,
+                      "ms": 0.190875,
+                      "converged": null,
+                      "final_delta_l1": null,
+                      "stop_reason": "not_applicable"
+                    }
+                  }
+                ],
+                "known_arrow_conversion_copied_bytes": [
+                  4194304
+                ],
+                "internal_graph_copy_bytes": null,
+                "peak_memory_bytes": null,
+                "memory_accounting_complete": false,
+                "output_vertex_rows": 600,
+                "output_edge_rows": 951,
+                "input_chunks_per_column": 8
+              }
+            }
+          ],
+          "peak_rss_bytes": 162349056,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 4194304,
+              "backend": "mimalloc"
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 739.9629168212414,
+          "process_wall_ms": 905.0668310374022,
+          "sampled_peak_rss_bytes": 152928256,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "output_checksums_consistent": true,
+      "status": "pass",
+      "process_wall_summary_ms": {
+        "count": 3,
+        "median": 902.5974180549383,
+        "p95": 905.0668310374022,
+        "minimum": 890.1662491261959,
+        "maximum": 905.0668310374022,
+        "stdev": 7.986022191987056
+      },
+      "peak_rss_bytes": 164265984
+    },
+    "geo": {
+      "runs": [
+        {
+          "status": "pass",
+          "suite": "geo",
+          "results": [
+            {
+              "id": "GEO1",
+              "status": "pass",
+              "rows": 65536,
+              "seed": 20261020,
+              "iterations_ms": [
+                42.401375249028206
+              ],
+              "phases_ms": {
+                "attribute_filter": [
+                  0.6332509219646454
+                ],
+                "native_ingest": [
+                  11.837251484394073
+                ],
+                "polygon_ingest": [
+                  1.4972500503063202
+                ],
+                "local_conversion": [
+                  1.2027081102132797
+                ],
+                "index_build": [
+                  1.891210675239563
+                ],
+                "first_query": [
+                  23.42766709625721
+                ],
+                "attribute_gather": [
+                  1.2443754822015762
+                ],
+                "mlx_features": [
+                  0.5425848066806793
+                ],
+                "output_materialize": [
+                  0.11533312499523163
+                ],
+                "cached_query": [
+                  0.7073767483234406
+                ]
+              },
+              "output_sha256": "4a5a0e729fff8e583e04ffecf06bd0d3f945b5967aa1fd15a9449d93e3c20eab",
+              "checks": {
+                "row_alignment": true,
+                "analytic_zone_labels": true,
+                "float32_features": true,
+                "cached_query_equal": true,
+                "repeat_determinism": true,
+                "fully_evaluated": true
+              },
+              "details": {
+                "size": "medium",
+                "repeat": 1,
+                "manifest_sha256": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+                "native_geometry_adapter_implemented": false,
+                "speedup_claimed": false,
+                "timing_contract": "Each iteration constructs new PolygonSet and GridIndex; phase endpoints evaluate MLX results. Cached query is measured after and excluded from one-shot total. Fixture creation and correctness hashing are excluded. Process/JIT/cache state is not reset, so these are fresh-object iterations, not isolated cold-process runs.",
+                "decode_contract": "Native input has no WKB decode. GeoPandas.from_arrow materialization is included in native_ingest. GeoParquet/WKB end-to-end timing is a later separate fixture; no decode speedup is claimed.",
+                "modules": {
+                  "numpy": {
+                    "version": "2.5.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  },
+                  "geopandas": {
+                    "version": "1.1.4",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+                  },
+                  "shapely": {
+                    "version": "2.1.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+                  },
+                  "mlx.core": {
+                    "version": "0.32.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+                  }
+                },
+                "domain": {
+                  "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+                  "files_sha256": {
+                    "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+                    "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+                    "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+                    "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+                    "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+                    "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+                    "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+                    "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+                    "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+                    "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+                    "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+                    "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+                    "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+                  },
+                  "module": {
+                    "mlx_geospatial": {
+                      "version": "0.1.1",
+                      "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+                    }
+                  }
+                },
+                "query": {
+                  "backend": "gpu",
+                  "predicate": "intersects",
+                  "all_matches": false,
+                  "exact_boundary": false
+                },
+                "selected_rows": 43690,
+                "zone_count": 1024,
+                "wkb_decode_performed": false,
+                "exact_refinement_performed": false
+              }
+            }
+          ],
+          "peak_rss_bytes": 172654592,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 3218592,
+              "backend": "mimalloc"
+            },
+            "mlx": {
+              "active_bytes": 24,
+              "cache_bytes": 3452996,
+              "peak_bytes": 2748504
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 514.0703320503235,
+          "process_wall_ms": 685.8904547989368,
+          "sampled_peak_rss_bytes": 172392448,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "geo",
+          "results": [
+            {
+              "id": "GEO1",
+              "status": "pass",
+              "rows": 65536,
+              "seed": 20261020,
+              "iterations_ms": [
+                48.134248703718185
+              ],
+              "phases_ms": {
+                "attribute_filter": [
+                  0.7207076996564865
+                ],
+                "native_ingest": [
+                  13.324540108442307
+                ],
+                "polygon_ingest": [
+                  1.5220418572425842
+                ],
+                "local_conversion": [
+                  1.251455396413803
+                ],
+                "index_build": [
+                  2.1988339722156525
+                ],
+                "first_query": [
+                  26.76508203148842
+                ],
+                "attribute_gather": [
+                  1.4962498098611832
+                ],
+                "mlx_features": [
+                  0.6390828639268875
+                ],
+                "output_materialize": [
+                  0.202082097530365
+                ],
+                "cached_query": [
+                  0.8931271731853485
+                ]
+              },
+              "output_sha256": "4a5a0e729fff8e583e04ffecf06bd0d3f945b5967aa1fd15a9449d93e3c20eab",
+              "checks": {
+                "row_alignment": true,
+                "analytic_zone_labels": true,
+                "float32_features": true,
+                "cached_query_equal": true,
+                "repeat_determinism": true,
+                "fully_evaluated": true
+              },
+              "details": {
+                "size": "medium",
+                "repeat": 1,
+                "manifest_sha256": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+                "native_geometry_adapter_implemented": false,
+                "speedup_claimed": false,
+                "timing_contract": "Each iteration constructs new PolygonSet and GridIndex; phase endpoints evaluate MLX results. Cached query is measured after and excluded from one-shot total. Fixture creation and correctness hashing are excluded. Process/JIT/cache state is not reset, so these are fresh-object iterations, not isolated cold-process runs.",
+                "decode_contract": "Native input has no WKB decode. GeoPandas.from_arrow materialization is included in native_ingest. GeoParquet/WKB end-to-end timing is a later separate fixture; no decode speedup is claimed.",
+                "modules": {
+                  "numpy": {
+                    "version": "2.5.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  },
+                  "geopandas": {
+                    "version": "1.1.4",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+                  },
+                  "shapely": {
+                    "version": "2.1.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+                  },
+                  "mlx.core": {
+                    "version": "0.32.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+                  }
+                },
+                "domain": {
+                  "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+                  "files_sha256": {
+                    "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+                    "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+                    "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+                    "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+                    "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+                    "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+                    "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+                    "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+                    "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+                    "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+                    "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+                    "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+                    "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+                  },
+                  "module": {
+                    "mlx_geospatial": {
+                      "version": "0.1.1",
+                      "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+                    }
+                  }
+                },
+                "query": {
+                  "backend": "gpu",
+                  "predicate": "intersects",
+                  "all_matches": false,
+                  "exact_boundary": false
+                },
+                "selected_rows": 43690,
+                "zone_count": 1024,
+                "wkb_decode_performed": false,
+                "exact_refinement_performed": false
+              }
+            }
+          ],
+          "peak_rss_bytes": 172851200,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 3218592,
+              "backend": "mimalloc"
+            },
+            "mlx": {
+              "active_bytes": 24,
+              "cache_bytes": 3452996,
+              "peak_bytes": 2748504
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 476.3597920536995,
+          "process_wall_ms": 679.6833351254463,
+          "sampled_peak_rss_bytes": 172851200,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "geo",
+          "results": [
+            {
+              "id": "GEO1",
+              "status": "pass",
+              "rows": 65536,
+              "seed": 20261020,
+              "iterations_ms": [
+                38.220833986997604
+              ],
+              "phases_ms": {
+                "attribute_filter": [
+                  0.5735419690608978
+                ],
+                "native_ingest": [
+                  11.208625510334969
+                ],
+                "polygon_ingest": [
+                  1.4531686902046204
+                ],
+                "local_conversion": [
+                  1.098165288567543
+                ],
+                "index_build": [
+                  1.8485821783542633
+                ],
+                "first_query": [
+                  20.208001136779785
+                ],
+                "attribute_gather": [
+                  1.1941678822040558
+                ],
+                "mlx_features": [
+                  0.5058329552412033
+                ],
+                "output_materialize": [
+                  0.12199953198432922
+                ],
+                "cached_query": [
+                  0.6043333560228348
+                ]
+              },
+              "output_sha256": "4a5a0e729fff8e583e04ffecf06bd0d3f945b5967aa1fd15a9449d93e3c20eab",
+              "checks": {
+                "row_alignment": true,
+                "analytic_zone_labels": true,
+                "float32_features": true,
+                "cached_query_equal": true,
+                "repeat_determinism": true,
+                "fully_evaluated": true
+              },
+              "details": {
+                "size": "medium",
+                "repeat": 1,
+                "manifest_sha256": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+                "native_geometry_adapter_implemented": false,
+                "speedup_claimed": false,
+                "timing_contract": "Each iteration constructs new PolygonSet and GridIndex; phase endpoints evaluate MLX results. Cached query is measured after and excluded from one-shot total. Fixture creation and correctness hashing are excluded. Process/JIT/cache state is not reset, so these are fresh-object iterations, not isolated cold-process runs.",
+                "decode_contract": "Native input has no WKB decode. GeoPandas.from_arrow materialization is included in native_ingest. GeoParquet/WKB end-to-end timing is a later separate fixture; no decode speedup is claimed.",
+                "modules": {
+                  "numpy": {
+                    "version": "2.5.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  },
+                  "geopandas": {
+                    "version": "1.1.4",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+                  },
+                  "shapely": {
+                    "version": "2.1.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+                  },
+                  "mlx.core": {
+                    "version": "0.32.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+                  }
+                },
+                "domain": {
+                  "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+                  "files_sha256": {
+                    "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+                    "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+                    "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+                    "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+                    "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+                    "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+                    "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+                    "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+                    "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+                    "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+                    "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+                    "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+                    "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+                  },
+                  "module": {
+                    "mlx_geospatial": {
+                      "version": "0.1.1",
+                      "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+                    }
+                  }
+                },
+                "query": {
+                  "backend": "gpu",
+                  "predicate": "intersects",
+                  "all_matches": false,
+                  "exact_boundary": false
+                },
+                "selected_rows": 43690,
+                "zone_count": 1024,
+                "wkb_decode_performed": false,
+                "exact_refinement_performed": false
+              }
+            }
+          ],
+          "peak_rss_bytes": 172048384,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 3218592,
+              "backend": "mimalloc"
+            },
+            "mlx": {
+              "active_bytes": 24,
+              "cache_bytes": 3452996,
+              "peak_bytes": 2748504
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 469.6606658399105,
+          "process_wall_ms": 685.8018320053816,
+          "sampled_peak_rss_bytes": 172048384,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "output_checksums_consistent": true,
+      "status": "pass",
+      "process_wall_summary_ms": {
+        "count": 3,
+        "median": 685.8018320053816,
+        "p95": 685.8904547989368,
+        "minimum": 679.6833351254463,
+        "maximum": 685.8904547989368,
+        "stdev": 3.558374926619084
+      },
+      "peak_rss_bytes": 172851200
+    },
+    "applications": {
+      "runs": [
+        {
+          "status": "pass",
+          "suite": "applications",
+          "results": [
+            {
+              "id": "P1_REAL",
+              "status": "pass",
+              "rows": 871,
+              "seed": null,
+              "iterations_ms": [
+                6.759124
+              ],
+              "phases_ms": {
+                "default.ingest": [
+                  0.80025
+                ],
+                "default.filter": [
+                  0.623833
+                ],
+                "default.factorize_count": [
+                  0.266917
+                ],
+                "default.stable_sort": [
+                  0.661916
+                ],
+                "arrow.ingest": [
+                  0.641833
+                ],
+                "arrow.filter": [
+                  0.722042
+                ],
+                "arrow.factorize_count": [
+                  0.231708
+                ],
+                "arrow.stable_sort": [
+                  0.536084
+                ],
+                "mixed.ingest": [
+                  0.922459
+                ],
+                "mixed.filter": [
+                  0.646375
+                ],
+                "mixed.factorize_count": [
+                  0.189375
+                ],
+                "mixed.stable_sort": [
+                  0.444583
+                ]
+              },
+              "output_sha256": "38487504d4b2e5fdf4e9f254c5c22bc95a871118f02262a27a2daadd51496384",
+              "checks": {
+                "three_dtype_variants": true,
+                "index_and_dtypes": true,
+                "independent_oracle": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "One iteration sums all three dtype variants, ending after eager DataFrame/dictionary/counts materialization. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  14.005666000000002
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "modules": {
+                  "pandas": {
+                    "version": "3.0.5",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pandas/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  }
+                },
+                "variant_dtypes": {
+                  "default": {
+                    "airport_id": "dtype('int64')",
+                    "name": "<StringDtype(na_value=nan)>",
+                    "city": "<StringDtype(na_value=nan)>",
+                    "country": "<StringDtype(na_value=nan)>",
+                    "iata": "<StringDtype(na_value=nan)>",
+                    "icao": "<StringDtype(na_value=nan)>",
+                    "longitude": "dtype('float64')",
+                    "latitude": "dtype('float64')",
+                    "altitude_ft": "dtype('int64')",
+                    "factor_code": "dtype('int64')"
+                  },
+                  "arrow": {
+                    "airport_id": "int64[pyarrow]",
+                    "name": "large_string[pyarrow]",
+                    "city": "large_string[pyarrow]",
+                    "country": "large_string[pyarrow]",
+                    "iata": "large_string[pyarrow]",
+                    "icao": "large_string[pyarrow]",
+                    "longitude": "double[pyarrow]",
+                    "latitude": "double[pyarrow]",
+                    "altitude_ft": "int64[pyarrow]",
+                    "factor_code": "dtype('int64')"
+                  },
+                  "mixed": {
+                    "airport_id": "dtype('int64')",
+                    "name": "<StringDtype(na_value=<NA>)>",
+                    "city": "<StringDtype(na_value=<NA>)>",
+                    "country": "<StringDtype(na_value=<NA>)>",
+                    "iata": "<StringDtype(na_value=<NA>)>",
+                    "icao": "<StringDtype(na_value=<NA>)>",
+                    "longitude": "dtype('float64')",
+                    "latitude": "dtype('float64')",
+                    "altitude_ft": "Int64Dtype()",
+                    "factor_code": "dtype('int64')"
+                  }
+                },
+                "selected_rows": 633
+              }
+            },
+            {
+              "id": "G1_REAL",
+              "status": "pass",
+              "rows": 6554,
+              "seed": null,
+              "iterations_ms": [
+                35.770833
+              ],
+              "phases_ms": {
+                "arrow_to_numpy": [
+                  0.04175
+                ],
+                "build_and_factorize": [
+                  35.211041
+                ],
+                "query_with_lazy_transpose": [
+                  0.383375
+                ],
+                "arrow_output": [
+                  0.127
+                ]
+              },
+              "output_sha256": "3f7e1a4e07d20f35d28cc9c59dd55d8fa5f308196b690008559037f28dff23e3",
+              "checks": {
+                "independent_reachability": true,
+                "original_edge_identity": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "Arrow-to-NumPy, existing graph ID mapping/build, first public query including lazy transpose, and Arrow output materialization included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  2.034709
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+                "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+                "version": "0.1.1",
+                "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+                "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+                "environment": {},
+                "binary_source_match_verified": true,
+                "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+                "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+                "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+                "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+                "telemetry": [
+                  {
+                    "op": "k_hop",
+                    "path": "cpu",
+                    "iterations": 2,
+                    "ms": 0.271666,
+                    "converged": null,
+                    "final_delta_l1": null,
+                    "stop_reason": "not_applicable"
+                  }
+                ],
+                "vertices": 223,
+                "reached_vertices": 207,
+                "selected_edges": 6494
+              }
+            },
+            {
+              "id": "GEO1_REAL",
+              "status": "pass",
+              "rows": 871,
+              "seed": null,
+              "iterations_ms": [
+                24.384791
+              ],
+              "phases_ms": {
+                "attribute_filter": [
+                  0.108041
+                ],
+                "geoarrow_to_geopandas": [
+                  2.074
+                ],
+                "point_coordinates": [
+                  0.08575
+                ],
+                "polygon_ingest": [
+                  0.672334
+                ],
+                "index_build": [
+                  0.186375
+                ],
+                "query_local_conversion_exact_refinement": [
+                  20.139791
+                ],
+                "gather_mlx_features": [
+                  1.066958
+                ],
+                "output_materialize": [
+                  0.039792
+                ]
+              },
+              "output_sha256": "360d1f1424d1a622e1efdbfe7c46d9a54007170f101ea06176ae9d02ad74df60",
+              "checks": {
+                "geos_oracle": true,
+                "original_airport_identity": true,
+                "float32_features": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "Attribute selection, native geometry materialization, polygon/index construction, query including local conversion/exact refinement, MLX feature evaluation and host output included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  0.328167
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "modules": {
+                  "numpy": {
+                    "version": "2.5.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  },
+                  "geopandas": {
+                    "version": "1.1.4",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+                  },
+                  "shapely": {
+                    "version": "2.1.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+                  },
+                  "mlx.core": {
+                    "version": "0.32.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+                  }
+                },
+                "domain": {
+                  "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+                  "files_sha256": {
+                    "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+                    "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+                    "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+                    "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+                    "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+                    "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+                    "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+                    "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+                    "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+                    "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+                    "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+                    "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+                    "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+                  },
+                  "module": {
+                    "mlx_geospatial": {
+                      "version": "0.1.1",
+                      "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+                    }
+                  }
+                },
+                "known_label_snapshot_copied_bytes": [
+                  1852
+                ],
+                "selected_rows": 463,
+                "unmatched_rows": 33,
+                "exact_boundary": true,
+                "zone_count": 9
+              }
+            }
+          ],
+          "peak_rss_bytes": 156991488,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 459392,
+              "backend": "mimalloc"
+            },
+            "mlx": {
+              "active_bytes": 24,
+              "cache_bytes": 58306,
+              "peak_bytes": 54127
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 940.4574576765299,
+          "process_wall_ms": 1126.7774999141693,
+          "sampled_peak_rss_bytes": 156991488,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "applications",
+          "results": [
+            {
+              "id": "P1_REAL",
+              "status": "pass",
+              "rows": 871,
+              "seed": null,
+              "iterations_ms": [
+                6.972917
+              ],
+              "phases_ms": {
+                "default.ingest": [
+                  0.976875
+                ],
+                "default.filter": [
+                  0.679083
+                ],
+                "default.factorize_count": [
+                  0.283875
+                ],
+                "default.stable_sort": [
+                  0.702
+                ],
+                "arrow.ingest": [
+                  0.542042
+                ],
+                "arrow.filter": [
+                  0.616083
+                ],
+                "arrow.factorize_count": [
+                  0.186417
+                ],
+                "arrow.stable_sort": [
+                  0.48325
+                ],
+                "mixed.ingest": [
+                  0.815833
+                ],
+                "mixed.filter": [
+                  0.831792
+                ],
+                "mixed.factorize_count": [
+                  0.248
+                ],
+                "mixed.stable_sort": [
+                  0.512916
+                ]
+              },
+              "output_sha256": "38487504d4b2e5fdf4e9f254c5c22bc95a871118f02262a27a2daadd51496384",
+              "checks": {
+                "three_dtype_variants": true,
+                "index_and_dtypes": true,
+                "independent_oracle": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "One iteration sums all three dtype variants, ending after eager DataFrame/dictionary/counts materialization. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  13.713457
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "modules": {
+                  "pandas": {
+                    "version": "3.0.5",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pandas/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  }
+                },
+                "variant_dtypes": {
+                  "default": {
+                    "airport_id": "dtype('int64')",
+                    "name": "<StringDtype(na_value=nan)>",
+                    "city": "<StringDtype(na_value=nan)>",
+                    "country": "<StringDtype(na_value=nan)>",
+                    "iata": "<StringDtype(na_value=nan)>",
+                    "icao": "<StringDtype(na_value=nan)>",
+                    "longitude": "dtype('float64')",
+                    "latitude": "dtype('float64')",
+                    "altitude_ft": "dtype('int64')",
+                    "factor_code": "dtype('int64')"
+                  },
+                  "arrow": {
+                    "airport_id": "int64[pyarrow]",
+                    "name": "large_string[pyarrow]",
+                    "city": "large_string[pyarrow]",
+                    "country": "large_string[pyarrow]",
+                    "iata": "large_string[pyarrow]",
+                    "icao": "large_string[pyarrow]",
+                    "longitude": "double[pyarrow]",
+                    "latitude": "double[pyarrow]",
+                    "altitude_ft": "int64[pyarrow]",
+                    "factor_code": "dtype('int64')"
+                  },
+                  "mixed": {
+                    "airport_id": "dtype('int64')",
+                    "name": "<StringDtype(na_value=<NA>)>",
+                    "city": "<StringDtype(na_value=<NA>)>",
+                    "country": "<StringDtype(na_value=<NA>)>",
+                    "iata": "<StringDtype(na_value=<NA>)>",
+                    "icao": "<StringDtype(na_value=<NA>)>",
+                    "longitude": "dtype('float64')",
+                    "latitude": "dtype('float64')",
+                    "altitude_ft": "Int64Dtype()",
+                    "factor_code": "dtype('int64')"
+                  }
+                },
+                "selected_rows": 633
+              }
+            },
+            {
+              "id": "G1_REAL",
+              "status": "pass",
+              "rows": 6554,
+              "seed": null,
+              "iterations_ms": [
+                26.201208
+              ],
+              "phases_ms": {
+                "arrow_to_numpy": [
+                  0.034958
+                ],
+                "build_and_factorize": [
+                  25.658833
+                ],
+                "query_with_lazy_transpose": [
+                  0.379583
+                ],
+                "arrow_output": [
+                  0.120208
+                ]
+              },
+              "output_sha256": "3f7e1a4e07d20f35d28cc9c59dd55d8fa5f308196b690008559037f28dff23e3",
+              "checks": {
+                "independent_reachability": true,
+                "original_edge_identity": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "Arrow-to-NumPy, existing graph ID mapping/build, first public query including lazy transpose, and Arrow output materialization included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  2.041875
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+                "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+                "version": "0.1.1",
+                "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+                "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+                "environment": {},
+                "binary_source_match_verified": true,
+                "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+                "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+                "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+                "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+                "telemetry": [
+                  {
+                    "op": "k_hop",
+                    "path": "cpu",
+                    "iterations": 2,
+                    "ms": 0.263416,
+                    "converged": null,
+                    "final_delta_l1": null,
+                    "stop_reason": "not_applicable"
+                  }
+                ],
+                "vertices": 223,
+                "reached_vertices": 207,
+                "selected_edges": 6494
+              }
+            },
+            {
+              "id": "GEO1_REAL",
+              "status": "pass",
+              "rows": 871,
+              "seed": null,
+              "iterations_ms": [
+                25.918458
+              ],
+              "phases_ms": {
+                "attribute_filter": [
+                  0.109375
+                ],
+                "geoarrow_to_geopandas": [
+                  2.075042
+                ],
+                "point_coordinates": [
+                  0.085125
+                ],
+                "polygon_ingest": [
+                  0.703666
+                ],
+                "index_build": [
+                  0.2085
+                ],
+                "query_local_conversion_exact_refinement": [
+                  21.626292
+                ],
+                "gather_mlx_features": [
+                  1.054458
+                ],
+                "output_materialize": [
+                  0.043458
+                ]
+              },
+              "output_sha256": "360d1f1424d1a622e1efdbfe7c46d9a54007170f101ea06176ae9d02ad74df60",
+              "checks": {
+                "geos_oracle": true,
+                "original_airport_identity": true,
+                "float32_features": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "Attribute selection, native geometry materialization, polygon/index construction, query including local conversion/exact refinement, MLX feature evaluation and host output included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  0.341
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "modules": {
+                  "numpy": {
+                    "version": "2.5.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  },
+                  "geopandas": {
+                    "version": "1.1.4",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+                  },
+                  "shapely": {
+                    "version": "2.1.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+                  },
+                  "mlx.core": {
+                    "version": "0.32.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+                  }
+                },
+                "domain": {
+                  "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+                  "files_sha256": {
+                    "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+                    "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+                    "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+                    "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+                    "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+                    "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+                    "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+                    "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+                    "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+                    "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+                    "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+                    "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+                    "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+                  },
+                  "module": {
+                    "mlx_geospatial": {
+                      "version": "0.1.1",
+                      "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+                    }
+                  }
+                },
+                "known_label_snapshot_copied_bytes": [
+                  1852
+                ],
+                "selected_rows": 463,
+                "unmatched_rows": 33,
+                "exact_boundary": true,
+                "zone_count": 9
+              }
+            }
+          ],
+          "peak_rss_bytes": 156696576,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 459392,
+              "backend": "mimalloc"
+            },
+            "mlx": {
+              "active_bytes": 24,
+              "cache_bytes": 58306,
+              "peak_bytes": 54127
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 928.2002914696932,
+          "process_wall_ms": 1133.3284992724657,
+          "sampled_peak_rss_bytes": 156696576,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "status": "pass",
+          "suite": "applications",
+          "results": [
+            {
+              "id": "P1_REAL",
+              "status": "pass",
+              "rows": 871,
+              "seed": null,
+              "iterations_ms": [
+                6.288501
+              ],
+              "phases_ms": {
+                "default.ingest": [
+                  0.95675
+                ],
+                "default.filter": [
+                  0.671041
+                ],
+                "default.factorize_count": [
+                  0.281917
+                ],
+                "default.stable_sort": [
+                  0.708125
+                ],
+                "arrow.ingest": [
+                  0.490792
+                ],
+                "arrow.filter": [
+                  0.565666
+                ],
+                "arrow.factorize_count": [
+                  0.185208
+                ],
+                "arrow.stable_sort": [
+                  0.472458
+                ],
+                "mixed.ingest": [
+                  0.705667
+                ],
+                "mixed.filter": [
+                  0.591125
+                ],
+                "mixed.factorize_count": [
+                  0.175958
+                ],
+                "mixed.stable_sort": [
+                  0.43325
+                ]
+              },
+              "output_sha256": "38487504d4b2e5fdf4e9f254c5c22bc95a871118f02262a27a2daadd51496384",
+              "checks": {
+                "three_dtype_variants": true,
+                "index_and_dtypes": true,
+                "independent_oracle": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "One iteration sums all three dtype variants, ending after eager DataFrame/dictionary/counts materialization. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  13.236625
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "modules": {
+                  "pandas": {
+                    "version": "3.0.5",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pandas/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  }
+                },
+                "variant_dtypes": {
+                  "default": {
+                    "airport_id": "dtype('int64')",
+                    "name": "<StringDtype(na_value=nan)>",
+                    "city": "<StringDtype(na_value=nan)>",
+                    "country": "<StringDtype(na_value=nan)>",
+                    "iata": "<StringDtype(na_value=nan)>",
+                    "icao": "<StringDtype(na_value=nan)>",
+                    "longitude": "dtype('float64')",
+                    "latitude": "dtype('float64')",
+                    "altitude_ft": "dtype('int64')",
+                    "factor_code": "dtype('int64')"
+                  },
+                  "arrow": {
+                    "airport_id": "int64[pyarrow]",
+                    "name": "large_string[pyarrow]",
+                    "city": "large_string[pyarrow]",
+                    "country": "large_string[pyarrow]",
+                    "iata": "large_string[pyarrow]",
+                    "icao": "large_string[pyarrow]",
+                    "longitude": "double[pyarrow]",
+                    "latitude": "double[pyarrow]",
+                    "altitude_ft": "int64[pyarrow]",
+                    "factor_code": "dtype('int64')"
+                  },
+                  "mixed": {
+                    "airport_id": "dtype('int64')",
+                    "name": "<StringDtype(na_value=<NA>)>",
+                    "city": "<StringDtype(na_value=<NA>)>",
+                    "country": "<StringDtype(na_value=<NA>)>",
+                    "iata": "<StringDtype(na_value=<NA>)>",
+                    "icao": "<StringDtype(na_value=<NA>)>",
+                    "longitude": "dtype('float64')",
+                    "latitude": "dtype('float64')",
+                    "altitude_ft": "Int64Dtype()",
+                    "factor_code": "dtype('int64')"
+                  }
+                },
+                "selected_rows": 633
+              }
+            },
+            {
+              "id": "G1_REAL",
+              "status": "pass",
+              "rows": 6554,
+              "seed": null,
+              "iterations_ms": [
+                29.945083
+              ],
+              "phases_ms": {
+                "arrow_to_numpy": [
+                  0.038416
+                ],
+                "build_and_factorize": [
+                  29.435458
+                ],
+                "query_with_lazy_transpose": [
+                  0.332208
+                ],
+                "arrow_output": [
+                  0.131
+                ]
+              },
+              "output_sha256": "3f7e1a4e07d20f35d28cc9c59dd55d8fa5f308196b690008559037f28dff23e3",
+              "checks": {
+                "independent_reachability": true,
+                "original_edge_identity": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "Arrow-to-NumPy, existing graph ID mapping/build, first public query including lazy transpose, and Arrow output materialization included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  1.9825
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "module_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/__init__.py",
+                "extension_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/python/metal_graph/_core.cpython-313-darwin.so",
+                "version": "0.1.1",
+                "source_requested": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "extension_sha256": "033482274f97d7f1e7a95e4b32c832928266c818cb1515e8fa6420327ed8a840",
+                "module_sha256": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+                "environment": {},
+                "binary_source_match_verified": true,
+                "build_evidence_path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+                "build_evidence_sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f",
+                "source_root": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+                "build_dir": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/runs/20261020T145306Z-57925d36/build",
+                "build_verification_scope": "fresh local build; matching source/header/tool/config/package/binary hashes",
+                "telemetry": [
+                  {
+                    "op": "k_hop",
+                    "path": "cpu",
+                    "iterations": 2,
+                    "ms": 0.2365,
+                    "converged": null,
+                    "final_delta_l1": null,
+                    "stop_reason": "not_applicable"
+                  }
+                ],
+                "vertices": 223,
+                "reached_vertices": 207,
+                "selected_edges": 6494
+              }
+            },
+            {
+              "id": "GEO1_REAL",
+              "status": "pass",
+              "rows": 871,
+              "seed": null,
+              "iterations_ms": [
+                31.37675
+              ],
+              "phases_ms": {
+                "attribute_filter": [
+                  0.179625
+                ],
+                "geoarrow_to_geopandas": [
+                  3.1895
+                ],
+                "point_coordinates": [
+                  0.112375
+                ],
+                "polygon_ingest": [
+                  0.967416
+                ],
+                "index_build": [
+                  0.242792
+                ],
+                "query_local_conversion_exact_refinement": [
+                  25.196708
+                ],
+                "gather_mlx_features": [
+                  1.35125
+                ],
+                "output_materialize": [
+                  0.109209
+                ]
+              },
+              "output_sha256": "360d1f1424d1a622e1efdbfe7c46d9a54007170f101ea06176ae9d02ad74df60",
+              "checks": {
+                "geos_oracle": true,
+                "original_airport_identity": true,
+                "float32_features": true,
+                "fully_materialized": true
+              },
+              "details": {
+                "repeat": 1,
+                "fixture": "aviation-v1",
+                "fixture_kind": "observed",
+                "manifest_sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+                "memory_budget": {
+                  "max_single_fixture_bytes": 262144,
+                  "max_total_fixture_bytes": 524288,
+                  "max_airport_rows": 1024,
+                  "max_route_rows": 8192,
+                  "max_zones": 16,
+                  "max_coordinate_pairs": 8192,
+                  "admission_reservation_bytes": 268435456,
+                  "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+                  "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+                },
+                "timing": "Attribute selection, native geometry materialization, polygon/index construction, query including local conversion/exact refinement, MLX feature evaluation and host output included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+                "verification_ms": [
+                  0.36025
+                ],
+                "speedup_claim": false,
+                "native_adapter_implemented": false,
+                "modules": {
+                  "numpy": {
+                    "version": "2.5.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/numpy/__init__.py"
+                  },
+                  "pyarrow": {
+                    "version": "20.0.0",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/pyarrow/__init__.py"
+                  },
+                  "geopandas": {
+                    "version": "1.1.4",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/geopandas/__init__.py"
+                  },
+                  "shapely": {
+                    "version": "2.1.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/shapely/__init__.py"
+                  },
+                  "mlx.core": {
+                    "version": "0.32.2",
+                    "path": "/private/tmp/metal-arrow-s0.V5idzo/venv/lib/python3.13/site-packages/mlx/core.cpython-313-darwin.so"
+                  }
+                },
+                "domain": {
+                  "source_root": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+                  "files_sha256": {
+                    "__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+                    "_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+                    "_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+                    "_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+                    "_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+                    "_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+                    "_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+                    "_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+                    "_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+                    "_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+                    "_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+                    "haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+                    "join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e"
+                  },
+                  "module": {
+                    "mlx_geospatial": {
+                      "version": "0.1.1",
+                      "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial/mlx_geospatial/__init__.py"
+                    }
+                  }
+                },
+                "known_label_snapshot_copied_bytes": [
+                  1852
+                ],
+                "selected_rows": 463,
+                "unmatched_rows": 33,
+                "exact_boundary": true,
+                "zone_count": 9
+              }
+            }
+          ],
+          "peak_rss_bytes": 156893184,
+          "allocator_counters": {
+            "graph_allocator_peak_bytes": null,
+            "arrow_pool": {
+              "live_bytes": 0,
+              "peak_bytes": 459392,
+              "backend": "mimalloc"
+            },
+            "mlx": {
+              "active_bytes": 24,
+              "cache_bytes": 58306,
+              "peak_bytes": 54127
+            },
+            "scope": "allocator-specific, overlapping observations; foreign/native graph memory remains a gap"
+          },
+          "worker_body_ms": 921.8985810875893,
+          "process_wall_ms": 1126.5453323721886,
+          "sampled_peak_rss_bytes": 156893184,
+          "rss_limit_bytes": 1073741824,
+          "process_exit_code": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "output_checksums_consistent": true,
+      "status": "pass",
+      "process_wall_summary_ms": {
+        "count": 3,
+        "median": 1126.7774999141693,
+        "p95": 1133.3284992724657,
+        "minimum": 1126.5453323721886,
+        "maximum": 1133.3284992724657,
+        "stdev": 3.8509922434996002
+      },
+      "peak_rss_bytes": 156991488
+    }
+  },
+  "harness_errors": [],
+  "policy": {
+    "schema_version": 1,
+    "stage": "S0",
+    "description": "Frozen process observation budgets for isolated incumbent profiles; not a Metal Arrow runtime allocator",
+    "sizes": {
+      "smoke": {
+        "process_rss_limit_bytes": 1073741824
+      },
+      "medium": {
+        "process_rss_limit_bytes": 1073741824
+      },
+      "large": {
+        "process_rss_limit_bytes": 4294967296
+      }
+    },
+    "cold_processes": 3,
+    "rss_sampling_interval_ms": 100,
+    "worker_timeout_seconds": 300,
+    "memory_scope": "Worker cumulative RSS high-water plus sampled resident memory. MLX and Arrow counters are separate observations; overlapping metrics must not be summed.",
+    "limits": [
+      "RSS polling can detect and terminate a worker after an exceedance, not prevent every allocation or capture every transient peak.",
+      "GPU heaps and unregistered foreign allocations are not completely measured by process RSS or MLX/Arrow counters.",
+      "These limits are workload observation budgets selected before engine tuning, not user production memory guarantees.",
+      "The native memory contract tests independently exercise strict reservation, alias accounting and rollback under a tiny declared budget."
+    ]
+  },
+  "policy_sha256": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6",
+  "provenance_before": {
+    "sources": {
+      "metal_arrow": "188e6eb001716ab15dfdda5de0426e683db46377c5e207caf60ba30d2efc0bb6",
+      "metal_graph": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+      "mlx_geospatial": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7"
+    },
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": null,
+      "nanobind": "2.13.0"
+    },
+    "workloads": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+      "s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+      "s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+    },
+    "native_binaries": {
+      "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so": "4bedaa0d2934755aca8cd46a759bc397383d0e07780b300a9322253b91af732a"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON",
+      "Python_EXECUTABLE": "/tmp/metal-arrow-s0.V5idzo/venv/bin/python"
+    },
+    "metal_cpp_headers": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "graph_build_evidence": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+      "sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f"
+    },
+    "application_fixture_sha256": {
+      "aviation/airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+      "aviation/countries.geojson": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d",
+      "aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+      "aviation/routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    }
+  },
+  "source_identity_unchanged": true,
+  "environment": {
+    "python": "3.13.11 (main, Dec  5 2025, 16:06:33) [Clang 17.0.0 (clang-1700.4.4.1)]",
+    "executable": "/private/tmp/metal-arrow-s0.V5idzo/venv/bin/python",
+    "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "xcode": "Xcode 16.3\nBuild version 16E140",
+    "packages": {
+      "numpy": "2.5.2",
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "mlx": "0.32.2",
+      "geopandas": "1.1.4",
+      "shapely": "2.1.2",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": null,
+      "nanobind": "2.13.0"
+    },
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "VECLIB_MAXIMUM_THREADS": null,
+      "MG_FORCE_CPU": null
+    },
+    "sources": {
+      "metal_arrow": {
+        "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-arrow",
+        "available": true,
+        "git_root": null,
+        "git_head": null,
+        "dirty": null,
+        "source_sha256": "188e6eb001716ab15dfdda5de0426e683db46377c5e207caf60ba30d2efc0bb6",
+        "file_count": 37,
+        "files": {
+          "CMakeLists.txt": "f14e32ba5773ff464fdba607f396718c9b1930c82fb1a29827566c841a815fbe",
+          "bench/__init__.py": "8d0ec530b60917435412a0061bb8a39e135723232d20d241c7ac666fa6a97588",
+          "bench/data/aviation/ODbL-1.0.txt": "607680718977f6f6c9607972afd98f208573f19251315ed1362a8589b51beaf5",
+          "bench/data/aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+          "bench/data/aviation/rebuild.py": "adc7ca5a9d6732ce1af093f64ac301b0878c0feceda7f3880a9bf0d8d5d55f3c",
+          "bench/s0/__init__.py": "fce7e9b10ec987a4a52e3ee7274701b364485a6a0d10f6d0b0f2b3cb0b1e8d5b",
+          "bench/s0/application_probe.py": "151378833b61360499dc8ce3b323f1d613fd8e90e700c1126d7e0b6cb83ba1fa",
+          "bench/s0/arrow_compat.py": "12f3beb4148b308a873f7867054e3d99ed742a0aaf02fa7637d9891470ffb0ec",
+          "bench/s0/build_graph.py": "c0553b2bf90587b7b5362db2890f674cf8cde42bb285e2dc6f1990c67f1ec2af",
+          "bench/s0/geo_probe.py": "905299f999f82b353962debbb219a8124fc13e5482e43a39c9ff19998a1c866b",
+          "bench/s0/graph_probe.py": "3d0e7e32e8c3a2fad60043d3063a8c3702e8840d3b354d745f903e80402d7faa",
+          "bench/s0/memory_probe.py": "32c6b309c63631414ee645176ca0fd3483aeb93a6cad946090d96466298efa8a",
+          "bench/s0/mlx_probe.py": "18cbe33b76c435c793e601344276d3b6bbf993eaeee77f7769e92018d378c3b1",
+          "bench/s0/pandas_probe.py": "3c09c54b8ae9b0c547c7a24fda8ba57b62fdc34de878c549c7750d949b9a1525",
+          "bench/s0/profile.py": "3563c2a64c91bfbeca9e599ef23be9e2efdaf66752bac5413bd1b6b2cbbfcc60",
+          "bench/s0/report.py": "a99a48ebe240217100581dc22e03a425868d1cb8d2e970486d1f08ea92b07849",
+          "bench/s0/run.py": "10142c16e5bbe8cb133c7966697530ca8a6d93ffc26b39861b2849ae6ddb4746",
+          "bench/workloads/geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+          "bench/workloads/graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+          "bench/workloads/pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+          "bench/workloads/s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+          "bench/workloads/s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6",
+          "include/ma.h": "3a0caf70b22735a6e297dd7a08667c049a6b62bb42f1cc9c451f4bbb345be307",
+          "probes/native/buffer_contract.cpp": "ad7bcfe7da1f82bf9a9d042885edc86911d63dc1444b5ca12d4a23750432eae9",
+          "probes/native/metal_probe.cpp": "71ea283ddb2cf93be4056a9f8d7c1f4ea56ee7b3060424673794489095250265",
+          "requirements-s0.txt": "f32307f66738fb985869442e50e72b548a3d59a574804eaa2f49851d0554e58c",
+          "tests/native/c_header_test.c": "ac6d1e43ca09f9df349e166ed3f798ddb3473e6960006faeb05ad3b6ebac7811",
+          "tests/native/contract_test.cpp": "a3d0311ff74ab68d69919c6cf09c0ff79a24140038416882f1f8a07c4da241f3",
+          "tests/s0/test_application_probe.py": "12c706eedb5ce1c1f55892dae9162b748272f296e8ac5221eb2788f568c5f47a",
+          "tests/s0/test_arrow_compat.py": "51b64885cbd0d2481106827014d0ffc51f1a54152a768708f0ab66be61714f89",
+          "tests/s0/test_geo_probe.py": "b778ddd79423088e3f4cf9409ad6dd89bda9fd4e45ff470743052d37d95596dd",
+          "tests/s0/test_graph_probe.py": "75be1fdd75e53a71194266f76036d983c642fc3026b1bd5a3554f80d7e1735fe",
+          "tests/s0/test_memory_probe.py": "8b96730a23772471d41075969b8bff40bac9ce59785d2c151ae448eb1e29d18c",
+          "tests/s0/test_mlx_probe.py": "0c8cf6739df5bb9bca1a35590999d55a168f6860bb1edc92a9ffb23c2ae03be7",
+          "tests/s0/test_pandas_probe.py": "b38f3241e0cc8356eadd57f784dd97eb28600f0bc9e93b4ba68beb6871d96e90",
+          "tests/s0/test_profile.py": "b4c40be49e3b56e5100dc1d76b3f21009120ec5cd583d729a4c6b02236557cf3",
+          "tests/s0/test_report.py": "ba31d3abe6b096dbfb4149519ad94a9b324c09ab78284ce41a26574f4db3452f"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "metal_graph": {
+        "path": "/private/tmp/metal-arrow-s0.V5idzo/metal-graph",
+        "available": true,
+        "git_root": null,
+        "git_head": null,
+        "dirty": null,
+        "source_sha256": "60529a2d64d4a3c2b078ecad15e85098c2cc73ca83c980106dd5a0aa1172dbf4",
+        "file_count": 67,
+        "files": {
+          ".github/scripts/verify-production-wheels.py": "bc827199b83c82f2a9a09a20a6dae2359ca6bb30dda1f0d1c2ed4fddd6c01c48",
+          ".github/wheel-build-requirements.txt": "6f20621dfb830a00f5896110d122d681b8fa93f712a5e8844729d167d14460f6",
+          "CMakeLists.txt": "fedc1b50124b99fdbf5330a77b7893b6acccfc69da87f26968bb0eb0b77888b1",
+          "bench/run.py": "141fe9cc40547a8e9ee5bd31c2220e704130cc2d6feab1c9a6537576f7b5a774",
+          "examples/hipporag_ppr.py": "8b1b3bdb1b8202f48b4f105bf20cdb6f41c7bc1906ac1bfde7e659b0cf93b023",
+          "examples/repo_map.py": "7aa4de0767cd91c5274f54053d84e9a73e555c22245e98d4c92ffb9971b92a42",
+          "include/mg.h": "6e0471ebf52ee0ee48f4750a7d60596b92f751a32018a534a2004df9646bed98",
+          "media/banner-src-v0.1.1/make_banner.py": "9ad6de50dff8f6e1fdb507ef4805b15e9b53d07ec35c564f1a9dfc441c4a67fe",
+          "pyproject.toml": "06ffbf56cc3969b525115bc92678c03e1f6319041fc288533c4a71f449f107a9",
+          "python/metal_graph/__init__.py": "38ec08a90d184b46e6e5e117c62196be99ee93a08b9f8921814933b96d303e5c",
+          "python/metal_graph/_ids.py": "1445d6354f92e31c48e7ad1312b57b3ba773ac41b98ebc83d31b292b7860d283",
+          "python/metal_graph/experimental.py": "751e076ba7a77cc2bb5c92f0cade9df2be491c799731c7d658e86747da0bb814",
+          "src/algos/algos.hpp": "e71fb28317b9e08ec708680d074aa49d36acb63a2420a4d1098f3aafd2407979",
+          "src/algos/bfs.cpp": "b4f81b48cca80c30e2a29e471216892352a629b0f030f595078d7ef910354236",
+          "src/algos/boundary.hpp": "90c9c0bb27741c33a94771c3a55c93adff96c68aaa42782ced0df011288f3f3e",
+          "src/algos/cpu/cpu_bfs.cpp": "1d6cf38b81e0593d2432748c37cb0f209792d68a94df3c0e0e55a9a49fec4837",
+          "src/algos/cpu/cpu_hits.cpp": "8d297477eb35806947eca1294c49d7029c497cbda8f42415a1b6f5cc05b19ae0",
+          "src/algos/cpu/cpu_khop.cpp": "c3da6e60a3975e40b4bd56c6c30938f5fe00a983033f8ddfe58cdc1a6ee50570",
+          "src/algos/cpu/cpu_pagerank.cpp": "6e7e21c84b9edb04f292c8c618f3b4df1ea5946646fcef9b813cf070327a280b",
+          "src/algos/cpu/cpu_wcc.cpp": "3b32d2a6455a9541dc9147dcf960150c04d51f0715ce5087f3f4bd167a27937b",
+          "src/algos/hits.cpp": "03d1c4236bd6a4935f4c9cf527e403c40efdad091a4e03a810958ee9d988b779",
+          "src/algos/khop.cpp": "d1b6e49681cf312496e4b32940dfa75068b2dbfc22ac9ae2578497fc55e2d004",
+          "src/algos/pagerank.cpp": "b00a29f820a3f2f040b263a41a76ae6e0dbb5c20c72ed3edd5f7d9bf71f1f314",
+          "src/algos/wcc.cpp": "4298b389fdf3b5c12252706a621008530ec73f718733add78eb23a3aaa7117ab",
+          "src/c_api/mg_c.cpp": "3068f0eb8c55e62b4e31fea79785048f5b4b36c47b1b8f4f7ed4282fc43c8f5b",
+          "src/common/mg_common.hpp": "f069d70a876393e4a3abfa5f7c70028d55f8b22b5b26ab501d52c1a29363c972",
+          "src/engines/bfs_batch_schedule.hpp": "f75bab208f09d929112e87c1f1d305874b837745228ef233d22722acc2199c87",
+          "src/engines/frontier_engine.cpp": "bb6b8809072469f51d35f79a9b6018ceaede72f2eb3f46da4bc1184f21356a1c",
+          "src/engines/frontier_engine.hpp": "5daafaee72d25aa21628d8ada568259deecc678e3247273187f11dfa4061dc38",
+          "src/engines/reduce_engine.cpp": "26a849b9222f2e2f61664fc4e85261717c8af62c367d445bc4bc2d74cd8e5d7b",
+          "src/engines/reduce_engine.hpp": "933b5287a5c74481b212e0d2096444507a735d776827def9528e7685358c785a",
+          "src/engines/scan_engine.cpp": "77243c67b63933fa7e26cde24ad6a58c00b96a8409c8a11fc2d6a641932e3055",
+          "src/engines/scan_engine.hpp": "75b5dc56cf94f0e01b1e1df53bee3cc6287271bc563eb011f276b688c0175a8b",
+          "src/engines/spmv_engine.cpp": "c8785361ef68353d034a6993c86fb18b3ad013e734bb695d373d4bad3df77f6d",
+          "src/engines/spmv_engine.hpp": "0c419a94a6055becf3b77e94fbeb6531bae1ce0ab34da7b544b359821ba06b81",
+          "src/graph/build.cpp": "0b5b2111e371383255d4d77c649c5b2148d0f2c71b66468414ce28a682c6435c",
+          "src/graph/graph.hpp": "c3bfc0e0cf150e4c50a5221e7d197dfb4cf61ea7a10f4a7494fa66908821f5e8",
+          "src/kernels/frontier.metal": "3fbed1db2547bee4b1dc7b887e6f51feb13ad679e9c99f58698c80fd506e3469",
+          "src/kernels/mg_common_msl.h": "c4e936c2ee1831dd436b2d90c7585e68d70f758161440d11dcbc09ad4745fa7c",
+          "src/kernels/mg_params.h": "8af9afe877314ea4aefc0d7d80aec2c0b5a849c87fb8506f1b6b9fbf9f855e53",
+          "src/kernels/reduce.metal": "930fd49422201a49e5afa1e8ca68e59c03decd2d4a2b7a22f64ba4d01e7fa285",
+          "src/kernels/scan.metal": "fafcee46c87ecc3d12c5db6d112d492c234b6d8f34a46e6737882568cab8294e",
+          "src/kernels/select.metal": "de0cc3eadba494dcaadc19c5e7dd48d2bbd59645e24811b9ee86bf4559b4a619",
+          "src/kernels/spmv.metal": "88bb5f80b82dc0fd4f48e0e2e4b2cfb1616a5a25425601b95d05cbfa6c17bf99",
+          "src/kernels/wcc.metal": "08151c8b07222705d79bdbfe6e26e28b77c0afbfb998809b600e39c2d6dcad76",
+          "src/python/bindings.cpp": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de",
+          "src/runtime/metalcpp_impl.cpp": "4f4611c4f2333bc6b9117e6c6758263d4d7a3b886f0b62efc51554452333696f",
+          "src/runtime/runtime.cpp": "003bb4d55eb64b9a0d92207a3ba036ad59e2164c457da96973be1775767d221e",
+          "src/runtime/runtime.hpp": "d9b5d531b9dc15d33f053e864c78adfc9bfcf7e534f2db2bfa8ae592b5d4b969",
+          "tests/c/smoke.c": "a70645425434a08324e93042f24c16bc39cadb6b210b09bdb3478cd4b080bf6a",
+          "tests/conftest.py": "09a1793da0011e235722e0561346a7745eae5eb240b28f2347ef64a2ba44f970",
+          "tests/test_bench_report.py": "5b9648f3c2a174b52cafa8e7c0c5c57df6aec8a84825583a15fc933d12649bd4",
+          "tests/test_bfs.py": "a217f413b82ed18c9ad54af32fa3eedb1d6313d67c4047cc5f911dffa54105da",
+          "tests/test_bfs_sparse.py": "ce73ff77f2889f6ce880a1f578ba7b9ef5759a010a7ca3e4a2f908542775640f",
+          "tests/test_hits.py": "00e1ed3b06155912859d2361a1f745c88dbeed64d2dbc3400ba5298c367772e1",
+          "tests/test_ids.py": "c746e1a1e78992c7e95fccfc259654538255c8573f01f389187215c945dca2b6",
+          "tests/test_input_policy.py": "6a0546ae4f1ced269fca6cb29b2532a22902e6060e368ae2f7c6ec88a55c8b20",
+          "tests/test_khop.py": "ba43fc4c838c24412433e385e1c258326e37fca70390ef22b82db40c64f54895",
+          "tests/test_pagerank.py": "1c0e36bd4da5a0474dd84eced423129e5a7ce75238aa475f87b1766df8415d05",
+          "tests/test_planner.py": "04b16b91c2b7792cc4e4f4a24912ab289f32997f9a538b8f17843f0f00fd2b20",
+          "tests/test_ppr_topk.py": "45855cbfe4e1e67fa485635ee44be622a2944982d6382798d740f170bc3df0aa",
+          "tests/test_properties.py": "5553e694faf9835b3345158b4473e72be0dc872fc99ec87dc3fee766583c7d48",
+          "tests/test_scale.py": "646ca81e55c61130d8216183ad72167a40a187e82abaea521ec419a72617a890",
+          "tests/test_topk_gpu.py": "a0864a4e8893da98bb68356a951ba1174c5d02598313835825044c49b6f16d2d",
+          "tests/test_version.py": "d616aa0e598c57b702ee10c6e0cb734c55d9dc7ad90c441aaf3052594fda5611",
+          "tests/test_wcc.py": "b25250a7675b1f1a336d949ed884973b8ef0d03d2976ed66421c1c5c0694de63",
+          "tests/wheel_smoke.py": "4d59f94ed2a95f5adc9e2fc19b1b11f3d9ab9cc06077dc4dd3eb3d247740c2f7"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "mlx_geospatial": {
+        "path": "/private/tmp/metal-arrow-s0.V5idzo/mlx-spatial",
+        "available": true,
+        "git_root": null,
+        "git_head": null,
+        "dirty": null,
+        "source_sha256": "67d11213ac129b3a112ab6db9829dd72ea8c65d5e3f36ef191188edd97cb3ff7",
+        "file_count": 51,
+        "files": {
+          "bench/bench.py": "ce373a805710323e9c6bc31dcbd1b39a7a86faa24b214ec76d83fd00ee49e2d6",
+          "bench/e2e/bench.py": "5c2c9da30d83a13f65232ed592a9cced96dc19b28215d580596944a91c19f74a",
+          "bench/e2e/reference-benchmark-results.json": "d859a4922c709b1413fe065a7584da266320dcccad3dc8f08e47f5995dc01f26",
+          "bench/e2e/requirements.txt": "3cbf95e0ec5e03beeb4646c51d15acab56be40eef1cf3b753ca24db090526562",
+          "bench/e2e/run_benchmarks.py": "cf1849904ea3fabd262ef7a2d3c4041475fe4f058c460c027bbf7f4f6b169669",
+          "bench/e2e/run_e2e.py": "6724340a7834ddfada7c5421084013b45fcb69ad423dd5678816e11615274b25",
+          "examples/mlx_feature_pipeline.py": "6b2f28bda73471010eae1472a85ca9a56b66d96d7072363fc687d71245beae0c",
+          "launch-video/previous/src/render.py": "5044108b56fbf9065bbbb109c189c6bedf118884e6d6d77cce0e993169bae7e4",
+          "launch-video/previous/src/soundtrack.py": "d4611c31e729fd530a96fc30720b924e1d370eb6df85c65b07ba5a6c454f05f8",
+          "launch-video/previous/src/timeline.json": "7c155d55174328073e47a62e13b1b3129006caf369debe536fa9542d21bb7c18",
+          "launch-video/src/render.py": "dfcf85dd1584651362b9f3ce4b2d0540f35982a2bfdfc8c37357c24a085babf4",
+          "launch-video/src/soundtrack.py": "02ac93780267f698d4840e3ffa82a2f7abfc2f55fbe7436c45780e1a1ca57fbf",
+          "launch-video/src/timeline.json": "e95b217a745df2978fbee7c6ce2996420fd1119c1209186b9c60199e9863fc0d",
+          "mlx_geospatial/__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+          "mlx_geospatial/_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+          "mlx_geospatial/_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+          "mlx_geospatial/_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+          "mlx_geospatial/_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+          "mlx_geospatial/_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+          "mlx_geospatial/_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+          "mlx_geospatial/_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+          "mlx_geospatial/_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+          "mlx_geospatial/_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+          "mlx_geospatial/_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+          "mlx_geospatial/haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+          "mlx_geospatial/join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e",
+          "pyproject.toml": "ea9baeae72d2204ae2fb520a222863d5d280da0af98ccdacc46c7d97d62167f8",
+          "tests/conftest.py": "bf7f376eb6dcf0e65f5c3ce2fd6207334cbcec2a311693cad0ad628bea450bc9",
+          "tests/test_boundary_prefilter.py": "75eeec01fac9567cdbd016c87828e37977cef6402594aabe16249ed38d778a73",
+          "tests/test_boundary_refinement.py": "7ff1df96dfe8b18ebf360bb9f45480df45b5376cf56272f45d53015730b347f2",
+          "tests/test_device_path.py": "c9067b5ac96ed7793d1f88f38008194e9a0304d87025fd80a7980e5c2b762c9d",
+          "tests/test_dispatch_api.py": "4984a1d3dfabbd4efe2ff7a8bcfd7efaaf122eaffefdf44d4e8b12b0f6afbc1b",
+          "tests/test_edge_grid.py": "3ab659983fc25151671f220b7acf475f2f91a2536aa75a911f008775f83c51c7",
+          "tests/test_empty_crs.py": "2264cd967f6c6b5dd898180af2899acd954fe5434b906a18d8121d05b3b2fb4c",
+          "tests/test_fp_contract.py": "afe1125a8957ef04bcb757c6a1a39ce1b848038f4511fa9bdaa641f2343b5664",
+          "tests/test_geos_refinement.py": "4d323f45e1b522f6ea87ac7b2f844207dedf433a15e2d58769bcd01aaabc1adc",
+          "tests/test_haversine.py": "add9247683a3ea54858687d9661676dd72240ef92c30e250cbd10b0ad5edef54",
+          "tests/test_indexed_pip.py": "7c71fd00dc5f7faaacd9ccec056f2c677b2116e5cd4dc5aa2ff30a76b3c54a41",
+          "tests/test_ingest.py": "3f7f57941ed3a7b39298b4e3324932f61d3e1f4476336a7334eb97df4c2e14ef",
+          "tests/test_join.py": "d1e89eb6d40905bf94e1b70321d61b64a6d465e32106519e7bf02530be986f76",
+          "tests/test_kernel_routes.py": "dba46d1f4f7b3894fb363063e8dee17e5890af243bc92a581294ac2985c168de",
+          "tests/test_knn_fused.py": "0f3c4f2ef62fdc138bacd8b0dcdf9724fb4e4886cc78507b3dc4e5944240cbe9",
+          "tests/test_long_boundary_prefilter.py": "60a199f170f5f17d369ad74468fba715bb43bdb8eaa8fbc4b9e122f50cd8b7f4",
+          "tests/test_medium_indexed_pip.py": "47f15785a812ef229cf78e49fbc3a9c69c1a9195a83dd1165e0e7780ca2c80aa",
+          "tests/test_pip_adversarial.py": "ec33fb929ddd861259167a70dce4c879cdfc5dd987b0f4bb8ef1ae04e63ac2df",
+          "tests/test_pip_golden.py": "a9e027beff8f876b86afa7a6be50e8fcbd7064940f645b7316b273499b3509c3",
+          "tests/test_review_fixes.py": "0840f577c406f070d3f47c6b84627d55f24f8abe88a8760883ccb5c8a3fb5434",
+          "tests/test_review_fixes2.py": "018e36cb83b653a2b0902f8b937a600341457057ddd772087ae8c112844f2440",
+          "tests/test_sjoin.py": "5a40bf5577f78b68255d84fd98840a1b8677272275462e7a437a1880974dfe64",
+          "tests/test_sjoin_all_matches.py": "79be02861e8c2df12e9e87167e46862b5ad2caf29db1d4514de064d873d66919",
+          "tests/test_smoke.py": "c917e58d631635d633c0ae6144b85b7a0318f44147327598503e0b0e175aae3a"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      }
+    },
+    "workload_manifest_sha256": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+      "s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+      "s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+    },
+    "application_fixture_sha256": {
+      "aviation/airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+      "aviation/countries.geojson": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d",
+      "aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+      "aviation/routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    },
+    "native_probe_binaries": {
+      "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0/python/_ma_s0_native.cpython-313-darwin.so": "4bedaa0d2934755aca8cd46a759bc397383d0e07780b300a9322253b91af732a"
+    },
+    "graph_build_evidence": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/.build/s0-graph/provenance.json",
+      "sha256": "275d1265dc006b2f4f910729863c2be7da70640d665670f839438706331ad72f"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/tmp/metal-arrow-s0.V5idzo/metal-arrow/../metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON",
+      "Python_EXECUTABLE": "/tmp/metal-arrow-s0.V5idzo/venv/bin/python"
+    },
+    "cmake_version": "cmake version 4.2.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+    "metal_cpp_headers": {
+      "path": "/tmp/metal-arrow-s0.V5idzo/metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "arrow_cpu_count": 20,
+    "arrow_io_thread_count": 8
+  },
+  "status": "pass"
+}

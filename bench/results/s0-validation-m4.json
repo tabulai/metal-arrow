@@ -1,0 +1,62 @@
+{
+  "status": "pass",
+  "stage": "S0",
+  "host": "M4 Max",
+  "evidence_kind": "record of completed local command outputs",
+  "python_unittest": {
+    "command": "python3 -B -m unittest discover -s tests/s0 -q",
+    "tests": 89,
+    "failures": 0,
+    "skips": 0,
+    "exit_code": 0
+  },
+  "native_ctest": {
+    "command": "ctest --test-dir .build/s0 --output-on-failure",
+    "tests": 2,
+    "failures": 0,
+    "exit_code": 0
+  },
+  "native_sanitized_ctest": {
+    "command": "ctest --test-dir .build/s0-sanitize --output-on-failure",
+    "tests": 2,
+    "failures": 0,
+    "exit_code": 0,
+    "c_and_cxx_flags": "-fsanitize=address,undefined -fno-omit-frame-pointer"
+  },
+  "scope": "All native targets built first. Sanitizers cover CPU contract tests, not Metal runtime instrumentation. No S1 kernels or production package.",
+  "validated_code_files": {
+    "bench/__init__.py": "8d0ec530b60917435412a0061bb8a39e135723232d20d241c7ac666fa6a97588",
+    "bench/data/aviation/rebuild.py": "adc7ca5a9d6732ce1af093f64ac301b0878c0feceda7f3880a9bf0d8d5d55f3c",
+    "bench/s0/__init__.py": "fce7e9b10ec987a4a52e3ee7274701b364485a6a0d10f6d0b0f2b3cb0b1e8d5b",
+    "bench/s0/application_probe.py": "151378833b61360499dc8ce3b323f1d613fd8e90e700c1126d7e0b6cb83ba1fa",
+    "bench/s0/arrow_compat.py": "12f3beb4148b308a873f7867054e3d99ed742a0aaf02fa7637d9891470ffb0ec",
+    "bench/s0/build_graph.py": "c0553b2bf90587b7b5362db2890f674cf8cde42bb285e2dc6f1990c67f1ec2af",
+    "bench/s0/geo_probe.py": "905299f999f82b353962debbb219a8124fc13e5482e43a39c9ff19998a1c866b",
+    "bench/s0/graph_probe.py": "3d0e7e32e8c3a2fad60043d3063a8c3702e8840d3b354d745f903e80402d7faa",
+    "bench/s0/memory_probe.py": "32c6b309c63631414ee645176ca0fd3483aeb93a6cad946090d96466298efa8a",
+    "bench/s0/mlx_probe.py": "18cbe33b76c435c793e601344276d3b6bbf993eaeee77f7769e92018d378c3b1",
+    "bench/s0/pandas_probe.py": "3c09c54b8ae9b0c547c7a24fda8ba57b62fdc34de878c549c7750d949b9a1525",
+    "bench/s0/profile.py": "3563c2a64c91bfbeca9e599ef23be9e2efdaf66752bac5413bd1b6b2cbbfcc60",
+    "bench/s0/report.py": "a99a48ebe240217100581dc22e03a425868d1cb8d2e970486d1f08ea92b07849",
+    "bench/s0/run.py": "10142c16e5bbe8cb133c7966697530ca8a6d93ffc26b39861b2849ae6ddb4746",
+    "include/ma.h": "3a0caf70b22735a6e297dd7a08667c049a6b62bb42f1cc9c451f4bbb345be307",
+    "probes/native/buffer_contract.cpp": "ad7bcfe7da1f82bf9a9d042885edc86911d63dc1444b5ca12d4a23750432eae9",
+    "probes/native/metal_probe.cpp": "71ea283ddb2cf93be4056a9f8d7c1f4ea56ee7b3060424673794489095250265",
+    "tests/native/c_header_test.c": "ac6d1e43ca09f9df349e166ed3f798ddb3473e6960006faeb05ad3b6ebac7811",
+    "tests/native/contract_test.cpp": "a3d0311ff74ab68d69919c6cf09c0ff79a24140038416882f1f8a07c4da241f3",
+    "tests/s0/test_application_probe.py": "12c706eedb5ce1c1f55892dae9162b748272f296e8ac5221eb2788f568c5f47a",
+    "tests/s0/test_arrow_compat.py": "51b64885cbd0d2481106827014d0ffc51f1a54152a768708f0ab66be61714f89",
+    "tests/s0/test_geo_probe.py": "b778ddd79423088e3f4cf9409ad6dd89bda9fd4e45ff470743052d37d95596dd",
+    "tests/s0/test_graph_probe.py": "75be1fdd75e53a71194266f76036d983c642fc3026b1bd5a3554f80d7e1735fe",
+    "tests/s0/test_memory_probe.py": "8b96730a23772471d41075969b8bff40bac9ce59785d2c151ae448eb1e29d18c",
+    "tests/s0/test_mlx_probe.py": "0c8cf6739df5bb9bca1a35590999d55a168f6860bb1edc92a9ffb23c2ae03be7",
+    "tests/s0/test_pandas_probe.py": "b38f3241e0cc8356eadd57f784dd97eb28600f0bc9e93b4ba68beb6871d96e90",
+    "tests/s0/test_profile.py": "b4c40be49e3b56e5100dc1d76b3f21009120ec5cd583d729a4c6b02236557cf3",
+    "tests/s0/test_report.py": "ba31d3abe6b096dbfb4149519ad94a9b324c09ab78284ce41a26574f4db3452f"
+  },
+  "hardware": {
+    "device": "Apple M4 Max",
+    "hw.model": "Mac16,6",
+    "hw.memsize": 137438953472
+  }
+}

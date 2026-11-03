@@ -1,0 +1,26 @@
+{
+  "commands": [
+    [
+      "rsync",
+      "-a",
+      "-e",
+      "ssh -i /Users/tunguz/.ssh/codex_mlx_m1_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes",
+      "/Users/tunguz/Programming/metal-arrow/tests/native/metal_storage_test.cpp",
+      "tunguz@192.168.1.35:/tmp/metal-arrow-s1.KVM1yh/metal-arrow/tests/native/metal_storage_test.cpp"
+    ],
+    [
+      "rsync",
+      "-a",
+      "-e",
+      "ssh -i /Users/tunguz/.ssh/codex_mlx_m1_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes",
+      "/tmp/metal-arrow-s1-import-source-manifest.json",
+      "tunguz@192.168.1.35:/tmp/metal-arrow-s1.KVM1yh/source-manifest.json"
+    ]
+  ],
+  "changed_source_files": [
+    "tests/native/metal_storage_test.cpp"
+  ],
+  "previous_manifest_sha256": "91d1e59021dc0080f9e428628f67e8b89e5008b9db3c61beae4d2a56a4588a2d",
+  "source_manifest_sha256": "c3771fb644177a6980f9ea03ca15e418a702ca5e950839c828d96d707365290f",
+  "note": "Test-only coverage of sliced CPU descriptor imports into Metal; implementation unchanged. Previous passing matrix archived on both hosts."
+}

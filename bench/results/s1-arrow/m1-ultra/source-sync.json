@@ -1,0 +1,33 @@
+{
+  "created_at": "2026-10-21T01:11:34.235857+00:00",
+  "commands": [
+    [
+      "rsync",
+      "-a",
+      "-e",
+      "ssh -i /Users/tunguz/.ssh/codex_mlx_m1_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes",
+      "--files-from=/tmp/metal-arrow-s1-arrow-source-files.txt",
+      "/Users/tunguz/Programming/metal-arrow/",
+      "tunguz@192.168.1.35:/tmp/metal-arrow-s1-arrow.LkyiN5/metal-arrow/"
+    ],
+    [
+      "rsync",
+      "-a",
+      "-e",
+      "ssh -i /Users/tunguz/.ssh/codex_mlx_m1_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes",
+      "/tmp/metal-arrow-s1-arrow-source-manifest.json",
+      "tunguz@192.168.1.35:/tmp/metal-arrow-s1-arrow.LkyiN5/source-manifest.json"
+    ],
+    [
+      "rsync",
+      "-a",
+      "-e",
+      "ssh -i /Users/tunguz/.ssh/codex_mlx_m1_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes",
+      "/tmp/metal-arrow-s1-arrow-validate.py",
+      "tunguz@192.168.1.35:/tmp/metal-arrow-s1-arrow.LkyiN5/validate.py"
+    ]
+  ],
+  "source_manifest_sha256": "8fd7a8f8ba9094f5305b2bfd1decf5e5d8716a8734da5b86075c92223f419040",
+  "file_count": 64,
+  "note": "Fresh isolated Arrow-increment staging; source copied only from the explicitly frozen input manifest. Existing S0/S1 sources, builds, venv and evidence preserved; existing S0 dependencies and downstream sources reused via explicit paths."
+}

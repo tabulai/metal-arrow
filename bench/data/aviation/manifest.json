@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "fixture_id": "aviation-v1",
+  "retrieved_utc": "2026-10-20",
+  "selection_status": "frozen real application fixture; synthetic stress fixtures remain separate",
+  "sources": [
+    {
+      "name": "airports.dat",
+      "url": "https://raw.githubusercontent.com/jpatokal/openflights/3131ee237710ef4a5cfb7e37635aced213e0cfe1/data/airports.dat",
+      "bytes": 1127225,
+      "sha256": "9387cdb38df5bd664da823f8ccb69fdd9b33a1888f5b7cca09c34a3cd9ff59f9",
+      "upstream_commit": "3131ee237710ef4a5cfb7e37635aced213e0cfe1",
+      "license": "ODbL-1.0; DbCL-1.0 contents",
+      "license_url": "https://openflights.org/data.php#license"
+    },
+    {
+      "name": "routes.dat",
+      "url": "https://raw.githubusercontent.com/jpatokal/openflights/3131ee237710ef4a5cfb7e37635aced213e0cfe1/data/routes.dat",
+      "bytes": 2377148,
+      "sha256": "bd373706238134f619c624c606dccc74c05c2582a977c489c81de501735f2390",
+      "upstream_commit": "3131ee237710ef4a5cfb7e37635aced213e0cfe1",
+      "license": "ODbL-1.0; DbCL-1.0 contents",
+      "license_url": "https://openflights.org/data.php#license"
+    },
+    {
+      "name": "ne_50m_admin_0_countries.zip",
+      "url": "https://naturalearth.s3.amazonaws.com/50m_cultural/ne_50m_admin_0_countries.zip",
+      "bytes": 799734,
+      "sha256": "5fed433373581fa648920435f937d95f2d3c0200e067409c6478dcdf1b853139",
+      "version": "5.1.1",
+      "license": "public domain",
+      "license_url": "https://www.naturalearthdata.com/about/terms-of-use/"
+    }
+  ],
+  "local_search": "Sibling metal-graph and mlx-spatial contained generated benchmark results, but no raw real application dataset.",
+  "countries": [
+    "Austria",
+    "Belgium",
+    "France",
+    "Germany",
+    "Italy",
+    "Netherlands",
+    "Spain",
+    "Switzerland",
+    "United Kingdom"
+  ],
+  "bbox_lon_lat": [
+    -11,
+    34,
+    20,
+    60
+  ],
+  "selection": {
+    "airports": "Keep airports.dat rows whose country is in countries and inclusive longitude/latitude are within bbox. Preserve source order, original zero-based source_row, published IDs/coordinates/altitudes/text. Project the ten declared columns. Convert \\N IATA/ICAO to empty CSV fields; no invented/null-injected/replicated records.",
+    "routes": "Keep every routes.dat row whose source and destination numeric airport ID occur in selected airports, preserving source order and original zero-based source_row. Parallel carrier routes remain distinct. No synthetic edges.",
+    "countries": "Sort nine ADMIN names lexicographically. Retain original polygon components whose Shapely representative_point lies within bbox. Preserve every retained ring/coordinate without simplification, clipping or reprojection. Store as MultiPolygon; project country, ADM0_A3, POP_EST and POP_YEAR attributes."
+  },
+  "schemas": {
+    "airports.csv": {
+      "source_row": "int64 nonnull index",
+      "airport_id": "int64 nonnull",
+      "name": "UTF8",
+      "city": "UTF8",
+      "country": "UTF8",
+      "iata": "nullable UTF8",
+      "icao": "nullable UTF8",
+      "longitude": "float64",
+      "latitude": "float64",
+      "altitude_ft": "int64"
+    },
+    "routes.csv": {
+      "source_row": "int64 original edge identity",
+      "airline": "UTF8",
+      "source_airport_id": "int64",
+      "destination_airport_id": "int64",
+      "codeshare": "UTF8",
+      "stops": "int64",
+      "equipment": "UTF8"
+    },
+    "countries.geojson": "RFC 7946 longitude/latitude MultiPolygon; EPSG:4326; nine features in lexical country order; planar intersects for reproducible incumbent comparison"
+  },
+  "files": {
+    "airports.csv": {
+      "bytes": 78748,
+      "sha256": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e"
+    },
+    "routes.csv": {
+      "bytes": 178657,
+      "sha256": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    },
+    "countries.geojson": {
+      "bytes": 146375,
+      "sha256": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d"
+    }
+  },
+  "memory_budget": {
+    "max_single_fixture_bytes": 262144,
+    "max_total_fixture_bytes": 524288,
+    "max_airport_rows": 1024,
+    "max_route_rows": 8192,
+    "max_zones": 16,
+    "max_coordinate_pairs": 8192,
+    "admission_reservation_bytes": 268435456,
+    "scope": "Conservative per-workload reservation for decoded fixtures, inputs, outputs, working intermediates and verification; runtime/library/JIT baseline and caches must be budgeted by the orchestrator separately.",
+    "enforcement": "Fixture hashes, file sizes and row/coordinate ceilings are checked before domain object creation. Reservation is a declared planning budget, not a measured peak or a downstream allocator hard cap. No size scaling is supported."
+  },
+  "workloads": {
+    "P1_REAL": {
+      "rows": 871,
+      "variants": [
+        "default",
+        "arrow",
+        "mixed"
+      ],
+      "operation": "Arrow-to-pandas -> literal name contains 'Airport' and altitude_ft >= 0 -> first-occurrence country factorization/count -> stable country sort; source_row index and all attributes preserved",
+      "oracle": "Independent Python row predicate, first-seen dictionary and stable sorting; all output rows, dictionary/counts, dtypes and index checked.",
+      "timing": "One iteration sums all three dtype variants, ending after eager DataFrame/dictionary/counts materialization. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+      "output_sha256": "38487504d4b2e5fdf4e9f254c5c22bc95a871118f02262a27a2daadd51496384",
+      "output_rows": 633
+    },
+    "G1_REAL": {
+      "rows": 6554,
+      "operation": "Directed Graph.from_edges from published airport IDs; two incoming hops from London Heathrow (507) and Charles de Gaulle (1382); preserve parallel carrier route identities; ascending USER vertices and input edge order.",
+      "oracle": "Independent Python set reachability over original route records; exact sorted airport IDs and original source route rows.",
+      "timing": "Arrow-to-NumPy, existing graph ID mapping/build, first public query including lazy transpose, and Arrow output materialization included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+      "output_sha256": "3f7e1a4e07d20f35d28cc9c59dd55d8fa5f308196b690008559037f28dff23e3",
+      "output_rows": 207
+    },
+    "GEO1_REAL": {
+      "rows": 871,
+      "operation": "Filter airports with a known IATA code, native GeoArrow -> GeoPandas -> PolygonSet/GridIndex -> GPU planar intersects with exact_boundary=True on retained float64 points -> gather selected-country airport counts -> float32 [altitude_ft,count,altitude_ft*count] -> completed host arrays.",
+      "oracle": "Independent Shapely/GEOS float64 planar intersects on original published coordinates and retained country polygons; reject ambiguous matches; exact NumPy float32 features.",
+      "timing": "Attribute selection, native geometry materialization, polygon/index construction, query including local conversion/exact refinement, MLX feature evaluation and host output included. Fixture file decoding, GeoJSON decoding, producer Arrow construction and independent oracle preparation are outside the timer. Hashing/semantic checks are outside the timer and reported as verification_ms. Fresh objects each repetition; caches/JIT are not reset; no speedup or release-performance claim.",
+      "output_sha256": "360d1f1424d1a622e1efdbfe7c46d9a54007170f101ea06176ae9d02ad74df60",
+      "output_rows": 463,
+      "boundary_copy_policy": "Create an owned int32 NumPy label snapshot and retain an explicit MLX array before feature evaluation. Known label copy is 463 * 4 = 1852 bytes per iteration, included in gather_mlx_features timing; no immutable foreign-buffer or complete copy-accounting claim."
+    }
+  },
+  "limitations": [
+    "Historical 2014 published routes, not observed passenger counts or a current schedule. Airport and polygon snapshots are not temporally aligned.",
+    "Generalized 1:50m country boundaries can leave coastal airports unmatched; unmatched is an expected semantic output, not repaired with invented coordinates.",
+    "Planar longitude/latitude predicate is an incumbent software contract, not a geodetic/navigation or border-authority claim.",
+    "Small real application selection establishes semantic relevance; it cannot establish large-scale speedup or memory admission. Existing synthetic medium/large fixtures supply stress."
+  ]
+}

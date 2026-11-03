@@ -1,0 +1,166 @@
+cmake_minimum_required(VERSION 3.24)
+# Set before project() initializes the Apple toolchain. Runtime qualification of
+# this deployment target is separate from building against it on newer macOS.
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum supported macOS target")
+endif()
+project(metal_arrow VERSION 0.1.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Descriptor ABI shared by the S0 probe and the experimental S1 native core.
+add_library(ma_contract STATIC src/runtime/buffer_contract.cpp)
+target_include_directories(ma_contract PUBLIC include)
+set_target_properties(ma_contract PROPERTIES POSITION_INDEPENDENT_CODE ON)
+find_package(Threads REQUIRED)
+option(MA_ENABLE_METAL "Enable lazy shared Metal storage in the native core" OFF)
+set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../metal-graph/third_party/metal-cpp"
+  CACHE PATH "metal-cpp header directory")
+add_library(macore SHARED src/runtime/storage.cpp src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
+  src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
+  src/column/selection.cpp src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
+  src/column/encode.cpp)
+add_library(metal_arrow::core ALIAS macore)
+set_target_properties(macore PROPERTIES OUTPUT_NAME metalarrow)
+target_include_directories(macore PUBLIC include)
+target_link_libraries(macore PRIVATE ma_contract Threads::Threads)
+target_compile_options(macore PRIVATE -Wall -Wextra -Wpedantic)
+if(MA_ENABLE_METAL)
+  if(NOT APPLE OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+    message(FATAL_ERROR "Shared Metal storage requires Apple Silicon macOS")
+  endif()
+  if(NOT EXISTS "${MA_METAL_CPP_DIR}/Metal/Metal.hpp")
+    message(FATAL_ERROR "Set MA_METAL_CPP_DIR to a metal-cpp header checkout")
+  endif()
+  # Kernels -> metallib -> C array embedded in the library, loaded on the
+  # first GPU route. The Metal compiler defaults to fast math; the routes
+  # promise exact results, so disable it and floating-point contraction.
+  find_program(XCRUN xcrun REQUIRED)
+  set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
+    src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal)
+  set(MA_METAL_HEADERS src/kernels/ma_kernels.h src/kernels/ma_msl.h)
+  set(_ma_air_files)
+  foreach(_source IN LISTS MA_METAL_SOURCES)
+    get_filename_component(_name ${_source} NAME_WE)
+    set(_air ${CMAKE_CURRENT_BINARY_DIR}/kernels/${_name}.air)
+    add_custom_command(OUTPUT ${_air}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/kernels
+      COMMAND ${XCRUN} -sdk macosx metal -std=metal3.1 -O2
+              -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}
+              -fno-fast-math -ffp-contract=off -Wall -Wextra
+              -c ${CMAKE_CURRENT_SOURCE_DIR}/${_source} -o ${_air}
+      DEPENDS ${_source} ${MA_METAL_HEADERS}
+      COMMENT "Compiling ${_source}"
+      VERBATIM)
+    list(APPEND _ma_air_files ${_air})
+  endforeach()
+  set(MA_METALLIB ${CMAKE_CURRENT_BINARY_DIR}/kernels/metal_arrow.metallib)
+  add_custom_command(OUTPUT ${MA_METALLIB}
+    COMMAND ${XCRUN} -sdk macosx metallib ${_ma_air_files} -o ${MA_METALLIB}
+    DEPENDS ${_ma_air_files}
+    COMMENT "Linking metal_arrow.metallib"
+    VERBATIM)
+  set(MA_METALLIB_C ${CMAKE_CURRENT_BINARY_DIR}/kernels/metallib_embedded.c)
+  add_custom_command(OUTPUT ${MA_METALLIB_C}
+    COMMAND ${CMAKE_COMMAND} -DIN=${MA_METALLIB} -DOUT=${MA_METALLIB_C}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedMetallib.cmake
+    DEPENDS ${MA_METALLIB} cmake/EmbedMetallib.cmake
+    COMMENT "Embedding metal_arrow.metallib"
+    VERBATIM)
+  target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
+    src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
+    ${MA_METALLIB_C})
+  # Third-party headers: their pedantic warnings are not ours.
+  target_include_directories(macore SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
+  target_compile_options(macore PRIVATE -fblocks)
+  target_link_libraries(macore PRIVATE "-framework Metal" "-framework Foundation")
+else()
+  target_sources(macore PRIVATE src/runtime/metal_disabled.cpp)
+endif()
+enable_testing()
+add_executable(ma_contract_test tests/native/contract_test.cpp)
+target_link_libraries(ma_contract_test PRIVATE ma_contract)
+add_test(NAME descriptor_contract COMMAND ma_contract_test)
+add_executable(ma_c_header_test tests/native/c_header_test.c)
+target_link_libraries(ma_c_header_test PRIVATE ma_contract)
+add_test(NAME c_header COMMAND ma_c_header_test)
+add_executable(ma_pipeline_cache_test tests/native/pipeline_cache_test.cpp)
+target_link_libraries(ma_pipeline_cache_test PRIVATE Threads::Threads)
+add_test(NAME pipeline_cache COMMAND ma_pipeline_cache_test)
+foreach(name IN ITEMS storage cpu metal_storage)
+  add_executable(ma_${name}_test tests/native/${name}_test.cpp)
+  target_link_libraries(ma_${name}_test PRIVATE macore Threads::Threads)
+endforeach()
+
+add_executable(ma_arrow_c_test tests/native/arrow_c_test.c)
+target_link_libraries(ma_arrow_c_test PRIVATE macore)
+add_test(NAME arrow_c_api COMMAND ma_arrow_c_test)
+add_test(NAME storage COMMAND ma_storage_test)
+add_test(NAME cpu_primitives COMMAND ma_cpu_test)
+if(MA_ENABLE_METAL)
+  add_test(NAME shared_metal_storage COMMAND ma_metal_storage_test)
+  add_test(NAME cpu_primitives_shared_storage COMMAND ma_cpu_test --metal)
+else()
+  add_test(NAME disabled_metal_storage COMMAND ma_metal_storage_test --disabled)
+endif()
+add_executable(ma_runtime_c_test tests/native/runtime_c_test.c)
+target_link_libraries(ma_runtime_c_test PRIVATE macore)
+add_test(NAME runtime_c_api COMMAND ma_runtime_c_test)
+
+foreach(name IN ITEMS arrow_schema arrow_column arrow_stream arrow_selection arrow_table sort encode buffer_cache
+             construction)
+  add_executable(ma_${name}_test tests/native/${name}_test.cpp)
+  target_link_libraries(ma_${name}_test PRIVATE macore Threads::Threads)
+  add_test(NAME ${name} COMMAND ma_${name}_test)
+endforeach()
+# Unwritten output bytes read 0xA5 in these runs, not the zeros the tests expect.
+foreach(name IN ITEMS arrow_selection arrow_table encode)
+  add_test(NAME ${name}_poisoned COMMAND ma_${name}_test)
+  set_tests_properties(${name}_poisoned PROPERTIES ENVIRONMENT MA_TEST_POISON_UNWRITTEN=1)
+endforeach()
+if(MA_ENABLE_METAL)
+  add_test(NAME arrow_columns_shared_storage COMMAND ma_arrow_column_test --metal)
+  add_test(NAME arrow_selection_shared_storage COMMAND ma_arrow_selection_test --metal)
+  add_test(NAME arrow_tables_shared_storage COMMAND ma_arrow_table_test --metal)
+  add_test(NAME sort_shared_storage COMMAND ma_sort_test --metal)
+  add_test(NAME encode_shared_storage COMMAND ma_encode_test --metal)
+  add_test(NAME buffer_cache_shared_storage COMMAND ma_buffer_cache_test --metal)
+  add_test(NAME construction_shared_storage COMMAND ma_construction_test --metal)
+  add_executable(ma_gpu_test tests/native/gpu_test.cpp)
+  target_link_libraries(ma_gpu_test PRIVATE macore Threads::Threads)
+  add_test(NAME gpu_primitives COMMAND ma_gpu_test)
+  add_executable(ma_gpu_columns_test tests/native/gpu_columns_test.cpp)
+  target_link_libraries(ma_gpu_columns_test PRIVATE macore Threads::Threads)
+  add_test(NAME gpu_columns COMMAND ma_gpu_columns_test)
+  # The same routes under the Metal API validator, which aborts on misuse, and
+  # GPU shader validation. Shader validation only logs a bad access and lets the
+  # command buffer complete, so its reports go to stderr and fail the test.
+  add_test(NAME gpu_primitives_validated COMMAND ma_gpu_test)
+  add_test(NAME gpu_columns_validated COMMAND ma_gpu_columns_test)
+  add_test(NAME construction_validated COMMAND ma_construction_test --metal)
+  set_tests_properties(gpu_primitives_validated gpu_columns_validated construction_validated PROPERTIES
+    ENVIRONMENT "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1"
+    FAIL_REGULAR_EXPRESSION "executing kernel function;Invalid device;Invalid threadgroup")
+endif()
+
+option(MA_S0_METAL_PROBE "Build the Python/Metal feasibility probe" OFF)
+if(MA_S0_METAL_PROBE)
+  if(NOT APPLE OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+    message(FATAL_ERROR "The S0 Metal probe requires Apple Silicon macOS")
+  endif()
+  find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+  execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+    OUTPUT_VARIABLE nanobind_DIR OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  find_package(nanobind CONFIG REQUIRED)
+  execute_process(COMMAND "${Python_EXECUTABLE}" -c "import pyarrow; print(pyarrow.get_include())"
+    OUTPUT_VARIABLE ARROW_HEADERS OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  if(NOT EXISTS "${MA_METAL_CPP_DIR}/Metal/Metal.hpp")
+    message(FATAL_ERROR "Set MA_METAL_CPP_DIR to a metal-cpp header checkout")
+  endif()
+  nanobind_add_module(_ma_s0_native probes/native/metal_probe.cpp)
+  target_include_directories(_ma_s0_native PRIVATE "${MA_METAL_CPP_DIR}" "${ARROW_HEADERS}")
+  target_compile_options(_ma_s0_native PRIVATE -fblocks)
+  target_link_libraries(_ma_s0_native PRIVATE ma_contract "-framework Metal" "-framework Foundation")
+  set_target_properties(_ma_s0_native PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python")
+endif()

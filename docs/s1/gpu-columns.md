@@ -1,0 +1,271 @@
+# S1 GPU column routes: selection, sorting and inversion
+
+The ninth S1 increment gives the column, chunk and table operations forced-GPU
+routes. They build on the [Metal runtime and raw GPU primitives](gpu-execution.md)
+and the [buffer cache](buffer-cache.md). With `MA_EXECUTION_GPU`, these entry
+points in [`ma_arrow.h`](../../include/ma_arrow.h) run Metal kernels:
+
+| Family | Entry points | GPU layouts |
+|---|---|---|
+| Selection | `ma_{column,chunked,table}_{take,filter}`, `ma_{chunked,table}_combine` | null, Boolean, fixed-width (any width, zero included) and struct trees, including dictionary codes |
+| Sorting | `ma_{column,chunked,table}_sort_indices` | numeric, temporal, decimal, Boolean, dictionary and null keys |
+| Inversion | `ma_{column,chunked}_invert_permutation` | every index type the CPU accepts |
+
+Every result equals the native CPU route's: output chunking, buffer bytes
+including null slots, null counts, the copied, owned-capacity and empty-array
+accounting, the identity of retained dictionaries, statuses and diagnostics.
+Validation shared with the CPU route runs first. Then a GPU route returns
+`MA_ENOTSUP`, with no fallback, for layouts it does not cover (variable-width,
+list, union and run-end trees for selection; string and binary keys, fixed-size
+binaries included, for sorting). It does the same for a context without Metal
+storage, for 2^32 or more rows, and for value offsets that are not
+element-aligned. Index and selection data are checked on the GPU, so on CPU
+storage an invalid index meets `MA_ENOTSUP` first. AUTO still selects the CPU. Factorization
+and dictionary encode/decode stay CPU-only. The decision record is
+[ADR 0005](../adr/0005-chunk-tables-and-host-planned-outputs.md).
+
+## Chunk tables
+
+A column is read through a chunk table: one `MAChunk` per nonempty chunk, with
+the GPU addresses of its values and validity buffers, its first logical row and
+row count, and a dictionary rank base. Kernels binary-search the entry holding a
+logical row. One dispatch per tree node therefore covers every chunk, whatever
+the chunking of the values, indices or selection. Struct children get tables of
+their own over the same chunks. Every buffer reached through a table is declared
+to the encoder with `useResources(..., Read)`. Without that declaration, results
+are wrong (a mutation test checks this), and shader validation could not check
+the reads.
+
+## Routes
+
+Every route checks data and counts nulls on the GPU, then plans its outputs on
+the host as the CPU builder does. The host sums each node's per-threadgroup null
+counts, sizes its validity and values buffers, retains a dictionary, and computes
+copied bytes, page-padded capacity and empty arrays. It reserves each output
+array tree atomically, in the CPU builder's order, so admission failures surface
+in the same order. A final command buffer gathers the payloads. Gathers write
+every logical byte (null slots are zero; bit words have one owning thread), so
+outputs skip the zero fill.
+
+| Route | Command buffers |
+|---|---|
+| take | (1) index check to global rows, first failing row per kind, dictionary chunk tracking, null counts; (2) gathers |
+| filter | (1) selection flags and their exclusive scan; (2) compaction to source rows, null counts; (3) gathers |
+| combine | (1) null counts; (2) gathers |
+| sort_indices | per key, least significant first: (1) record encoding; then per radix key (2) a gather by the current positions and the digit histograms and (3) every needed digit pass; one more to write the identity when no key reorders anything |
+| invert permutation | (1) check: seen bitmap, first negative and out-of-range rows, null counts; (2) the scatter, or, when a repeat and a range failure both occur, a recheck of the rows before the range failure, which then reports the first failure |
+
+**Take.** Indices become global source rows, with -1 for a null index. The
+kernel records the first row failing each check: a null index into a
+non-nullable root, a negative index, an index past the values. The host reports
+the earliest of those rows, which is what the CPU's sequential scan meets first.
+For dictionary columns, a second kernel records each index chunk's first valid
+row and which value chunks it references. The host then retains dictionaries by
+the CPU rule: the chunk of the first valid row first, the other referenced
+chunks after it, and an error if their dictionaries differ unless they are
+byte-identical. An output with no referenced chunk retains the fallback chunk's
+dictionary, or an empty dictionary when there is none.
+
+**Filter.** Flags mark selected rows, and emitted nulls under
+`MA_NULL_SELECTION_EMIT_NULL`. The raw scan kernels turn them into output
+positions. Each values chunk's output is the range of positions between its
+chunk boundaries, so the output keeps the values chunking.
+
+**Combine.** One identity segment per column covers every row in order, and the
+nonempty chunks are its referenced chunks.
+
+**Sort.** Each key is encoded on the GPU into the CPU's byte-normalized record:
+signs flipped, floats ordered with -0 tied to +0, descending keys inverted,
+and a class for values, NaN and nulls set by the null placement. The record is
+split into 4- or 8-byte radix keys:
+
+| Key | Radix keys, least significant first |
+|---|---|
+| 1-, 2-byte, Boolean | value with class above it, 16 or 24 bits |
+| 4-byte | value with class above it, 40 bits |
+| 8-byte | value, then class |
+| 16-, 32-byte decimals | 2 or 4 value words, then class |
+| dictionary, up to 2^32 ranked entries | rank with class above it, 40 bits |
+| larger dictionaries | rank, then class |
+
+A class key is dropped when every row has the same class. Each radix key
+stably reorders the shared positions through the raw sort primitive, which
+gathers the key by the current positions first. Null keys are all ties and are
+skipped. Dictionary ranks still come from the CPU's dictionary ranking.
+
+**Inversion.** A seen bitmap finds repeats. The seen bitmap is also the output
+validity, and unwritten rows are null with a zero payload. When a repeat and a
+range failure both occur, rechecking only the rows before the first range
+failure decides which comes first, as for the raw primitive.
+
+## Accounting
+
+GPU scratch is Metal storage charged to the context while the call runs, each
+allocation page-rounded:
+
+| Route | Scratch |
+|---|---|
+| every route | a chunk table (48 bytes per nonempty chunk) per read node; 4 bytes per 256 rows per output node with nulls |
+| take | 8 bytes per index row; per dictionary column, 4 bytes per index chunk plus 4 bytes per (index chunk, value chunk) pair |
+| filter | 16 bytes per selection row, 8 per scan tile and 8 per selected row |
+| sort_indices | per key, 4 or 8 bytes per row per radix key and 8 per dictionary entry, plus the raw sort's scratch and a gathered copy of the key |
+| invert permutation | one bit per row and 4 bytes per 256 rows |
+
+A budget that admits the CPU route can therefore reject the GPU route with
+`MA_EOOM`, before any output exists. The dictionary tracking matrix grows with
+the product of index and value chunk counts. With many chunks on both sides, the
+GPU route can fail where the CPU succeeds. The converse also holds: the CPU's
+run lists have no GPU counterpart, so a budget can admit the GPU route and
+reject the CPU route.
+
+## Tests
+
+`tests/native/gpu_columns_test.cpp` runs every case through the CPU route and
+then forced on the GPU, in a context that poisons unwritten output with 0xA5.
+It compares statuses, messages, schemas, lengths, null counts and logical buffer
+bytes, recursively. It also compares accounting, dictionary identity, chunking
+and table structure. Cases cover:
+
+- **Take:** every selectable layout (8-64-bit integers, floats, decimals,
+  temporal types, fixed binary of widths 0, 3 and 16, Boolean, null, nested
+  structs, dictionaries and a dictionary under a struct) with random chunkings,
+  empty chunks, garbage under nulls, and every index type with and without
+  nulls.
+- **Filter and combine:** both null-selection modes, with selection chunking
+  independent of the values chunking, up to 20,000 rows, so bit outputs span
+  several threadgroups.
+- **Tables:** independently chunked columns sharing one selection, including
+  dictionary columns at the root and under a struct.
+- **Failures and edge cases:** row-order errors in either kind, a null index or
+  emitted null into a non-nullable root or table column, dictionary conflicts
+  across chunks at the root and under a struct (take and combine), zero-chunk
+  collections, layouts without a GPU route, and CPU storage.
+- **Sorting:** every key type, both orders and both null placements, up to
+  70,000 rows across several chunks; multi-key tables; chunks whose
+  dictionaries differ but overlap; string and fixed-size binary keys refused.
+- **Inversion:** every index type, with nulls, every error order, and an index
+  type too narrow for the rows.
+- **Steady state:** repeated calls allocate no new Metal storage.
+
+The binary makes 2428 comparisons. ctest runs it plainly and again under Metal
+API and shader validation, failing on any validation report, and the ASan/UBSan
+and ThreadSanitizer builds run it too. `tests/s1/test_native_gpu_columns.py`
+compares the same routes with PyArrow 20 and with the CPU route. It checks
+byte-identical buffers and that the same dictionary objects are retained, and
+asserts identical failure diagnostics. It covers the same layout additions,
+outputs past 8192 rows, and dictionary sorts across differing dictionaries
+against PyArrow's sort of the decoded values.
+
+**Seeded mutations.** Thirty mutations covered:
+
+- index checks, error precedence and repeat detection;
+- dictionary tracking, conflicts, nested tracking and rank bases;
+- Boolean null clearing, zero-width gathers and byte gathers;
+- chunk lookup, null counting and bit words past the first threadgroup;
+- filter emission, compaction and chunk boundaries;
+- sign, -0 and descending encoding, class keys, key order and dictionary class
+  packing;
+- gathering positions, unwritten inversion payloads, validity planning, combine
+  order and residency.
+
+The native test catches 29, plainly and under validation, and so does the
+Python suite. The survivor swaps two branches that can never both apply,
+because each row records at most one error kind, so it is equivalent.
+
+The suites reached that coverage in two rounds:
+
+- **First mutation pass.** Python caught 15 of the first 25 mutations. It missed
+  error precedence, null-slot payloads and dictionary identity. The suite then
+  gained byte-level comparisons, dictionary identity checks, failure-diagnostic
+  cases and fixtures with garbage under nulls.
+- **Review.** A read-only multi-agent review, with two independent verifiers
+  per finding, found one defect. A non-empty zero-width fixed binary column
+  failed on the GPU with `MA_EINVAL` "null buffer", while the CPU returned
+  `MA_OK`. That is now fixed. The review also found:
+  - wrong command-buffer counts in these documents;
+  - missing struct-size assertions for the new kernel structs;
+  - a sort diagnostic that named fixed-width keys while refusing fixed-size
+    binaries;
+  - the test gaps behind the last four mutations above.
+
+  All of these were fixed. Each fix of a test gap was confirmed by its mutation.
+
+## Measurements
+
+`bench/s1/gpu_columns.py` records the [local M4 Max measurements](../../bench/results/s1-columns/m4/gpu-columns.md).
+The JSON companion has every sample and the source and library hashes for that
+historical checkpoint; subsequent CPU and construction changes mean those
+hashes no longer identify the current tree. Inputs are PyArrow arrays snapshotted into a Metal-storage and
+a CPU-storage context. Before timing, each case checked that the GPU result
+equals the native CPU result (values, nulls, chunking and accounting) and that
+PyArrow's result agrees after combining chunks. The report gives medians of 20
+warm calls after three warm-ups. Medians at 64M rows, in milliseconds:
+
+| Case | GPU wall | GPU busy | Native CPU | PyArrow |
+|---|---|---|---|---|
+| column take, int64 with nulls | 28.3 | 27.9 | 3122.5 | 436.5 |
+| chunked take, float64, 8 value and 4 index chunks | 29.0 | 28.6 | 4387.0 | 468.2 |
+| column filter, int64, drop | 18.7 | 15.7 | 1362.4 | 280.3 |
+| chunked filter, Boolean, emit null | 18.1 | 15.0 | 1398.4 | 289.2 |
+| chunked combine, dictionary codes | 8.7 | 8.4 | 77.1 | 14.9 |
+| table take, 4 columns | 146.5 | 145.9 | 16001.8 | 1590.2 |
+| table filter, 4 columns | 31.9 | 28.8 | 5394.5 | 474.0 |
+| table combine, 4 columns | 30.3 | 29.8 | 481.6 | 76.9 |
+| column sort, int64 with nulls | 116.1 | 115.2 | 2422.4 | 6793.0 |
+| chunked sort, float64 descending | 111.4 | 110.4 | 2643.5 | 8985.8 |
+| chunked sort, dictionary | 33.0 | 31.8 | 1550.0 | n/a |
+| table sort, int32 then float64 | 154.1 | 152.6 | 5564.8 | 15295.6 |
+| chunked inversion, int64 | 21.0 | 19.5 | 1102.1 | 359.4 |
+
+"Native CPU" is the CPU route on CPU storage; on Metal storage it is within 1%.
+
+**Against PyArrow.** Against PyArrow at 16M and 64M rows, forced GPU is:
+
+- 10.9-17.8x faster for take, filter and inversion;
+- 1.5-2.5x faster for combine.
+
+At 1M rows the take, filter and inversion routes are still 1.5-4.8x faster, but
+PyArrow's combines win: 0.09 ms against 0.80 ms for the dictionary column and
+0.46 ms against 0.90 ms for the table. PyArrow sorts these keys by comparison,
+so the 36-99x sort ratios measure the algorithm, not the device. PyArrow 20 has
+no sort for chunked dictionaries.
+
+**Against the native CPU.** Forced GPU was 9-180x faster than the native CPU
+routes at 16M and 64M rows, but most of that gap was the CPU routes. They have
+since been [rewritten](selection.md#performance-rewrite) and are 5.7-18.8x faster;
+the numbers here are the record of the earlier routes. The native
+CPU column take needs 3.1 s for 64M random indices. That is 7.2x PyArrow and
+3.5-4.8x the raw native take primitive's 655.5-895.0 ms, without nulls and
+with nulls on both sides
+([buffer-cache measurements](../../bench/results/s1-reuse/m4/after/gpu-primitives.md)).
+The CPU selection builders, which compiled indices into runs of source rows,
+were the first CPU candidate for optimization; that rewrite is now done.
+The GPU column take itself costs 1.2-1.5x the raw GPU take (19.0-22.9 ms). It
+adds a check pass, null counting and chunk-table searches.
+
+**Host time.** At 16M and 64M rows, wall time is within 0.1-3.1 ms of GPU busy
+time, and warm calls allocate no new Metal storage (4-82 reused buffers per
+call). The routes are GPU-bound there. A table take costs 5.2x a single int64
+column take. Its four columns include a Boolean column, whose bit gather looks
+up 32 rows per thread.
+
+**Cold calls.** The first GPU call in a fresh process costs 6-15 ms, against
+0.8-7.7 ms for the second call at 1M rows. The difference is library and
+pipeline creation.
+
+These are single-host, single-run measurements on the M4 Max against
+single-threaded native CPU routes and PyArrow 20.0.0. Polars, the
+plan's binding CPU baseline, is not measured, and there is no M1 Ultra run.
+They are routing inputs: AUTO stays on the CPU, and no release or application
+speedup is claimed.
+
+## Limits and next steps
+
+- AUTO still needs measured routing constants, Polars baselines and the M1
+  Ultra reference host.
+- Variable-width, list, union and run-end layouts have no GPU gather. Strings
+  and binaries cannot be GPU sort keys. Factorization and dictionary
+  encode/decode remain CPU-only.
+- Host planning costs two or three synchronous command buffers per selection
+  call, and sorting one per key plus up to two per radix key.
+- Dictionary ranking for sort keys runs on the CPU.
