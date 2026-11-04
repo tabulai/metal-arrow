@@ -1,0 +1,797 @@
+{
+  "schema_version": 1,
+  "stage": "S0",
+  "created_at": "2026-11-03T18:10:12.914899+00:00",
+  "size": "smoke",
+  "repeat": 3,
+  "contracts": {
+    "harness": [
+      {
+        "name": "source_identity_unchanged",
+        "status": "pass",
+        "details": {
+          "unchanged": true,
+          "note": "Source/build/package/workload identity checked before and after execution"
+        }
+      }
+    ],
+    "pandas": [
+      {
+        "name": "pandas.dtype_variants",
+        "status": "pass",
+        "details": {
+          "variants": {
+            "default": {
+              "dtypes": {
+                "url": "<StringDtype(na_value=nan)>",
+                "group": "<StringDtype(na_value=nan)>",
+                "quantity": "dtype('float64')",
+                "measurement": "dtype('float64')",
+                "factor_code": "dtype('int64')"
+              },
+              "selected_rows": 12,
+              "input_chunks": {
+                "url": 1,
+                "group": 1,
+                "quantity": 1,
+                "measurement": 1
+              }
+            },
+            "arrow": {
+              "dtypes": {
+                "url": "large_string[pyarrow]",
+                "group": "large_string[pyarrow]",
+                "quantity": "int64[pyarrow]",
+                "measurement": "double[pyarrow]",
+                "factor_code": "dtype('int64')"
+              },
+              "selected_rows": 12,
+              "input_chunks": {
+                "url": 3,
+                "group": 3,
+                "quantity": 3,
+                "measurement": 3
+              }
+            },
+            "mixed": {
+              "dtypes": {
+                "url": "<StringDtype(na_value=<NA>)>",
+                "group": "<StringDtype(na_value=<NA>)>",
+                "quantity": "Int64Dtype()",
+                "measurement": "dtype('float64')",
+                "factor_code": "dtype('int64')"
+              },
+              "selected_rows": 12,
+              "input_chunks": {
+                "url": 3,
+                "group": 3,
+                "quantity": 1,
+                "measurement": 1
+              }
+            }
+          },
+          "logical_output_sha256": "0d3a69032988b5e104e8a52e8c66fec31a5c24fc97e934eea2da510a10381a95"
+        }
+      },
+      {
+        "name": "pandas.metadata_roundtrip",
+        "status": "pass",
+        "details": {
+          "duplicate_multiindex": true,
+          "ordered_categories_and_unused_level": true,
+          "timezone": "America/New_York",
+          "selected_positions": [
+            3,
+            0,
+            1
+          ]
+        }
+      },
+      {
+        "name": "pandas.chunked_factorization",
+        "status": "pass",
+        "details": {
+          "chunk_lengths": [
+            1,
+            0,
+            7
+          ],
+          "encoded_chunk_lengths": [
+            1,
+            7
+          ],
+          "codes": [
+            0,
+            -1,
+            1,
+            0,
+            2,
+            1,
+            -1,
+            3
+          ],
+          "dictionary": [
+            "b",
+            "a",
+            "東京",
+            "café"
+          ],
+          "counts": [
+            2,
+            2,
+            1,
+            1
+          ],
+          "null_code": -1
+        }
+      },
+      {
+        "name": "pandas.arrow_capsule_lifetime",
+        "status": "pass",
+        "details": {
+          "offset": 3,
+          "logical_length": 9,
+          "exports": 2,
+          "buffer_aliasing": true,
+          "producer_deleted": true,
+          "scope": "CPU Arrow capsules; no Metal ownership claim"
+        }
+      },
+      {
+        "name": "pandas.numpy_slice_lifetime",
+        "status": "pass",
+        "details": {
+          "byte_offset": 8,
+          "read_only": true,
+          "producer_deleted": true
+        }
+      }
+    ]
+  },
+  "workloads": [
+    {
+      "id": "P1",
+      "status": "pass",
+      "rows": 257,
+      "seed": 20261020,
+      "iterations_ms": [
+        4.061749,
+        4.168416,
+        4.156209
+      ],
+      "phases_ms": {
+        "default.ingest": [
+          0.34225,
+          0.311166,
+          0.3195
+        ],
+        "default.predicate": [
+          0.244375,
+          0.213375,
+          0.23375
+        ],
+        "default.selection": [
+          0.190333,
+          0.111667,
+          0.156333
+        ],
+        "default.factorization": [
+          0.307333,
+          0.244042,
+          0.303417
+        ],
+        "default.sort": [
+          0.369375,
+          0.332917,
+          0.461958
+        ],
+        "arrow.ingest": [
+          0.387084,
+          0.308708,
+          0.289625
+        ],
+        "arrow.predicate": [
+          0.227791,
+          0.129333,
+          0.216041
+        ],
+        "arrow.selection": [
+          0.173458,
+          0.126167,
+          0.189542
+        ],
+        "arrow.factorization": [
+          0.275333,
+          0.242417,
+          0.314958
+        ],
+        "arrow.sort": [
+          0.362875,
+          0.390833,
+          0.40375
+        ],
+        "mixed.ingest": [
+          0.291459,
+          0.46125,
+          0.414083
+        ],
+        "mixed.predicate": [
+          0.166542,
+          0.27925,
+          0.1645
+        ],
+        "mixed.selection": [
+          0.151666,
+          0.212584,
+          0.141958
+        ],
+        "mixed.factorization": [
+          0.226333,
+          0.428625,
+          0.212875
+        ],
+        "mixed.sort": [
+          0.33125,
+          0.362458,
+          0.320208
+        ]
+      },
+      "output_sha256": "717be3d7be79e1caf16973af5178be10e3fa8d87fddd0dae1e32f580b3333981",
+      "checks": {
+        "all_variants_match_oracle": true,
+        "fully_consumed": true,
+        "dtypes_and_index_preserved": true
+      },
+      "details": {
+        "size": "smoke",
+        "repeat": 3,
+        "execution": "CPU incumbent",
+        "speedup_claim": false,
+        "hooks_activated": false,
+        "workload_revision": 2,
+        "manifest_sha256": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+        "timing_scope": {
+          "scope": "CPU incumbent only; one iteration is the sum of complete pipelines for all three variants",
+          "includes": [
+            "Arrow table to pandas",
+            "predicate",
+            "selection",
+            "factorization and materialized dictionary/counts",
+            "stable sort and eager pandas result materialization"
+          ],
+          "excludes_and_reports": [
+            "seeded fixture generation",
+            "producer table preparation",
+            "independent oracle preparation",
+            "output checksum and semantic verification"
+          ],
+          "stop_condition": "The pandas result frame, dictionary and counts are eagerly materialized; checksum traversal and semantic verification run after the pipeline timer stops.",
+          "verification_diagnostic": "verification_ms records checksum traversal and semantic checks separately, per variant and summed per iteration; it is never included in iterations_ms or phases_ms.",
+          "phases": [
+            "ingest",
+            "predicate",
+            "selection",
+            "factorization",
+            "sort"
+          ],
+          "default_repeats": 3,
+          "regime": "sequential reference runs; no cold/warm/idle performance qualification",
+          "limitations": "No Parquet decode, Metal execution, speedup claim, or release performance gate. Results are fully verified outside the measured pipeline; verification overhead is diagnostic only."
+        },
+        "verification_ms": [
+          2.9565420000000002,
+          2.785167,
+          2.945043
+        ],
+        "fixture_and_oracle_preparation_ms": 3.169666,
+        "versions": {
+          "pandas": "3.0.5",
+          "pyarrow": "23.0.0"
+        },
+        "variants": {
+          "default": {
+            "iterations_ms": [
+              1.458833,
+              1.218,
+              1.480333
+            ],
+            "verification_ms": [
+              1.085917,
+              0.900916,
+              0.858542
+            ],
+            "output_sha256": "717be3d7be79e1caf16973af5178be10e3fa8d87fddd0dae1e32f580b3333981",
+            "dtypes": {
+              "url": "<StringDtype(na_value=nan)>",
+              "group": "<StringDtype(na_value=nan)>",
+              "quantity": "dtype('float64')",
+              "measurement": "dtype('float64')",
+              "factor_code": "dtype('int64')"
+            },
+            "selected_rows": 75,
+            "checks": {
+              "input_dtypes_preserved": true,
+              "ingest_dtypes_preserved": true,
+              "index_name_preserved": true,
+              "column_order_preserved": true,
+              "count_conservation": true,
+              "oracle_match": true,
+              "selected_rows_match": true
+            }
+          },
+          "arrow": {
+            "iterations_ms": [
+              1.432083,
+              1.20125,
+              1.418417
+            ],
+            "verification_ms": [
+              0.9584999999999999,
+              0.9120419999999999,
+              1.048917
+            ],
+            "output_sha256": "717be3d7be79e1caf16973af5178be10e3fa8d87fddd0dae1e32f580b3333981",
+            "dtypes": {
+              "url": "large_string[pyarrow]",
+              "group": "large_string[pyarrow]",
+              "quantity": "int64[pyarrow]",
+              "measurement": "double[pyarrow]",
+              "factor_code": "dtype('int64')"
+            },
+            "selected_rows": 75,
+            "checks": {
+              "input_dtypes_preserved": true,
+              "ingest_dtypes_preserved": true,
+              "index_name_preserved": true,
+              "column_order_preserved": true,
+              "count_conservation": true,
+              "oracle_match": true,
+              "selected_rows_match": true
+            }
+          },
+          "mixed": {
+            "iterations_ms": [
+              1.170833,
+              1.749166,
+              1.257459
+            ],
+            "verification_ms": [
+              0.912125,
+              0.972209,
+              1.037584
+            ],
+            "output_sha256": "717be3d7be79e1caf16973af5178be10e3fa8d87fddd0dae1e32f580b3333981",
+            "dtypes": {
+              "url": "<StringDtype(na_value=<NA>)>",
+              "group": "<StringDtype(na_value=<NA>)>",
+              "quantity": "Int64Dtype()",
+              "measurement": "dtype('float64')",
+              "factor_code": "dtype('int64')"
+            },
+            "selected_rows": 75,
+            "checks": {
+              "input_dtypes_preserved": true,
+              "ingest_dtypes_preserved": true,
+              "index_name_preserved": true,
+              "column_order_preserved": true,
+              "count_conservation": true,
+              "oracle_match": true,
+              "selected_rows_match": true
+            }
+          }
+        }
+      },
+      "summary_ms": {
+        "count": 3,
+        "median": 4.156209,
+        "p95": 4.168416,
+        "minimum": 4.061749,
+        "maximum": 4.168416,
+        "stdev": 0.05838029253381077
+      }
+    }
+  ],
+  "provenance_before": {
+    "sources": {
+      "metal_arrow": "3584c0b087ddca61edb12e793fd7e8e527bb8e6609ad7236625f665f3bfa8395",
+      "metal_graph": "4f60c9d63b355c35131329d7869f63513b9be4b747d0c54941290395f5677c2c",
+      "mlx_geospatial": "ecbb442efc176648008fe957df6083c339729afe5e137e4823232f5de49fc5fb"
+    },
+    "packages": {
+      "numpy": "2.3.5",
+      "pandas": "3.0.5",
+      "pyarrow": "23.0.0",
+      "mlx": "0.32.4",
+      "geopandas": "1.2.0",
+      "shapely": "2.2.0",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": null,
+      "nanobind": "3.1.0"
+    },
+    "workloads": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+      "s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+      "s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+    },
+    "native_binaries": {
+      "/Users/tunguz/Programming/metal-arrow/.build/s0/python/_ma_s0_native.cpython-314-darwin.so": "4405c537998f143edda2dbfcefd854ab0e738d7402d914abae73308253672c5b"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/Users/tunguz/Programming/metal-arrow/.build/deps/metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON",
+      "Python_EXECUTABLE": "/Users/tunguz/Programming/metal-arrow/.build/bench-venv/bin/python"
+    },
+    "metal_cpp_headers": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/deps/metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "graph_build_evidence": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/provenance.json",
+      "sha256": "7cd565dfea2567993123011670afd680e9a072271dad1598e471fbc23387df4d"
+    },
+    "application_fixture_sha256": {
+      "aviation/airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+      "aviation/countries.geojson": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d",
+      "aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+      "aviation/routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    }
+  },
+  "environment": {
+    "python": "3.14.2 (main, Dec  5 2025, 16:49:16) [Clang 17.0.0 (clang-1700.4.4.1)]",
+    "executable": "/Users/tunguz/Programming/metal-arrow/.build/s0-pandas3-venv/bin/python",
+    "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.5.1\nBuildVersion:\t\t25F80",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "xcode": "Xcode 16.3\nBuild version 16E140",
+    "packages": {
+      "numpy": "2.3.5",
+      "pandas": "3.0.5",
+      "pyarrow": "23.0.0",
+      "mlx": "0.32.4",
+      "geopandas": "1.2.0",
+      "shapely": "2.2.0",
+      "geoarrow-pyarrow": null,
+      "metal-graph": null,
+      "mlx-geospatial": null,
+      "nanobind": "3.1.0"
+    },
+    "thread_environment": {
+      "OMP_NUM_THREADS": null,
+      "OPENBLAS_NUM_THREADS": null,
+      "MKL_NUM_THREADS": null,
+      "VECLIB_MAXIMUM_THREADS": null,
+      "MG_FORCE_CPU": null
+    },
+    "sources": {
+      "metal_arrow": {
+        "path": "/Users/tunguz/Programming/metal-arrow",
+        "available": true,
+        "git_root": "/Users/tunguz/Programming/metal-arrow",
+        "git_head": "bfc7c53df59cd6dcd2eb0d17053a75a5441679e8",
+        "dirty": true,
+        "source_sha256": "3584c0b087ddca61edb12e793fd7e8e527bb8e6609ad7236625f665f3bfa8395",
+        "file_count": 119,
+        "files": {
+          "CMakeLists.txt": "3176493038400f07a9a1a083be8ad97b92ada405dd5990bd5c5c634660a01026",
+          "bench/__init__.py": "8d0ec530b60917435412a0061bb8a39e135723232d20d241c7ac666fa6a97588",
+          "bench/data/aviation/ODbL-1.0.txt": "607680718977f6f6c9607972afd98f208573f19251315ed1362a8589b51beaf5",
+          "bench/data/aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+          "bench/data/aviation/rebuild.py": "adc7ca5a9d6732ce1af093f64ac301b0878c0feceda7f3880a9bf0d8d5d55f3c",
+          "bench/s0/__init__.py": "fce7e9b10ec987a4a52e3ee7274701b364485a6a0d10f6d0b0f2b3cb0b1e8d5b",
+          "bench/s0/application_probe.py": "151378833b61360499dc8ce3b323f1d613fd8e90e700c1126d7e0b6cb83ba1fa",
+          "bench/s0/arrow_compat.py": "12f3beb4148b308a873f7867054e3d99ed742a0aaf02fa7637d9891470ffb0ec",
+          "bench/s0/build_graph.py": "c0553b2bf90587b7b5362db2890f674cf8cde42bb285e2dc6f1990c67f1ec2af",
+          "bench/s0/geo_probe.py": "905299f999f82b353962debbb219a8124fc13e5482e43a39c9ff19998a1c866b",
+          "bench/s0/graph_probe.py": "bdfad214f52e241ad2de506fae6c51a08c100b96def88bb8144007b14dfc3c41",
+          "bench/s0/memory_probe.py": "32c6b309c63631414ee645176ca0fd3483aeb93a6cad946090d96466298efa8a",
+          "bench/s0/mlx_probe.py": "18cbe33b76c435c793e601344276d3b6bbf993eaeee77f7769e92018d378c3b1",
+          "bench/s0/pandas_probe.py": "3c09c54b8ae9b0c547c7a24fda8ba57b62fdc34de878c549c7750d949b9a1525",
+          "bench/s0/profile.py": "3563c2a64c91bfbeca9e599ef23be9e2efdaf66752bac5413bd1b6b2cbbfcc60",
+          "bench/s0/report.py": "a99a48ebe240217100581dc22e03a425868d1cb8d2e970486d1f08ea92b07849",
+          "bench/s0/run.py": "10142c16e5bbe8cb133c7966697530ca8a6d93ffc26b39861b2849ae6ddb4746",
+          "bench/s1/compare.py": "b9769f914818fbc0b56c00c7cc64b548da70dcded046f270c9a2d056b0b4a3a3",
+          "bench/s1/compare_columns.py": "311ee19e9f279b54789f990a1599e8e7600ed8dfe39868a24796f3dbf4cfcec5",
+          "bench/s1/csr_build.py": "98df026dfabb1fd6bffbc16ceac485f5787966e85b1a1bbd31fd9e1be1da4e6f",
+          "bench/s1/gpu_columns.py": "f0d60a40c78925bffd9259bcc5dd54319cc7c0f6ea34b70f9e99d559af20a434",
+          "bench/s1/gpu_primitives.py": "f0588d558e3283ac4ddd2ce7f0a4c8086141a416bb8b8c90e6f768e81174d186",
+          "bench/workloads/geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+          "bench/workloads/graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+          "bench/workloads/pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+          "bench/workloads/s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+          "bench/workloads/s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6",
+          "examples/_native_pandas.py": "6efe0241caa7c76950955406d19b3b7a0e65c0c327f7090c4cb5f70f01e4d204",
+          "examples/pandas_gpu.py": "1bc5ce058e59412ed8d5db1e7e6c3d2960e30a26d084b2a74a1d2aeb14dfce86",
+          "include/ma.h": "dde9d19ea4205ec50584bd3ac04a8dae87467f72a019dd8da4fc7194c2f00cd7",
+          "include/ma/arrow_c_abi.h": "f8d7cc1cdde88a96bec4c1a89e66e734b6234f10556ed234f94c6f58baf29757",
+          "include/ma/detail/arrow_schema.hpp": "55f1654ae40f5c3b552cb7153aa0b672daba8b1378e62b9c2bbbf5869c79b9d7",
+          "include/ma/detail/backend.hpp": "3787c10f79651d3f2756215c32a59e3096a59b209e8af2690547208d49468d35",
+          "include/ma/detail/column.hpp": "ea6bac9891464c18c05fbbd95c69919a359589c565389a01c3713fb19fa5e166",
+          "include/ma/detail/cpu.hpp": "fe9eff8142c8fc5c8809f1a3ea0830d4f71895653a0ffc472871653d9110851a",
+          "include/ma/detail/gpu.hpp": "4f6bb5b3865b518630210d57cee3406735223c84fb9b02efe365eea369473daf",
+          "include/ma/detail/keys.hpp": "903f68c6be376fdff7f1f7fb782421f61bc58c5f19d5e1cd27cb5f18986f3fce",
+          "include/ma/detail/sort.hpp": "b8a7613966646b806c945837f85b3d4db2eeba4af2ea341ffa61d13a47f75798",
+          "include/ma/detail/storage.hpp": "35ef6a9d9cf0ef48c4d685f03ed9c4be4f6510cb17d0435d813ccd06f7140cbb",
+          "include/ma/detail/stream.hpp": "90691c544c43f9417de5b356510c85f6782469ef0bda22dc6cfdd26818caa658",
+          "include/ma/detail/views.hpp": "869a91ac514a31fdcb43bf84b98354045cf0394394a63c82af56d2eb335128cf",
+          "include/ma_arrow.h": "42171e213349231f8fc140d43f732400f65966444dd91cb99b88c0de4bd01ac0",
+          "include/ma_runtime.h": "6e370d81c5bb58fee46050af3b29ce4600f3ad1895e6567c974036430187b30a",
+          "probes/native/metal_probe.cpp": "71ea283ddb2cf93be4056a9f8d7c1f4ea56ee7b3060424673794489095250265",
+          "requirements-s0.txt": "f32307f66738fb985869442e50e72b548a3d59a574804eaa2f49851d0554e58c",
+          "src/column/chunked.cpp": "a48e7984c0d12b9caeab0006cd68e0a4211d6680705935cd220283cb06d8943d",
+          "src/column/column.cpp": "df241ebd059068a664010f6d59d66a4302cc57042320f4cdaeb5a42c55ad5d75",
+          "src/column/encode.cpp": "c3253b9b888a9799be9da41744e5e0503385ef34165d7e27457127b502f6fd4a",
+          "src/column/keys.cpp": "ed291bbf3c1cb2ab739e89c560d4345059882871a42769b85f2645e63e1b7b8c",
+          "src/column/schema.cpp": "08e68c26c7743eed2e6551902728fa84baa4c686ca9fa083d5b7075c35cfa431",
+          "src/column/selection.cpp": "aecd187d7e0ed074dc8f622ec536799f2c4c19d4e4dcf4fda9a75ab4d43e75e0",
+          "src/column/sort.cpp": "e355966521c8b0ae9960c9f0ec4fdf4f5f088c83398d59b57fec614d42fe2afb",
+          "src/column/table.cpp": "3ffa989e7ed2d1691ae0f71709fb1bca3494efc576b007e927b2508db82a8d4c",
+          "src/cpu/construction.cpp": "4b70320e8b90b3bb7f646cbe2ea9da0b50552c5057938a663f001124d991bc72",
+          "src/cpu/primitives.cpp": "437bf39e039bd69d00552363fe61e37095e3edacfb2879c3498a867397eab540",
+          "src/cpu/sort.cpp": "a37e9133b0927860623ba273a31e25f3660af60f492a92f796ae6bc8998fae3b",
+          "src/kernels/columns.metal": "c8db6fe2652c1e09a964f825e4d58ace8de803e3abd5fe6f6cc07db5c01d2d14",
+          "src/kernels/construction.metal": "b0f179b14def74038b8b48c6fe9f93d0ea06b39ee05652b9e59c6b07a2ff39d5",
+          "src/kernels/ma_kernels.h": "2f44bdcf4d19b2e3846c4607d24c101e62fbc917f413167f0b93ec1c553ab47b",
+          "src/kernels/ma_msl.h": "fcb70a1cce7a03a3f76ad024339d061aa412fc2f7c4605302f3f62a9a298ced6",
+          "src/kernels/permute.metal": "46d8475589cb8fbaa4d0149faa1d680d440cf9d762bb8da6901d40a26155ca26",
+          "src/kernels/radix.metal": "e900dfe5e7b85771c3ba3384eea813862b07beab9a4b76a0c34ac98a293ad082",
+          "src/kernels/scan.metal": "1347fe0c8461c2d1850e4fb96776a0ec1733d9273c96101abe1e84a9f7cc6716",
+          "src/kernels/take.metal": "a028735da009d33dcac692d23faacd72717a93d3a37cc93fc7ee7330e44dae5c",
+          "src/runtime/buffer_contract.cpp": "ad7bcfe7da1f82bf9a9d042885edc86911d63dc1444b5ca12d4a23750432eae9",
+          "src/runtime/gpu_columns.cpp": "15f5fc34cb901f91c54c9371d36caf8c8e630fc6266a18bf38395c1a97da1105",
+          "src/runtime/gpu_construction.cpp": "391164664439e0ed9d68355a615fe049dd235d6c62a8812f55a22e2acfb782cb",
+          "src/runtime/gpu_primitives.cpp": "b152ecc12ca7dafb6ca109b95898de31bf6728f9267110d515b7b3bf3fa84f41",
+          "src/runtime/gpu_support.hpp": "a7e8d5d46bd0cfa7aa9397305ca803fa098fd4e378f1bc452fc73224f0823a80",
+          "src/runtime/metal_compute.cpp": "8f5e6912aab64fafa229ad0fd9a050c4572e7c6c7980c410bbbf69416c5ae875",
+          "src/runtime/metal_compute.hpp": "ee1c767da81ffa1d0e358bb9c126f9ec81253547f8d3423cb75a0f4db2e77e71",
+          "src/runtime/metal_device.hpp": "7c64b3dc9794bd299836de6b8c3b5d52818cc2f982d3e67b9f972aabfc535db4",
+          "src/runtime/metal_disabled.cpp": "9abc06770ff3cac3574c91eb2098bc0653f8cc57d9cc54c105c090d785419b7e",
+          "src/runtime/metal_storage.cpp": "ae291a9afb57ad943b8e08663227ea47d797b68d8ab89fb4f02f79334611520b",
+          "src/runtime/pipeline_cache.hpp": "4a09e05929809e4ddadbe71e602186516665435b0b0ea8014e1bad0d0fb9254e",
+          "src/runtime/storage.cpp": "969cd6b2689626a74baa914b26b1a902c35ecea6e11d7e84749015158b513ee4",
+          "tests/native/arrow_c_test.c": "c90c56c396e54d8e0799d09b54b71afc004465ab1064d16d1753dc03ecda19b9",
+          "tests/native/arrow_column_test.cpp": "81b54a18e371634e5b310bf1f75579dbe80b72dc168995c0aa6109b5e4ce5a2e",
+          "tests/native/arrow_schema_test.cpp": "925172fec1da274d73effb4eb9bb3de2c939ce5454467b75630d80a241fed19a",
+          "tests/native/arrow_selection_test.cpp": "a98a7a5e04dba8fa85e5cc343052a3e64bf47d3f117d6243097e0dd680c57097",
+          "tests/native/arrow_stream_test.cpp": "8aebb0212428139094c1b56649eb5772696f16e93c1fe3f18ff0e825d33aac28",
+          "tests/native/arrow_table_test.cpp": "2d7116ee5500014c61d17d57d35e4630af37d315afa78480bce4e4c919eb45db",
+          "tests/native/arrow_test_support.hpp": "c3de9a025006cb90aa8408adc7126f877fb24ef3ccc39057432ee19991810ad3",
+          "tests/native/buffer_cache_test.cpp": "f0875baa4cad3da0a80d83018e0de88f7790b2c07d9c74d07818cb0c450617a2",
+          "tests/native/c_header_test.c": "ac6d1e43ca09f9df349e166ed3f798ddb3473e6960006faeb05ad3b6ebac7811",
+          "tests/native/column_data_support.hpp": "39dfb7fa304781a7d676ac642f2762821aedd6d8d8e4b71530bd4c332bbd44a1",
+          "tests/native/construction_test.cpp": "ed09cd84b1cb90c277016de142719f47a2b67a3f03ae2ea1092afb790414bbc7",
+          "tests/native/contract_test.cpp": "a3d0311ff74ab68d69919c6cf09c0ff79a24140038416882f1f8a07c4da241f3",
+          "tests/native/cpu_test.cpp": "ba10b040f6adcc87df1f34158c64fbf8643bb8cdccb76578d10b99885388d621",
+          "tests/native/encode_test.cpp": "720ab36f13b8c58f6b1e27792e22306ab898322f9eaba25f4022db688c194bc1",
+          "tests/native/gpu_columns_test.cpp": "a9d3227e59a55a172e5d685f0916f260e2e38369fcfd62e2ea04404cb7539129",
+          "tests/native/gpu_test.cpp": "cab729f351775becb96e3dc0767fbf16e3f3edc90afb7da083649d9d8b80b641",
+          "tests/native/metal_storage_test.cpp": "370518c819c24aa165cade1c73fe5f259d4c746be76eb82dc6c47d785010e854",
+          "tests/native/pipeline_cache_test.cpp": "ed4ecb77a07e300c491d163d19b4afb4fa32d14706acef139a25c58b0af78260",
+          "tests/native/runtime_c_test.c": "d728e7d7b49c036b91211b490b9049a44691cdf3a3a6696530bba24ab24cf363",
+          "tests/native/sort_test.cpp": "ab666ae593806592984556f8067d10f7e92388949e24ad3bf4c48d1d08069c0e",
+          "tests/native/storage_test.cpp": "084f6a92dd1f8b7ad442b8f7a289941e8d2eb550e201c3700647b7c48dc968b7",
+          "tests/oracle/mg_build_oracle.cpp": "d638d7b44fcdc16c2a88e798ef054b47c388cec1f841bccd1338155310cbbcad",
+          "tests/s0/test_application_probe.py": "12c706eedb5ce1c1f55892dae9162b748272f296e8ac5221eb2788f568c5f47a",
+          "tests/s0/test_arrow_compat.py": "51b64885cbd0d2481106827014d0ffc51f1a54152a768708f0ab66be61714f89",
+          "tests/s0/test_geo_probe.py": "b778ddd79423088e3f4cf9409ad6dd89bda9fd4e45ff470743052d37d95596dd",
+          "tests/s0/test_graph_probe.py": "67fc1649521ecd6d9332edee9b996f5e50eaf22a3b70613dc32fa769d62ce52d",
+          "tests/s0/test_memory_probe.py": "8b96730a23772471d41075969b8bff40bac9ce59785d2c151ae448eb1e29d18c",
+          "tests/s0/test_mlx_probe.py": "0c8cf6739df5bb9bca1a35590999d55a168f6860bb1edc92a9ffb23c2ae03be7",
+          "tests/s0/test_pandas_probe.py": "b38f3241e0cc8356eadd57f784dd97eb28600f0bc9e93b4ba68beb6871d96e90",
+          "tests/s0/test_profile.py": "b4c40be49e3b56e5100dc1d76b3f21009120ec5cd583d729a4c6b02236557cf3",
+          "tests/s0/test_report.py": "ba31d3abe6b096dbfb4149519ad94a9b324c09ab78284ce41a26574f4db3452f",
+          "tests/s1/mg_composition.py": "aadc93d8644de1caec34db0b4a28f0f0842cc72f18c0d330e3f40d8b356f2ffa",
+          "tests/s1/test_metal_graph_csr.py": "93cb36a750b9fe59c114642e0e4a788eb7b16a8db8e44a29ca66a8c6ab646303",
+          "tests/s1/test_native_arrow.py": "371cfe10c9b4c1fd1985b5e4fc2e059e0129cc3dfbee9c5eb293cff364712e3c",
+          "tests/s1/test_native_construction.py": "4b364c03db76dc4f77ef27c7d15ca67dd8a9ba2176b46be7ffd72664ced03aa9",
+          "tests/s1/test_native_cpu.py": "f13521c9d23f9ddca0a45758b1224eb1c9a0943c2d96fcb87be3451ce9725f2c",
+          "tests/s1/test_native_encode.py": "98559a6665882a8c7a7f928e473f5996cbb66210bed220bd8187c78c32455b73",
+          "tests/s1/test_native_gpu.py": "ef82ae51e51e9e72b1b514db867f65bc3683bafb860d1d4c76ac38bfeffa29b7",
+          "tests/s1/test_native_gpu_columns.py": "cf1e162061c468c6839561e23151987e78fe1b51d9dd4493b8145f706e6eb21b",
+          "tests/s1/test_native_selection.py": "f9cf5cd635cb2b9378a3f15c7bcd24a4b256efa00b4012902ae9c58c4341951c",
+          "tests/s1/test_native_sort.py": "45dd0bf976c695ee0b02443595d833db13ebe71872ab4d9637bcfef11f2dc990",
+          "tests/s1/test_native_table.py": "c0da39c2fce65151eb5d736ac0b59d9c76f591e94093a8b364769eb3fc5297d4",
+          "tests/s1/test_pandas_gpu_examples.py": "772ba9d2aca64579cec3268cf2da95f4ab19a2121780da5f57cb821027e50eb2"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "metal_graph": {
+        "path": "/Users/tunguz/Programming/metal-arrow/.build/deps/metal-graph",
+        "available": true,
+        "git_root": "/Users/tunguz/Programming/metal-arrow/.build/deps/metal-graph",
+        "git_head": "64a5ecf6688526a1e588a8b335bf4d6200e23a81",
+        "dirty": false,
+        "source_sha256": "4f60c9d63b355c35131329d7869f63513b9be4b747d0c54941290395f5677c2c",
+        "file_count": 76,
+        "files": {
+          ".github/scripts/verify-production-wheels.py": "bc827199b83c82f2a9a09a20a6dae2359ca6bb30dda1f0d1c2ed4fddd6c01c48",
+          ".github/wheel-build-requirements.txt": "6f20621dfb830a00f5896110d122d681b8fa93f712a5e8844729d167d14460f6",
+          "CMakeLists.txt": "234f10c7317bbe30bb22a67291e8739ad710c862fc3385e01770cee928e2a697",
+          "bench/run.py": "141fe9cc40547a8e9ee5bd31c2220e704130cc2d6feab1c9a6537576f7b5a774",
+          "examples/hipporag_ppr.py": "8b1b3bdb1b8202f48b4f105bf20cdb6f41c7bc1906ac1bfde7e659b0cf93b023",
+          "examples/repo_map.py": "7aa4de0767cd91c5274f54053d84e9a73e555c22245e98d4c92ffb9971b92a42",
+          "include/mg.h": "6e0471ebf52ee0ee48f4750a7d60596b92f751a32018a534a2004df9646bed98",
+          "pyproject.toml": "d204c622dbeda9a59123244f922a994acea6dd83089400dfab9814fa4bd83220",
+          "python/metal_graph/__init__.py": "484fd81344db6dd8c7698b016898754b88270347856cafa7cb6c77f377c0f0da",
+          "python/metal_graph/_ids.py": "a3a9bc539667b19882ae7b294db2dabb2422e0214f1b9915bd50b6e7c0ebc742",
+          "python/metal_graph/experimental.py": "751e076ba7a77cc2bb5c92f0cade9df2be491c799731c7d658e86747da0bb814",
+          "src/algos/algos.hpp": "9e261a247b1f54a8a72e45fffa17335118abe71224acec73b1c9096df2f267e3",
+          "src/algos/bfs.cpp": "1a1d4197b1991344b3f35203b8d0f2e664225d0122e82d210c5e828ed0522f0c",
+          "src/algos/boundary.hpp": "5fa370bc0bf70641203cdb1d7d717bbd9e0dd33527b18902550e5750d5bfb232",
+          "src/algos/cpu/cpu_bfs.cpp": "3b7e26ef892b36b224b9f76299db40af2beb2753c8a63bda8f071d0ac4c0a731",
+          "src/algos/cpu/cpu_gather.hpp": "aaa3c94796378556a40fb81a4879f0459842c1652359a9b048b51301fbe20319",
+          "src/algos/cpu/cpu_hits.cpp": "57806c08eafdd2ff1a2425c9b50e9ed5a5825da0ce2e856da8bfa08d9f4c7c38",
+          "src/algos/cpu/cpu_khop.cpp": "51fe5f0a84a473df8d548edf8dcbbbbc8727ffd9e4b08bd89590808c72d166a5",
+          "src/algos/cpu/cpu_pagerank.cpp": "6fb19cc96b5ee2a1f2312a498b5328faeaf1a56ed9a5d172384a324db0f93eb6",
+          "src/algos/cpu/cpu_wcc.cpp": "9030be5cb96c8a2a24de3cdd01e4608b65e9a115439ea571ec3513c533788854",
+          "src/algos/hits.cpp": "71480f5c2cac3ca4f48aec810e70a1841932627cca9160aae6c14e5896ceaa7d",
+          "src/algos/khop.cpp": "a3dc8a5327ffb9bca55a61a5333f4c89e85bbfac9b522dcdaad0252dd28ccbde",
+          "src/algos/pagerank.cpp": "b929ca44223f509a857664f18d165ff7c72134d87fc92e74f4fc244690cce79f",
+          "src/algos/wcc.cpp": "9a99ebb9494949487014d42fb582c3e0c6594a2070e25df6d78bc356598d6199",
+          "src/c_api/mg_c.cpp": "3068f0eb8c55e62b4e31fea79785048f5b4b36c47b1b8f4f7ed4282fc43c8f5b",
+          "src/common/mg_common.hpp": "bc07cccfc49003a7b6f08c9012333ca6bf52a30cc405f96990f74e355de3a79e",
+          "src/common/mg_pool.cpp": "3bef9337c54953d96333bb8d9c1391a0ad32243e4ee1bb5c8358b8ce81cbd237",
+          "src/engines/bfs_batch_schedule.hpp": "f75bab208f09d929112e87c1f1d305874b837745228ef233d22722acc2199c87",
+          "src/engines/frontier_engine.cpp": "119bc1cd0c2eb1db5a13dbb3dd714c7b225ec1947476995c2d35202db595fc3b",
+          "src/engines/frontier_engine.hpp": "ddac6ffa1c4aaec996568d37f21b6b939ab259f5a259c9ac1320209951cc5d32",
+          "src/engines/reduce_engine.cpp": "0b6c0fb86ff36b0c4979d8200876bce80e2fd91d24d238146c08d913fceeff15",
+          "src/engines/reduce_engine.hpp": "66143a3f47a62dc1325631bca728f9eefdb5514e00ff04e84986fceb014c1846",
+          "src/engines/scan_engine.cpp": "77243c67b63933fa7e26cde24ad6a58c00b96a8409c8a11fc2d6a641932e3055",
+          "src/engines/scan_engine.hpp": "75b5dc56cf94f0e01b1e1df53bee3cc6287271bc563eb011f276b688c0175a8b",
+          "src/engines/spmv_engine.cpp": "c8785361ef68353d034a6993c86fb18b3ad013e734bb695d373d4bad3df77f6d",
+          "src/engines/spmv_engine.hpp": "0c419a94a6055becf3b77e94fbeb6531bae1ce0ab34da7b544b359821ba06b81",
+          "src/graph/build.cpp": "14894648b0304d390cdf2b83f44c0bf9dbeaf6551482ac141d977c0355584b75",
+          "src/graph/graph.hpp": "462407a4bd2a64c756083e294727ba48f3382383e95d82d119b761681b785f55",
+          "src/kernels/frontier.metal": "717512b1bcb74aed718107d0655b8d311ecd43f1ae324df2d357b38a98d678ad",
+          "src/kernels/mg_common_msl.h": "64cf3ea35ba0283fffb4f4a70823b7fadf8140c2990c096216404a07cd0ba982",
+          "src/kernels/mg_params.h": "b7fe3fa574a062294b38566ac28481fb8670fcab469faca925a84324a07a3b5a",
+          "src/kernels/reduce.metal": "48ff51fe5fff0966b14df8b949753af92cdffe03b08e12d9d42eaaa915b465a5",
+          "src/kernels/scan.metal": "fafcee46c87ecc3d12c5db6d112d492c234b6d8f34a46e6737882568cab8294e",
+          "src/kernels/select.metal": "880de86cedd48cfbd0fd966d23ab208ea05ab772335023578f93adb29521f409",
+          "src/kernels/spmv.metal": "7049097c435d3ca35a35eb4bbdb5f334406a7942765952d9dfade12b756ddf55",
+          "src/kernels/wcc.metal": "43f44cc6298392dbdbc499b047bd312764c50fd2da79a54e470e44c9896739b1",
+          "src/python/bindings.cpp": "890d221044e644364fe8ed0370cd0444fb092e8a4e765df7e7d5e35d2fdc28de",
+          "src/runtime/metalcpp_impl.cpp": "4f4611c4f2333bc6b9117e6c6758263d4d7a3b886f0b62efc51554452333696f",
+          "src/runtime/runtime.cpp": "5e32b1cb85c4b7e13d5c85d14bfab0db6759104e177c5dfe91b4f20e614e40b9",
+          "src/runtime/runtime.hpp": "e6b56927e6bc46da0fe22ada5878e1a18c859d27a4d6a4067d8a6e927f6e45a3",
+          "tests/c/pool_stress.cpp": "a3f5789de390c5caa83e229d9e35e8524ac343a1957bfac5ea16b0598d35e77c",
+          "tests/c/smoke.c": "a70645425434a08324e93042f24c16bc39cadb6b210b09bdb3478cd4b080bf6a",
+          "tests/conftest.py": "eaa95e642c4d26b27662e9558ae3e34c04a46a12715df98b2f424db546b45467",
+          "tests/test_bench_report.py": "5b9648f3c2a174b52cafa8e7c0c5c57df6aec8a84825583a15fc933d12649bd4",
+          "tests/test_bfs.py": "8becf51c58f0955f657c861a4e70de181cf34e0203bd2c7d258993433e33fd68",
+          "tests/test_bfs_sparse.py": "af98a011c4c28bb9c0075ca8594399fd8149e1e9fd5999b5cc9347ee83b72fde",
+          "tests/test_cpu_threads.py": "5b0fb23014de6a5d76f19db144533a127546d7d2de70a1c5358ca1897ac2ad58",
+          "tests/test_hits.py": "00e1ed3b06155912859d2361a1f745c88dbeed64d2dbc3400ba5298c367772e1",
+          "tests/test_ids.py": "2e9d6ddbf7e3d39e6b6f731de2f7b459c83bc3df31132c2082d92b686846b720",
+          "tests/test_input_policy.py": "6a0546ae4f1ced269fca6cb29b2532a22902e6060e368ae2f7c6ec88a55c8b20",
+          "tests/test_khop.py": "37b864d004b75b23a044b1f2e1af61a1742940c4992a3a48fcab592a784cb1a8",
+          "tests/test_khop_extraction.py": "086884c4639c964d80be4bbd6863c0273b777bab9a9ff40586c19224baf071f2",
+          "tests/test_pagerank.py": "1c0e36bd4da5a0474dd84eced423129e5a7ce75238aa475f87b1766df8415d05",
+          "tests/test_planner.py": "eb885dcd81845b6709b1b93193d4101a14af0ea16299184c90d7ef4be997d509",
+          "tests/test_ppr_gpu_tiles.py": "a25edfe7c50dac2ee4c8bd44f769f8a08fc95e44b58e44d3348136443abf5b33",
+          "tests/test_ppr_sparse.py": "14edb3ed868adfb1515a22fd2b6e400d7c63b8e4eb96206b076bffea9be3a606",
+          "tests/test_ppr_topk.py": "32263a7a9160b0959dcfca8cda5c81be4dbf0674500ca143c99e8b7c1bae3561",
+          "tests/test_properties.py": "958db3f31f24652ce9148da808eb0c9f6a3230b2e305a980893119e8fb13e5ea",
+          "tests/test_scale.py": "646ca81e55c61130d8216183ad72167a40a187e82abaea521ec419a72617a890",
+          "tests/test_scratch_poison.py": "6897ac900a6f7719fad048e2e880b921ef1c0e56e29f3b7ffcc8d6c62b6a5d67",
+          "tests/test_topk_gpu.py": "a0864a4e8893da98bb68356a951ba1174c5d02598313835825044c49b6f16d2d",
+          "tests/test_version.py": "d616aa0e598c57b702ee10c6e0cb734c55d9dc7ad90c441aaf3052594fda5611",
+          "tests/test_wcc.py": "b25250a7675b1f1a336d949ed884973b8ef0d03d2976ed66421c1c5c0694de63",
+          "tests/test_wcc_cpu_parallel.py": "89d8e5b36df42aec7e13c5e41c4c3ac98f254398d1fc2d43fe5093999a2b18ff",
+          "tests/test_wcc_gpu_concurrency.py": "e1518e6c3ddde06b4d0337d5ffc7bfcb26c49023146842c69c3ba6f9ff99c36a",
+          "tests/wheel_smoke.py": "a170e0548ec682f8747ae1ae994644cc375dca4a54cf6ce8f834bb59081b9326"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      },
+      "mlx_geospatial": {
+        "path": "/Users/tunguz/Programming/metal-arrow/.build/deps/mlx-spatial",
+        "available": true,
+        "git_root": "/Users/tunguz/Programming/metal-arrow/.build/deps/mlx-spatial",
+        "git_head": "e7af5bacfa832446a168baaa6cbfd8882302a587",
+        "dirty": false,
+        "source_sha256": "ecbb442efc176648008fe957df6083c339729afe5e137e4823232f5de49fc5fb",
+        "file_count": 45,
+        "files": {
+          "bench/bench.py": "ce373a805710323e9c6bc31dcbd1b39a7a86faa24b214ec76d83fd00ee49e2d6",
+          "bench/e2e/bench.py": "5c2c9da30d83a13f65232ed592a9cced96dc19b28215d580596944a91c19f74a",
+          "bench/e2e/reference-benchmark-results.json": "d859a4922c709b1413fe065a7584da266320dcccad3dc8f08e47f5995dc01f26",
+          "bench/e2e/requirements.txt": "3cbf95e0ec5e03beeb4646c51d15acab56be40eef1cf3b753ca24db090526562",
+          "bench/e2e/run_benchmarks.py": "cf1849904ea3fabd262ef7a2d3c4041475fe4f058c460c027bbf7f4f6b169669",
+          "bench/e2e/run_e2e.py": "6724340a7834ddfada7c5421084013b45fcb69ad423dd5678816e11615274b25",
+          "examples/mlx_feature_pipeline.py": "6b2f28bda73471010eae1472a85ca9a56b66d96d7072363fc687d71245beae0c",
+          "mlx_geospatial/__init__.py": "9f29e4f5feb2d02b731d15f4cdff7cb4da1958fbfc0526bcb7aa778cecd3b8c5",
+          "mlx_geospatial/_boundary.py": "9986b0139a0ab428ed104a80f1ab67dc6c7718a354d393b2e53c6e1fe0a860b3",
+          "mlx_geospatial/_dispatch.py": "6cdb7e9da028c0c93bdf3cba01d0d4b193af4a31775b6cf09c05cc8cd71dde13",
+          "mlx_geospatial/_edge_grid.py": "eedecdeab17f5e4a932948fdf2ac777ebc25ff1abaeb15d18cfaa585e9efe9ee",
+          "mlx_geospatial/_edge_index.py": "90e945eb1eec5f5bdd800732c82f46e5d260155ddd79825f72fb9c8823cdf603",
+          "mlx_geospatial/_ingest.py": "1ae8e107ae0529d5ba44bfa0ed802f92cf058c7ef347157ce88581d3a55bd3aa",
+          "mlx_geospatial/_pip.py": "664910d8b94ddcde1103f798dd590cf758a5145cffecee8fe03d746de1a48a29",
+          "mlx_geospatial/_pip_indexed.py": "f5570e4614ec97679e58125818e071fe030d32fc8f1f32df803ca5508da72b25",
+          "mlx_geospatial/_precision.py": "083907d35b497d10d7d24a8f5a227cab19c2d1111350c40d54956740236eea5c",
+          "mlx_geospatial/_validation.py": "310b4b7b097b33f95be4a79c11e67c5ffc54e7d84198dd162d8ceedf5d21f046",
+          "mlx_geospatial/_version.py": "ae739b3e3b817044ada923b44ba82c752fe8b7c2133908d58fff8fd4b5146298",
+          "mlx_geospatial/haversine.py": "5ec1ebb60f12aa499b268718bf7ce2cb2e5a28b67159a0dece3c13189a0995ce",
+          "mlx_geospatial/join.py": "c308922ce7b4423ff6a4aff766a5dbde2950b1bfe3246d58a95e0d02a582fd0e",
+          "pyproject.toml": "ea9baeae72d2204ae2fb520a222863d5d280da0af98ccdacc46c7d97d62167f8",
+          "tests/conftest.py": "bf7f376eb6dcf0e65f5c3ce2fd6207334cbcec2a311693cad0ad628bea450bc9",
+          "tests/test_boundary_prefilter.py": "75eeec01fac9567cdbd016c87828e37977cef6402594aabe16249ed38d778a73",
+          "tests/test_boundary_refinement.py": "7ff1df96dfe8b18ebf360bb9f45480df45b5376cf56272f45d53015730b347f2",
+          "tests/test_device_path.py": "c9067b5ac96ed7793d1f88f38008194e9a0304d87025fd80a7980e5c2b762c9d",
+          "tests/test_dispatch_api.py": "4984a1d3dfabbd4efe2ff7a8bcfd7efaaf122eaffefdf44d4e8b12b0f6afbc1b",
+          "tests/test_edge_grid.py": "3ab659983fc25151671f220b7acf475f2f91a2536aa75a911f008775f83c51c7",
+          "tests/test_empty_crs.py": "2264cd967f6c6b5dd898180af2899acd954fe5434b906a18d8121d05b3b2fb4c",
+          "tests/test_fp_contract.py": "afe1125a8957ef04bcb757c6a1a39ce1b848038f4511fa9bdaa641f2343b5664",
+          "tests/test_geos_refinement.py": "4d323f45e1b522f6ea87ac7b2f844207dedf433a15e2d58769bcd01aaabc1adc",
+          "tests/test_haversine.py": "add9247683a3ea54858687d9661676dd72240ef92c30e250cbd10b0ad5edef54",
+          "tests/test_indexed_pip.py": "7c71fd00dc5f7faaacd9ccec056f2c677b2116e5cd4dc5aa2ff30a76b3c54a41",
+          "tests/test_ingest.py": "3f7f57941ed3a7b39298b4e3324932f61d3e1f4476336a7334eb97df4c2e14ef",
+          "tests/test_join.py": "d1e89eb6d40905bf94e1b70321d61b64a6d465e32106519e7bf02530be986f76",
+          "tests/test_kernel_routes.py": "dba46d1f4f7b3894fb363063e8dee17e5890af243bc92a581294ac2985c168de",
+          "tests/test_knn_fused.py": "0f3c4f2ef62fdc138bacd8b0dcdf9724fb4e4886cc78507b3dc4e5944240cbe9",
+          "tests/test_long_boundary_prefilter.py": "60a199f170f5f17d369ad74468fba715bb43bdb8eaa8fbc4b9e122f50cd8b7f4",
+          "tests/test_medium_indexed_pip.py": "47f15785a812ef229cf78e49fbc3a9c69c1a9195a83dd1165e0e7780ca2c80aa",
+          "tests/test_pip_adversarial.py": "ec33fb929ddd861259167a70dce4c879cdfc5dd987b0f4bb8ef1ae04e63ac2df",
+          "tests/test_pip_golden.py": "a9e027beff8f876b86afa7a6be50e8fcbd7064940f645b7316b273499b3509c3",
+          "tests/test_review_fixes.py": "0840f577c406f070d3f47c6b84627d55f24f8abe88a8760883ccb5c8a3fb5434",
+          "tests/test_review_fixes2.py": "018e36cb83b653a2b0902f8b937a600341457057ddd772087ae8c112844f2440",
+          "tests/test_sjoin.py": "5a40bf5577f78b68255d84fd98840a1b8677272275462e7a437a1880974dfe64",
+          "tests/test_sjoin_all_matches.py": "79be02861e8c2df12e9e87167e46862b5ad2caf29db1d4514de064d873d66919",
+          "tests/test_smoke.py": "c917e58d631635d633c0ae6144b85b7a0318f44147327598503e0b0e175aae3a"
+        },
+        "identity_note": "Working-source digest is authoritative for dirty/shared-parent checkouts. Docs, results, build output, environments and third_party are excluded. Native dependencies and binaries are hashed separately."
+      }
+    },
+    "workload_manifest_sha256": {
+      "geospatial-geo1.json": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857",
+      "graph-g1.json": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49",
+      "pandas-p1.json": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de",
+      "s0-capabilities.json": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98",
+      "s0-profile-policy.json": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+    },
+    "application_fixture_sha256": {
+      "aviation/airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+      "aviation/countries.geojson": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d",
+      "aviation/manifest.json": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c",
+      "aviation/routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+    },
+    "native_probe_binaries": {
+      "/Users/tunguz/Programming/metal-arrow/.build/s0/python/_ma_s0_native.cpython-314-darwin.so": "4405c537998f143edda2dbfcefd854ab0e738d7402d914abae73308253672c5b"
+    },
+    "graph_build_evidence": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/s0-graph/provenance.json",
+      "sha256": "7cd565dfea2567993123011670afd680e9a072271dad1598e471fbc23387df4d"
+    },
+    "native_build_config": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_FLAGS": "",
+      "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_METAL_CPP_DIR": "/Users/tunguz/Programming/metal-arrow/.build/deps/metal-graph/third_party/metal-cpp",
+      "MA_S0_METAL_PROBE": "ON",
+      "Python_EXECUTABLE": "/Users/tunguz/Programming/metal-arrow/.build/bench-venv/bin/python"
+    },
+    "cmake_version": "cmake version 4.2.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+    "metal_cpp_headers": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/deps/metal-graph/third_party/metal-cpp",
+      "file_count": 136,
+      "sha256": "e35c5f5743af0cafd8785bf2fb52c4ca2579d2c1d19315a07f1dabf85a4ca027"
+    },
+    "dlpack_header_sha256": "9a3a7d596abcaafea09068ab4f8cb4a3704bfd923d5721d0a49e5a1293c57ad2",
+    "arrow_cpu_count": 20,
+    "arrow_io_thread_count": 8
+  },
+  "process_memory": {
+    "peak_rss_bytes": 115916800,
+    "scope": "cumulative process high-water; not per-suite live memory or Metal allocation tracking"
+  },
+  "status": "pass"
+}

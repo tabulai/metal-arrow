@@ -108,6 +108,58 @@ python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
 These use the experimental C ABI from this checkout. Python packaging and a
 production pandas adapter remain planned work; AUTO continues to select CPU.
 
+## Benchmarks against PyArrow
+
+The [M1 Ultra run](bench/results/m1-ultra-2026-11-03/README.md) complements the
+[M4 Max column measurements](bench/results/s1-cpu-selection/m4/gpu-columns.md).
+Both recorded GPU runs were faster than their local PyArrow baseline in **34 of
+36 comparable column/table cases**, with matching results in all 36. Each also
+includes three dictionary-sort cases without a direct PyArrow baseline. The GPU
+won every comparable case at 16M and 64M rows; PyArrow won dictionary and table
+chunk combining at 1M.
+
+| Recorded environment | GPU cores | RAM | NumPy | PyArrow | Column measurements |
+|---|---:|---:|---|---|---|
+| M4 Max, 2026-10-21 | 40 | 128 GiB | 2.5.2 | 20.0.0 | [Full results](bench/results/s1-cpu-selection/m4/gpu-columns.md) |
+| M1 Ultra, 2026-11-03 | 64 | 128 GiB | 2.3.5 | 23.0.0 | [Full results](bench/results/m1-ultra-2026-11-03/comparison.md) · [Chart](bench/results/m1-ultra-2026-11-03/comparison-speedup.png) |
+
+Selected **64M-row** results (67,108,864 rows), in median wall milliseconds:
+
+| Operation | M4 GPU ms | M4 PyArrow ms | M4 speedup | M1 GPU ms | M1 PyArrow ms | M1 speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| Integer column take | 28.30 | 435.19 | 15.38× | 77.17 | 780.79 | 10.12× |
+| Integer column filter | 18.82 | 280.94 | 14.93× | 17.79 | 393.65 | 22.12× |
+| Table take | 145.83 | 1,587.37 | 10.88× | 341.03 | 3,061.58 | 8.98× |
+| Two-key table sort indices | 153.42 | 15,200.41 | 99.08× | 784.39 | 24,819.93 | 31.64× |
+
+Each speedup is **that host's PyArrow time divided by its forced-GPU time**.
+These are separate measurements with different software versions and
+source/library hashes, not a controlled M1-versus-M4 hardware comparison.
+Each column case uses 20 measured calls after three native warmups and one
+PyArrow warmup. Inputs are already imported and output creation is timed;
+import/export is excluded, and the GPU context reuses cached buffers. The
+reports retain every sample, p95, equality checks and provenance. The M1 run was
+on a working desktop with background activity. AUTO still selects the CPU.
+
+**Conversion costs matter.** In the one-million-row pandas examples, complete
+GPU round trips accelerated sorting by **2.13–2.51× on M1 Ultra** and
+**1.99–2.33× on M4 Max**, across nullable and Arrow dtypes. Take and filter were
+slower than pandas on both hosts once conversion and context setup were included;
+all tested 1,024-row round trips were slower too. See the
+[M4 pandas showcase](bench/results/pandas-showcase/README.md) and
+[M1 round-trip results](bench/results/m1-ultra-2026-11-03/README.md#full-pandas-round-trips-at-1000000-rows).
+The M4 examples use five measured calls; the M1 examples use 20, both after two
+warmups. These measurements cover the documented fixtures and execution paths.
+
+The M1 evidence also includes all 18 raw primitive cases, 12 CSR construction
+cases, 12 pandas example cases, S0 workloads and process profiles. All S1 and
+pandas output checks passed. Legacy S0 string-storage dtype failures with pandas
+2.3.3 passed an isolated replay using the repository's pinned pandas 3.0.5;
+the original failures remain recorded. See the
+[audit](bench/results/m1-ultra-2026-11-03/audit.md) for validation and timing
+boundaries, including raw scan/sort semantic differences and the separate
+metal-graph reference used for CSR construction.
+
 ## Build and test S0
 
 CPU-only C ABI/range checks need CMake and a C++20 compiler:
@@ -229,8 +281,10 @@ evidence hashes and gate statuses. The [M1 Ultra evidence](bench/results/m1-ultr
 also passes, with matching source and output checksums. macOS 15 runtime and
 low-memory release qualification remain open.
 
-No benchmark here establishes an accelerated-backend speedup. Reports disclose
+No S0 benchmark establishes an accelerated-backend speedup. Reports disclose
 input generation, conversion, materialization, cache/reuse, copy and memory
-accounting boundaries. The S0 probes remain separate from the new S1 core.
+accounting boundaries. The S1 measurements above cover experimental resident
+routes and explicit pandas examples; they do not establish general production
+acceleration. The S0 probes remain separate from the new S1 core.
 The complete primitive inventory, adapters and cross-allocator admission
 remain S1/S2 work.
