@@ -5,6 +5,8 @@
 #include <atomic>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <unordered_set>
 #include <unistd.h>
 
@@ -61,11 +63,54 @@ bool utf8(const uint8_t* data, uint64_t size) {
     }
     return true;
 }
+// Buffers of live exports, by first byte. A consumer that wraps an export and
+// re-exports it (PyArrow does) installs its own release callback but passes our
+// buffer pointers through, so import recognizes exports by buffer, not by root.
+// An entry lives exactly as long as the export owner holding it; a hit is only
+// used while its buffer is still alive (weak_ptr) and in the import context.
+struct ExportRegistry {
+    pid_t pid = getpid();
+    std::mutex mutex;
+    std::multimap<const void*, std::weak_ptr<ma_buffer>> buffers;
+};
+using Registration = std::multimap<const void*, std::weak_ptr<ma_buffer>>::iterator;
+// A forked child gets a fresh registry: the parent's may be locked by a thread
+// that does not exist in the child, and its buffers are unusable there anyway.
+ExportRegistry& export_registry() {
+    static std::atomic<ExportRegistry*> current{nullptr};
+    auto* registry = current.load(std::memory_order_acquire);
+    if (registry && registry->pid == getpid()) return *registry;
+    auto* fresh = new ExportRegistry; // an inherited registry is deliberately leaked
+    if (current.compare_exchange_strong(registry, fresh, std::memory_order_acq_rel)) return *fresh;
+    delete fresh;
+    return *registry;
+}
+// The live exported buffer of ctx spanning exactly [start, start + bytes), if any.
+SharedBuffer exported_buffer(ma_context* ctx, const uint8_t* start, uint64_t bytes) {
+    if (!start || !bytes) return {};
+    std::vector<std::weak_ptr<ma_buffer>> candidates;
+    {
+        auto& registry = export_registry();
+        std::lock_guard lock(registry.mutex);
+        const auto range = registry.buffers.equal_range(start);
+        for (auto entry = range.first; entry != range.second; ++entry) candidates.push_back(entry->second);
+    }
+    for (const auto& candidate : candidates) {
+        auto buffer = candidate.lock();
+        if (!buffer) continue;
+        try {
+            const auto view = read(buffer.get(), ctx); // throws for another context or process
+            if (view.data == start && view.size == bytes) return buffer;
+        } catch (const Error&) {}
+    }
+    return {};
+}
 struct BufferPlan {
-    enum class Kind { Copy, Bitmap, Offsets, Zero } kind = Kind::Zero;
+    enum class Kind { Copy, Bitmap, Offsets, Zero, Retain } kind = Kind::Zero;
     const void* source = nullptr;
     uint64_t bytes = 0, start = 0, count = 0, base = 0;
     uint32_t width = 0;
+    SharedBuffer retained; // Retain: an existing native buffer holding exactly these bytes
 };
 struct ArrayPlan {
     std::shared_ptr<const Schema> schema;
@@ -73,12 +118,36 @@ struct ArrayPlan {
     std::vector<BufferPlan> buffers;
     std::vector<std::unique_ptr<ArrayPlan>> children;
     std::unique_ptr<ArrayPlan> dictionary;
-    uint64_t copied = 0, capacity = 0, empty_arrays = 0;
+    // capacity counts every payload buffer; reserve only the ones to allocate.
+    uint64_t copied = 0, capacity = 0, reserve = 0, empty_arrays = 0;
 };
 struct Planner {
     ma_context* context;
     uint64_t nodes = 0;
     std::unordered_set<const ArrowArray*> active;
+    bool retain = true; // false for MA_COPY_ALWAYS
+    // After validation: share a buffer instead of copying it when its exact
+    // normalized bytes already are one of ctx's live exported buffers. Offsets
+    // must already start at zero and bitmaps on a byte, with zero tail bits.
+    void adopt(BufferPlan& buffer) const {
+        if (!retain || !buffer.bytes) return;
+        const uint8_t* start = nullptr;
+        if (buffer.kind == BufferPlan::Kind::Copy) start = static_cast<const uint8_t*>(buffer.source);
+        else if (buffer.kind == BufferPlan::Kind::Bitmap) {
+            if (buffer.start % 8) return;
+            start = address(buffer.source, buffer.start / 8, buffer.bytes);
+        } else if (buffer.kind == BufferPlan::Kind::Offsets) {
+            if (buffer.base) return;
+            start = address(buffer.source, mul(buffer.start, buffer.width), buffer.bytes);
+        } else return;
+        auto native = exported_buffer(context, start, buffer.bytes);
+        if (!native) return;
+        if (buffer.kind == BufferPlan::Kind::Bitmap && buffer.count % 8 &&
+            (start[buffer.bytes - 1] >> (buffer.count % 8)))
+            return;
+        buffer.kind = BufferPlan::Kind::Retain;
+        buffer.retained = std::move(native);
+    }
     std::unique_ptr<ArrayPlan> build(const ArrowArray* input, std::shared_ptr<const Schema> schema,
                                     uint64_t start, uint64_t length, uint32_t depth=0) {
         if (!input || !input->release) throw Error(MA_EINVAL,"Arrow array is missing or released");
@@ -122,17 +191,17 @@ struct Planner {
         // a local bitmap check cannot validate that logical ancestor contract.
         result->null_count=static_cast<int64_t>(nulls);
         if (kind!=LayoutKind::Null && nulls)
-            result->buffers[0]={BufferPlan::Kind::Bitmap,validity,bits_size(length),physical,length,0,0};
+            result->buffers[0]={BufferPlan::Kind::Bitmap,validity,bits_size(length),physical,length,0,0,{}};
         const auto& layout=result->schema->layout;
         if (kind==LayoutKind::Fixed) {
             const auto bytes=mul(length,layout.byte_width);
             const auto* data = length && input->buffers[1] ? address(input->buffers[1],mul(physical,layout.byte_width),bytes) : nullptr;
             if (bytes && !data && nulls!=length) throw Error(MA_EINVAL,"missing non-null Arrow values");
-            result->buffers[1]={data ? BufferPlan::Kind::Copy : BufferPlan::Kind::Zero,data,bytes,0,0,0,0};
+            result->buffers[1]={data ? BufferPlan::Kind::Copy : BufferPlan::Kind::Zero,data,bytes,0,0,0,0,{}};
         } else if (kind==LayoutKind::Boolean) {
             if (length && !input->buffers[1] && nulls!=length) throw Error(MA_EINVAL,"missing Arrow boolean values");
             if (length && input->buffers[1]) address(input->buffers[1],0,bits_size(add(physical,length)));
-            result->buffers[1]={input->buffers[1] ? BufferPlan::Kind::Bitmap : BufferPlan::Kind::Zero,input->buffers[1],bits_size(length),physical,length,0,0};
+            result->buffers[1]={input->buffers[1] ? BufferPlan::Kind::Bitmap : BufferPlan::Kind::Zero,input->buffers[1],bits_size(length),physical,length,0,0,{}};
         } else if (kind==LayoutKind::Binary || kind==LayoutKind::List) {
             uint64_t begin=0,end=0;
             if (length) {
@@ -143,11 +212,11 @@ struct Planner {
                     end=next;
                 }
             }
-            result->buffers[1]={length ? BufferPlan::Kind::Offsets : BufferPlan::Kind::Zero,input->buffers[1],mul(add(length,1),layout.offset_width),physical,add(length,1),begin,layout.offset_width};
+            result->buffers[1]={length ? BufferPlan::Kind::Offsets : BufferPlan::Kind::Zero,input->buffers[1],mul(add(length,1),layout.offset_width),physical,add(length,1),begin,layout.offset_width,{}};
             if (kind==LayoutKind::Binary) {
                 const auto bytes=end-begin;
                 const auto* data=bytes ? address(input->buffers[2],begin,bytes) : nullptr;
-                result->buffers[2]={BufferPlan::Kind::Copy,data,bytes,0,0,0,0};
+                result->buffers[2]={BufferPlan::Kind::Copy,data,bytes,0,0,0,0,{}};
                 if (result->schema->format=="u" || result->schema->format=="U") {
                     for (uint64_t i=0;i<length;++i) if (valid_bit(validity,physical+i)) {
                         const auto left=offset_at(input->buffers[1],physical+i,layout.offset_width);
@@ -190,12 +259,17 @@ struct Planner {
                 if (index>=static_cast<uint64_t>(input->dictionary->length)) throw Error(MA_EINVAL,"Arrow dictionary index exceeds dictionary");
             }
         }
-        for (const auto& buffer:result->buffers) if (buffer.bytes) {
+        for (auto& buffer:result->buffers) if (buffer.bytes) {
+            adopt(buffer);
+            const auto padded=padded_capacity(buffer.bytes,context);
+            result->capacity=add(result->capacity,padded);
+            if (buffer.kind==BufferPlan::Kind::Retain) continue; // already charged to ctx
             result->copied=add(result->copied,buffer.bytes);
-            result->capacity=add(result->capacity,padded_capacity(buffer.bytes,context));
+            result->reserve=add(result->reserve,padded);
         }
         auto accumulate=[&](const ArrayPlan& child) {
             result->copied=add(result->copied,child.copied); result->capacity=add(result->capacity,child.capacity);
+            result->reserve=add(result->reserve,child.reserve);
             result->empty_arrays=add(result->empty_arrays,child.empty_arrays);
         };
         for (const auto& child:result->children) accumulate(*child);
@@ -210,6 +284,7 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
     result->buffers.reserve(plan.buffers.size());
     for (const auto& buffer:plan.buffers) {
         if (!buffer.bytes) {result->buffers.emplace_back();continue;}
+        if (buffer.kind==BufferPlan::Kind::Retain) {result->buffers.push_back(buffer.retained);continue;}
         auto output=allocate_reserved(ctx,reservation,buffer.bytes);
         auto* data=mutable_data(output.get());
         if (buffer.kind==BufferPlan::Kind::Copy) std::memcpy(data,buffer.source,static_cast<size_t>(buffer.bytes));
@@ -236,7 +311,13 @@ struct ArrayOwner {
     std::vector<const void*> buffers;
     std::vector<ArrowArray*> children;
     ArrowArray* dictionary=nullptr;
+    ExportRegistry* registry=nullptr;
+    std::vector<Registration> registrations;
     ~ArrayOwner() {
+        if (registry && registry->pid==getpid() && !registrations.empty()) {
+            std::lock_guard lock(registry->mutex);
+            for (const auto& entry:registrations) registry->buffers.erase(entry);
+        }
         for (auto* child:children) {release_array(*child);delete child;}
         if (dictionary) {release_array(*dictionary);delete dictionary;}
     }
@@ -254,6 +335,15 @@ void export_view(std::shared_ptr<const ArrayData> data,int64_t offset,int64_t le
     const auto& value=*owner->data;
     owner->buffers.reserve(value.buffers.size());
     for (const auto& buffer:value.buffers) owner->buffers.push_back(buffer ? read(buffer.get()).data : nullptr);
+    {
+        auto& registry=export_registry();
+        owner->registry=&registry;
+        owner->registrations.reserve(value.buffers.size());
+        std::lock_guard lock(registry.mutex);
+        for (size_t i=0;i<value.buffers.size();++i)
+            if (owner->buffers[i] && read(value.buffers[i].get()).size)
+                owner->registrations.push_back(registry.buffers.emplace(owner->buffers[i],value.buffers[i]));
+    }
     owner->children.reserve(value.children.size());
     for (const auto& child:value.children) {
         auto item=std::make_unique<ArrowArray>();
@@ -290,17 +380,21 @@ ma_arrow_import_options import_options(const ma_arrow_import_options* input) {
             throw Error(MA_EINVAL,"invalid Arrow import options");
         result=*input;
     }
-    if (result.copy_policy==MA_COPY_NEVER) throw Error(MA_ENOTSUP,"Arrow import requires a snapshot; foreign allocation capacities are unknown");
-    if (result.copy_policy!=MA_COPY_AUTO && result.copy_policy!=MA_COPY_ALWAYS) throw Error(MA_EINVAL,"invalid Arrow copy policy");
+    if (result.copy_policy!=MA_COPY_AUTO && result.copy_policy!=MA_COPY_NEVER && result.copy_policy!=MA_COPY_ALWAYS)
+        throw Error(MA_EINVAL,"invalid Arrow copy policy");
     return result;
 }
 std::shared_ptr<const ArrayData> import_array_data(ma_context* ctx,const ArrowArray* array,std::shared_ptr<const Schema> schema,const ma_arrow_import_options& options) {
     check_context(ctx);
     if (!array || array->length<0) throw Error(MA_EINVAL,"invalid Arrow array length");
     if (array->length>options.max_rows) throw Error(MA_EOOM,"Arrow array exceeds declared row bound");
-    Planner planner{ctx,0,{}};
+    Planner planner{ctx,0,{},options.copy_policy!=MA_COPY_ALWAYS};
     auto plan=planner.build(array,std::move(schema),0,static_cast<uint64_t>(array->length));
-    auto reservation=reserve(ctx,plan->capacity);
+    // NEVER admits only arrays whose every payload byte is already ctx's: its
+    // own unmodified exports. Foreign capacities are unknown, so no borrowing.
+    if (options.copy_policy==MA_COPY_NEVER && plan->copied)
+        throw Error(MA_ENOTSUP,"MA_COPY_NEVER: Arrow array is not an unmodified export of this context");
+    auto reservation=reserve(ctx,plan->reserve);
     return materialize(ctx,*plan,reservation);
 }
 const std::shared_ptr<const ArrayData>& column_data(const ma_column* column,ma_context* expected) {

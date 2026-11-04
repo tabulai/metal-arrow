@@ -468,6 +468,189 @@ static void fork_guards() {
     ma_context_release(ctx);
 }
 
+static ma_context* flagged_context(uint32_t flags) {
+    ma_context_options options{};
+    options.struct_size = sizeof(options);
+    options.abi_version = MA_RUNTIME_ABI_VERSION;
+    options.storage_kind = storage_kind;
+    options.flags = flags;
+    options.memory_limit_bytes = 16 << 20;
+    ma_context* result = nullptr;
+    CHECK(ma_context_create(&options, &result) == MA_OK);
+    return result;
+}
+static ma_status reimport(ma_context* ctx, Export& source, uint32_t policy, ma_column** out) {
+    const ma_arrow_import_options options{sizeof(options), MA_ARROW_ABI_VERSION, policy, 0, MA_ARROW_MAX_CHUNKS,
+                                          std::numeric_limits<int64_t>::max(), {0, 0}};
+    return ma_column_import(ctx, &source.array, &source.schema, &options, out);
+}
+static bool same_accounting(const ma_memory_info& left, const ma_memory_info& right) {
+    return left.owned_bytes == right.owned_bytes && left.reserved_bytes == right.reserved_bytes &&
+           left.allocation_count == right.allocation_count;
+}
+static bool bit(const void* bitmap, int64_t index) {
+    return (static_cast<const unsigned char*>(bitmap)[index / 8] >> (index % 8)) & 1;
+}
+
+// Exports of a context come back without copies: directly, after the consumer
+// moved the root, and under MA_COPY_NEVER. Other contexts, consumer slices and
+// consumer-substituted buffers are snapshots, and NEVER rejects them unchanged.
+static void own_exports_reimport_without_copying() {
+    for (const uint32_t flags : {0u, MA_CONTEXT_POISON_UNWRITTEN}) {
+        auto* ctx = flagged_context(flags);
+        int32_t numbers[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+        unsigned char valid[] = {0b11111101, 0b00000001}; // rows 1 and 9 are null
+        int32_t offsets[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+        const char text[] = "abcdefghij";
+        int8_t indices[] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1};
+        int32_t dictionary_offsets[] = {0, 1, 3};
+        const char dictionary_text[] = "xyy";
+        Fixture ints("i", 10, {valid, numbers}, 0, 2), strings("u", 10, {nullptr, offsets, text});
+        Fixture words("u", 2, {nullptr, dictionary_offsets, dictionary_text}), codes("c", 10, {nullptr, indices});
+        codes.dictionary(words);
+        Fixture root("+s", 10, {nullptr});
+        root.children({&ints, &strings, &codes});
+        auto* original = import(ctx, root);
+        const auto snapshot = info(original);
+        CHECK(snapshot.copied_bytes == 2 + 40 + 44 + 10 + 10 + 12 + 3);
+        Export reference;
+        CHECK(ma_column_export(original, &reference.array, &reference.schema) == MA_OK);
+        const auto before = memory(ctx);
+
+        for (const uint32_t policy : {MA_COPY_AUTO, MA_COPY_NEVER}) {
+            Export source;
+            CHECK(ma_column_export(original, &source.array, &source.schema) == MA_OK);
+            Export moved; // a consumer may move the root before handing it back
+            moved.array = source.array;
+            source.array.release = nullptr;
+            moved.schema = source.schema;
+            source.schema.release = nullptr;
+            ma_column* again = nullptr;
+            CHECK(reimport(ctx, moved, policy, &again) == MA_OK);
+            CHECK(!moved.array.release && !moved.schema.release);
+            const auto details = info(again);
+            CHECK(details.copied_bytes == 0 && details.length == 10 && details.null_count == 0);
+            CHECK(details.owned_capacity_bytes == snapshot.owned_capacity_bytes);
+            CHECK(same_accounting(memory(ctx), before));
+            Export back;
+            CHECK(ma_column_export(again, &back.array, &back.schema) == MA_OK);
+            for (int child = 0; child < 3; ++child)
+                for (int64_t index = 0; index < back.array.children[child]->n_buffers; ++index)
+                    CHECK(back.array.children[child]->buffers[index] == reference.array.children[child]->buffers[index]);
+            CHECK(back.array.children[0]->null_count == 2);
+            CHECK(back.array.children[2]->dictionary->buffers[2] == reference.array.children[2]->dictionary->buffers[2]);
+            ma_column_release(again);
+        }
+        CHECK(same_accounting(memory(ctx), before));
+
+        // Another context snapshots; NEVER there leaves both roots untouched.
+        auto* other = flagged_context(flags);
+        Export cross;
+        CHECK(ma_column_export(original, &cross.array, &cross.schema) == MA_OK);
+        const auto cross_array = cross.array;
+        auto* unchanged = reinterpret_cast<ma_column*>(uintptr_t{17});
+        CHECK(reimport(other, cross, MA_COPY_NEVER, &unchanged) == MA_ENOTSUP);
+        CHECK(unchanged == reinterpret_cast<ma_column*>(uintptr_t{17}));
+        CHECK(std::memcmp(&cross.array, &cross_array, sizeof(cross_array)) == 0 && cross.schema.release);
+        CHECK(memory(other).owned_bytes == 0 && memory(other).allocation_count == 0);
+        ma_column* copied = nullptr;
+        CHECK(reimport(other, cross, MA_COPY_AUTO, &copied) == MA_OK);
+        CHECK(info(copied).copied_bytes == snapshot.copied_bytes);
+        Export copied_back;
+        CHECK(ma_column_export(copied, &copied_back.array, &copied_back.schema) == MA_OK);
+        CHECK(copied_back.array.children[0]->buffers[1] != reference.array.children[0]->buffers[1]);
+        CHECK(at<int32_t>(copied_back.array.children[0]->buffers[1], 8) == 8);
+        ma_column_release(copied);
+        ma_context_release(other);
+
+        // MA_COPY_ALWAYS snapshots an own export.
+        Export always;
+        CHECK(ma_column_export(original, &always.array, &always.schema) == MA_OK);
+        ma_column* forced = nullptr;
+        CHECK(reimport(ctx, always, MA_COPY_ALWAYS, &forced) == MA_OK);
+        CHECK(info(forced).copied_bytes == snapshot.copied_bytes);
+        ma_column_release(forced);
+
+        // A consumer slice of the struct root (offset 1, 8 rows) is normalized.
+        Export sliced;
+        CHECK(ma_column_export(original, &sliced.array, &sliced.schema) == MA_OK);
+        sliced.array.offset = 1;
+        sliced.array.length = 8;
+        const auto sliced_array = sliced.array;
+        CHECK(reimport(ctx, sliced, MA_COPY_NEVER, &unchanged) == MA_ENOTSUP);
+        CHECK(std::memcmp(&sliced.array, &sliced_array, sizeof(sliced_array)) == 0);
+        CHECK(same_accounting(memory(ctx), before));
+        ma_column* view = nullptr;
+        CHECK(reimport(ctx, sliced, MA_COPY_AUTO, &view) == MA_OK);
+        CHECK(info(view).length == 8 && info(view).copied_bytes > 0);
+        Export view_back;
+        CHECK(ma_column_export(view, &view_back.array, &view_back.schema) == MA_OK);
+        const auto& view_ints = *view_back.array.children[0];
+        CHECK(view_ints.length == 8 && view_ints.null_count == 1 && !bit(view_ints.buffers[0], 0));
+        CHECK(at<int32_t>(view_ints.buffers[1], 1) == 2 && at<int32_t>(view_ints.buffers[1], 7) == 8);
+        CHECK(at<int32_t>(view_back.array.children[1]->buffers[1], 0) == 0);
+        CHECK(std::memcmp(view_back.array.children[1]->buffers[2], "bcdefghi", 8) == 0);
+        CHECK(at<int8_t>(view_back.array.children[2]->buffers[1], 0) == 1);
+        // The dictionary is never sliced, so it is still shared.
+        CHECK(view_back.array.children[2]->dictionary->buffers[1] == reference.array.children[2]->dictionary->buffers[1]);
+        ma_column_release(view);
+
+        // A shorter view whose bitmap keeps its byte length but has a set tail bit.
+        unsigned char tail_valid[] = {0b11111101, 0b00000011};
+        Fixture tail("i", 10, {tail_valid, numbers}, 0, 1);
+        auto* full = import(ctx, tail);
+        Export shortened;
+        CHECK(ma_column_export(full, &shortened.array, &shortened.schema) == MA_OK);
+        const void* full_bitmap = shortened.array.buffers[0];
+        shortened.array.length = 9;
+        ma_column* short_column = nullptr;
+        CHECK(reimport(ctx, shortened, MA_COPY_AUTO, &short_column) == MA_OK);
+        CHECK(info(short_column).length == 9 && info(short_column).null_count == 1);
+        CHECK(info(short_column).copied_bytes == 2 + 36);
+        Export short_back;
+        CHECK(ma_column_export(short_column, &short_back.array, &short_back.schema) == MA_OK);
+        CHECK(short_back.array.buffers[0] != full_bitmap);
+        CHECK(static_cast<const unsigned char*>(short_back.array.buffers[0])[1] == 0b00000001);
+        ma_column_release(short_column);
+
+        // A buffer the consumer substituted is copied; the untouched bitmap is shared.
+        int32_t foreign[] = {90, 91, 92, 93, 94, 95, 96, 97, 98, 99};
+        Export swapped;
+        CHECK(ma_column_export(full, &swapped.array, &swapped.schema) == MA_OK);
+        const void* substituted[] = {swapped.array.buffers[0], foreign};
+        swapped.array.buffers = substituted;
+        ma_column* mixed = nullptr;
+        CHECK(reimport(ctx, swapped, MA_COPY_AUTO, &mixed) == MA_OK);
+        CHECK(info(mixed).copied_bytes == 40);
+        Export mixed_back;
+        CHECK(ma_column_export(mixed, &mixed_back.array, &mixed_back.schema) == MA_OK);
+        CHECK(mixed_back.array.buffers[0] == full_bitmap && mixed_back.array.buffers[1] != foreign);
+        foreign[3] = -1;
+        CHECK(at<int32_t>(mixed_back.array.buffers[1], 3) == 93);
+        ma_column_release(mixed);
+
+        // A re-import keeps the shared payload alive after the original column,
+        // its exports and the original handle are gone.
+        Export last;
+        CHECK(ma_column_export(original, &last.array, &last.schema) == MA_OK);
+        ma_column* survivor = nullptr;
+        CHECK(reimport(ctx, last, MA_COPY_NEVER, &survivor) == MA_OK);
+        ma_column_release(original);
+        reference.array.release(&reference.array);
+        reference.schema.release(&reference.schema);
+        ma_column_release(full);
+        Export kept;
+        CHECK(ma_column_export(survivor, &kept.array, &kept.schema) == MA_OK);
+        CHECK(at<int32_t>(kept.array.children[0]->buffers[1], 8) == 8);
+        CHECK(std::memcmp(kept.array.children[2]->dictionary->buffers[2], "xyy", 3) == 0);
+        kept.array.release(&kept.array);
+        ma_column_release(survivor);
+        for (auto* held : {&view_back, &short_back, &mixed_back}) held->array.release(&held->array);
+        CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).allocation_count == 0);
+        ma_context_release(ctx);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage_kind = MA_BUFFER_METAL;
     slices_nulls_and_exact_release();
@@ -476,6 +659,7 @@ int main(int argc, char** argv) {
     empty_recursive_variable_arrays();
     malformed_inputs_and_output_atomicity();
     atomic_full_tree_admission();
+    own_exports_reimport_without_copying();
     fork_guards();
     std::puts("Native Arrow column snapshots, offsets, nested ownership, failures and admission passed");
 }

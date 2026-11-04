@@ -1,6 +1,7 @@
 # ADR 0002: owned Arrow snapshots with independently retained exports
 
-Status: accepted for the second S1 increment, 2026-10-20.
+Status: accepted for the second S1 increment, 2026-10-20. Copy policy amended by
+[ADR 0007](0007-own-export-reimport.md): own exports re-import without copying.
 
 ## Context
 

@@ -761,5 +761,180 @@ class NativeArrowTests(NativeArrowCase):
         self.assertEqual(self.memory(other_context).total, 0)
 
 
+def buffer_addresses(value):
+    """Every buffer address of an array or record batch tree, dictionaries included."""
+    arrays = value.columns if isinstance(value, pa.RecordBatch) else [value]
+    result = []
+    for array in arrays:
+        result.extend(buffer.address if buffer is not None else None for buffer in array.buffers())
+        if pa.types.is_dictionary(array.type):
+            result.extend(buffer_addresses(array.dictionary))
+    return result
+
+
+class OwnExportReimportTests(NativeArrowCase):
+    """Native exports that round-trip through PyArrow come back without copies.
+
+    PyArrow re-exports with its own release callback but our buffer pointers, so
+    the core recognizes its live exported buffers rather than the root struct.
+    """
+
+    NEVER = 1
+
+    def fixtures(self):
+        _, pandas_batch = pandas_fixture()
+        return [*primitive_fixtures(), nested_fixture(), pandas_batch]
+
+    def roundtrip(self, source, context=None):
+        """Snapshot source, export it to a live PyArrow value and return both."""
+        handle = self.import_value(source, context=context)
+        if isinstance(source, pa.RecordBatch):
+            return handle, self.export_batch(handle), None
+        value, field = self.export_array(handle)
+        return handle, value, field
+
+    def test_pyarrow_held_export_reimports_with_zero_copies(self):
+        for source in self.fixtures():
+            for policy in (0, self.NEVER):
+                with self.subTest(dtype=str(source.schema if isinstance(source, pa.RecordBatch) else source.type),
+                                  policy=policy):
+                    handle, value, field = self.roundtrip(source)
+                    before = self.memory()
+                    again = self.import_value(value, field, import_options(policy))
+                    info = self.info(again)
+                    self.assertEqual(info.copied_bytes, 0)
+                    self.assertEqual(info.owned_capacity_bytes, self.info(handle).owned_capacity_bytes)
+                    after = self.memory()
+                    self.assertEqual((after.owned, after.reserved, after.allocation_count),
+                                     (before.owned, before.reserved, before.allocation_count))
+                    actual = (self.export_batch(again) if isinstance(source, pa.RecordBatch)
+                              else self.export_array(again)[0])
+                    self.assertTrue(actual.equals(source))
+                    self.assertEqual(buffer_addresses(actual), buffer_addresses(value))
+                    # The re-import alone keeps the shared payload alive.
+                    self.drop_column(handle)
+                    del value
+                    gc.collect()
+                    self.assertTrue(actual.equals(source))
+                    self.drop_column(again)
+
+    def test_chained_pandas_style_take_stays_zero_copy(self):
+        handle, value, field = self.roundtrip(pa.array([5, None, 7, 8], type=pa.int64()))
+        for _ in range(3):
+            handle = self.import_value(value, field, import_options(self.NEVER))
+            self.assertEqual(self.info(handle).copied_bytes, 0)
+            value, field = self.export_array(handle)
+        self.assertEqual(value.to_pylist(), [5, None, 7, 8])
+
+    def test_cross_context_reimport_still_snapshots(self):
+        for source in (pa.array(["a", None, "東京"]), nested_fixture()):
+            with self.subTest(source=type(source).__name__):
+                handle, value, field = self.roundtrip(source)
+                other = self.new_context()
+                with Producer(value, field) as producer:
+                    original = bytes(producer.array)
+                    out = c.c_void_p(0x5151)
+                    status = self.lib.ma_column_import(other, c.byref(producer.array), c.byref(producer.schema),
+                                                       c.byref(import_options(self.NEVER)), c.byref(out))
+                    self.assertEqual(status, 2, self.diagnostic(other))  # MA_ENOTSUP
+                    self.assertEqual((out.value, bytes(producer.array)), (0x5151, original))
+                    self.assertTrue(producer.schema.release)
+                self.assertEqual(self.memory(other).total, 0)
+                copied = self.import_value(value, field, context=other)
+                self.assertEqual(self.info(copied).copied_bytes, self.info(handle).copied_bytes)
+                self.assertGreater(self.memory(other).owned, 0)
+                actual = (self.export_batch(copied) if isinstance(source, pa.RecordBatch)
+                          else self.export_array(copied)[0])
+                self.assertTrue(actual.equals(source))
+                self.assertTrue(set(filter(None, buffer_addresses(actual))).isdisjoint(
+                    filter(None, buffer_addresses(value))))
+
+    def test_sliced_pyarrow_views_of_an_export_are_normalized(self):
+        sources = [pa.array([1, None, 3, 4, 5, 6, 7, 8, 9, 10], type=pa.int32()),
+                   pa.array(["a", "bb", None, "", "東京", "f", "g", "h", "i"]),
+                   pa.array([True, False, None, True, True, False, True, True, True]),
+                   pa.DictionaryArray.from_arrays(pa.array([0, 1, None, 1, 0], type=pa.int8()),
+                                                  pa.array(["x", "y"])),
+                   pa.array([[1, 2], None, [], [3]], type=pa.list_(pa.int64())),
+                   nested_fixture().column(1)]
+        for source in sources:
+            _, value, field = self.roundtrip(source)
+            for start, length in ((1, len(source) - 2), (0, len(source) - 1), (1, len(source) - 1)):
+                with self.subTest(dtype=str(source.type), start=start, length=length):
+                    view = value.slice(start, length)
+                    with Producer(view, field) as producer:
+                        original = bytes(producer.array)
+                        out = c.c_void_p(0x5252)
+                        status = self.lib.ma_column_import(self.context, c.byref(producer.array),
+                                                           c.byref(producer.schema),
+                                                           c.byref(import_options(self.NEVER)), c.byref(out))
+                        self.assertEqual(status, 2, self.diagnostic())
+                        self.assertEqual((out.value, bytes(producer.array)), (0x5252, original))
+                    handle = self.import_value(view, field)
+                    self.assertGreater(self.info(handle).copied_bytes, 0)
+                    actual, _ = self.export_array(handle)
+                    actual.validate(full=True)
+                    self.assertEqual(actual.offset, 0)
+                    self.assertTrue(actual.equals(source.slice(start, length)))
+                    if pa.types.is_dictionary(source.type):  # dictionaries are never sliced
+                        self.assertEqual(buffer_addresses(actual.dictionary), buffer_addresses(value.dictionary))
+
+    def test_foreign_pyarrow_arrays_still_snapshot_and_never_rejects_them(self):
+        source = pa.array([1, 2, 3], type=pa.int64())
+        with Producer(source) as producer:
+            out = c.c_void_p(0x5353)
+            status = self.lib.ma_column_import(self.context, c.byref(producer.array), c.byref(producer.schema),
+                                               c.byref(import_options(self.NEVER)), c.byref(out))
+            self.assertEqual((status, out.value), (2, 0x5353))
+            self.assertTrue(producer.array.release)
+        handle = self.import_value(source)
+        self.assertEqual(self.info(handle).copied_bytes, 24)
+        # A PyArrow copy of an export's values is foreign memory.
+        _, value, field = self.roundtrip(source)
+        copy = pa.concat_arrays([value.slice(0, 1), value.slice(1)])
+        self.assertEqual(self.info(self.import_value(copy, field)).copied_bytes, 24)
+
+    def test_record_batch_stream_of_exports_reimports_with_zero_copies(self):
+        _, batch = pandas_fixture()
+        exported = []
+        for piece in (batch.slice(0, 2), batch.slice(2, 2)):
+            exported.append(self.export_batch(self.import_value(piece)))
+        for policy in (0, self.NEVER):
+            with self.subTest(policy=policy):
+                before = self.memory()
+                reader = pa.RecordBatchReader.from_batches(batch.schema, exported)
+                stream = ArrowArrayStream()
+                reader._export_to_c(c.addressof(stream))
+                collection = c.c_void_p()
+                try:
+                    self.ok(self.lib.ma_chunked_import_stream(self.context, c.byref(stream),
+                                                              c.byref(import_options(policy)),
+                                                              c.byref(collection)))
+                finally:
+                    release(stream)
+                self.collections.append(collection.value)
+                self.assertEqual(self.chunk_offsets(collection.value), [0, 2, 4])
+                for index, expected in enumerate(exported):
+                    chunk = self.get_chunk(collection.value, index)
+                    self.assertEqual(self.info(chunk).copied_bytes, 0)
+                    actual = self.export_batch(chunk)
+                    self.assertTrue(actual.equals(expected))
+                    self.assertEqual(buffer_addresses(actual), buffer_addresses(expected))
+                self.assertEqual(self.memory().owned, before.owned)
+        # The same exports streamed into another context are copied.
+        other = self.new_context()
+        reader = pa.RecordBatchReader.from_batches(batch.schema, exported)
+        stream = ArrowArrayStream()
+        reader._export_to_c(c.addressof(stream))
+        out = c.c_void_p(0x5454)
+        try:
+            status = self.lib.ma_chunked_import_stream(other, c.byref(stream), c.byref(import_options(self.NEVER)),
+                                                       c.byref(out))
+        finally:
+            release(stream)
+        self.assertEqual((status, out.value), (2, 0x5454))
+        self.assertEqual(self.memory(other).owned, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

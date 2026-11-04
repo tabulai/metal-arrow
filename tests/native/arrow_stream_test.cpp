@@ -329,13 +329,19 @@ static void stream_snapshot_and_limits() {
     CHECK(info(result).length == 0 && info(result).num_chunks == 0 && zero.schema_releases == 1);
     ma_chunked_release(result);
     input.release(&input);
+    // NEVER admits only this context's own exports: a foreign chunk fails the
+    // import at that chunk, releasing what the stream returned.
     Producer never;
+    never.chunks = {{1, 2}};
     input = stream(never);
+    limits = options(10, 10);
     limits.copy_policy = MA_COPY_NEVER;
     auto* unchanged = reinterpret_cast<ma_chunked_column*>(uintptr_t(1));
     CHECK(ma_chunked_import_stream(ctx, &input, &limits, &unchanged) == MA_ENOTSUP);
     CHECK(unchanged == reinterpret_cast<ma_chunked_column*>(uintptr_t(1)));
-    CHECK(!never.schema_calls && !never.next_calls && !never.stream_releases);
+    CHECK(never.schema_calls == 1 && never.next_calls == 1 && never.schema_releases == 1);
+    CHECK(never.array_releases == 1 && !never.stream_releases);
+    CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).reserved_bytes == 0);
     input.release(&input);
     ma_context_release(ctx);
 }
@@ -433,11 +439,82 @@ static void cumulative_overflow_and_fork() {
     ma_context_release(ctx);
 }
 
+static ma_column_info chunk_info(ma_chunked_column* collection, int64_t index) {
+    ma_column* chunk = nullptr;
+    CHECK(ma_chunked_get_chunk(collection, index, &chunk) == MA_OK);
+    ma_column_info result{};
+    result.struct_size = sizeof(result);
+    result.abi_version = MA_ARROW_ABI_VERSION;
+    CHECK(ma_column_get_info(chunk, &result) == MA_OK);
+    ma_column_release(chunk);
+    return result;
+}
+// Each chunk of an exported stream is recognized on its own: the context's own
+// exports come back without copies (also under NEVER); another context copies.
+static void own_stream_reimport_is_zero_copy() {
+    auto* ctx = context();
+    const auto meta = metadata("own");
+    const std::vector<std::vector<int64_t>> values{{1, 2, 3}, {}, {4}};
+    std::vector<ma_column*> chunks;
+    for (const auto& data : values) chunks.push_back(column(ctx, data, meta));
+    ArrowSchema schema{};
+    CHECK(ma_column_export_schema(chunks[0], &schema) == MA_OK);
+    ma_chunked_column* collection = nullptr;
+    CHECK(ma_chunked_create(ctx, &schema, chunks.data(), chunks.size(), &collection) == MA_OK);
+    schema.release(&schema);
+    for (auto* chunk : chunks) ma_column_release(chunk);
+    const auto before = memory(ctx);
+    for (const uint32_t policy : {MA_COPY_AUTO, MA_COPY_NEVER}) {
+        ArrowArrayStream exported{};
+        CHECK(ma_chunked_export_stream(collection, &exported) == MA_OK);
+        auto limits = options(10, 10);
+        limits.copy_policy = policy;
+        ma_chunked_column* again = nullptr;
+        CHECK(ma_chunked_import_stream(ctx, &exported, &limits, &again) == MA_OK);
+        exported.release(&exported);
+        CHECK(info(again).length == 4 && info(again).num_chunks == 3);
+        for (int64_t index = 0; index < 3; ++index) CHECK(chunk_info(again, index).copied_bytes == 0);
+        CHECK(memory(ctx).owned_bytes == before.owned_bytes && memory(ctx).allocation_count == before.allocation_count);
+        ArrowArrayStream back{};
+        CHECK(ma_chunked_export_stream(again, &back) == MA_OK);
+        for (const auto& data : values) {
+            ArrowArray chunk{};
+            CHECK(back.get_next(&back, &chunk) == 0);
+            values_equal(chunk, data);
+            chunk.release(&chunk);
+        }
+        back.release(&back);
+        ma_chunked_release(again);
+    }
+    auto* other = context();
+    ArrowArrayStream exported{};
+    CHECK(ma_chunked_export_stream(collection, &exported) == MA_OK);
+    auto limits = options(10, 10);
+    limits.copy_policy = MA_COPY_NEVER;
+    auto* unchanged = reinterpret_cast<ma_chunked_column*>(uintptr_t(1));
+    CHECK(ma_chunked_import_stream(other, &exported, &limits, &unchanged) == MA_ENOTSUP);
+    CHECK(unchanged == reinterpret_cast<ma_chunked_column*>(uintptr_t(1)));
+    CHECK(memory(other).owned_bytes == 0 && memory(other).reserved_bytes == 0);
+    exported.release(&exported);
+    CHECK(ma_chunked_export_stream(collection, &exported) == MA_OK);
+    limits.copy_policy = MA_COPY_AUTO;
+    ma_chunked_column* copied = nullptr;
+    CHECK(ma_chunked_import_stream(other, &exported, &limits, &copied) == MA_OK);
+    exported.release(&exported);
+    CHECK(chunk_info(copied, 0).copied_bytes == 24 && chunk_info(copied, 2).copied_bytes == 8);
+    ma_chunked_release(copied);
+    ma_context_release(other);
+    ma_chunked_release(collection);
+    CHECK(memory(ctx).owned_bytes == 0);
+    ma_context_release(ctx);
+}
+
 int main() {
     collection_and_independent_exports();
     strict_schema_and_zero_chunks();
     stream_snapshot_and_limits();
     failure_cleanup_and_error_lifetime();
+    own_stream_reimport_is_zero_copy();
     cumulative_overflow_and_fork();
     std::puts("S1 chunk collections and Arrow streams: ownership, empties, bounds, rollback and fork guards passed");
 }

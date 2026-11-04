@@ -16,7 +16,9 @@ typedef struct ma_table ma_table;
 typedef struct ma_arrow_import_options {
     uint32_t struct_size;
     uint32_t abi_version;
-    uint32_t copy_policy; /* AUTO/ALWAYS snapshot; NEVER explicitly unsupported */
+    uint32_t copy_policy; /* AUTO: retain own exports, snapshot the rest; ALWAYS:
+                           * snapshot all; NEVER: own unmodified exports only,
+                           * otherwise MA_ENOTSUP */
     uint32_t flags;       /* zero */
     uint64_t max_chunks;  /* stream bound incl. empties; cannot raise MA_ARROW_MAX_CHUNKS */
     int64_t max_rows;     /* stream/array bound, zero allows only empty input */
@@ -29,8 +31,10 @@ typedef struct ma_column_info {
     int64_t length;
     int64_t null_count;
     int64_t offset; /* zero: snapshots normalize all logical offsets */
-    uint64_t copied_bytes; /* initialized logical output buffer bytes, including rebased offsets/bitmaps */
-    uint64_t owned_capacity_bytes; /* padded payload capacity across the complete array tree */
+    uint64_t copied_bytes; /* initialized logical output buffer bytes, including rebased
+                            * offsets/bitmaps; retained own-export buffers count zero */
+    uint64_t owned_capacity_bytes; /* padded payload capacity across the complete array tree,
+                                    * retained buffers included */
     uint64_t normalized_empty_arrays;
 } ma_column_info;
 typedef struct ma_chunked_info {
@@ -46,6 +50,12 @@ typedef struct ma_chunked_info {
  * are released on this calling thread. Failure leaves both inputs and *out
  * unchanged. No C++ exception escapes. Snapshots normalize offsets recursively,
  * including empty sliced arrays, without flattening nested/dictionary layouts.
+ * Own exports: a buffer whose normalized bytes are exactly a live exported buffer
+ * of this context (same start and length) is shared, not copied, and not charged
+ * again. That holds whoever wraps the export, e.g. a PyArrow re-export with its
+ * own release callback. Recognition is per buffer and recursive. Other contexts,
+ * consumer slices (offset or shorter length) and substituted buffers fail the
+ * match and are snapshotted. Every array is fully validated either way.
  * Source allocation sizes are absent from Arrow C: configure external memory
  * headroom for foreign inputs; memory_info does not claim their complete size.
  * Native output payload capacities are reserved atomically. Schema/control
@@ -84,7 +94,8 @@ ma_status ma_chunked_export_schema(const ma_chunked_column*, struct ArrowSchema*
 /* Callbacks on one stream must be serialized by the caller. Independent
  * exported streams have independent cursors and may be consumed concurrently. */
 ma_status ma_chunked_export_stream(const ma_chunked_column*, struct ArrowArrayStream* out);
-/* Incrementally snapshot caller-owned stream into a materialized collection.
+/* Incrementally import caller-owned stream into a materialized collection,
+ * chunk by chunk under ma_column_import's copy policy (own exports retained).
  * Caller retains/release()s the stream. Input advances on both success/failure;
  * never assume rewind. Independently returned schemas/arrays are always released.
  * max_chunks/max_rows and the context budget bound accumulated output. A single
@@ -179,7 +190,8 @@ ma_status ma_table_get_range(const ma_table*, int64_t index, int64_t* start, int
  * are never emitted, so a zero-row table yields only end of stream. Batches and
  * the stream outlive the table; serialize callbacks on one stream. */
 ma_status ma_table_export_stream(const ma_table*, struct ArrowArrayStream* out);
-/* Snapshot a record batch stream (struct schema, batches without null rows).
+/* Import a record batch stream (struct schema, batches without null rows) with
+ * ma_column_import's per-chunk copy policy.
  * Columns are chunked by batch. Stream ownership/limits follow
  * ma_chunked_import_stream. */
 ma_status ma_table_import_stream(ma_context*, struct ArrowArrayStream*,
