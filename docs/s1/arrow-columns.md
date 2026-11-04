@@ -48,15 +48,38 @@ arbitrary foreign pointers safe.
 
 `ma_column_import` consumes both ArrowArray and ArrowSchema roots only on success.
 It marks their original `release` pointers NULL, releases their producer resources
-on the calling thread, and publishes a fully owned snapshot. On failure, neither
+on the calling thread, and publishes a fully owned column. On failure, neither
 root nor the caller's output handle changes. Producer release callbacks must not
 throw. No foreign callbacks are retained in successful native columns.
 
-AUTO and ALWAYS currently snapshot. NEVER returns `MA_ENOTSUP` before consuming
-inputs. This avoids guessing physical retained capacities or borrowing from a
-producer whose mutability/ownership convention the core cannot enforce. Source
-allocation capacity is unknown; configured external headroom must cover source
-heaps. The copy choice is explicit and recorded, not a no-copy import claim.
+Foreign payload is always snapshotted. The one exception is the context's own
+exports ([ADR 0007](../adr/0007-own-export-reimport.md)): every live exported
+native buffer is registered by its first byte for as long as its export owner
+lives. After the usual full validation, a buffer whose normalized bytes are
+exactly a registered buffer of the importing context is retained, not copied. The
+match covers start address and logical length, offsets starting at zero,
+bitmaps starting on a byte with zero tail bits, and a buffer that is still alive
+in the same context and process. Recognition goes by buffer, not by the root's
+`release` callback. PyArrow re-exports an imported array under its own callback
+but passes our buffer pointers through, so `native -> PyArrow -> native` (and
+chained pandas operations) stays zero-copy. Direct, moved and re-exported roots
+are recognized the same way, recursively through children and dictionaries,
+chunk by chunk in streams.
+
+Recognition never trusts the struct. A consumer slice (`offset != 0`, or fewer
+rows than the native buffer holds), a substituted buffer pointer or an export of
+another context fails the exact match and that buffer is snapshotted as before.
+Buffers that still match in the same import stay shared, so `copied_bytes` reports
+exactly what was copied. Retained buffers are already charged to the context and
+are not reserved again. `owned_capacity_bytes` still covers the whole tree.
+
+AUTO retains matches and snapshots the rest. ALWAYS snapshots everything. NEVER
+succeeds only when nothing would be copied, i.e. for unmodified own exports. Any
+array with a payload byte to copy (foreign memory, a consumer slice, another
+context) returns `MA_ENOTSUP` without consuming its roots. A stream fails at its
+first such chunk. Foreign producers are never borrowed: their physical
+capacities and mutability conventions are unknown. Source allocation capacity is
+unknown, and configured external headroom must cover source heaps.
 
 Every exported array and schema has independent native release state. Repeated
 exports share immutable native payload buffers without duplicating their budget
@@ -87,8 +110,8 @@ Callbacks return errno-compatible errors and retain error text until the next
 callback. Serialize operations on one stream; independent streams may be used
 concurrently.
 
-Stream import snapshots one returned array at a time into a materialized chunk
-collection. The caller retains and releases the input stream. Failure rolls back
+Stream import imports one returned array at a time (snapshotting foreign
+chunks, retaining own exports) into a materialized chunk collection. The caller retains and releases the input stream. Failure rolls back
 accumulated native outputs but may already have advanced that stream. There is
 no rewind or partial-result publication. `max_rows` and `max_chunks` constrain
 accumulation, and a hard 1,048,576-chunk limit applies to both constructors and
@@ -106,9 +129,10 @@ remaining context budget. Snapshot source heaps are covered only by explicit
 external headroom; `external_accounting_complete` remains false.
 
 `ma_column_info.copied_bytes` counts logical output buffer bytes initialized by
-snapshotting, including generated/rebased offsets and repacked bitmaps; it excludes
-padding and schema/control copies. `owned_capacity_bytes` counts padded payload
-capacities across that tree. `normalized_empty_arrays` counts zero-length nodes
+snapshotting, including generated/rebased offsets and repacked bitmaps. It
+excludes padding, schema/control copies and retained own-export buffers, so an
+unmodified own export re-imports with zero. `owned_capacity_bytes` counts padded
+payload capacities across that tree, retained buffers included. `normalized_empty_arrays` counts zero-length nodes
 materialized recursively, including dictionary nodes when empty.
 
 Control allocations are bounded but are not payload-budget counters: schema and

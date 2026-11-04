@@ -120,9 +120,9 @@ ChunkedPtr import_stream_chunks(ma_context* context, ArrowArrayStream* stream,
         if (!owner) throw Error(MA_EINVAL, "invalid native Arrow stream owner");
         if (owner->pid != getpid()) throw Error(MA_ESTATE, "inherited Arrow stream is unusable after fork");
     }
+    // Chunks are recognized one by one: under MA_COPY_NEVER the first chunk
+    // that is not an unmodified export of context fails the import.
     const auto limits = import_options(options);
-    if (limits.copy_policy == MA_COPY_NEVER)
-        throw Error(MA_ENOTSUP, "Arrow stream import requires a snapshot");
     ReturnedRoot<ArrowSchema> source_schema;
     const int schema_status = stream->get_schema(stream, &source_schema.value);
     if (schema_status) producer_error(stream, schema_status, "get_schema");

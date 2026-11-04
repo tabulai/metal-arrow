@@ -1,0 +1,29 @@
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "metal-arrow"
+version = "0.1.0.dev0"
+description = "Arrow-compatible Metal execution on Apple Silicon, with transparent pandas acceleration"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2", "pyarrow>=20", "pandas>=3.0,<3.1"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+wheel.packages = ["python/metal_arrow"]
+# ctypes only: one wheel serves every CPython 3 version.
+wheel.py-api = "py3"
+build-dir = ".build/wheel"
+build.targets = ["macore"]
+install.components = ["python"]
+cmake.build-type = "Release"
+
+[tool.scikit-build.cmake.define]
+MA_ENABLE_METAL = "ON"
+# metal-cpp headers come from the sibling metal-graph checkout by default;
+# override with: pip install . -C cmake.define.MA_METAL_CPP_DIR=/path/to/metal-cpp

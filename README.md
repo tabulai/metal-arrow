@@ -105,8 +105,76 @@ python3 -B -m examples.pandas_gpu --rows 1000000 --repeat 5 --backend arrow
 python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
 ```
 
-These use the experimental C ABI from this checkout. Python packaging and a
-production pandas adapter remain planned work; AUTO continues to select CPU.
+These use the experimental C ABI from this checkout. AUTO continues to select CPU.
+
+## Transparent pandas acceleration (experimental)
+
+`metal_arrow.pandas` speeds up existing pandas code on Arrow-backed dtypes
+(`pd.ArrowDtype`, `dtype_backend="pyarrow"`) without changing it:
+
+```python
+import metal_arrow.pandas
+metal_arrow.pandas.enable()
+# unchanged pandas code: df[mask], df.iloc[pos], df.sort_values([...]), reindex, ...
+```
+
+`enable()` patches four pandas entry points:
+
+- `ArrowExtensionArray.take`
+- `ArrowExtensionArray.__getitem__` (Boolean mask only)
+- `ArrowExtensionArray.argsort`
+- `pandas.core.sorting.lexsort_indexer`
+
+Each patched call checks its input first. A call runs natively only when its
+dtype, options and size are supported; otherwise pandas' original code runs.
+Native routes support fixed-width numeric, Boolean, temporal and decimal types,
+plus dictionary-encoded columns for take and filter. Multi-key sorts with NaN
+float keys, string keys or `Categorical` keys keep pandas' own ordering path.
+
+Imported columns and native results stay resident between calls, so chained
+operations avoid repeated conversion. Native errors fall back to the original
+path unless `MA_PANDAS_STRICT=1`. `metal_arrow.pandas.status()` reports native
+calls, fallback reasons, residency hits and GPU counters.
+
+Per-operation size thresholds come from `bench/pandas_dropin/sweep.py` and are
+stored per chip in `python/metal_arrow/pandas/thresholds.json`. On the recorded
+M4 Max these thresholds are:
+
+| Operation | Native from |
+|---|---|
+| Multi-key sort | 256K rows |
+| Take | 2M rows |
+| Single-key argsort | 4M rows |
+| Series Boolean-mask filter | never (PyArrow was faster at every tested size) |
+
+`MA_PANDAS_MIN_ROWS` overrides all of them. DataFrame Boolean filtering
+reaches the native take route, because pandas converts the mask to positions.
+
+```sh
+pip install .            # builds libmetalarrow with Metal into the wheel
+PYTHONPATH=python python3 -B -m unittest discover -s tests/pandas -v
+PYTHONPATH=python python3 -B -m bench.pandas_dropin.pipeline --rows 1M,16M --repeat 5
+```
+
+The [drop-in pipeline benchmark](bench/results/pandas-dropin/m4-max-2026-11-04/README.md)
+runs the same unmodified pandas code with and without `enable()`:
+filter → two-key sort → `iloc` sample → timestamp sort → `head`. "Cold" clears
+the residency cache before every call; "warm" keeps it. Times are median ms on
+M4 Max, conversions included, outputs checked equal first:
+
+| Rows | pandas | patched, cold | patched, warm |
+|---:|---:|---:|---:|
+| 1M | 86.8 ms | 36.2 ms (2.4×) | 35.7 ms (2.4×) |
+| 16M | 2,054 ms | 739 ms (2.8×) | 586 ms (3.5×) |
+| 64M | 13,854 ms | 1,824 ms (7.6×) | 1,105 ms (12.5×) |
+
+Correctness evidence: pandas' own suites for Arrow and string extension arrays,
+sort_values, iloc/loc and frame indexing were run with
+`tests/pandas/pandas_suite_plugin.py`. The plugin sets threshold 0 and strict
+mode, so every supported call goes native. The patched run gave the same
+results as an unpatched run: 31,853 passed, 0 differences, with tens of
+thousands of native take, filter and argsort calls. Requires pandas 3.0.x,
+because the patches target its internals.
 
 ## Benchmarks against PyArrow
 

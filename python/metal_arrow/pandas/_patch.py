@@ -1,0 +1,363 @@
+"""Patches pandas' Arrow-backed arrays so supported row operations run natively.
+
+Patched entry points (pandas 3.x):
+
+- ``ArrowExtensionArray.take``: iloc/loc/reindex with positions, DataFrame
+  boolean filtering (pandas turns the mask into positions) and the gather after
+  sorting.
+- ``ArrowExtensionArray.__getitem__`` with a NumPy Boolean mask: Series
+  boolean filtering.
+- ``ArrowExtensionArray.argsort``: Series and single-key DataFrame sorting.
+- ``pandas.core.sorting.lexsort_indexer`` (and the name bound in
+  ``pandas.core.frame``): multi-key DataFrame sorting.
+- ``BaseBlockManager.take``: no behaviour change; scopes the memo that imports
+  one indexer once for all of a frame's columns.
+
+Every patch checks its preconditions and otherwise calls the saved original,
+so unsupported dtypes, options and small inputs keep PyArrow's exact behaviour.
+"""
+import contextlib
+import threading
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from .. import _residency
+from .._context import NativeError, get_context
+from . import _routing as r
+
+_originals = {}
+_install_lock = threading.Lock()
+_memo = threading.local()
+
+
+# -- dtype guards ------------------------------------------------------------
+def _fixed_width(t):
+    return (pa.types.is_integer(t) or pa.types.is_floating(t) or pa.types.is_boolean(t)
+            or pa.types.is_decimal(t) or pa.types.is_fixed_size_binary(t) or pa.types.is_null(t)
+            or (pa.types.is_temporal(t) and not pa.types.is_interval(t)))
+
+
+def _movable(t):
+    """Types whose take/filter run on the native GPU route."""
+    if isinstance(t, pa.ExtensionType):
+        return False
+    if pa.types.is_dictionary(t):
+        return pa.types.is_integer(t.index_type)
+    return _fixed_width(t)
+
+
+def _sortable(t):
+    """Types whose sort_indices run on the native GPU route."""
+    if isinstance(t, pa.ExtensionType):
+        return False
+    return (pa.types.is_integer(t) or pa.types.is_boolean(t) or pa.types.is_decimal(t)
+            or (pa.types.is_floating(t) and not pa.types.is_float16(t))
+            or (pa.types.is_temporal(t) and not pa.types.is_interval(t)))
+
+
+# -- routing helpers -----------------------------------------------------------
+def _execution(context):
+    if r.config.execution is not None:
+        return r.config.execution
+    from .. import _ffi as f
+    return f.GPU if context.metal else f.CPU
+
+
+def _gate(op, rows, pa_type, type_check):
+    """None when op should run natively, otherwise the fallback reason."""
+    if not r.config.enabled or op not in r.config.operations:
+        return "disabled"
+    if r.active():
+        return "reentrant"
+    if rows < r.config.min_rows[op]:
+        return "below threshold"
+    if not type_check(pa_type):
+        return f"type {pa_type}"
+    return None
+
+
+def _run(op, native, fallback):
+    """Run native(); on a native error fall back unless strict."""
+    try:
+        with r.bypass():
+            result = native()
+    except (NativeError, OSError) as error:
+        if r.config.strict:
+            raise
+        r.record(op, "fallback", f"native error: {error}")
+        return fallback()
+    r.record(op, "native")
+    return result
+
+
+def _fallback(op, reason, original):
+    r.record(op, "fallback", reason)
+    return original()
+
+
+def _export(context, handle, pa_type):
+    """Native chunked result -> pa.ChunkedArray, kept resident for later calls."""
+    try:
+        result = context.export_chunked(handle, pa_type)
+        _residency.register(context, result, handle)
+        return result
+    finally:
+        context.release("chunked", handle)
+
+
+def _index_column(context, source, indices, mask=None):
+    """Import NumPy positions (optionally with nulls) once per memo scope.
+
+    source is the indexer object pandas passed; within one BlockManager.take
+    every column receives the same object, so its identity keys the memo."""
+    cache = getattr(_memo, "entries", None)
+    memo_key = (id(source), mask is not None)
+    if cache is not None and memo_key in cache:
+        handle = cache[memo_key][1]
+        context.lib.ma_chunked_retain(handle)
+        return handle
+    array = pa.array(np.ascontiguousarray(indices, dtype=np.int64), mask=mask)
+    handle, _ = context.import_chunked(pa.chunked_array([array]))
+    if cache is not None:
+        context.lib.ma_chunked_retain(handle)
+        cache[memo_key] = (source, handle, context)  # strong ref pins id(source)
+    return handle
+
+
+@contextlib.contextmanager
+def _memo_scope():
+    outer = getattr(_memo, "entries", None)
+    if outer is not None:
+        yield
+        return
+    _memo.entries = {}
+    try:
+        yield
+    finally:
+        entries, _memo.entries = _memo.entries, None
+        for _, handle, context in entries.values():
+            context.release("chunked", handle)
+
+
+# -- patched methods -------------------------------------------------------------
+def _take(self, indices, allow_fill=False, fill_value=None):
+    original = lambda: _originals["take"](self, indices, allow_fill=allow_fill, fill_value=fill_value)
+    data = self._pa_array
+    n = len(data)
+    reason = _gate("take", max(n, np.size(indices)), data.type, _movable)
+    if reason:
+        return _fallback("take", reason, original)
+    indices_array = np.asanyarray(indices)
+    if indices_array.ndim != 1 or indices_array.dtype.kind not in "iu" or n == 0:
+        return _fallback("take", "indices shape/dtype", original)
+    if indices_array.size == 0:
+        return _fallback("take", "empty indices", original)
+    low, high = indices_array.min(), indices_array.max()
+    if high >= n:
+        return original()  # raises pandas' IndexError
+    mask = None
+    if allow_fill:
+        if low < 0:
+            if low < -1:
+                return original()  # raises pandas' ValueError
+            from pandas import isna
+            if not isna(fill_value):
+                return _fallback("take", "non-null fill_value", original)
+            mask = indices_array < 0
+            indices_array = np.where(mask, 0, indices_array)
+    elif low < 0:
+        if low < -n:
+            return original()  # PyArrow raises for out-of-range positions
+        indices_array = np.where(indices_array < 0, indices_array + n, indices_array)
+
+    def native():
+        context = get_context()
+        with context.lock:
+            values, _ = _residency.acquire(context, data)
+            positions = _index_column(context, indices, indices_array, mask)
+            try:
+                handle = context.chunked_take(values, positions, _execution(context))
+            finally:
+                context.release("chunked", positions)
+                context.release("chunked", values)
+            return self._from_pyarrow_array(_export(context, handle, data.type))
+
+    return _run("take", native, original)
+
+
+def _getitem(self, item):
+    if not (isinstance(item, np.ndarray) and item.dtype == np.bool_ and item.ndim == 1):
+        return _originals["getitem"](self, item)
+    original = lambda: _originals["getitem"](self, item)
+    data = self._pa_array
+    if len(item) != len(data) or len(item) == 0:
+        return original()
+    reason = _gate("filter", len(data), data.type, _movable)
+    if reason:
+        return _fallback("filter", reason, original)
+
+    def native():
+        context = get_context()
+        with context.lock:
+            values, _ = _residency.acquire(context, data)
+            selection, _ = context.import_chunked(pa.chunked_array([pa.array(item, type=pa.bool_())]))
+            try:
+                handle = context.chunked_filter(values, selection, _execution(context))
+            finally:
+                context.release("chunked", selection)
+                context.release("chunked", values)
+            return self._from_pyarrow_array(_export(context, handle, data.type))
+
+    return _run("filter", native, original)
+
+
+def _argsort(self, *, ascending=True, kind="quicksort", na_position="last", **kwargs):
+    original = lambda: _originals["argsort"](self, ascending=ascending, kind=kind, na_position=na_position,
+                                             **kwargs)
+    data = self._pa_array
+    if kwargs or na_position not in ("first", "last"):
+        return original()
+    reason = _gate("argsort", len(data), data.type, _sortable)
+    if reason:
+        return _fallback("argsort", reason, original)
+
+    def native():
+        context = get_context()
+        with context.lock:
+            values, _ = _residency.acquire(context, data)
+            try:
+                column = context.chunked_sort_indices(values, bool(ascending), na_position == "first",
+                                                      _execution(context))
+            finally:
+                context.release("chunked", values)
+            return _positions(context, _wrap_column(context, column))
+
+    return _run("argsort", native, original)
+
+
+def _wrap_column(context, column):
+    """A one-chunk native chunked column over a native column (consumes column)."""
+    import ctypes as c
+    from .. import _ffi as f
+    schema = f.ArrowSchema()
+    out = c.c_void_p()
+    try:
+        context.check(context.lib.ma_column_export_schema(column, c.byref(schema)))
+        context.check(context.lib.ma_chunked_create(context.handle, c.byref(schema),
+                                                    (c.c_void_p * 1)(column), 1, c.byref(out)))
+    finally:
+        f.release_export(schema)
+        context.release("column", column)
+    return out.value
+
+
+def _positions(context, handle):
+    """Native chunked uint64 sort permutation -> NumPy intp positions (consumes handle)."""
+    try:
+        positions = context.export_chunked(handle)
+    finally:
+        context.release("chunked", handle)
+    return positions.to_numpy().astype(np.intp, copy=False)
+
+
+def _arrow_key(k):
+    from pandas.core.arrays.arrow.array import ArrowExtensionArray
+    from pandas.core.construction import extract_array
+    values = extract_array(k, extract_numpy=False)
+    return values._pa_array if isinstance(values, ArrowExtensionArray) else None
+
+
+def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_given=False):
+    original = lambda: _originals["lexsort"](keys, orders=orders, na_position=na_position, key=key,
+                                             codes_given=codes_given)
+    if key is not None or codes_given or na_position not in ("first", "last") or not keys:
+        return original()
+    columns = [_arrow_key(k) for k in keys]
+    if any(column is None for column in columns):
+        return _fallback("lexsort", "non-Arrow key", original)
+    rows = len(columns[0])
+    if any(len(column) != rows for column in columns):
+        return original()
+    for column in columns:
+        reason = _gate("lexsort", rows, column.type, _sortable)
+        if reason:
+            return _fallback("lexsort", reason, original)
+        # pandas orders keys through Categorical codes; keep NaN on its path.
+        if pa.types.is_floating(column.type) and pc.any(pc.is_nan(column)).as_py():
+            return _fallback("lexsort", "float key with NaN", original)
+    if isinstance(orders, bool):
+        ascending = [orders] * len(columns)
+    elif orders is None:
+        ascending = [True] * len(columns)
+    else:
+        ascending = [bool(order) for order in orders]
+        if len(ascending) != len(columns):
+            return original()
+
+    def native():
+        context = get_context()
+        with context.lock:
+            handles = []
+            try:
+                for column in columns:
+                    handles.append(_residency.acquire(context, column)[0])
+                table = context.table_create(handles, rows)
+            finally:
+                for handle in handles:
+                    context.release("chunked", handle)
+            try:
+                column = context.table_sort_indices(table, ascending, na_position == "first",
+                                                    _execution(context))
+            finally:
+                context.release("table", table)
+            return _positions(context, _wrap_column(context, column))
+
+    return _run("lexsort", native, original)
+
+
+def _manager_take(self, *args, **kwargs):
+    with _memo_scope():
+        return _originals["manager_take"](self, *args, **kwargs)
+
+
+# -- installation ----------------------------------------------------------------
+def install():
+    """Install the patches once; enable/disable only flips config.enabled."""
+    with _install_lock:
+        if _originals:
+            return
+        import pandas.core.frame as frame
+        import pandas.core.sorting as sorting
+        from pandas.core.arrays.arrow.array import ArrowExtensionArray
+        from pandas.core.internals.managers import BaseBlockManager
+        _originals.update(take=ArrowExtensionArray.take, getitem=ArrowExtensionArray.__getitem__,
+                          argsort=ArrowExtensionArray.argsort, lexsort=sorting.lexsort_indexer,
+                          manager_take=BaseBlockManager.take)
+        ArrowExtensionArray.take = _take
+        ArrowExtensionArray.__getitem__ = _getitem
+        ArrowExtensionArray.argsort = _argsort
+        sorting.lexsort_indexer = _lexsort_indexer
+        if getattr(frame, "lexsort_indexer", None) is _originals["lexsort"]:
+            frame.lexsort_indexer = _lexsort_indexer
+        BaseBlockManager.take = _manager_take
+
+
+def uninstall():
+    """Restore pandas' original methods (only call when no other thread is using pandas)."""
+    with _install_lock:
+        if not _originals:
+            return
+        import pandas.core.frame as frame
+        import pandas.core.sorting as sorting
+        from pandas.core.arrays.arrow.array import ArrowExtensionArray
+        from pandas.core.internals.managers import BaseBlockManager
+        ArrowExtensionArray.take = _originals["take"]
+        ArrowExtensionArray.__getitem__ = _originals["getitem"]
+        ArrowExtensionArray.argsort = _originals["argsort"]
+        sorting.lexsort_indexer = _originals["lexsort"]
+        if getattr(frame, "lexsort_indexer", None) is _lexsort_indexer:
+            frame.lexsort_indexer = _originals["lexsort"]
+        BaseBlockManager.take = _originals["manager_take"]
+        _originals.clear()

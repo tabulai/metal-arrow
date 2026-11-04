@@ -436,6 +436,77 @@ static void fork_guards() {
     ma_context_release(ctx);
 }
 
+static uint64_t table_copied_bytes(ma_table* value) {
+    uint64_t total = 0;
+    for (int64_t field = 0; field < table_info(value).num_columns; ++field) {
+        ma_chunked_column* column = nullptr;
+        CHECK(ma_table_get_column(value, field, &column) == MA_OK);
+        for (int64_t index = 0; index < chunk_count(column); ++index) {
+            ma_column* chunk = nullptr;
+            CHECK(ma_chunked_get_chunk(column, index, &chunk) == MA_OK);
+            total += info(chunk).copied_bytes;
+            ma_column_release(chunk);
+        }
+        ma_chunked_release(column);
+    }
+    return total;
+}
+static ma_status import_table(ma_context* ctx, ma_table* source, uint32_t policy, ma_table** out) {
+    Stream exported;
+    CHECK(ma_table_export_stream(source, &exported.value) == MA_OK);
+    const ma_arrow_import_options options{sizeof(options), MA_ARROW_ABI_VERSION, policy, 0, MA_ARROW_MAX_CHUNKS,
+                                          INT64_MAX, {0, 0}};
+    return ma_table_import_stream(ctx, &exported.value, &options, out);
+}
+// A table whose batches are whole chunks comes back without copies; batches that
+// are offset views of a chunk are copied, so NEVER rejects them.
+static void own_table_stream_reimport() {
+    auto* ctx = context();
+    static const int64_t values[] = {10, 11, 12};
+    static const uint8_t middle_null[] = {0x05};
+    static const int32_t offsets[] = {0, 1, 3, 3};
+    Fixture n("l", 3, {middle_null, values}, 1), w("u", 3, {nullptr, offsets, "abb"});
+    auto* numbers_chunk = import(ctx, n);
+    auto* words_chunk = import(ctx, w);
+    auto* numbers = chunked(ctx, numbers_chunk, {numbers_chunk});
+    auto* words = chunked(ctx, words_chunk, {words_chunk});
+    auto* whole = table(ctx, {numbers, words}, 3);
+    const auto before = memory(ctx);
+    for (const uint32_t policy : {MA_COPY_AUTO, MA_COPY_NEVER}) {
+        ma_table* again = nullptr;
+        CHECK(import_table(ctx, whole, policy, &again) == MA_OK);
+        CHECK(table_info(again).num_rows == 3 && table_copied_bytes(again) == 0);
+        CHECK(same_accounting(memory(ctx), before));
+        const auto left = read_rows(whole), right = read_rows(again);
+        CHECK(left.numbers == right.numbers && left.number_valid == right.number_valid && left.words == right.words);
+        ma_table_release(again);
+    }
+    auto* other = context();
+    auto* sentinel = reinterpret_cast<ma_table*>(uintptr_t{17});
+    CHECK(import_table(other, whole, MA_COPY_NEVER, &sentinel) == MA_ENOTSUP);
+    CHECK(sentinel == reinterpret_cast<ma_table*>(uintptr_t{17}) && memory(other).owned_bytes == 0);
+    ma_table* copied = nullptr;
+    CHECK(import_table(other, whole, MA_COPY_AUTO, &copied) == MA_OK);
+    CHECK(table_copied_bytes(copied) > 0);
+    ma_table_release(copied);
+    ma_context_release(other);
+
+    TwoColumns ranged(ctx); // ranges 1|2|2|1 cut chunks into offset views
+    auto* views = table(ctx, {ranged.numbers, ranged.words}, 6);
+    CHECK(import_table(ctx, views, MA_COPY_NEVER, &sentinel) == MA_ENOTSUP);
+    ma_table* sliced = nullptr;
+    CHECK(import_table(ctx, views, MA_COPY_AUTO, &sliced) == MA_OK);
+    CHECK(table_copied_bytes(sliced) > 0);
+    const auto left = read_rows(views), right = read_rows(sliced);
+    CHECK(left.numbers == right.numbers && left.number_valid == right.number_valid && left.words == right.words);
+    ma_table_release(sliced);
+    ma_table_release(views);
+    ma_table_release(whole);
+    for (auto* column : {numbers, words}) ma_chunked_release(column);
+    for (auto* chunk : {numbers_chunk, words_chunk}) ma_column_release(chunk);
+    ma_context_release(ctx);
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage_kind = MA_BUFFER_METAL;
     aligned_ranges_and_zero_copy_batches();
@@ -444,6 +515,7 @@ int main(int argc, char** argv) {
     validation_preserves_outputs();
     non_nullable_field_rejects_null_rows();
     zero_columns_zero_rows_and_range_limit();
+    own_table_stream_reimport();
     fork_guards();
     std::puts("Native tables: aligned ranges, zero-copy batches, stream import, selection, coalescing, limits and fork guards passed");
 }

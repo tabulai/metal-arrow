@@ -164,3 +164,9 @@ if(MA_S0_METAL_PROBE)
   set_target_properties(_ma_s0_native PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python")
 endif()
+
+# Python wheel (scikit-build-core): ship the shared core inside the
+# metal_arrow package, where metal_arrow._ffi looks for it first.
+if(SKBUILD)
+  install(TARGETS macore LIBRARY DESTINATION metal_arrow/lib COMPONENT python)
+endif()
