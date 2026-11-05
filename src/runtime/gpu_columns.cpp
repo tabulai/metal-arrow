@@ -1,5 +1,4 @@
-#include "gpu_support.hpp"
-#include "ma/detail/gpu.hpp"
+#include "gpu_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,24 +12,17 @@
 // mirrors its CPU builder: data checks and per-node null counts run on the GPU
 // first; outputs are then sized and reserved as the CPU planner would, filled
 // by gathers and assembled with the same layout, dictionaries and accounting.
+// Chunk tables, the planner and the record encoder are declared in
+// gpu_internal.hpp so that composite routes can reuse them.
 namespace ma::detail::gpu {
-namespace {
 using cpu::add;
 using cpu::multiply;
 
 // ---- chunk tables -----------------------------------------------------------
 
-struct Table {
-    BufferPtr entries;          // MAChunk per nonempty chunk; one zero entry when none
-    uint32_t count = 0;
-    std::vector<size_t> chunks; // entry -> chunk position
-    bool validity = false;      // some chunk has a validity bitmap
-};
-// arrays[i] is a node's array in chunk i, whose first logical row is first[i].
-// Buffers read through the table join resources.
 Table make_table(ma_context* context, const std::vector<const ArrayData*>& arrays, const int64_t* first,
                  uint64_t alignment, std::vector<MTL::Buffer*>& resources,
-                 const std::function<uint64_t(const ArrayData&)>& base = {}) {
+                 const std::function<uint64_t(const ArrayData&)>& base) {
     Table table;
     std::vector<MAChunk> entries;
     for (size_t index = 0; index < arrays.size(); ++index) {
@@ -94,13 +86,6 @@ uint64_t alignment(const Schema& schema) {
     return width == 2 || width == 4 || width == 8 || width == 16 ? width : 1;
 }
 
-// A column node's chunks, built once per column; struct children follow.
-struct Node {
-    std::shared_ptr<const Schema> schema;
-    std::vector<const ArrayData*> arrays; // per chunk
-    Table table;
-    std::vector<Node> children;
-};
 Node make_node(ma_context* context, std::shared_ptr<const Schema> schema, std::vector<const ArrayData*> arrays,
                const int64_t* first, std::vector<MTL::Buffer*>& resources) {
     Node node;
@@ -121,29 +106,9 @@ Node column_node(ma_context* context, const ChunkedView& column, std::vector<MTL
     return make_node(context, column.schema, arrays_of(*column.chunks), column.offsets->data(), resources);
 }
 
-// The rows of one output array: global source rows by index (-1: null), or
-// the identity from offset.
-struct Segment {
-    const ma_buffer* indices = nullptr;
-    uint64_t offset = 0, rows = 0;
-    bool nulls = false;             // may hold null indices
-    std::vector<size_t> referenced; // source chunks of selected rows, the first selected first
-    std::optional<size_t> fallback; // the chunk supplying a dictionary when none is referenced
-};
+// ---- host-planned outputs -----------------------------------------------------
 
-// The CPU planner's node for one output array, filled in phases: null counts
-// on the GPU, then sizes and accounting, then buffers and gathers.
-struct Out {
-    const Node* node = nullptr;
-    uint64_t length = 0, nulls = 0;
-    BufferPtr counts; // per-threadgroup null counts
-    std::vector<uint64_t> bytes;
-    std::vector<BufferPtr> buffers;
-    std::vector<Out> children;
-    ArrayPtr dictionary, empty_dictionary;
-    uint64_t copied = 0, allocated = 0, retained = 0, empty_arrays = 0;
-};
-
+namespace {
 MAGatherParams gather_params(const Segment& segment, const Node& node) {
     MAGatherParams params{};
     params.rows = segment.rows;
@@ -156,6 +121,7 @@ MAGatherParams gather_params(const Segment& segment, const Node& node) {
 Binding index_binding(const Segment& segment, const Node& node, ma_context* context) {
     return bind_new(segment.indices ? segment.indices : node.table.entries.get(), context); // identity: unread
 }
+} // namespace
 
 void count(Out& out, const Node& node, const Segment& segment, Batch& batch, ma_context* context) {
     out.node = &node;
@@ -315,6 +281,7 @@ void require_selectable(const std::vector<ChunkedView>& columns) {
     for (const auto& column : columns)
         if (!selectable(*column.schema)) throw Error(MA_ENOTSUP, selection_layouts);
 }
+namespace {
 // The chunk holding a logical row, skipping empty chunks, as the CPU finds it.
 size_t chunk_of(const ChunkedView& column, uint64_t row) {
     const auto& offsets = *column.offsets;
@@ -450,7 +417,15 @@ Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, co
     // Flags, then their exclusive scan: each selected row's output position.
     const uint64_t flag_bytes = multiply(std::max<uint64_t>(rows, 1), sizeof(uint64_t), "filter scratch size overflow");
     auto flags = allocate(context, flag_bytes, Fill::unfilled);
-    auto positions = allocate(context, add(flag_bytes, sizeof(uint64_t), "filter scratch size overflow"), Fill::zero);
+    // The scan writes all rows + 1 entries (the total last), so positions need
+    // no zero fill; with no rows it dispatches nothing, so the host writes the
+    // zero total itself.
+    auto positions = allocate(context, add(flag_bytes, sizeof(uint64_t), "filter scratch size overflow"),
+                              Fill::unfilled);
+    if (rows == 0) {
+        const uint64_t zero = 0;
+        std::memcpy(mutable_data(positions.get()), &zero, sizeof(zero));
+    }
     const MAScanParams scan{rows, 0, groups(rows, MA_SCAN_TILE), 1, 0};
     auto sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "filter scratch size overflow"),
                          Fill::unfilled);
@@ -537,14 +512,8 @@ std::vector<ArrayPtr> combine(ma_context* context, const std::vector<ChunkedView
 
 // ---- sorting ------------------------------------------------------------------
 
-namespace {
-// One radix key of a record, least significant first.
-struct Encoded {
-    BufferPtr keys;
-    uint32_t width, bits;
-};
-// Writes a key's records on the GPU, as the CPU's byte-normalized records split
-// into 4- or 8-byte radix keys. A class key is dropped when only one class occurs.
+// Byte-normalized CPU records split into 4- or 8-byte radix keys, written on
+// the GPU; a class key is dropped when only one class occurs.
 std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& classes, uint64_t count) {
     std::vector<MTL::Buffer*> resources;
     std::vector<const ArrayData*> arrays(key.rows.count);
@@ -616,7 +585,6 @@ std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& 
     if (class_key && std::popcount(word(present, context)) <= 1) result.pop_back(); // a constant class orders nothing
     return result;
 }
-} // namespace
 
 BufferPtr sort_indices(ma_context* context, std::vector<Key>& keys, uint64_t count, uint32_t null_placement) {
     require_gpu(context, count);
@@ -659,18 +627,20 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
     const Table table = make_table(context, arrays, rows.offsets, width, resources);
     const uint64_t seen_bytes = multiply(std::max<uint64_t>(groups(count, 32), 1), sizeof(uint32_t),
                                          "inversion scratch size overflow");
-    auto seen = allocate(context, seen_bytes, Fill::unfilled);
+    auto seen = allocate(context, seen_bytes, Fill::zero); // the first check starts from this empty bitmap
     auto errors = allocate(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
     auto null_counts = allocate(context, multiply(std::max<uint64_t>(groups(count, MA_GPU_THREADS), 1),
                                                   sizeof(uint32_t), "inversion scratch size overflow"),
                                 Fill::unfilled);
     const std::string check_kernel = std::string("ma_invert_rows_check_") + schema.format[0];
     // Checks rows [0, limit): the repeat flag and the first negative and
-    // out-of-range rows.
+    // out-of-range rows. A re-check clears the bitmap the first one set.
+    bool clear = false;
     const auto check = [&](uint64_t limit) {
         const uint32_t initial[MA_FIRST_COUNT] = {0, UINT32_MAX, UINT32_MAX};
         std::memcpy(mutable_data(errors.get()), initial, sizeof(initial));
-        std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(seen_bytes));
+        if (clear) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(seen_bytes));
+        clear = true;
         const MAInvertParams params{count, limit, table.count, 0};
         Batch batch(context);
         batch.use(resources);
@@ -684,7 +654,14 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
     };
     const auto [flags, negative, outside] = check(count);
     uint64_t nulls = 0;
-    for (uint64_t tile = 0; tile < groups(count, MA_GPU_THREADS); ++tile) nulls += word(null_counts, context, tile);
+    {
+        const uint8_t* counts = read(null_counts.get(), context).data; // one host view, not one per tile
+        for (uint64_t tile = 0; tile < groups(count, MA_GPU_THREADS); ++tile) {
+            uint32_t tile_nulls;
+            std::memcpy(&tile_nulls, counts + tile * sizeof(tile_nulls), sizeof(tile_nulls));
+            nulls += tile_nulls;
+        }
+    }
     const uint32_t failed = std::min(negative, outside);
     if ((flags & MA_GPU_ERROR_REPEAT) || failed != UINT32_MAX) {
         // Rows before the first out-of-range entry repeat one another exactly

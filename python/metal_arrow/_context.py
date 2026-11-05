@@ -43,6 +43,10 @@ class Context:
         limit = memory_limit or _default_memory_limit()
         kinds = [storage] if storage else [f.METAL_STORAGE, f.CPU_STORAGE]
         for kind in kinds:
+            # A core built without Metal accepts a Metal-storage context but
+            # cannot allocate in it, so the automatic choice probes first.
+            if storage is None and kind == f.METAL_STORAGE and not self._metal_allocates(limit):
+                continue
             options = f.Options(c.sizeof(f.Options), 1, kind, 0, limit, 0)
             handle = c.c_void_p()
             if self.lib.ma_context_create(c.byref(options), c.byref(handle)) == 0:
@@ -51,6 +55,22 @@ class Context:
         if self.handle is None:
             raise NativeError(-1, "ma_context_create failed for every storage kind")
         self.metal = self.storage == f.METAL_STORAGE
+
+    def _metal_allocates(self, limit):
+        """Probes a Metal allocation in a throwaway context, so the context
+        kept afterwards starts with no counters, cache or peak."""
+        options = f.Options(c.sizeof(f.Options), 1, f.METAL_STORAGE, 0, limit, 0)
+        probe = c.c_void_p()
+        if self.lib.ma_context_create(c.byref(options), c.byref(probe)) != 0:
+            return False
+        try:
+            buffer = c.c_void_p()
+            status = self.lib.ma_buffer_zeros(probe.value, 8, c.byref(buffer))
+            if buffer.value:
+                self.lib.ma_buffer_release(buffer.value)
+            return status == 0
+        finally:
+            self.lib.ma_context_release(probe.value)
 
     # -- status ----------------------------------------------------------
     def check(self, status):

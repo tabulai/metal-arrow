@@ -123,7 +123,7 @@ def environment(include_gpu=False):
     out["native_build_config"] = build
     out["cmake_version"] = command(["cmake", "--version"])
     headers = Path(os.environ.get("MA_METAL_CPP_DIR", build.get(
-        "MA_METAL_CPP_DIR", ROOT.parent / "metal-graph/third_party/metal-cpp")))
+        "MA_METAL_CPP_DIR", ROOT / "third_party/metal-cpp")))
     header_entries = {str(p.relative_to(headers)): sha256(p) for p in sorted(headers.rglob("*.hpp"))}
     out["metal_cpp_headers"] = {
         "path": str(headers), "file_count": len(header_entries),

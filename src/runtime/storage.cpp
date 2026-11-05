@@ -44,6 +44,7 @@ struct State {
     std::multimap<uint64_t, std::list<RawAllocation>::iterator> cache_index;
     std::atomic<uint64_t> gpu_operations{0}, gpu_command_buffers{0}, gpu_dispatches{0}, gpu_ns{0};
     std::atomic<uint64_t> native_allocations{0}, cached_reuses{0};
+    std::atomic<uint64_t> host_wait_ns{0}, host_fill_bytes{0};
     explicit State(const ma_context_options& options)
         : kind(options.storage_kind), poison((options.flags & MA_CONTEXT_POISON_UNWRITTEN) != 0),
           limit(options.memory_limit_bytes), external(options.external_reservation_bytes), peak(external),
@@ -381,14 +382,16 @@ RawAllocation native_allocation(State& state, uint64_t capacity) {
         return allocate_metal(capacity);
     }
 }
-// Zeroed storage, or for complete producers only zeroed padding.
-void initialize(uint8_t* host, uint64_t logical, uint64_t capacity, Fill fill, bool poison) {
+// Zeroed storage, or for complete producers only zeroed padding. Returns the
+// bytes zero-filled (test-only poisoning is not counted).
+uint64_t initialize(uint8_t* host, uint64_t logical, uint64_t capacity, Fill fill, bool poison) {
     if (fill == Fill::zero) {
         std::memset(host, 0, static_cast<size_t>(capacity));
-        return;
+        return capacity;
     }
     if (poison && logical) std::memset(host, 0xa5, static_cast<size_t>(logical));
     std::memset(host + logical, 0, static_cast<size_t>(capacity - logical));
+    return capacity - logical;
 }
 } // namespace
 
@@ -430,7 +433,9 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     allocation->host = allocation->raw.host;
     allocation->metal = allocation->raw.metal;
     allocation->identity = {allocation.get(), export_retain, export_release};
-    initialize(static_cast<uint8_t*>(allocation->host), logical, capacity, fill, state.poison);
+    state.host_fill_bytes.fetch_add(initialize(static_cast<uint8_t*>(allocation->host), logical, capacity, fill,
+                                               state.poison),
+                                    std::memory_order_relaxed);
     BufferPtr buffer(new ma_buffer(allocation, 0, logical));
     {
         std::lock_guard lock(state.mutex);
@@ -473,6 +478,10 @@ DeviceView device_view(const ma_buffer* buffer, ma_context* expected) {
 uint32_t storage_kind(ma_context* context) {
     check_context(context);
     return context->state->kind;
+}
+void record_host_wait(ma_context* context, uint64_t nanoseconds) noexcept {
+    if (!context || context->pid != getpid()) return;
+    context->state->host_wait_ns.fetch_add(nanoseconds, std::memory_order_relaxed);
 }
 void record_gpu(ma_context* context, uint64_t operations, uint64_t command_buffers, uint64_t dispatches,
                 uint64_t gpu_ns) noexcept {
@@ -549,6 +558,8 @@ ma_status ma_context_execution_info(ma_context* context, ma_execution_info* out)
         result.gpu_time_ns = state.gpu_ns.load(std::memory_order_relaxed);
         result.native_allocations = state.native_allocations.load(std::memory_order_relaxed);
         result.cached_reuses = state.cached_reuses.load(std::memory_order_relaxed);
+        result.host_wait_ns = state.host_wait_ns.load(std::memory_order_relaxed);
+        result.host_fill_bytes = state.host_fill_bytes.load(std::memory_order_relaxed);
         *out = result;
     });
 }

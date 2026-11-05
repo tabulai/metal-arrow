@@ -42,6 +42,8 @@ struct DeviceView { void* resource; uint64_t offset; uint64_t size; };
 DeviceView device_view(const ma_buffer*, ma_context* expected);
 uint32_t storage_kind(ma_context*);
 // GPU execution counters for ma_context_execution_info.
+// Host time from a command buffer's commit until its wait returned.
+void record_host_wait(ma_context*, uint64_t nanoseconds) noexcept;
 void record_gpu(ma_context*, uint64_t operations, uint64_t command_buffers, uint64_t dispatches,
                 uint64_t gpu_ns) noexcept;
 // Only newly allocated, unpublished buffers may be mutated by native builders.

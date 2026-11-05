@@ -36,7 +36,11 @@ Read the [implementation plan](docs/implementation-plan-v0.1.md),
 
 The core needs CMake and a C++20 compiler. It links neither Python, libarrow
 nor MLX. CPU storage is the default; add `-DMA_ENABLE_METAL=ON` on Apple Silicon
-to enable owned shared Metal buffers using the sibling metal-graph headers.
+to enable owned shared Metal buffers. The metal-cpp headers are vendored in
+`third_party/metal-cpp` (see its `PINNED_VERSION.md`), so a clean checkout
+builds without other repositories. `CMakePresets.json` names the same
+configuration (`cmake --preset metal`) plus sanitizer and CPU-only trees:
+`metal-asan-ubsan`, `metal-tsan`, `cpu-only` and `cpu-asan-ubsan`.
 
 ```sh
 cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON
@@ -50,6 +54,17 @@ The final command uses PyArrow as an independent oracle and ctypes to call
 `libmetalarrow`. With `MA_S1_POISON=1` the Python suites create contexts that
 poison unwritten output bytes; ctest registers poisoned native runs too. See the [current Arrow validation evidence](bench/results/s1-arrow/validation.md)
 and the [first foundation checkpoint](bench/results/s1/validation.md).
+New GPU routes follow the [kernel conventions](docs/s1/kernel-conventions.md)
+and [ABI conventions](docs/s1/abi-conventions.md). Their native tests build on
+`tests/native/route_harness.hpp`, which compares the CPU route with forced GPU
+and also checks command-buffer counts, memory budgets and steady-state reuse.
+The [mutation runner](docs/s1/mutations.md) checks that the tests notice
+seeded bugs:
+
+```sh
+python3 tests/mutation/run.py --suite tests/mutation/seed.json
+python3 tests/mutation/run.py --suite tests/mutation/x0.json
+```
 `include/ma_runtime.h` provides synchronous immutable storage, explicit import
 copy policies, memory counters and checked operations. Forced GPU execution of
 the raw primitives runs Metal kernels on Metal-storage contexts, matches the
@@ -239,7 +254,7 @@ ctest --test-dir .build/s0 --output-on-failure
 ```
 
 The physical Metal probe requires Apple Silicon, Xcode, nanobind and PyArrow
-headers. It uses the sibling metal-graph's existing metal-cpp headers by default.
+headers. It uses the vendored metal-cpp headers in `third_party/metal-cpp` by default.
 Neither libarrow nor MLX is linked into the native probe.
 
 ```sh

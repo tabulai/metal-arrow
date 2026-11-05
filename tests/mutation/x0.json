@@ -1,0 +1,204 @@
+{
+  "schema": 1,
+  "description": "X0: the correctness fixes (filter positions without a host zero fill, invert null counts and seen bitmap, the pandas lexsort signed-zero fallback), the Batch dispatch guards and telemetry, and the shared LSD radix helpers that sort_pairs, sort_positions and radix_order now use.",
+  "timeout": 180,
+  "mutants": [
+    {
+      "id": "x0-filter-zero-total",
+      "file": "src/runtime/gpu_columns.cpp",
+      "find": "        std::memcpy(mutable_data(positions.get()), &zero, sizeof(zero));",
+      "replace": "        (void)zero;",
+      "tests": ["^gpu_columns$"],
+      "note": "A filter of zero rows dispatches no scan, so the host writes the zero total itself; without it the unfilled positions buffer supplies a poisoned selected-row count."
+    },
+    {
+      "id": "x0-invert-null-sum",
+      "file": "src/runtime/gpu_columns.cpp",
+      "find": "            nulls += tile_nulls;",
+      "replace": "            nulls += tile ? tile_nulls : 0;",
+      "tests": ["^gpu_columns$"],
+      "note": "Column inversion sums its per-tile null counts from one host view; skipping the first tile undercounts the unwritten rows, so the validity bitmap and null count disagree with the CPU."
+    },
+    {
+      "id": "x0-invert-first-bitmap",
+      "file": "src/runtime/gpu_columns.cpp",
+      "find": "    auto seen = allocate(context, seen_bytes, Fill::zero);",
+      "replace": "    auto seen = allocate(context, seen_bytes, Fill::unfilled);",
+      "tests": ["^gpu_columns$"],
+      "note": "The first inversion check now relies on a zero-filled seen bitmap instead of a host memset; in a poisoned context unfilled storage starts every word at 0xA5A5A5A5, so half the targets (target 0 among them) read as already seen and a full permutation reports a repeat."
+    },
+    {
+      "id": "x0-invert-recheck-clear",
+      "file": "src/runtime/gpu_columns.cpp",
+      "find": "        if (clear) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(seen_bytes));",
+      "replace": "        (void)clear;",
+      "tests": ["^gpu_columns$"],
+      "note": "When a repeat and an out-of-range row both occur, the re-check over the rows before the out-of-range one must start from an empty bitmap; stale bits from the full check report a repeat that only occurs later."
+    },
+    {
+      "id": "x0-lexsort-signed-zero",
+      "file": "python/metal_arrow/pandas/_patch.py",
+      "find": "        if _mixed_zero_signs(column):",
+      "replace": "        if False:",
+      "python": ["python3 -B -m unittest discover -s tests/pandas -k test_signed_zero"],
+      "note": "Without the signed-zero fallback the native multi-key sort returns a permutation where pandas 3.0.5 raises 'Categorical categories must be unique'."
+    },
+    {
+      "id": "x0-guard-bound-buffers",
+      "file": "src/runtime/metal_compute.cpp",
+      "find": "if (count > max_bound_buffers)",
+      "replace": "if (count > max_bound_buffers + 1)",
+      "tests": ["^batch_guards$"],
+      "note": "A dispatch with 31 buffers after the parameters would overrun the 31-entry argument table."
+    },
+    {
+      "id": "x0-guard-params-multiple",
+      "file": "src/runtime/metal_compute.cpp",
+      "find": "if (bytes % 8 || bytes > max_params_bytes)",
+      "replace": "if (bytes > max_params_bytes)",
+      "tests": ["^batch_guards$"],
+      "note": "Parameters that are not a multiple of 8 bytes reach setBytes."
+    },
+    {
+      "id": "x0-guard-params-size",
+      "file": "src/runtime/metal_compute.cpp",
+      "find": "if (bytes % 8 || bytes > max_params_bytes)",
+      "replace": "if (bytes % 8 || bytes > max_params_bytes + 8)",
+      "tests": ["^batch_guards$"],
+      "note": "setBytes takes at most 4 KiB; 4104 bytes of parameters must be refused."
+    },
+    {
+      "id": "x0-guard-limit-constant",
+      "file": "src/runtime/metal_compute.hpp",
+      "find": "inline constexpr size_t max_bound_buffers = 30;",
+      "replace": "inline constexpr size_t max_bound_buffers = 31;",
+      "tests": ["^batch_guards$", "^batch_guards_validated$"],
+      "note": "The binding limit itself: index 0 holds the parameters, so 30 buffers fill the table."
+    },
+    {
+      "id": "x0-guard-use-dedupe",
+      "file": "src/runtime/metal_compute.cpp",
+      "find": "    resources.erase(std::unique(resources.begin(), resources.end()), resources.end());",
+      "replace": "",
+      "tests": ["^batch_guards$", "^gpu_columns$"],
+      "equivalent": "useResources accepts a resource more than once; dropping the dedupe only lengthens the declared list, which no result or counter observes.",
+      "note": "Chunks of one column often share an allocation; use() declares each resource once."
+    },
+    {
+      "id": "x0-host-wait-recorded",
+      "file": "src/runtime/metal_compute.cpp",
+      "find": "    record_host_wait(context_, ",
+      "replace": "    if (false) record_host_wait(context_, ",
+      "tests": ["^gpu_primitives$", "^batch_guards$"],
+      "note": "commit_and_wait must add each command buffer's commit-to-wake time to host_wait_ns."
+    },
+    {
+      "id": "x0-fill-bytes-zeroed",
+      "file": "src/runtime/storage.cpp",
+      "find": "        return capacity;\n",
+      "replace": "        return 0;\n",
+      "tests": ["^buffer_cache$", "^buffer_cache_shared_storage$"],
+      "note": "Zeroed storage counts its whole capacity in host_fill_bytes."
+    },
+    {
+      "id": "x0-fill-bytes-padding",
+      "file": "src/runtime/storage.cpp",
+      "find": "    return capacity - logical;",
+      "replace": "    return capacity;",
+      "tests": ["^buffer_cache$", "^buffer_cache_shared_storage$"],
+      "note": "Storage that producers fill completely counts only its zeroed padding in host_fill_bytes; poisoning is not counted."
+    },
+    {
+      "id": "x0-radix-shared-digit",
+      "file": "src/runtime/gpu_primitives.cpp",
+      "find": "            shared = keys == count;",
+      "replace": "            shared = keys != 0;",
+      "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
+      "note": "A digit pass is skipped only when one bucket holds every key; skipping any digit with an occupied bucket leaves keys unsorted by it."
+    },
+    {
+      "id": "x0-radix-ping-pong",
+      "file": "src/runtime/gpu_primitives.cpp",
+      "find": "        const bool last = (digits.size() - 1 - pass) % 2 == 0;",
+      "replace": "        const bool last = (digits.size() - pass) % 2 == 0;",
+      "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
+      "note": "Passes ping-pong so that the last one writes the targets; off by one, the result lands in scratch (or a single pass has no scratch)."
+    },
+    {
+      "id": "x0-radix-offset-reset",
+      "file": "src/runtime/gpu_primitives.cpp",
+      "find": "        step.key_offset = step.value_offset = 0;",
+      "replace": "        step.value_offset = 0;",
+      "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
+      "note": "After the first pass the keys live in new buffers bound at their start; keeping the input's element offset reads past the sorted keys."
+    },
+    {
+      "id": "x0-radix-iota-reset",
+      "file": "src/runtime/gpu_primitives.cpp",
+      "find": "        step.iota_values = 0;",
+      "replace": "",
+      "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
+      "note": "Only the first pass writes source positions; later passes must move the values the previous pass wrote."
+    },
+    {
+      "id": "x0-radix-histogram-check",
+      "file": "src/runtime/gpu_construction.cpp",
+      "find": "    if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, \"sort key has bits above key_bits\");",
+      "replace": "",
+      "tests": ["^construction$", "^construction_shared_storage$"],
+      "note": "radix_order must still reject keys with bits above key_bits after its histogram phase moved into encode_global_histograms."
+    },
+    {
+      "id": "x0-static-assert-multiple",
+      "file": "src/runtime/metal_compute.hpp",
+      "find": "static_assert(sizeof(Params) % 8 == 0,",
+      "replace": "static_assert(true,",
+      "tests": ["^batch_params_not_multiple_of_8$"],
+      "compile_time": "a static_assert emits no code; batch_params_not_multiple_of_8 compiles a 12-byte parameter struct against the header.",
+      "note": "Typed dispatches must refuse, at compile time, parameter structs that are not a multiple of 8 bytes."
+    },
+    {
+      "id": "x0-static-assert-trivial",
+      "file": "src/runtime/metal_compute.hpp",
+      "find": "static_assert(std::is_trivially_copyable_v<Params>,",
+      "replace": "static_assert(true,",
+      "tests": ["^batch_params_not_trivially_copyable$"],
+      "compile_time": "a static_assert emits no code; batch_params_not_trivially_copyable compiles a std::string parameter struct against the header.",
+      "note": "Typed dispatches must refuse, at compile time, parameters that setBytes cannot copy bytewise."
+    },
+    {
+      "id": "x0-static-assert-size",
+      "file": "src/runtime/metal_compute.hpp",
+      "find": "static_assert(sizeof(Params) <= max_params_bytes,",
+      "replace": "static_assert(sizeof(Params) <= max_params_bytes + 8,",
+      "tests": ["^batch_params_over_4_kib$"],
+      "compile_time": "a static_assert emits no code; batch_params_over_4_kib compiles a 4,104-byte parameter struct against the header.",
+      "note": "Typed dispatches must refuse, at compile time, parameters above setBytes' 4 KiB limit."
+    },
+    {
+      "id": "x0-inventory-cap",
+      "file": "tests/native/kernel_inventory_test.cpp",
+      "find": "constexpr NS::UInteger threadgroup_memory_cap = 16384;",
+      "replace": "constexpr NS::UInteger threadgroup_memory_cap = 32768;",
+      "tests": ["^kernel_inventory_rejects_memory$"],
+      "note": "The inventory enforces the 16 KiB static threadgroup-memory convention, not the 32 KiB device limit; its fixture declares 20 KiB."
+    },
+    {
+      "id": "x0-inventory-prefix",
+      "file": "tests/native/kernel_inventory_test.cpp",
+      "find": "if (!name.starts_with(\"ma_\")) fail(",
+      "replace": "if (false) fail(",
+      "tests": ["^kernel_inventory_rejects_name$"],
+      "note": "The inventory refuses kernels without the ma_ prefix; its fixture holds one."
+    },
+    {
+      "id": "x0-use-write-usage",
+      "file": "src/runtime/metal_compute.cpp",
+      "find": "    encoder_->useResources(resources.data(), resources.size(), usage);",
+      "replace": "    encoder_->useResources(resources.data(), resources.size(), MTL::ResourceUsageRead);",
+      "tests": ["^batch_guards$", "^gpu_columns$", "^gpu_columns_validated$"],
+      "equivalent": "Every X0 caller declares read access, the default; no route yet writes through an address table. Selection v2's output-address tables (F2b) are the first writers and must add the test that kills this mutant.",
+      "note": "use() passes the declared usage to useResources, so buffers that kernels write through GPU addresses are declared writable."
+    }
+  ]
+}

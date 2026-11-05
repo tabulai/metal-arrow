@@ -13,52 +13,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
-#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s failed line %d: %s\n", __FILE__, __LINE__, #x); std::abort(); } } while (0)
+#include "route_harness.hpp"
 
 namespace {
-using Bytes = std::vector<uint8_t>;
-uint32_t storage = MA_BUFFER_CPU;
-bool gpu_available = false;
-uint64_t comparisons = 0;
-
-struct Context {
-    ma_context* handle = nullptr;
-    explicit Context(uint64_t limit = 2ull << 30) {
-        ma_context_options options{};
-        options.struct_size = sizeof(options);
-        options.abi_version = MA_RUNTIME_ABI_VERSION;
-        options.storage_kind = storage;
-        options.flags = MA_CONTEXT_POISON_UNWRITTEN;
-        options.memory_limit_bytes = limit;
-        CHECK(ma_context_create(&options, &handle) == MA_OK);
-    }
-    ~Context() { ma_context_release(handle); }
-    Context(const Context&) = delete;
-    Context& operator=(const Context&) = delete;
-};
-struct Buffer {
-    ma_buffer* handle = nullptr;
-    Buffer() = default;
-    Buffer(Buffer&& other) noexcept : handle(std::exchange(other.handle, nullptr)) {}
-    Buffer& operator=(Buffer&& other) noexcept {
-        std::swap(handle, other.handle);
-        return *this;
-    }
-    ~Buffer() { ma_buffer_release(handle); }
-};
-Bytes bytes(const ma_buffer* buffer) {
-    const void* data = nullptr;
-    uint64_t size = 0;
-    CHECK(ma_buffer_data(buffer, &data, &size) == MA_OK);
-    const auto* begin = static_cast<const uint8_t*>(data);
-    return size ? Bytes(begin, begin + size) : Bytes{};
-}
+using namespace route_harness;
 template<class T> Bytes raw(const std::vector<T>& values) {
     Bytes result(values.size() * sizeof(T));
     if (!values.empty()) std::memcpy(result.data(), values.data(), result.size());
@@ -70,26 +35,6 @@ template<class T> std::vector<T> as(const Bytes& data) {
     if (!data.empty()) std::memcpy(result.data(), data.data(), data.size());
     return result;
 }
-std::string diagnostic(ma_context* context) {
-    char text[512];
-    CHECK(ma_context_error_copy(context, text, sizeof(text)) == MA_OK);
-    return text;
-}
-ma_memory_info memory(ma_context* context) {
-    ma_memory_info info{};
-    info.struct_size = sizeof(info);
-    info.abi_version = MA_RUNTIME_ABI_VERSION;
-    CHECK(ma_context_memory_info(context, &info) == MA_OK);
-    return info;
-}
-uint64_t gpu_operations(ma_context* context) {
-    ma_execution_info info{};
-    info.struct_size = sizeof(info);
-    info.abi_version = MA_RUNTIME_ABI_VERSION;
-    CHECK(ma_context_execution_info(context, &info) == MA_OK);
-    return info.gpu_operations;
-}
-
 // Input bytes after one element of 0xA5 filler, so routes honour values_offset.
 struct Input {
     Buffer buffer;
@@ -111,71 +56,6 @@ struct Input {
         }
     }
 };
-
-// One route's observable result: status, diagnostic and every output's bytes.
-struct Outcome {
-    ma_status status = MA_OK;
-    std::string message;
-    std::vector<Bytes> outputs;
-    std::vector<bool> present;
-    uint64_t length = 0, nulls = 0;
-    bool operator==(const Outcome&) const = default;
-    void keep(ma_buffer* buffer) {
-        present.push_back(buffer != nullptr);
-        outputs.push_back(buffer ? bytes(buffer) : Bytes{});
-        ma_buffer_release(buffer);
-    }
-    const Bytes& operator[](size_t index) const { return outputs[index]; }
-};
-void explain(const Outcome& cpu, const Outcome& gpu) {
-    std::fprintf(stderr, "CPU %d '%s' / GPU %d '%s'\n", cpu.status, cpu.message.c_str(), gpu.status,
-                 gpu.message.c_str());
-    for (size_t index = 0; index < std::min(cpu.outputs.size(), gpu.outputs.size()); ++index) {
-        const auto& left = cpu.outputs[index];
-        const auto& right = gpu.outputs[index];
-        if (left.size() != right.size()) {
-            std::fprintf(stderr, "output %zu: %zu vs %zu bytes\n", index, left.size(), right.size());
-            continue;
-        }
-        const auto difference = std::mismatch(left.begin(), left.end(), right.begin());
-        if (difference.first != left.end())
-            std::fprintf(stderr, "output %zu: first difference at byte %td (%u vs %u)\n", index,
-                         difference.first - left.begin(), *difference.first, *difference.second);
-    }
-}
-// The CPU route, then forced GPU: identical outcomes when the GPU is
-// available, MA_ENOTSUP or the CPU's own structural failure otherwise; GPU
-// counters move only for a successful GPU route; no storage leaks.
-template<class Run> Outcome both(ma_context* context, Run&& run) {
-    const auto baseline = memory(context);
-    const uint64_t before = gpu_operations(context);
-    Outcome cpu = run(MA_EXECUTION_CPU);
-    if (cpu.status != MA_OK) cpu.message = diagnostic(context);
-    CHECK(gpu_operations(context) == before);
-    Outcome gpu = run(MA_EXECUTION_GPU);
-    if (gpu.status != MA_OK) gpu.message = diagnostic(context);
-    if (gpu_available) {
-        if (!(gpu == cpu)) {
-            explain(cpu, gpu);
-            CHECK(gpu == cpu);
-        }
-        CHECK(gpu_operations(context) == before + (gpu.status == MA_OK));
-    } else {
-        CHECK(gpu.status == MA_ENOTSUP || (gpu.status == cpu.status && gpu.message == cpu.message));
-    }
-    const auto end = memory(context);
-    CHECK(end.owned_bytes == baseline.owned_bytes && end.reserved_bytes == 0);
-    CHECK(end.allocation_count == baseline.allocation_count);
-    ++comparisons;
-    return cpu;
-}
-void expect(const Outcome& outcome, ma_status status, const char* message) {
-    if (outcome.status != status || outcome.message != message) {
-        std::fprintf(stderr, "got %d '%s', expected %d '%s'\n", outcome.status, outcome.message.c_str(), status,
-                     message);
-        CHECK(false);
-    }
-}
 
 ma_buffer* const sentinel = reinterpret_cast<ma_buffer*>(uintptr_t{0x1110});
 
@@ -337,6 +217,19 @@ void positions_routes() {
             }
         }
     }
+    // A key with a bit above key_bits is refused before any output, on both
+    // routes, wherever it sits (the GPU checks it in the digit-histogram pass).
+    for (const uint64_t count : {1ull, 4097ull, 70001ull}) {
+        for (const uint64_t row : {uint64_t{0}, count / 2, count - 1}) {
+            auto keys = random_values<uint32_t>(rng, count, 1ull << 9);
+            keys[row] = 1u << 9;
+            Input input(context.handle, raw(keys), 4);
+            expect(both(context.handle, [&](ma_execution mode) {
+                       return positions(context.handle, input.view, 9, 0, 8, mode);
+                   }),
+                   MA_EINVAL, "sort key has bits above key_bits");
+        }
+    }
 }
 
 void gather_routes() {
@@ -356,6 +249,28 @@ void gather_routes() {
             for (uint32_t index : indices)
                 expected.insert(expected.end(), values.begin() + index * width, values.begin() + (index + 1) * width);
             CHECK(outcome.status == MA_OK && outcome[0] == expected);
+            // An index equal to the source length is the first one outside it.
+            if (count) {
+                for (const uint64_t row : {uint64_t{0}, count - 1}) {
+                    for (const uint32_t index_width : {4u, 8u}) {
+                        Bytes outside;
+                        if (index_width == 4) {
+                            auto narrow = indices;
+                            narrow[row] = static_cast<uint32_t>(rows);
+                            outside = raw(narrow);
+                        } else {
+                            std::vector<uint64_t> wide(indices.begin(), indices.end());
+                            wide[row] = rows;
+                            outside = raw(wide);
+                        }
+                        Input bad(context.handle, outside, index_width);
+                        expect(both(context.handle, [&](ma_execution mode) {
+                                   return gather(context.handle, source.view, bad.view, mode);
+                               }),
+                               MA_EINVAL, "gather index is outside the source range");
+                    }
+                }
+            }
         }
     }
 }
@@ -385,6 +300,11 @@ void symmetrize_routes() {
         CHECK(outcome.status == MA_OK && outcome.length == out_rows.size());
         CHECK(as<uint64_t>(outcome[0]) == out_rows && as<uint64_t>(outcome[1]) == out_columns);
         CHECK(as<uint32_t>(outcome[2]) == out_values && as<uint64_t>(outcome[3]) == ids);
+        // A limit equal to the entry count admits it; one less refuses it.
+        const auto exact = both(context.handle, [&](ma_execution mode) {
+            return symmetrize(context.handle, first.view, second.view, &values.view, vertices, out_rows.size(), 8, mode);
+        });
+        CHECK(exact == outcome);
         if (count) {
             expect(both(context.handle, [&](ma_execution mode) {
                        return symmetrize(context.handle, first.view, second.view, nullptr, vertices, out_rows.size() - 1,
@@ -595,9 +515,9 @@ void segment_routes() {
         CHECK(cpu.status == MA_OK);
         const auto sums = as<float>(cpu[0]);
         CHECK(sums[0] == 0.5f * tiny && sums[0] != 0.0f && std::isinf(sums[1]) && sums[1] > 0);
-        auto gpu = reduce(context.handle, bounds.view, source.view, options, MA_EXECUTION_GPU);
-        CHECK(gpu.status == MA_ENOTSUP);
-        if (gpu_available) CHECK(diagnostic(context.handle) == "GPU segment reductions support integer values");
+        gpu_rejects(context.handle,
+                    [&](ma_execution mode) { return reduce(context.handle, bounds.view, source.view, options, mode); },
+                    MA_ENOTSUP, "GPU segment reductions support integer values");
     }
     // A hub segment spanning many tree levels, and an exact overflow.
     std::vector<int64_t> values(300000, 3);
@@ -627,25 +547,124 @@ void budget_failures() {
     expect(both(context.handle, [&](ma_execution mode) { return histogram(context.handle, keys.view, 1ull << 30, 4, mode); }),
            MA_EOOM, outcome.message.c_str());
 }
+
+// Command buffers per successful forced-GPU route: one per host wait at a
+// data-dependent boundary (ADR 0009). The command-buffer diet (X2) lowers
+// several of these on purpose; a change anywhere else is a regression.
+void command_buffer_counts() {
+    Context context;
+    std::mt19937_64 rng(31);
+    const uint64_t count = 70001, vertices = 5000;
+    const auto keys = random_values<uint32_t>(rng, count, vertices), targets = random_values<uint32_t>(rng, count, vertices);
+    const auto weights = random_values<uint64_t>(rng, count, 1000);
+    Input key_input(context.handle, raw(keys), 4), target_input(context.handle, raw(targets), 4);
+    Input weight_input(context.handle, raw(weights), 8);
+    std::vector<uint32_t> sorted = keys;
+    std::sort(sorted.begin(), sorted.end());
+    Input sorted_input(context.handle, raw(sorted), 4);
+    std::vector<uint64_t> offsets{0};
+    for (uint64_t end = 7; end < count; end += 1 + rng() % 13) offsets.push_back(end);
+    offsets.push_back(count);
+    Input offset_input(context.handle, raw(offsets), 8);
+    const auto ok = [&](auto&& run) { CHECK(both(context.handle, run).status == MA_OK); };
+    {
+        const auto scope = expect_command_buffers(2); // range check; counts
+        ok([&](ma_execution mode) { return histogram(context.handle, key_input.view, vertices, 4, mode); });
+    }
+    {
+        const auto scope = expect_command_buffers(2); // digit histograms; radix passes
+        ok([&](ma_execution mode) { return positions(context.handle, key_input.view, 13, 0, 8, mode); });
+    }
+    {
+        const auto scope = expect_command_buffers(2); // index check; gather
+        ok([&](ma_execution mode) { return gather(context.handle, weight_input.view, key_input.view, mode); });
+    }
+    {
+        const auto scope = expect_command_buffers(3); // endpoint check; tile counts and scan; emit
+        ok([&](ma_execution mode) {
+            return symmetrize(context.handle, key_input.view, target_input.view, &weight_input.view, vertices,
+                              UINT64_MAX, 8, mode);
+        });
+    }
+    {
+        const auto scope = expect_command_buffers(4); // check; radix order (2); offsets and gathers
+        const auto options = csr_options(vertices, vertices, 4, 4);
+        ok([&](ma_execution mode) {
+            return csr(context.handle, key_input.view, target_input.view, &weight_input.view, options, mode);
+        });
+    }
+    {
+        const auto scope = expect_command_buffers(2); // run counts and scan; emit
+        ok([&](ma_execution mode) { return boundaries(context.handle, sorted_input.view, mode); });
+    }
+    {
+        const auto scope = expect_command_buffers(4); // order check; block starts; partials and levels; write
+        const auto options = segment_options(MA_SEGMENT_SUM, MA_VALUE_INT64, 0);
+        ok([&](ma_execution mode) { return reduce(context.handle, offset_input.view, weight_input.view, options, mode); });
+    }
+}
+
+// Every limit from "inputs only" to generous: identical outcomes or MA_EOOM
+// that publishes and leaks nothing, monotone in the limit.
+void budget_sweeps() {
+    std::mt19937_64 rng(32);
+    const uint64_t count = 40000, vertices = 3000;
+    const auto keys = random_values<uint32_t>(rng, count, vertices);
+    const auto targets = random_values<uint64_t>(rng, count, vertices);
+    std::vector<uint64_t> extras; // every 16 KiB page up to 2 MiB, then generous
+    for (uint64_t extra = 0; extra <= (2ull << 20); extra += 16384) extras.push_back(extra);
+    extras.push_back(64ull << 20);
+    const auto csr_admission = budget_sweep(
+        [&](ma_context* context) {
+            auto rows = std::make_shared<Input>(context, raw(keys), 4);
+            auto columns = std::make_shared<Input>(context, raw(targets), 8);
+            return [=](ma_execution mode) {
+                return csr(context, rows->view, columns->view, nullptr, csr_options(vertices, vertices, 8, 4), mode);
+            };
+        },
+        extras);
+    const auto sort_admission = budget_sweep(
+        [&](ma_context* context) {
+            auto rows = std::make_shared<Input>(context, raw(keys), 4);
+            return [=](ma_execution mode) { return positions(context, rows->view, 12, 1, 4, mode); };
+        },
+        extras);
+    // The GPU's charged scratch never admits it below the CPU route's own need.
+    if (settings().gpu_available) CHECK(csr_admission.gpu >= csr_admission.cpu && sort_admission.gpu >= sort_admission.cpu);
+    if (settings().gpu_available)
+        std::printf("budget sweeps: admitted at %llu (CPU) / %llu (GPU) bytes above the inputs for CSR, %llu / %llu "
+                    "for sort positions\n",
+                    static_cast<unsigned long long>(csr_admission.cpu), static_cast<unsigned long long>(csr_admission.gpu),
+                    static_cast<unsigned long long>(sort_admission.cpu),
+                    static_cast<unsigned long long>(sort_admission.gpu));
+}
+
+// Repeated forced-GPU calls: identical bytes, no native allocation once warm,
+// and identical bytes again while the buffer cache churns.
+void steady_states() {
+    Context context;
+    std::mt19937_64 rng(33);
+    const uint64_t count = 100003, vertices = 7000;
+    const auto keys = random_values<uint32_t>(rng, count, vertices);
+    const auto targets = random_values<uint64_t>(rng, count, vertices);
+    Input rows(context.handle, raw(keys), 4), columns(context.handle, raw(targets), 8);
+    const auto options = csr_options(vertices, vertices, 4, 8);
+    const auto build = [&](ma_execution mode) { return csr(context.handle, rows.view, columns.view, nullptr, options, mode); };
+    const auto sort = [&](ma_execution mode) { return positions(context.handle, rows.view, 13, 0, 8, mode); };
+    steady_state(context.handle, build);
+    steady_state(context.handle, sort);
+    jittered_steady_state(context.handle, build, 12, 34);
+    jittered_steady_state(context.handle, sort, 12, 35);
+}
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage = MA_BUFFER_METAL;
+    auto& state = settings();
+    if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) state.storage = MA_BUFFER_METAL;
     else if (argc != 1) return 2;
-    if (storage == MA_BUFFER_METAL) {
-        // A core without Metal refuses Metal storage; then only the CPU route runs.
-        ma_context_options options{};
-        options.struct_size = sizeof(options);
-        options.abi_version = MA_RUNTIME_ABI_VERSION;
-        options.storage_kind = MA_BUFFER_METAL;
-        options.memory_limit_bytes = 1 << 20;
-        ma_context* probe = nullptr;
-        CHECK(ma_context_create(&options, &probe) == MA_OK);
-        ma_buffer* buffer = nullptr;
-        gpu_available = ma_buffer_zeros(probe, 8, &buffer) == MA_OK;
-        ma_buffer_release(buffer);
-        ma_context_release(probe);
-        CHECK(gpu_available);
+    if (state.storage == MA_BUFFER_METAL) {
+        state.gpu_available = metal_available();
+        CHECK(state.gpu_available);
     }
     histogram_routes();
     positions_routes();
@@ -655,7 +674,10 @@ int main(int argc, char** argv) {
     boundary_routes();
     segment_routes();
     budget_failures();
-    std::printf("construction routes: %llu comparisons (%s)\n", static_cast<unsigned long long>(comparisons),
-                gpu_available ? "CPU and forced GPU" : "CPU; forced GPU refused");
+    command_buffer_counts();
+    budget_sweeps();
+    steady_states();
+    std::printf("construction routes: %llu comparisons (%s)\n", static_cast<unsigned long long>(state.comparisons),
+                state.gpu_available ? "CPU and forced GPU" : "CPU; forced GPU refused");
     return 0;
 }

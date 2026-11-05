@@ -389,6 +389,28 @@ void fork_leaves_the_cache_alone() {
     ma_buffer_release(reused);
 }
 
+// host_fill_bytes counts what the host zero-fills: a zeroed buffer's whole
+// capacity, only the padding of a complete producer's buffer, again when
+// storage is served from the cache, and never the test-only poison.
+void host_fill_bytes_count_zeroing(uint32_t kind) {
+    for (const uint32_t flags : {0u, uint32_t{MA_CONTEXT_POISON_UNWRITTEN}}) {
+        Context ctx(kind, 64 << 20, flags);
+        const uint64_t start = counters(ctx.handle).host_fill_bytes;
+        const uint64_t owned = memory(ctx.handle).owned_bytes;
+        ma_buffer* zeroed = zeros(ctx.handle, 1000);
+        const uint64_t capacity = memory(ctx.handle).owned_bytes - owned;
+        CHECK(capacity >= 1000 && counters(ctx.handle).host_fill_bytes == start + capacity);
+        const Bytes data(1000, 0x5a);
+        ma_buffer* copied = copy(ctx.handle, data);
+        CHECK(counters(ctx.handle).host_fill_bytes == start + capacity + (capacity - data.size()));
+        ma_buffer_release(zeroed);
+        ma_buffer* again = zeros(ctx.handle, 1000); // Metal: the released buffer, from the cache
+        CHECK(counters(ctx.handle).host_fill_bytes == start + 2 * capacity + (capacity - data.size()));
+        ma_buffer_release(again);
+        ma_buffer_release(copied);
+    }
+}
+
 void cpu_storage_never_caches() {
     Context ctx(MA_BUFFER_CPU);
     CHECK(cache_limit(ctx.handle) == 0);
@@ -407,6 +429,7 @@ int main(int argc, char** argv) {
     const bool metal = argc == 2 && std::strcmp(argv[1], "--metal") == 0;
     cpu_storage_never_caches();
     poison_is_invisible_to_complete_producers(MA_BUFFER_CPU);
+    host_fill_bytes_count_zeroing(MA_BUFFER_CPU);
     if (!metal) {
         std::puts("CPU storage never caches buffers; poison stays invisible to complete producers");
         return 0;
@@ -415,6 +438,7 @@ int main(int argc, char** argv) {
     reuse_by_capacity();
     reused_storage_is_reinitialized();
     poison_is_invisible_to_complete_producers(MA_BUFFER_METAL);
+    host_fill_bytes_count_zeroing(MA_BUFFER_METAL);
     eviction_under_budget_pressure();
     cache_limit_bounds_idle_storage();
     trim_and_context_release();

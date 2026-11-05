@@ -14,8 +14,16 @@ target_include_directories(ma_contract PUBLIC include)
 set_target_properties(ma_contract PROPERTIES POSITION_INDEPENDENT_CODE ON)
 find_package(Threads REQUIRED)
 option(MA_ENABLE_METAL "Enable lazy shared Metal storage in the native core" OFF)
-set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../metal-graph/third_party/metal-cpp"
+# Vendored Apple metal-cpp headers (third_party/metal-cpp/PINNED_VERSION.md).
+set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/metal-cpp"
   CACHE PATH "metal-cpp header directory")
+# Build trees configured before the headers were vendored cached the sibling
+# metal-graph checkout as the default; move them to the pinned copy.
+if(MA_METAL_CPP_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/../metal-graph/third_party/metal-cpp")
+  message(STATUS "MA_METAL_CPP_DIR: replacing the old sibling default with third_party/metal-cpp")
+  set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/metal-cpp"
+    CACHE PATH "metal-cpp header directory" FORCE)
+endif()
 add_library(macore SHARED src/runtime/storage.cpp src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
   src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
   src/column/selection.cpp src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
@@ -38,7 +46,8 @@ if(MA_ENABLE_METAL)
   find_program(XCRUN xcrun REQUIRED)
   set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
     src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal)
-  set(MA_METAL_HEADERS src/kernels/ma_kernels.h src/kernels/ma_msl.h)
+  # Every kernel header: an edit to any of them recompiles every kernel.
+  file(GLOB MA_METAL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.h)
   set(_ma_air_files)
   foreach(_source IN LISTS MA_METAL_SOURCES)
     get_filename_component(_name ${_source} NAME_WE)
@@ -62,7 +71,7 @@ if(MA_ENABLE_METAL)
     VERBATIM)
   set(MA_METALLIB_C ${CMAKE_CURRENT_BINARY_DIR}/kernels/metallib_embedded.c)
   add_custom_command(OUTPUT ${MA_METALLIB_C}
-    COMMAND ${CMAKE_COMMAND} -DIN=${MA_METALLIB} -DOUT=${MA_METALLIB_C}
+    COMMAND ${CMAKE_COMMAND} -DIN=${MA_METALLIB} -DOUT=${MA_METALLIB_C} -DNAME=ma_metallib
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedMetallib.cmake
     DEPENDS ${MA_METALLIB} cmake/EmbedMetallib.cmake
     COMMENT "Embedding metal_arrow.metallib"
@@ -78,6 +87,38 @@ else()
   target_sources(macore PRIVATE src/runtime/metal_disabled.cpp)
 endif()
 enable_testing()
+# Registers one native test executable under the GPU configurations it
+# supports, keeping the established test names:
+#   PLAIN      <name>, the executable as built (contexts choose their storage)
+#   POISONED   <name>_poisoned, unwritten output bytes read 0xA5
+#   METAL      <name>_shared_storage, with METAL_ARG (Metal builds only)
+#   VALIDATED  <name>_validated, under the Metal API validator, which aborts on
+#              misuse, and shader validation, whose reports fail the test
+#              (Metal builds only; METAL_ARG is passed when given). It also
+#              sets MA_ASSERT_INTERNAL=1, reserved for routes that skip checks on
+#              data they produced themselves: they will run those checks as
+#              assertions (ADR 0009). No route skips one yet.
+# ma_add_gpu_test(<name> <target> [PLAIN] [POISONED] [METAL] [VALIDATED]
+#             [METAL_ARG <arg>] [ARGS <args>...])
+function(ma_add_gpu_test name target)
+  cmake_parse_arguments(MA "PLAIN;POISONED;METAL;VALIDATED" "METAL_ARG" "ARGS" ${ARGN})
+  if(MA_PLAIN)
+    add_test(NAME ${name} COMMAND ${target} ${MA_ARGS})
+  endif()
+  if(MA_POISONED)
+    add_test(NAME ${name}_poisoned COMMAND ${target} ${MA_ARGS})
+    set_tests_properties(${name}_poisoned PROPERTIES ENVIRONMENT MA_TEST_POISON_UNWRITTEN=1)
+  endif()
+  if(MA_ENABLE_METAL AND MA_METAL)
+    add_test(NAME ${name}_shared_storage COMMAND ${target} ${MA_METAL_ARG} ${MA_ARGS})
+  endif()
+  if(MA_ENABLE_METAL AND MA_VALIDATED)
+    add_test(NAME ${name}_validated COMMAND ${target} ${MA_METAL_ARG} ${MA_ARGS})
+    set_tests_properties(${name}_validated PROPERTIES
+      ENVIRONMENT "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1;MA_ASSERT_INTERNAL=1"
+      FAIL_REGULAR_EXPRESSION "executing kernel function;Invalid device;Invalid threadgroup")
+  endif()
+endfunction()
 add_executable(ma_contract_test tests/native/contract_test.cpp)
 target_link_libraries(ma_contract_test PRIVATE ma_contract)
 add_test(NAME descriptor_contract COMMAND ma_contract_test)
@@ -111,8 +152,11 @@ foreach(name IN ITEMS arrow_schema arrow_column arrow_stream arrow_selection arr
              construction)
   add_executable(ma_${name}_test tests/native/${name}_test.cpp)
   target_link_libraries(ma_${name}_test PRIVATE macore Threads::Threads)
-  add_test(NAME ${name} COMMAND ma_${name}_test)
+  if(NOT name STREQUAL "construction")
+    add_test(NAME ${name} COMMAND ma_${name}_test)
+  endif()
 endforeach()
+ma_add_gpu_test(construction ma_construction_test PLAIN METAL VALIDATED METAL_ARG --metal)
 # Unwritten output bytes read 0xA5 in these runs, not the zeros the tests expect.
 foreach(name IN ITEMS arrow_selection arrow_table encode)
   add_test(NAME ${name}_poisoned COMMAND ma_${name}_test)
@@ -125,23 +169,23 @@ if(MA_ENABLE_METAL)
   add_test(NAME sort_shared_storage COMMAND ma_sort_test --metal)
   add_test(NAME encode_shared_storage COMMAND ma_encode_test --metal)
   add_test(NAME buffer_cache_shared_storage COMMAND ma_buffer_cache_test --metal)
-  add_test(NAME construction_shared_storage COMMAND ma_construction_test --metal)
+  # GPU routes: plain, and under the Metal API and shader validators (these
+  # executables create Metal-storage, poisoned contexts themselves).
   add_executable(ma_gpu_test tests/native/gpu_test.cpp)
   target_link_libraries(ma_gpu_test PRIVATE macore Threads::Threads)
-  add_test(NAME gpu_primitives COMMAND ma_gpu_test)
+  ma_add_gpu_test(gpu_primitives ma_gpu_test PLAIN VALIDATED)
   add_executable(ma_gpu_columns_test tests/native/gpu_columns_test.cpp)
   target_link_libraries(ma_gpu_columns_test PRIVATE macore Threads::Threads)
-  add_test(NAME gpu_columns COMMAND ma_gpu_columns_test)
-  # The same routes under the Metal API validator, which aborts on misuse, and
-  # GPU shader validation. Shader validation only logs a bad access and lets the
-  # command buffer complete, so its reports go to stderr and fail the test.
-  add_test(NAME gpu_primitives_validated COMMAND ma_gpu_test)
-  add_test(NAME gpu_columns_validated COMMAND ma_gpu_columns_test)
-  add_test(NAME construction_validated COMMAND ma_construction_test --metal)
-  set_tests_properties(gpu_primitives_validated gpu_columns_validated construction_validated PROPERTIES
-    ENVIRONMENT "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1;MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1"
-    FAIL_REGULAR_EXPRESSION "executing kernel function;Invalid device;Invalid threadgroup")
+  ma_add_gpu_test(gpu_columns ma_gpu_columns_test PLAIN VALIDATED)
+  # Batch dispatch guards, through the core's internal C++ symbols.
+  add_executable(ma_batch_guard_test tests/native/batch_guard_test.cpp)
+  target_include_directories(ma_batch_guard_test PRIVATE src/runtime)
+  target_include_directories(ma_batch_guard_test SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
+  target_link_libraries(ma_batch_guard_test PRIVATE macore "-framework Metal" "-framework Foundation")
+  ma_add_gpu_test(batch_guards ma_batch_guard_test PLAIN VALIDATED)
 endif()
+# ABI layout and conformance tests, and the kernel inventory (Metal builds).
+include(tests/native/x0_tests.cmake)
 
 option(MA_S0_METAL_PROBE "Build the Python/Metal feasibility probe" OFF)
 if(MA_S0_METAL_PROBE)

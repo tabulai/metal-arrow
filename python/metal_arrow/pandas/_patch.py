@@ -262,6 +262,19 @@ def _positions(context, handle):
     return positions.to_numpy().astype(np.intp, copy=False)
 
 
+def _mixed_zero_signs(column):
+    """True when a float column holds both -0.0 and +0.0.
+
+    pandas orders multi-key sorts through Categorical codes, whose categories
+    come from Arrow hashing (-0.0 and +0.0 distinct) but must be unique under
+    pandas' own engine (-0.0 == +0.0), so pandas raises ValueError there."""
+    zeros = column.filter(pc.equal(column, pa.scalar(0, column.type)))
+    if len(zeros) < 2:
+        return False
+    signs = np.signbit(zeros.to_numpy())
+    return bool(signs.any()) and not bool(signs.all())
+
+
 def _arrow_key(k):
     from pandas.core.arrays.arrow.array import ArrowExtensionArray
     from pandas.core.construction import extract_array
@@ -284,9 +297,13 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
         reason = _gate("lexsort", rows, column.type, _sortable)
         if reason:
             return _fallback("lexsort", reason, original)
-        # pandas orders keys through Categorical codes; keep NaN on its path.
-        if pa.types.is_floating(column.type) and pc.any(pc.is_nan(column)).as_py():
-            return _fallback("lexsort", "float key with NaN", original)
+        # pandas orders keys through Categorical codes; keep NaN and the
+        # signed-zero pair (which makes pandas raise) on its path.
+        if pa.types.is_floating(column.type):
+            if pc.any(pc.is_nan(column)).as_py():
+                return _fallback("lexsort", "float key with NaN", original)
+            if _mixed_zero_signs(column):
+                return _fallback("lexsort", "float key with -0.0 and +0.0", original)
     if isinstance(orders, bool):
         ascending = [orders] * len(columns)
     elif orders is None:
