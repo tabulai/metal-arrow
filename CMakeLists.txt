@@ -27,7 +27,7 @@ endif()
 add_library(macore SHARED src/runtime/storage.cpp src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
   src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
   src/column/selection.cpp src/column/predicate.cpp src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
-  src/column/encode.cpp)
+  src/column/encode.cpp src/column/relational_join.cpp src/column/relational_group.cpp)
 add_library(metal_arrow::core ALIAS macore)
 set_target_properties(macore PROPERTIES OUTPUT_NAME metalarrow)
 target_include_directories(macore PUBLIC include)
@@ -46,7 +46,8 @@ if(MA_ENABLE_METAL)
   find_program(XCRUN xcrun REQUIRED)
   set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
     src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal
-    src/kernels/select.metal src/kernels/predicate.metal)
+    src/kernels/select.metal src/kernels/predicate.metal
+    src/kernels/relational_join.metal src/kernels/relational_group.metal)
   # Every kernel header: an edit to any of them recompiles every kernel.
   file(GLOB MA_METAL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.h)
   set(_ma_air_files)
@@ -79,7 +80,7 @@ if(MA_ENABLE_METAL)
     VERBATIM)
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
-    src/runtime/gpu_filter_count.cpp
+    src/runtime/gpu_filter_count.cpp src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
     ${MA_METALLIB_C})
   # Third-party headers: their pedantic warnings are not ours.
   target_include_directories(macore SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")

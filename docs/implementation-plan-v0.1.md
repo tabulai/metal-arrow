@@ -764,6 +764,11 @@ Release checks include clean wheel installation, explicit CPU and GPU paths, nat
 
 ## 15. Benchmarks and release gates
 
+[ADR 0008](adr/0008-pandas-p2-relational-pilot.md) amends the pandas rows below
+for the relational pilot. P2 is its binding performance workload. P1 and
+P1_REAL continue as correctness and small-input regression controls. The
+original tables retain the criteria used for the historical S0 records.
+
 ### 15.1 Evidence and workload selection
 
 During S0 choose and freeze input manifests, distributions, sizes, output schemas, semantic options, source versions and baseline scripts. Include real user-relevant fixtures and seeded stress distributions. Freeze them before tuning; an ADR that changes a workload requires rerunning all compared paths. A tiny smoke case, a realistic medium case and a large memory-budgeted case are needed for each consumer.

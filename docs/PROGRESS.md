@@ -1,5 +1,91 @@
 # Implementation progress
 
+## 2026-11-06 — R4 qualification on the M4 Max
+
+The frozen 16M Arrow pipeline passed both speed gates on pandas 3.0.5 and
+3.1.1. Against stock, first-use and resident speedups were 3.02× and 5.52× on
+3.0.5, and 2.57× and 4.59× on 3.1.1. Disabling the unique-key left join
+cost 413 ms and 319 ms respectively on repeated calls. All 6,712 timed
+trials matched their expected results and met the frozen memory budgets.
+
+**Both M4 versions are held.** Of the 90 latency controls per version,
+42 on 3.0.5 and 41 on 3.1.1 exceeded the 10% limit. Idle grouped sum at
+262,144 rows took about 14–15 ms with the candidate versus 9 ms with stock.
+The three new routes require an explicit pilot opt-in on the exact M4
+dependency locks. The public package range stays on pandas 3.0.x. Both
+M1 Ultra cells were withheld. [R4 evidence, ablations and release decision](../bench/results/pandas-dropin/r4-m4-max-2026-11-06/README.md)
+
+## 2026-11-06 — Unchanged pandas P2 pipeline on M4 Max (R3)
+
+The pandas 3.0.5 adapter now routes aligned boolean frame selection,
+unique-right left merge indexers and first-observed grouped int64 sums.
+On the frozen 16M Arrow case, stock pandas took 619.28 ms on first use and
+583.62 ms on repeated use. With all three routes enabled the medians were
+206.42 ms and 108.29 ms (3.00× and 5.39×). Turning off just the join raised
+the repeated median to 516.42 ms. All 240 timed calls and their intermediate
+replays matched the frozen oracle and stock layouts.
+
+The pilot is pinned to the M4 Max and its pandas 3.0.5 dependency stack.
+The [R3 report and single-route ablations](../bench/results/pandas-dropin/r3-m4-max-2026-11-06/README.md)
+include the shipped-adapter comparison, dispatch checks, peaks and paired
+confidence intervals. The second host, pandas 3.1.1 and the full R4
+regression matrix remain open.
+
+## 2026-11-06 — Faster explicit R2 filter and join
+
+On the M4 Max, 20 paired comparisons of the complete 16M explicit GPU pipeline
+showed 116.14 → 107.25 ms on first use and 16.46 → 14.81 ms on repeated calls.
+The GPU join now gathers one int64 payload directly while probing the verified
+build index. Eligible chunked predicate filters scatter directly to each output
+chunk. The two changes together saved 125 MiB of peak native memory. On CPU, a
+compact signed key range uses a direct index and sparse keys retain the sorted
+lookup. Repeated CPU time fell from 1,511.55 to 170.81 ms in four pairs.
+The [paired records and reproduction instructions](../bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)
+include per-stage times, dispatch counts and comparisons with the frozen oracle.
+
+## 2026-11-06 — Explicit pandas P2 operations (R2)
+
+`metal_arrow.filter_where`, `left_join_unique` and `group_sum` now run the
+frozen integer pipeline through explicit Arrow table calls. Each join checks
+the current build keys, including nulls, before publishing positions. The
+grouped sum preserves first-observed order and supports checked overflow
+and pandas-compatible wraparound.
+
+On the M4 Max, both native routes matched every selected and joined row and
+the materialized pandas Series at 1M, 16M and 64M. The 16M Metal run issued
+18 dispatches for filtering, seven for lookup and gather, and one for grouped sum.
+Poisoned-buffer and Metal validation tests cover sparse signed keys, duplicate
+null rejection, all-null groups, overflow, and rollback and retry under
+memory pressure. The [R2 records](../bench/results/pandas-dropin/r2-m4-max-2026-11-06/README.md)
+include first-call and repeated end-to-end timings, copies and memory peaks.
+Integration with the unchanged pandas expression is scheduled for R3.
+
+## 2026-11-06 — Frozen pandas P2 benchmark and R1 cache correctness
+
+[ADR 0008](adr/0008-pandas-p2-relational-pilot.md) adopts P2 as the relational
+pilot and keeps P1 and P1_REAL as regression controls. The
+[revision 1 workload](../bench/workloads/pandas-p2.json) freezes the ordinary
+input owners, row order, dtypes, independent oracle and end-to-end timer.
+Manifest SHA-256 is `339fcdf18c7dd1d833591f3b3a7194467559bcc4464629a67d152c1a37ca2b48`.
+ADR SHA-256 is `8f6c2cbb668f0f1d67d07632070def97ffc0a784a245422ae191f387f99674f8`.
+
+A fresh pandas call now validates and imports foreign inputs again. Exact
+live native exports remain eligible for handle reuse within their originating
+context and process. Regression tests mutate NumPy values, writable
+Arrow-pool slices, validity bits and dictionary values between calls. They
+also exercise shipped take thresholds, native-result reuse, context isolation,
+owner release and eviction. The physical Metal run passed all 25 pandas tests
+on the M4 Max. CPU-only passed 24 and skipped the GPU-only case. A targeted
+comparison of 1,339 upstream pandas 3.0.5 Arrow, positional indexing and
+sorting tests on the CPU build gave identical per-test outcomes to stock pandas.
+
+The [M4 Max baseline records](../bench/results/pandas-dropin/r0-r1-2026-11-06/README.md)
+cover the 16M workload with Arrow and default dtypes in fresh and resident
+processes. All 32 trials matched the oracle. The 3.0.5 measurements include
+stock, the pinned adapter and the isolated R1 fix. The 3.1.1 measurements
+cover stock under the existing package constraint. Each cell has two paired
+trials. Release-speed qualification follows implementation of the new operations.
+
 ## 2026-11-06 — Small batches of fused integer predicates
 
 `count_where_many` now uses a 256-row tile for two through eight predicates.

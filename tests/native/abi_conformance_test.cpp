@@ -35,6 +35,7 @@
 //   Unknown version, flags and reserved fields -> MA_ENOTSUP:
 //   ma_buffer_view             EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   kind ENOTSUP
 //   ma_predicate_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op ENOTSUP; scalar out of range EINVAL
+//   ma_group_sum_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   overflow_mode ENOTSUP
 //   ma_fixed_width_view        EINVAL  ENOTSUP  -        ENOTSUP   byte_width outside 1,2,4,8,16 ENOTSUP
 //                                                                  (take indices: EINVAL); a supported width
 //                                                                  the argument refuses EINVAL
@@ -724,6 +725,40 @@ void predicate_options(const Fixtures& f) {
     });
 }
 
+void group_sum_options(const Fixtures& f) {
+    using T = ma_group_sum_options;
+    const Entry entry{"ma_chunked_group_sum_i64", f.ctx, true, true};
+    const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_OVERFLOW_CHECKED, 0, {0, 0}};
+    const int64_t data[] = {3, 1, 3};
+    ma_column* column = import_column(f.ctx, "l", data);
+    ArrowSchema schema{};
+    CHECK(ma_column_export_schema(column, &schema) == MA_OK);
+    ma_chunked_column* chunked = nullptr;
+    CHECK(ma_chunked_create(f.ctx, &schema, &column, 1, &chunked) == MA_OK);
+    schema.release(&schema);
+    ma_column_release(column);
+    const auto call = [&](const T* options, ma_execution mode) {
+        Out<ma_column*> keys, sums;
+        auto status = ma_chunked_group_sum_i64(f.ctx, chunked, chunked, options, mode, &keys.value, &sums.value);
+        if (status == MA_OK) {
+            release(keys.value);
+            release(sums.value);
+        } else CHECK(keys.untouched() && sums.untouched());
+        return status;
+    };
+    tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+    changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+    changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+    changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+    changed(entry, "unknown overflow_mode", MA_ENOTSUP, valid, [](T& v) { v.overflow_mode = 2; }, call);
+    probe(entry, "aliased outputs", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_column*>([&](ma_column** out) {
+            return ma_chunked_group_sum_i64(f.ctx, chunked, chunked, &valid, mode, out, out);
+        });
+    });
+    ma_chunked_release(chunked);
+}
+
 void sort_keys(const Fixtures& f) {
     using T = ma_sort_key;
     const Entry entry{"ma_table_sort_indices", f.ctx, true, true};
@@ -795,6 +830,7 @@ int main(int argc, char** argv) {
         import_options(fixtures);
         factorize_options(fixtures);
         predicate_options(fixtures);
+        group_sum_options(fixtures);
         sort_keys(fixtures);
         scalar_enums(fixtures);
     }

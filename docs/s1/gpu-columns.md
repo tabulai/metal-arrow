@@ -9,6 +9,9 @@ points in [`ma_arrow.h`](../../include/ma_arrow.h) run Metal kernels:
 |---|---|---|
 | Selection | `ma_{column,chunked,table}_{take,filter}`, `ma_{chunked,table}_combine` | null, Boolean, fixed-width (any width, zero included) and struct trees, including dictionary codes |
 | Predicate filter | `ma_table_filter_where` | One plain signed or unsigned 8–64 bit integer key. Payloads follow the selection rules. |
+| Unique left lookup | `ma_chunked_left_lookup_i64` | Two plain int64 keys. Returns nullable int64 build positions in probe order. |
+| Unique left gather | `ma_chunked_left_gather_i64` | Two plain int64 keys and one int64 right payload. Returns the matched payload in probe order. |
+| Grouped sum | `ma_chunked_group_sum_i64` | Independently chunked int64 keys and values. Returns keys and sums in first-observed order. |
 | Filter count | `ma_chunked_filter_count` | Boolean mask, nulls dropped. Returns a scalar row count. |
 | Predicate count | `ma_chunked_count_where` | One plain signed or unsigned 8–64 bit integer key. Counts valid rows satisfying a scalar comparison. |
 | Batched predicate count | `ma_chunked_count_where_many` | One integer key, up to 1,024 comparisons, one count per comparison in caller order. |
@@ -54,10 +57,13 @@ outputs skip the zero fill.
 | Route | Command buffers |
 |---|---|
 | take | (1) index check to global rows, first failing row per kind, dictionary chunk tracking, null counts; (2) gathers |
-| filter / filter_where | Eligible single-chunk fixed-width filters use (1) selection words, null counts and scan, then (2) direct scatter or compaction and gathers. Other nonempty cases use (1) selection and scan, (2) compaction and null counts, then (3) gathers. |
+| filter / filter_where | Eligible fixed-width filters use two batches. The first packs selection words and scans counts. The second writes the selected values. The general path uses three batches for selection and scan, compaction and null counts, then gathers. |
 | filter_count / count_where | One reduction dispatch in one command buffer for a nonempty mask or key. Empty inputs return zero with no dispatch. |
 | count_where_many | One dispatch in one command buffer for the entire nonempty batch. Zero rows or zero predicates require no dispatch. |
 | combine | (1) null counts; (2) gathers |
+| Unique left lookup | Build and check a dense row index, probe it, then pack validity if needed. Sparse keys add a signed sort and adjacent-duplicate check before probing. |
+| Unique left gather | Build and check the same index, then probe and write values, packed validity and the null count in one dispatch. The host omits the bitmap if every output row is valid. |
+| Grouped sum | One tiled reduction for keys in [0, 255]. Other keys restart the reduction in a hash table that grows on demand. The host checks the final sums and materializes groups in first-observed order. |
 | sort_indices | per key, least significant first: (1) record encoding; then per radix key (2) a gather by the current positions and the digit histograms and (3) every needed digit pass; one more to write the identity when no key reorders anything |
 | invert permutation | (1) check: seen bitmap, first negative and out-of-range rows, null counts; (2) the scatter, or, when a repeat and a range failure both occur, a recheck of the rows before the range failure, which then reports the first failure |
 
@@ -106,6 +112,22 @@ payload chunk boundary, the scanned word count plus the number of preceding
 set bits gives the exact boundary in the output. This preserves independently
 chunked columns, including empty chunks. The CPU reference builds one budgeted
 Boolean bitmap shared across the existing table filter.
+
+For independently chunked fixed-width columns of 1, 2, 4, 8 or 16 bytes, a
+direct scatter also applies when each payload is either the predicate column
+itself or has zero nulls. The predicate drops its own nulls. Each selected
+row's global rank minus its chunk's starting rank gives the destination
+within that output chunk. This saves the row-position buffer, the null-count
+pass and one wait. Other nullable payloads use the general path.
+
+**Unique left gather.** An explicit GPU join with one int64 right payload can
+use the verified build index to load the payload directly. It supports
+independent build and payload chunk boundaries, a single null build key,
+unmatched keys and null payload values. The output has zero in each null
+value slot. Multiple payloads continue to share one position lookup across
+gathers. If the combined operation runs out of native memory, the Python
+join retries the separate lookup and take. Each invocation still snapshots
+foreign inputs and checks the entire build for duplicates.
 
 **Filter count.** Each thread counts set bits in the intersection of the
 Boolean values and validity words. Chunk descriptors index words within each

@@ -139,7 +139,8 @@ def _oracle(data):
             "dictionary": dictionary, "counts": counts}
 
 
-def _pipeline(table, source, pd):
+def measure_pipeline(table, pd):
+    """Run the frozen timed phases and return their eager outputs."""
     phases = {}
 
     def phase(name: str, fn: Callable):
@@ -168,6 +169,11 @@ def _pipeline(table, source, pd):
     # The requested result is complete here; Python oracle traversal is not work
     # that a future engine should be credited for accelerating.
     elapsed_ms = (time.perf_counter_ns() - start) / 1e6
+    return elapsed_ms, phases, frame, result, dictionary, counts, codes
+
+
+def _pipeline(table, source, pd):
+    elapsed_ms, phases, frame, result, dictionary, counts, codes = measure_pipeline(table, pd)
     verification_start = time.perf_counter_ns()
     checksum = _digest(
         ([_normalized(value, pd) for value in row]

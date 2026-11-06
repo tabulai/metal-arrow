@@ -315,6 +315,67 @@ uint64_t position_at(const BufferPtr& positions, ma_context* context, uint64_t r
     std::memcpy(&value, read(positions.get(), context).data + row * sizeof(value), sizeof(value));
     return value;
 }
+
+// Rank at a values-chunk boundary, even when it splits a selection word.
+uint64_t filter_prefix(const BufferPtr& positions, const BufferPtr& words, ma_context* context,
+                       uint64_t row, uint64_t rows, uint64_t selected) {
+    if (!row) return 0;
+    if (row == rows) return selected;
+    if (!words) return position_at(positions, context, row);
+    const uint32_t bits = static_cast<uint32_t>(row % 32);
+    const uint32_t prior = bits ? word(words, context, row / 32) & ((1u << bits) - 1u) : 0u;
+    return position_at(positions, context, row / 32) + std::popcount(prior);
+}
+
+bool can_scatter_valid_chunks(const ChunkedView& column, const ChunkedView& predicate) {
+    const auto& layout = column.schema->layout;
+    if (layout.kind != LayoutKind::Fixed || column.schema->dictionary) return false;
+    const auto width = layout.byte_width;
+    if (width != 1 && width != 2 && width != 4 && width != 8 && width != 16) return false;
+    // A scalar predicate always drops its null rows. Other columns need an
+    // independent proof before omitting the validity bitmap and null checks.
+    return column.chunks == predicate.chunks ||
+           std::all_of(column.chunks->begin(), column.chunks->end(), [](const auto& a) { return !a->null_count; });
+}
+
+Filtered scatter_valid_chunks(ma_context* context, const std::vector<ChunkedView>& columns,
+                              const std::vector<Node>& nodes, const std::vector<MTL::Buffer*>& resources,
+                              const BufferPtr& words, const BufferPtr& positions, uint64_t rows, uint64_t selected) {
+    Filtered result;
+    result.rows = selected;
+    result.columns.resize(columns.size());
+    Batch batch(context);
+    batch.use(resources);
+    for (size_t column = 0; column < columns.size(); ++column) {
+        const auto& values = columns[column];
+        const auto& node = nodes[column];
+        const auto shader = kernel("ma_filter_chunk_scatter_w", values.schema->layout.byte_width);
+        uint32_t entry = 0; // chunk tables omit empty inputs; Arrow outputs retain them
+        uint64_t begin = 0;
+        for (size_t chunk = 0; chunk < values.chunks->size(); ++chunk) {
+            const uint64_t end = filter_prefix(positions, words, context, (*values.offsets)[chunk + 1], rows, selected);
+            const auto source_rows = node.arrays[chunk]->length;
+            Out out;
+            out.node = &node;
+            out.length = end - begin;
+            plan(out, {}, context);
+            reserve_and_allocate(out, context);
+            if (out.length) {
+                const MAFilterChunkParams step{begin, entry, 0};
+                batch.dispatch(shader.c_str(), step,
+                               {bind_new(node.table.entries, context), bind_new(words, context),
+                                bind_new(positions, context), bind_new(out.buffers[1], context)},
+                               groups(source_rows, MA_GPU_THREADS));
+            }
+            result.columns[column].push_back(build(out, context));
+            if (source_rows) ++entry;
+            begin = end;
+        }
+    }
+    batch.commit_and_wait();
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
 } // namespace
 
 std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<ChunkedView>& columns, uint64_t rows,
@@ -516,6 +577,9 @@ Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, co
         batch.commit_and_wait();
     }
     const uint64_t selected = position_at(positions, context, scan_count);
+    if (predicate && packed && !single_outputs && !emit &&
+        std::all_of(columns.begin(), columns.end(), [&](const auto& col) { return can_scatter_valid_chunks(col, selection); }))
+        return scatter_valid_chunks(context, columns, nodes, resources, selected_words, positions, rows, selected);
     // Direct scatter writes fixed-width outputs straight from the selected
     // input rows, so it needs no per-selected-row global-position buffer.
     const bool scatter = fused && std::all_of(columns.begin(), columns.end(), [](const auto& col) {
@@ -632,16 +696,6 @@ Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, co
             batch.dispatch("ma_filter_compact", params,
                            {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
                            groups(rows, MA_GPU_THREADS));
-        // Prefix at any values-chunk boundary, including one inside a packed
-        // predicate word. Empty chunks repeat the preceding boundary.
-        const auto prefix = [&](uint64_t row) -> uint64_t {
-            if (!row) return 0;
-            if (row == rows) return selected;
-            if (!packed) return position_at(positions, context, row);
-            const uint32_t bits = static_cast<uint32_t>(row % 32);
-            const uint32_t prior = bits ? word(selected_words, context, row / 32) & ((1u << bits) - 1u) : 0u;
-            return position_at(positions, context, row / 32) + std::popcount(prior);
-        };
         for (size_t column = 0; column < columns.size(); ++column) {
             const auto& offsets = *columns[column].offsets;
             const size_t chunks = columns[column].chunks->size();
@@ -650,7 +704,7 @@ Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, co
             uint64_t begin = 0;
             for (size_t chunk = 0; chunk < chunks; ++chunk) {
                 auto& segment = segments[column][chunk];
-                const uint64_t end = prefix(static_cast<uint64_t>(offsets[chunk + 1]));
+                const uint64_t end = filter_prefix(positions, selected_words, context, offsets[chunk + 1], rows, selected);
                 segment.indices = global.get();
                 segment.offset = begin;
                 segment.rows = end - begin;

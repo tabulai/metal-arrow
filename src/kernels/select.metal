@@ -154,6 +154,31 @@ MA_FILTER_SCATTER(ma_filter_scatter_w4, uint)
 MA_FILTER_SCATTER(ma_filter_scatter_w8, ulong)
 MA_FILTER_SCATTER(ma_filter_scatter_w16, ulong2)
 
+template <typename T>
+inline void ma_filter_chunk_scatter(constant MAFilterChunkParams& p, device const MAChunk* source,
+                                    device const uint* words, device const ulong* positions, device T* output,
+                                    uint local) {
+    device const MAChunk& chunk = source[p.chunk];
+    if (local >= chunk.rows) return;
+    const ulong row = chunk.first + local;
+    const uint bits = words[row / 32];
+    const uint bit = 1u << (row % 32);
+    if (!(bits & bit)) return;
+    const ulong rank = positions[row / 32] + popcount(bits & (bit - 1u));
+    output[rank - p.output_base] = ((device const T*)chunk.values)[local];
+}
+#define MA_FILTER_CHUNK_SCATTER(NAME, TYPE)                                                                \
+    kernel void NAME(constant MAFilterChunkParams& p [[buffer(0)]], device const MAChunk* src [[buffer(1)]], \
+                     device const uint* words [[buffer(2)]], device const ulong* positions [[buffer(3)]],   \
+                     device TYPE* out [[buffer(4)]], uint local [[thread_position_in_grid]]) {             \
+        ma_filter_chunk_scatter<TYPE>(p, src, words, positions, out, local);                               \
+    }
+MA_FILTER_CHUNK_SCATTER(ma_filter_chunk_scatter_w1, uchar)
+MA_FILTER_CHUNK_SCATTER(ma_filter_chunk_scatter_w2, ushort)
+MA_FILTER_CHUNK_SCATTER(ma_filter_chunk_scatter_w4, uint)
+MA_FILTER_CHUNK_SCATTER(ma_filter_chunk_scatter_w8, ulong)
+MA_FILTER_CHUNK_SCATTER(ma_filter_chunk_scatter_w16, ulong2)
+
 // Four-column frames share the row-rank calculation. The host binds each
 // output directly and supplies its fixed width in the chunk's base field.
 inline void ma_filter_scatter_field(device const MAChunk& source, device uchar* output,
