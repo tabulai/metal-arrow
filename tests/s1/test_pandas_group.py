@@ -54,6 +54,23 @@ class PandasGroupTest(unittest.TestCase):
             with self.assertRaises(ma.NativeError):
                 query("pandas")
 
+    def test_arrow_backed_string_labels_keep_their_own_bytes(self):
+        data = bytearray(b"ab")
+        array = pa.Array.from_buffers(pa.large_string(), 2, [
+            None, pa.py_buffer(np.array([0, 1, 2], dtype=np.int64)), pa.py_buffer(data)])
+        labels = pd.Index(pd.array(array, dtype=pd.StringDtype(storage="pyarrow")))
+        f = pd.DataFrame({"k": pd.Categorical.from_codes([0, 1], categories=labels),
+                          "v": np.array([1, 2], dtype=np.int32)})
+        original = ma.group_max_minus_min(pa.Table.from_pandas(f), "k", "v", "v").to_pandas()
+        pandas_result = ma.group_max_minus_min(f, "k", "v", "v", output="pandas")
+        arrow_result = ma.group_max_minus_min(f, "k", "v", "v")
+        pd.testing.assert_frame_equal(original, pandas_result)
+        data[0] = ord("x")
+        self.assertEqual(labels.tolist(), ["x", "b"])
+        self.assertEqual(pandas_result.k.tolist(), ["a", "b"])
+        self.assertEqual(arrow_result["k"].to_pylist(), ["a", "b"])
+        self.assertEqual(ma.group_max_minus_min(f, "k", "v", "v", output="pandas").k.tolist(), ["x", "b"])
+
     def test_generic_fallback_for_nullable_measures(self):
         f = pd.DataFrame({"k": pd.Categorical(["x", "y", "x"]),
                           "h": pd.array([None, None, 5], dtype="Int32"),
