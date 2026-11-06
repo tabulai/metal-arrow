@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -138,6 +139,81 @@ template<class T> static T at(const void* buffer, size_t index) {
     T value{};
     std::memcpy(&value, static_cast<const unsigned char*>(buffer) + index * sizeof(T), sizeof(T));
     return value;
+}
+
+static void retained_fixed_values_buffers() {
+    auto* ctx = context();
+    int32_t input[]{11, 22, 33, 44};
+    Fixture slice("i", 2, {nullptr, input}, 1);
+    ma_column* column = import(ctx, slice);
+    // A normalized foreign slice is a new native snapshot of rows 1 and 2.
+    input[1] = -1;
+    ma_buffer* buffer = nullptr;
+    CHECK(ma_column_get_values_buffer(column, nullptr) == MA_EINVAL);
+    CHECK(ma_column_get_values_buffer(column, &buffer) == MA_OK && buffer);
+    const void* ptr = nullptr;
+    uint64_t bytes = 0;
+    CHECK(ma_buffer_data(buffer, &ptr, &bytes) == MA_OK && bytes == 2 * sizeof(int32_t));
+    {
+        Export held;
+        CHECK(ma_column_export(column, &held.array, &held.schema) == MA_OK);
+        CHECK(held.array.offset == 0 && held.array.buffers[1] == ptr);
+    }
+    ma_column_release(column);
+    ma_context_release(ctx);
+    CHECK(ma_buffer_data(buffer, &ptr, &bytes) == MA_OK && bytes == 2 * sizeof(int32_t));
+    CHECK(at<int32_t>(ptr, 0) == 22 && at<int32_t>(ptr, 1) == 33);
+    ma_buffer_release(buffer);
+
+    ctx = context();
+    const double floating[]{1.5, -3.5};
+    Fixture doubles("g", 2, {nullptr, floating});
+    column = import(ctx, doubles);
+    CHECK(ma_column_get_values_buffer(column, &buffer) == MA_OK);
+    CHECK(ma_buffer_data(buffer, &ptr, &bytes) == MA_OK && bytes == sizeof(floating));
+    CHECK(at<double>(ptr, 1) == -3.5);
+    ma_buffer_release(buffer);
+    ma_column_release(column);
+
+    auto* sentinel = reinterpret_cast<ma_buffer*>(uintptr_t{17});
+    CHECK(ma_column_get_values_buffer(nullptr, &sentinel) == MA_EINVAL);
+    const auto unsupported = [&](Fixture& fixture) {
+        ma_column* value = import(ctx, fixture);
+        CHECK(ma_column_get_values_buffer(value, &sentinel) == MA_ENOTSUP);
+        CHECK(sentinel == reinterpret_cast<ma_buffer*>(uintptr_t{17}));
+        ma_column_release(value);
+    };
+    uint8_t valid = 0x01;
+    Fixture nulls("i", 2, {&valid, input}, 0, 1);
+    unsupported(nulls);
+    Fixture boolean("b", 1, {nullptr, &valid});
+    unsupported(boolean);
+    Fixture empty("i", 0, {nullptr, nullptr});
+    unsupported(empty);
+    Fixture temporal("tdD", 1, {nullptr, input});
+    unsupported(temporal);
+    int32_t code = 0;
+    Fixture indices("i", 1, {nullptr, &code});
+    Fixture dictionary("i", 1, {nullptr, input});
+    indices.dictionary(dictionary);
+    unsupported(indices);
+
+    if (storage_kind == MA_BUFFER_METAL) {
+        // Even an immutable, offset-zero Metal registration belongs to the
+        // foreign producer, whose containing page can include unrelated bytes.
+        const size_t page = static_cast<size_t>(getpagesize());
+        void* mapping = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        CHECK(mapping != MAP_FAILED);
+        std::memcpy(mapping, input, sizeof(input));
+        Fixture foreign("i", 4, {nullptr, mapping});
+        CHECK(ma_column_import_integer_nocopy(ctx, &foreign.array, &foreign.schema,
+              mapping, page, nullptr, 0, &column) == MA_OK);
+        CHECK(ma_column_get_values_buffer(column, &sentinel) == MA_ENOTSUP);
+        CHECK(sentinel == reinterpret_cast<ma_buffer*>(uintptr_t{17}));
+        ma_column_release(column);
+        CHECK(foreign.array_releases == 1 && munmap(mapping, page) == 0);
+    }
+    ma_context_release(ctx);
 }
 
 static void slices_nulls_and_exact_release() {
@@ -716,6 +792,7 @@ static void own_exports_reimport_without_copying() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage_kind = MA_BUFFER_METAL;
+    retained_fixed_values_buffers();
     slices_nulls_and_exact_release();
     bitmap_snapshot_boundaries();
     retained_nested_exports_and_threads();

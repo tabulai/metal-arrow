@@ -102,7 +102,7 @@ struct Allocation {
     std::shared_ptr<State> state;
     Key key{};
     uint64_t generation = next_generation.fetch_add(1, std::memory_order_relaxed);
-    uint64_t capacity = 0;
+    uint64_t capacity = 0, owned_logical_bytes = 0;
     void* host = nullptr;
     void* metal = nullptr;
     Identity identity{};
@@ -425,6 +425,7 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     auto allocation = std::make_shared<Allocation>();
     allocation->state = context->state;
     allocation->owned = true;
+    allocation->owned_logical_bytes = logical;
     allocation->capacity = capacity;
     if (state.kind == MA_BUFFER_METAL) {
         // Reuse the most recently cached buffer of this capacity.
@@ -519,6 +520,11 @@ ReadView read(const ma_buffer* buffer, ma_context* expected) {
 uint64_t owned_capacity(const ma_buffer* buffer) {
     check_buffer(buffer);
     return buffer->allocation->owned ? buffer->allocation->capacity : 0;
+}
+bool whole_owned_buffer(const ma_buffer* buffer, uint64_t logical_bytes) {
+    check_buffer(buffer);
+    return buffer->allocation->owned && buffer->offset == 0 && buffer->size == logical_bytes &&
+           buffer->allocation->owned_logical_bytes == logical_bytes;
 }
 DeviceView device_view(const ma_buffer* buffer, ma_context* expected) {
     const auto view = read(buffer, expected);

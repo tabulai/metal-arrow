@@ -198,6 +198,23 @@ Arrow output. On the M1 Ultra with pandas 3.0.5, the 100M-row sum took
 40.87 ms and grouped top-two took 98.09 ms from a prepared frame through pandas
 output. [Q2 and Q8 comparisons with DuckDB and PyArrow](bench/results/h2o-q2-q8-pandas-m1-ultra-2026-11-06/README.md)
 
+For one categorical key and an int32 measure, `group_sum` also accepts a
+single column name. Use `group_aggregate` to request several sums, means or
+row counts in one call and share the grouping work across measures.
+
+```python
+totals = ma.group_sum(frame, "id1", "v1", execution="gpu", output="pandas")
+summary = ma.group_aggregate(frame, "id3", {"v1": ("v1", "sum"), "v3": ("v3", "mean")},
+                             execution="gpu", output="pandas")
+```
+
+For multiple keys, pass their names as a list. Each call snapshots the selected
+pandas columns and returns observed groups in order of first appearance.
+Rows with missing keys are dropped. Sums and means skip missing measures
+independently, while `size` counts every row in the group. Integer sums widen
+to int64. Floating-point sums and means use the native CPU reducer after Metal
+groups the rows.
+
 For H2O Q7, compute the maximum of one int32 column minus the minimum of
 another in a single pass over the rows:
 

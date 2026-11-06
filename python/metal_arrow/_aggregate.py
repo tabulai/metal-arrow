@@ -1,0 +1,329 @@
+"""Grouped sum, mean and size over stable, fixed-width native sort permutations."""
+import ctypes as c
+from collections.abc import Mapping
+from contextlib import ExitStack
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from . import _ffi as f, _residency, primitives
+from ._context import NativeError, execution_route, get_context
+from ._pandas_segment import project_pandas
+from ._segment_native import retain_values, single_reductions
+from .relational import _category_codes, _index, _table
+
+
+def _spec(by, aggregates):
+    keys = [by] if isinstance(by, str) else list(by) if isinstance(by, (list, tuple)) else []
+    if not keys or not all(isinstance(k, str) for k in keys) or len(set(keys)) != len(keys):
+        raise ValueError("by must contain one or more distinct column names")
+    if not isinstance(aggregates, Mapping) or not aggregates:
+        raise ValueError("aggregates must map output names to (column, operation) pairs")
+    specs = {}
+    for name, pair in aggregates.items():
+        if (not isinstance(name, str) or name in keys or not isinstance(pair, (tuple, list)) or len(pair) != 2
+                or not isinstance(pair[0], str) or pair[1] not in ("sum", "mean", "size")):
+            raise ValueError("each aggregate needs a distinct output name and a (column, sum/mean/size) pair")
+        specs[name] = tuple(pair)
+    return keys, specs
+
+
+def _one(column):
+    return column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()
+
+
+def _snapshot(context, column, capture=None):
+    handle, _ = _residency.acquire(context, column)
+    try:
+        if capture is not None and column.num_chunks == 1 and not column.null_count:
+            capture(handle)
+        return context.export_chunked(handle, column.type)
+    finally:
+        context.release("chunked", handle)
+
+
+def _physical_key(context, column, capture=None):
+    if column.type == pa.int32():
+        return _one(_snapshot(context, column, capture)), None
+    dictionary = pa.types.is_dictionary(column.type)
+    if dictionary:
+        label_type = column.type.value_type
+    else:
+        label_type = column.type
+    if not (pa.types.is_string(label_type) or pa.types.is_large_string(label_type)
+            or (dictionary and pa.types.is_null(label_type))):
+        raise TypeError("group keys must be int32, strings, or string dictionaries")
+    # The grouping kernel consumes integer codes. Importing the complete
+    # dictionary tree would validate and copy every code through the generic
+    # dictionary importer before copying that same key's physical leaf.
+    encoded = column if dictionary else pc.dictionary_encode(_snapshot(context, column))
+    for chunk in encoded.chunks:
+        chunk.dictionary.validate(full=True)
+    codes, labels = _category_codes(encoded)
+    physical = _one(_snapshot(context, codes, capture))
+    limits = pc.min_max(physical).as_py()
+    low, high = limits["min"], limits["max"]
+    if low is not None and (low < 0 or high >= len(labels)):
+        raise NativeError(f.EINVAL, "categorical code outside declared domain")
+    return physical, pa.concat_arrays([labels])
+
+
+def _numpy_data(array):
+    dtype = np.dtype(array.type.to_pandas_dtype())
+    if not len(array):
+        return np.empty(0, dtype=dtype)
+    return np.frombuffer(array.buffers()[1], dtype=dtype, count=len(array), offset=dtype.itemsize * array.offset)
+
+
+def _packed_words(keys, keep):
+    # Pack normalized keys into as few words as their observed ranges need.
+    # Unsigned subtraction handles signed int32 domains spanning both extremes.
+    parts, current, width = [], [], 0
+    for key in keys:
+        values = _numpy_data(key)
+        if keep is not None:
+            values = values[keep]
+        low, high = int(values.min()), int(values.max())
+        bits = max(1, (high - low).bit_length())
+        if width + bits > 64:
+            parts.append((current, width))
+            current, width = [], 0
+        current.append((values, low, bits))
+        width += bits
+    parts.append((current, width))
+    words = []
+    for parts_of_word, width in parts:
+        dtype = np.uint32 if width <= 32 else np.uint64
+        packed = None
+        for values, low, bits in parts_of_word:
+            if packed is None:
+                packed = values.astype(dtype, copy=True)
+                if low:
+                    np.subtract(packed, dtype(low % (1 << (packed.itemsize * 8))), out=packed)
+            else:
+                np.left_shift(packed, bits, out=packed)
+                if low:
+                    shifted = values.astype(np.uint32)
+                    np.subtract(shifted, np.uint32(low % (1 << 32)), out=shifted)
+                    np.bitwise_or(packed, shifted, out=packed)
+                else:
+                    # The range starts at zero. An unsigned view lets NumPy
+                    # widen inside the ufunc instead of allocating N words.
+                    np.bitwise_or(packed, values.view(f"u{values.itemsize}"), out=packed)
+        words.append((packed, width))
+    return words
+
+
+def _native_view(call, handle, dtype):
+    """Borrow a read-only result buffer within the owning primitive call."""
+    address, size = c.c_void_p(), c.c_uint64()
+    call.check(call.lib.ma_buffer_data(handle, c.byref(address), c.byref(size)))
+    return np.frombuffer(pa.foreign_buffer(address.value, size.value), dtype=dtype)
+
+
+def _primary_partition(words, context, execution):
+    primary, bits = words[0]
+    with primitives._Call(context, execution) as call:
+        out = f.SortPairsResult()
+        call.check(call.lib.ma_cpu_sort_pairs(call.handle, c.byref(call.view(primary)), None, bits, call.mode, c.byref(out)))
+        call.keep(out.keys, out.values)
+        sorted_keys = _native_view(call, out.keys, primary.dtype)
+        positions = _native_view(call, out.values, np.uint64)
+        equal = sorted_keys[:-1] == sorted_keys[1:]
+        if len(words) > 1 and equal.any():
+            # A sparse collection of two-row prefix collisions needs only
+            # exact comparisons of the remaining words. More complicated
+            # collisions trigger a stable sort of the complete tuple.
+            if np.count_nonzero(equal) > max(32, len(primary) // 64) or np.any(equal[:-1] & equal[1:]):
+                return None, equal
+            ties = np.flatnonzero(equal)
+            for suffix, _ in words[1:]:
+                equal[ties] &= suffix[positions[ties]] == suffix[positions[ties + 1]]
+        if not equal.any():
+            return None, None
+        return positions.astype(np.uint32), equal
+
+
+def _group_order(keys, keep, rows, context, execution):
+    """Return a stable sort permutation and group offsets, or None for all singletons."""
+    if rows == 0:
+        return None, None
+    words = _packed_words(keys, keep)
+    order, equal = _primary_partition(words, context, execution)
+    if equal is None:
+        return None, None
+    if order is None:
+        # Stable least-significant-word first sorting keeps source order
+        # within equal tuples. Every word participates in group equality.
+        for word, bits in reversed(words):
+            key = word if order is None else word[order]
+            perm = primitives.sort_positions(key, key_bits=bits, position_width=4, context=context, execution=execution)
+            order = perm if order is None else order[perm]
+        equal.fill(True)
+        for word, _ in words:
+            sorted_word = word[order]
+            equal &= sorted_word[:-1] == sorted_word[1:]
+        if not equal.any():
+            return None, None
+    offsets = np.empty(rows - np.count_nonzero(equal) + 1, dtype=np.uint64)
+    offsets[0], offsets[-1] = 0, rows
+    offsets[1:-1] = np.flatnonzero(~equal) + 1
+    return order if keep is None else keep[order], offsets
+
+
+def _take(array, positions):
+    return array if positions is None else pc.take(array, pa.array(positions))
+
+
+def _result_key(source_type, physical, labels, representatives):
+    selected = _take(physical, representatives)
+    if labels is None:
+        return selected
+    if pa.types.is_dictionary(source_type):
+        # _physical_key checked all non-null codes on the detached input.
+        return pa.DictionaryArray.from_arrays(selected, labels, ordered=source_type.ordered, safe=False)
+    return pc.take(labels, selected)
+
+
+def _singleton_result(array, representatives, op):
+    values = _take(array, representatives)
+    if values.type == pa.float64():
+        missing = pc.is_nan(values)
+        if pc.any(missing).as_py():
+            values = pc.if_else(missing, pa.scalar(None, type=pa.float64()), values)
+    if op == "sum":
+        if values.null_count:
+            values = pc.fill_null(values, 0)
+        return values if values.type == pa.float64() else values.cast(pa.int64())
+    return values.cast(pa.float64())
+
+
+def _reduce(array, order, offsets, restore, counts, context, execution):
+    values = _numpy_data(array)[order]
+    valid = array.is_valid().to_numpy(zero_copy_only=False)[order] if array.null_count else None
+    if array.type == pa.float64():
+        nan = np.isnan(values)
+        if nan.any():
+            valid = ~nan if valid is None else valid & ~nan
+    totals, _ = primitives.segment_reduce(offsets, values, valid=valid, context=context,
+                                          execution="cpu" if array.type == pa.float64() else execution)
+    if valid is not None:
+        counts = np.add.reduceat(valid, offsets[:-1].astype(np.intp), dtype=np.int64)[restore]
+    return totals[restore], counts
+
+
+def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
+    """Aggregate observed key tuples in first-appearance order.
+
+    Supply a key name or list of names and a mapping from output names to
+    (column, "sum"/"mean"/"size") pairs. Keys may be signed int32, strings
+    or string dictionaries. Measures are int32 or float64. Drop rows with a
+    missing key; skip nulls and NaNs independently in sums and means. Size
+    counts rows. An all-missing sum is zero and an all-missing mean is null.
+    Integer sums widen to int64 and means return float64. Both routes support
+    fewer than 2**32 rows. Metal sorts the keys and reduces integer sums.
+    Float64 sums use the native CPU reducer. Choose output="pandas" for a
+    DataFrame or keep the default Arrow Table.
+    """
+    if output not in ("arrow", "pandas"):
+        raise ValueError("output must be 'arrow' or 'pandas'")
+    keys, specs = _spec(by, aggregates)
+    measures = list(dict.fromkeys(name for name, _ in specs.values()))
+    projected = project_pandas(table, keys, measures)
+    source = projected if projected is not None else _table(table)
+    if len(source) >= 1 << 32:
+        raise NativeError(f.ENOTSUP, "group_aggregate supports fewer than 2**32 rows")
+    selected = {name: source.column(_index(source, name)) for name in dict.fromkeys(keys + measures)}
+    for name in measures:
+        if selected[name].type not in (pa.int32(), pa.float64()):
+            raise TypeError("measures must be int32 or float64")
+    context = get_context()
+    execution_route(context, execution)
+    with context.lock, ExitStack() as lifetime:
+        buffers = {}
+
+        def capture(name):
+            if len(keys) == 1 and hasattr(context.lib, "ma_column_get_values_buffer"):
+                def retain(chunked):
+                    buffers[name] = retain_values(context, chunked, lifetime)
+                return retain
+            return None
+
+        key_data = [_physical_key(context, selected[name], capture(name)) for name in keys]
+        key_lookup = dict(zip(keys, key_data))
+        snapshots = {name: pa.chunked_array([key_lookup[name][0]]) if name in key_lookup
+                     else _snapshot(context, selected[name], capture(name)) for name in measures}
+        physical = [column for column, _ in key_data]
+        direct = (single_reductions(context, execution, physical[0], keys[0], snapshots, specs, buffers)
+                  if len(keys) == 1 else None)
+        if direct is not None:
+            representatives, aggregates = direct
+            name = keys[0]
+            group = _result_key(selected[name].type, *key_data[0], representatives)
+            fields = [source.schema.field(name).with_type(group.type).with_nullable(False)]
+            fields.extend(pa.field(out, array.type, nullable=op == "mean")
+                          for (out, (_, op)), array in zip(specs.items(), aggregates))
+            return _finish(source, fields, [group, *aggregates], output)
+        valid = None
+        for column in physical:
+            if column.null_count:
+                mask = column.is_valid().to_numpy(zero_copy_only=False)
+                valid = mask if valid is None else valid & mask
+        keep = None if valid is None else np.flatnonzero(valid).astype(np.uint32)
+        del valid
+        rows = len(source) if keep is None else len(keep)
+        order, offsets = _group_order(physical, keep, rows, context, execution)
+        if order is None:
+            representatives = keep
+            counts = np.ones(rows, dtype=np.int64) if any(op == "size" for _, op in specs.values()) else None
+        else:
+            first = order[offsets[:-1]]
+            restore = np.argsort(first, kind="stable")
+            representatives = first[restore]
+            counts = np.diff(offsets).astype(np.int64)[restore]
+        arrays = [_result_key(selected[name].type, col, labels, representatives)
+                  for name, (col, labels) in zip(keys, key_data)]
+        fields = [source.schema.field(name).with_type(array.type).with_nullable(False)
+                  for name, array in zip(keys, arrays)]
+        reduced = {}
+        for out, (name, op) in specs.items():
+            if op == "size":
+                result = pa.array(counts)
+            elif order is None:
+                result = _singleton_result(_one(snapshots[name]), representatives, op)
+            else:
+                if name not in reduced:
+                    reduced[name] = _reduce(_one(snapshots[name]), order, offsets, restore, counts, context, execution)
+                sums, n = reduced[name]
+                if op == "sum":
+                    result = pa.array(sums)
+                else:
+                    means = np.zeros(len(n), dtype=np.float64)
+                    np.divide(sums, n, out=means, where=n != 0)
+                    result = pa.array(means, mask=n == 0)
+            arrays.append(result)
+            fields.append(pa.field(out, result.type, nullable=op == "mean"))
+    return _finish(source, fields, arrays, output)
+
+
+def _finish(source, fields, arrays, output):
+    if output == "pandas":
+        import pandas as pd
+        columns = {}
+        for field, array in zip(fields, arrays):
+            if pa.types.is_dictionary(array.type):
+                labels = array.dictionary
+                index = (pd.Index(pd.array(labels, dtype=pd.Index([""]).dtype)) if len(labels)
+                         else pd.Index([], dtype=object))
+                # Group codes are validated against the detached dictionary
+                # before selection. Keep labels encoded at output cardinality.
+                columns[field.name] = pd.Categorical.from_codes(
+                    array.indices.to_numpy(), categories=index, ordered=array.type.ordered, validate=False)
+            else:
+                columns[field.name] = array.to_pandas()
+        # Native views are read-only. The returned frame owns writable columns.
+        return pd.DataFrame(columns, copy=True)
+    metadata = dict(source.schema.metadata or {})
+    metadata.pop(b"pandas", None)
+    return pa.Table.from_arrays(arrays, schema=pa.schema(fields, metadata=metadata or None))

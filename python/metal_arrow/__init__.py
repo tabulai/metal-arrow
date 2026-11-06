@@ -9,10 +9,11 @@ import pyarrow as pa
 from . import _ffi
 from ._context import NativeError, execution_route as _execution, get_context
 from .relational import filter_where, group_max_minus_min, group_sum, group_top_two, left_join_unique
+from ._aggregate import group_aggregate
 
 __version__ = "0.1.0.dev0"
 __all__ = ["take", "filter", "sort_indices", "filter_where", "left_join_unique", "group_sum", "group_top_two",
-           "group_max_minus_min", "NativeError", "get_context", "__version__"]
+           "group_max_minus_min", "group_aggregate", "NativeError", "get_context", "__version__"]
 
 
 def _chunked(values):

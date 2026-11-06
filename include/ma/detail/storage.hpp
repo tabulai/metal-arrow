@@ -42,6 +42,8 @@ BufferPtr wrap_immutable(ma_context*, const void* bytes, uint64_t length, const 
                          uint64_t owner_size, std::shared_ptr<void> producer);
 ReadView read(const ma_buffer*, ma_context* expected = nullptr);
 uint64_t owned_capacity(const ma_buffer*);
+// True only for a complete native allocation's logical span (excluding padding).
+bool whole_owned_buffer(const ma_buffer*, uint64_t logical_bytes);
 // The native Metal resource behind a buffer: offset is the buffer's first byte
 // within that resource. MA_ENOTSUP for storage without a Metal resource.
 struct DeviceView { void* resource; uint64_t offset; uint64_t size; };

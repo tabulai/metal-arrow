@@ -296,6 +296,8 @@ def load(path=None):
         "ma_table_dictionary_decode": [v, v, p(c.c_int64), c.c_int64, c.c_int, p(v)],
     }
     # Selection benchmarks also load archived libraries from earlier prototypes.
+    if hasattr(lib, "ma_column_get_values_buffer"):
+        signatures["ma_column_get_values_buffer"] = [v, p(v)]
     if hasattr(lib, "ma_column_import_integer_nocopy"):
         signatures["ma_column_import_integer_nocopy"] = [v, p(ArrowArray), p(ArrowSchema),
                                                          v, c.c_uint64, v, c.c_uint64, p(v)]

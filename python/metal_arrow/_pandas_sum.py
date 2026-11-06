@@ -1,4 +1,4 @@
-"""Projected inputs and category-preserving outputs for pandas two-key sums."""
+"""Projected inputs and category-preserving outputs for pandas grouped sums."""
 import sys
 
 import numpy as np
@@ -26,14 +26,14 @@ def categorical_sum_inputs(frame, by, value, output):
         raise NativeError(f.ENOTSUP, "categorical group sum supports fewer than 2**32 rows")
 
     cards = [max(1, len(key.categories)) for key in keys]
-    dense = cards[0] * cards[1] <= 65536
+    sparse_pair = len(cards) == 2 and cards[0] * cards[1] > 65536
     codes, labels = [], []
     for key in keys:
         raw = key.codes
         # Sparse sums pack the pair before native bounds checking. Check
         # private copies independently so one invalid code cannot alias a
         # valid pair or disappear beside a null in the other key.
-        if not dense:
+        if sparse_pair:
             raw = raw.copy()
         low = int(raw.min()) if raw.size else 0
         if not len(key.categories):
@@ -44,7 +44,7 @@ def categorical_sum_inputs(frame, by, value, output):
             dictionary = (pd.CategoricalDtype(pd.Index([], dtype=object), ordered=key.ordered)
                           if output == "pandas" else pa.array(key.categories))
         else:
-            if not dense and (low < -1 or (raw.size and int(raw.max()) >= len(key.categories))):
+            if sparse_pair and (low < -1 or (raw.size and int(raw.max()) >= len(key.categories))):
                 raise NativeError(f.EINVAL, "categorical code outside declared domain")
             dictionary = _label_snapshot(pd, key.categories, key.ordered, output)
             if dictionary is None:

@@ -81,6 +81,13 @@ ma_status ma_column_import_integer_nocopy(ma_context*, struct ArrowArray*, struc
 void ma_column_retain(ma_column*);
 void ma_column_release(ma_column*);
 ma_status ma_column_get_info(const ma_column*, ma_column_info* out);
+/* Retain the immutable values buffer of a plain non-null integer or floating
+ * point column. Only a complete native-owned allocation with the exact logical
+ * value span is eligible. MA_ENOTSUP for foreign backing, subspans, empty
+ * columns without a payload, nulls, dictionaries, extensions or other types.
+ * The buffer outlives the column and context handles. Release it with
+ * ma_buffer_release. Any failure leaves *out unchanged. */
+ma_status ma_column_get_values_buffer(const ma_column*, ma_buffer** out);
 /* Both outputs must be zero initialized or released. Each success returns new
  * independent Arrow owners; array and schema can be moved/released separately.
  * They outlive every original column/context handle. Never free the consumer's

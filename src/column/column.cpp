@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <string_view>
 #include <unordered_set>
 #include <unistd.h>
 #if defined(MA_ENABLE_METAL)
@@ -604,6 +605,25 @@ ma_status ma_column_get_info(const ma_column* column,ma_column_info* out) {
         if(!out || out->struct_size<sizeof(*out) || out->abi_version!=MA_ARROW_ABI_VERSION)throw Error(MA_EINVAL,"initialize column info size/version");
         const auto& d=*column->data;
         *out={sizeof(*out),MA_ARROW_ABI_VERSION,d.length,d.null_count,0,d.copied_bytes,d.owned_capacity_bytes,d.normalized_empty_arrays};
+    });
+}
+ma_status ma_column_get_values_buffer(const ma_column* column, ma_buffer** out) {
+    using namespace ma::detail;
+    return column_api(column, [&] {
+        if (!out) throw Error(MA_EINVAL, "null values buffer output");
+        const auto& data = *column->data;
+        const auto& schema = *data.schema;
+        constexpr std::string_view numeric = "cCsSiIlLefg";
+        if (schema.format.size() != 1 || numeric.find(schema.format[0]) == numeric.npos ||
+            schema.dictionary || extension(schema) || data.null_count || data.buffers.size() != 2 ||
+            !data.buffers[1])
+            throw Error(MA_ENOTSUP, "expected a plain non-null numeric column with a values buffer");
+        auto* values = data.buffers[1].get();
+        const auto bytes = mul(static_cast<uint64_t>(data.length), schema.layout.byte_width);
+        if (!whole_owned_buffer(values, bytes))
+            throw Error(MA_ENOTSUP, "values must cover an entire native-owned logical buffer");
+        ma_buffer_retain(values);
+        *out = values;
     });
 }
 ma_status ma_column_export(const ma_column* column,ArrowArray* out_array,ArrowSchema* out_schema) {
