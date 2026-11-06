@@ -20,7 +20,7 @@ ma_arrow_import_options import_options(const ma_arrow_import_options*);
 // Snapshot reads without consuming the input ArrowArray or Schema. Reserve the
 // whole tree before payload allocation. Caller owns/release()s producer roots.
 std::shared_ptr<const ArrayData> import_array_data(ma_context*, const ArrowArray*,
-    std::shared_ptr<const Schema>, const ma_arrow_import_options&);
+    std::shared_ptr<const Schema>, const ma_arrow_import_options&, ma_execution = MA_EXECUTION_CPU);
 const std::shared_ptr<const ArrayData>& column_data(const ma_column*, ma_context* expected = nullptr);
 ColumnPtr make_column(ma_context*, std::shared_ptr<const ArrayData>);
 void export_array(std::shared_ptr<const ArrayData>, ArrowArray* out);

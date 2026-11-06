@@ -48,8 +48,8 @@ def _native(context, name):
     return operation
 
 
-def _acquire(context, resources, column):
-    handle, _ = _residency.acquire(context, column)
+def _acquire(context, resources, column, *, execution=None):
+    handle, _ = _residency.acquire(context, column, execution=execution)
     resources.callback(context.release, "chunked", handle)
     return handle
 

@@ -581,9 +581,13 @@ void import_options(const Fixtures& f) {
     valid.copy_policy = MA_COPY_AUTO;
     valid.max_chunks = MA_ARROW_MAX_CHUNKS;
     valid.max_rows = std::numeric_limits<int64_t>::max();
-    const auto column = [&](const T* options, ma_execution) {
+    const auto column = [&](const T* options, bool for_gpu) {
         Producer producer("i", key_values, 3);
         const ma_status status = produce<ma_column*>([&](ma_column** out) {
+            // The GPU import hint also accepts CPU storage: import does not
+            // execute a GPU command. Option handling is shared by both calls.
+            if (for_gpu) return ma_column_import_for_execution(ctx, &producer.array, &producer.schema,
+                                                               options, MA_EXECUTION_GPU, out);
             return ma_column_import(ctx, &producer.array, &producer.schema, options, out);
         });
         if (status == MA_OK) CHECK(!producer.array.release && !producer.schema.release);
@@ -613,7 +617,8 @@ void import_options(const Fixtures& f) {
         Entry entry;
         std::function<ma_status(const T*, ma_execution)> call;
     } entries[] = {
-        {{"ma_column_import", ctx, false, false}, column},
+        {{"ma_column_import", ctx, false, false}, [&](const T* o, ma_execution) { return column(o, false); }},
+        {{"ma_column_import_for_execution", ctx, false, false}, [&](const T* o, ma_execution) { return column(o, true); }},
         {{"ma_chunked_import_stream", ctx, false, false}, chunked},
         {{"ma_table_import_stream", ctx, false, false}, table},
     };

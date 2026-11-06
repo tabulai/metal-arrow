@@ -1485,6 +1485,44 @@ void steady_state(ma_context* ctx) {
     }
 }
 
+void large_integer_snapshot(ma_context* ctx) {
+    // Offset plus an uneven tail exercises the last stripe. Overwrite the
+    // producer in its release callback to verify the whole copy has joined.
+    constexpr size_t rows = (13u << 20) + 137, offset = 5;
+    std::vector<uint8_t> source(rows + offset);
+    for (size_t i = 0; i < source.size(); ++i)
+        source[i] = static_cast<uint8_t>(i * 37 + (i >> 16));
+    const std::vector<uint8_t> expected(source.begin() + offset, source.end());
+    Fixture input("C", rows, {nullptr, source.data()});
+    input.array.offset = offset;
+    input.array.private_data = &source;
+    input.array.release = [](ArrowArray* array) {
+        auto& bytes = *static_cast<std::vector<uint8_t>*>(array->private_data);
+        std::fill(bytes.begin(), bytes.end(), 0);
+        array->release = nullptr;
+    };
+    const ma_arrow_import_options never{sizeof(never), MA_ARROW_ABI_VERSION, MA_COPY_NEVER,
+                                        0, MA_ARROW_MAX_CHUNKS, INT64_MAX, {0, 0}};
+    ma_column* column = nullptr;
+    CHECK(ma_column_import_for_execution(ctx, &input.array, &input.schema, &never,
+                                         MA_EXECUTION_GPU, &column) == MA_ENOTSUP);
+    CHECK(!column && input.array.release && input.schema.release);
+    CHECK(ma_column_import_for_execution(ctx, &input.array, &input.schema, nullptr,
+                                         MA_EXECUTION_GPU, &column) == MA_OK);
+    CHECK(column && !input.array.release && !input.schema.release);
+    CHECK(info(column).copied_bytes == rows);
+    Export out;
+    CHECK(ma_column_export(column, &out.array, &out.schema) == MA_OK);
+    CHECK(out.array.offset == 0 && out.array.length == static_cast<int64_t>(rows));
+    CHECK(std::memcmp(out.array.buffers[1], expected.data(), rows) == 0);
+    ma_column* retained = nullptr;
+    CHECK(ma_column_import_for_execution(ctx, &out.array, &out.schema, &never,
+                                         MA_EXECUTION_GPU, &retained) == MA_OK);
+    CHECK(info(retained).copied_bytes == 0);
+    ma_column_release(retained);
+    ma_column_release(column);
+}
+
 void immutable_integer_import() {
     auto* ctx = gpu_context();
     const size_t page = static_cast<size_t>(getpagesize());
@@ -1581,6 +1619,7 @@ int main() {
     filter_count_budget();
     scalar_predicate_count(ctx);
     predicate_count_budget();
+    large_integer_snapshot(ctx);
     immutable_integer_import();
     ma_context_release(ctx);
     std::printf("Column GPU routes matched the native CPU routes in %llu comparisons\n",

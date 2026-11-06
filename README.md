@@ -220,7 +220,10 @@ totals = mapl.fused_star_agg(sales, locations, on="customer_id",
 ```
 
 The Metal adapter imports the four projected Int64 columns on each call and
-validates uniqueness of the non-null dimension keys. The fact scan tests each
+validates uniqueness of the non-null dimension keys. For ordinary inputs, it
+copies value buffers of at least 8 MiB in parallel into owned Metal storage.
+All copies finish before the importer releases the source, so a subsequent
+call sees changes to the original frame. The fact scan tests each
 amount, looks up its customer's region and accumulates counts and sums directly.
 An unmatched customer and a customer with a missing region belong to the same
 null group. Missing amounts fail the predicate, so `rows` and `valid` agree.
