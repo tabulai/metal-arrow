@@ -1,5 +1,7 @@
 # Recorded evidence
 
+The full M1 Ultra comparison covers eight H2O group-by queries from pandas input through pandas output. At 100M rows, Metal Arrow cut Q1 from 457.37 to 50.64 ms and Q10 from 10.65 to 3.81 s. Metal recorded lower median times than PyArrow on all eight queries at both sizes. DuckDB led Q1, Q4 and Q5 at both sizes. [Full suite results, per-query timings and replay](h2o-full-pandas-m1-ultra-2026-11-06/README.md)
+
 The M1 Ultra completed the 100M-row H2O two-key sum in 40.87 ms and grouped top two in 98.09 ms from pandas 3.0.5 input through pandas output. DuckDB took 96.78 ms and 817.88 ms respectively. [Q2 and Q8 comparison across pandas versions, raw samples and replay](h2o-q2-q8-pandas-m1-ultra-2026-11-06/README.md)
 
 Starting from a categorical pandas 3.0.5 frame, the optimized H2O Q7 path
