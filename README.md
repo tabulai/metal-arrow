@@ -147,7 +147,7 @@ The single-key grouped sum takes one int64 key and one int64 value. It drops nul
 emits groups in first-observed order and sums valid values, yielding zero
 for an observed group whose values are all null. Its default `overflow="checked"`
 raises on a final sum outside int64. The example requests pandas-compatible
-wraparound. Each operation returns a PyArrow table and supports forced CPU
+wraparound. Each operation returns a PyArrow table by default and supports forced CPU
 execution with `execution="cpu"`.
 
 For a pandas frame with two categorical columns and an int32 measure, or an
@@ -181,6 +181,20 @@ that row. Null keys, null values, and NaNs drop out. Infinities participate and
 signed zeros retain their original bits. If the exclusive upper bound on codes
 is known, pass it as `cardinality` to skip a scan for the maximum. The bound
 can be up to 1,048,576 and the input must contain fewer than 2³² rows.
+
+For pandas input and output, request a DataFrame from either operation:
+
+```python
+totals = ma.group_sum(frame, ["id1", "id2"], "v1", execution="gpu", output="pandas")
+winners = ma.group_top_two(frame, "id6", "v3", execution="gpu", output="pandas")
+```
+
+For two string categoricals and a NumPy int32 measure, the sum reads the
+original narrow categorical codes and builds its output from the observed pairs.
+For a NumPy int32 key and float64 values, top-two reads those two columns
+directly and lets the selection kernel skip NaNs. Both operations take fresh
+input snapshots on every call. These input paths also apply to the default
+Arrow output.
 
 For H2O Q7, compute the maximum of one int32 column minus the minimum of
 another in a single pass over the rows:

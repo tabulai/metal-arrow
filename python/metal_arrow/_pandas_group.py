@@ -74,4 +74,6 @@ def categorical_inputs(frame, by, high, low, cardinality, output):
 def pandas_result(by, name, codes, differences, dtype):
     pd = sys.modules["pandas"]
     groups = pd.Categorical.from_codes(codes.to_numpy(), dtype=dtype)
-    return pd.DataFrame({by: groups, name: differences.to_pandas()}, copy=False)
+    # The native result buffers are read-only. Give ordinary pandas assignment
+    # writable group-sized columns, as Table.to_pandas() does.
+    return pd.DataFrame({by: groups, name: differences.to_pandas()}, copy=True)

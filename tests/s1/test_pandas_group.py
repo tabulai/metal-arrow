@@ -43,6 +43,9 @@ class PandasGroupTest(unittest.TestCase):
         self.assertEqual(arrow.to_pydict(), {"k": ["b", "a"], "max_minus_min": [5, -3]})
         self.assertEqual(current.k.tolist(), ["new", "a"])
         self.assertEqual(current.max_minus_min.tolist(), [21, 7])
+        current.loc[0, "max_minus_min"] = 19
+        current.loc[0, "k"] = "a"
+        self.assertEqual(current.iloc[0].tolist(), ["a", 19])
         for invalid in ("a", None):
             labels[0] = invalid
             for fmt in ("pandas", "arrow"):

@@ -139,7 +139,7 @@ def _int32_group_bound(keys, cardinality):
     return int(cardinality)
 
 
-def group_top_two(table, by, value, *, cardinality=None, execution=None):
+def group_top_two(table, by, value, *, cardinality=None, execution=None, output="arrow"):
     """Return up to two (key, value) rows per group, by ascending key and descending value.
 
     The key is a nonnegative int32 group code and the measure is float64.
@@ -147,8 +147,16 @@ def group_top_two(table, by, value, *, cardinality=None, execution=None):
     signed zeros) retain input order. Singletons contribute one row.
     Cardinality is an exclusive upper bound on codes, up to 2**20. Omit it
     to infer the bound from the largest key. Both routes support <2**32 rows.
+    Request output="pandas" for a DataFrame with a new RangeIndex.
     """
-    table = _table(table)
+    from ._pandas_top_two import top_two_inputs
+    if output not in ("arrow", "pandas"):
+        raise ValueError("output must be 'arrow' or 'pandas'")
+    projected = top_two_inputs(table, by, value, cardinality)
+    if projected is None:
+        table = _table(table)
+    else:
+        table, cardinality = projected
     key_index, value_index = _index(table, by), _index(table, value)
     if key_index == value_index:
         raise ValueError("group key and value must have different names")
@@ -167,7 +175,8 @@ def group_top_two(table, by, value, *, cardinality=None, execution=None):
     with context.lock, ExitStack() as resources:
         key_handle = _acquire(context, resources, keys)
         value_handle = _acquire(context, resources, values)
-        return _group_top_two(context, key_handle, value_handle, cardinality, route, table.num_rows, schema)
+        result = _group_top_two(context, key_handle, value_handle, cardinality, route, table.num_rows, schema)
+    return result.to_pandas() if output == "pandas" else result
 
 
 def _try_left_gather(context, native, probe_handle, build_handle, payload):
@@ -387,11 +396,34 @@ def _sparse_category_sum(codes, radix, values, overflow, execution):
     return [first.cast(a.type), second.cast(b.type), grouped["value"].chunk(0)]
 
 
-def _group_sum_categories(table, by, value, overflow, execution):
+def _sum_code_pairs(codes, cards, values, overflow, execution):
+    if cards[0] * cards[1] <= 65536:
+        return _dense_category_sum(codes, cards, values, execution)
+    return _sparse_category_sum(codes, cards[1], values, overflow, execution)
+
+
+def _group_sum_categories(table, by, value, overflow, execution, output):
+    from ._pandas_sum import categorical_sum_inputs, pandas_sum_result
+
     if len(by) != 2 or not all(isinstance(name, str) for name in by):
         raise ValueError("by must specify two categorical column names")
+    if not isinstance(value, str):
+        raise TypeError("column names must be strings")
     if len(set([*by, value])) != 3:
         raise ValueError("group keys and value must have different names")
+    direct = categorical_sum_inputs(table, by, value, output)
+    if direct is not None:
+        codes, cards, labels, ordered, values = direct
+        a, b, sums = _sum_code_pairs(codes, cards, values, overflow, execution)
+        if output == "pandas":
+            return pandas_sum_result(by, value, (a, b), labels, sums)
+        arrays = [pa.DictionaryArray.from_arrays(indices, dictionary, ordered=order)
+                  for indices, dictionary, order in zip((a, b), labels, ordered)]
+        arrays.append(sums)
+        fields = [pa.field(name, array.type, nullable=False) for name, array in zip((*by, value), arrays)]
+        return pa.Table.from_arrays(arrays, schema=pa.schema(fields))
+
+    table = _table(table)
     key_columns = [table.column(_index(table, name)) for name in by]
     values = table.column(_index(table, value))
     if values.type != pa.int32():
@@ -403,15 +435,13 @@ def _group_sum_categories(table, by, value, overflow, execution):
     # An empty dictionary has only missing indices. Reserve one code so that
     # both routes keep their regular validity checks and a positive radix.
     cards = [max(1, len(dictionary)) for dictionary in dictionaries]
-    if cards[0] * cards[1] <= 65536:
-        a, b, sums = _dense_category_sum(codes, cards, values, execution)
-    else:
+    if cards[0] * cards[1] > 65536:
         # A foreign owner can mutate an index buffer after array construction.
         # Check both domains before packing so an invalid code cannot alias a
         # valid pair, even in a row dropped because the other index is null.
         for key in key_columns:
             key.validate(full=True)
-        a, b, sums = _sparse_category_sum(codes, cards[1], values, overflow, execution)
+    a, b, sums = _sum_code_pairs(codes, cards, values, overflow, execution)
 
     arrays = [pa.DictionaryArray.from_arrays(indices, labels, ordered=column.type.ordered)
               for indices, labels, column in zip((a, b), dictionaries, key_columns)]
@@ -421,10 +451,11 @@ def _group_sum_categories(table, by, value, overflow, execution):
     # The original pandas metadata describes the pre-aggregation dtype and index.
     metadata = dict(table.schema.metadata or {})
     metadata.pop(b"pandas", None)
-    return pa.Table.from_arrays(arrays, schema=pa.schema(fields, metadata=metadata or None))
+    result = pa.Table.from_arrays(arrays, schema=pa.schema(fields, metadata=metadata or None))
+    return result.to_pandas() if output == "pandas" else result
 
 
-def group_sum(table, by, value, *, overflow="checked", execution=None):
+def group_sum(table, by, value, *, overflow="checked", execution=None, output="arrow"):
     """Sum by one int64 key, or by a pair of categorical keys, in first-observed order.
 
     A single key takes an int64 value. For two keys, pass a list or tuple of
@@ -439,12 +470,18 @@ def group_sum(table, by, value, *, overflow="checked", execution=None):
     Null keys are dropped. Null values are skipped and an all-null group sums
     to zero. Checked overflow raises NativeError. 'wrap' returns the signed
     int64 two's-complement result. The key and sum keep their input names.
+    Return an Arrow Table by default or a DataFrame with output="pandas".
+    Pandas frames with two string categoricals and a NumPy int32 measure
+    snapshot the selected columns on every call. Both output formats retain
+    the category dictionaries and the first-observed order of group pairs.
     """
-    table = _table(table)
+    if output not in ("arrow", "pandas"):
+        raise ValueError("output must be 'arrow' or 'pandas'")
     if overflow not in ("checked", "wrap"):
         raise ValueError("overflow must be 'checked' or 'wrap'")
     if isinstance(by, (list, tuple)):
-        return _group_sum_categories(table, by, value, overflow, execution)
+        return _group_sum_categories(table, by, value, overflow, execution, output)
+    table = _table(table)
     keys, values = _int64_column(table, by), _int64_column(table, value)
     if by == value:
         raise ValueError("group key and value must have different names")
@@ -463,4 +500,5 @@ def group_sum(table, by, value, *, overflow="checked", execution=None):
         resources.callback(context.release, "column", sums.value)
         fields = [table.schema.field(name).with_nullable(False) for name in (by, value)]
         arrays = [context.export_column(distinct.value), context.export_column(sums.value)]
-        return pa.Table.from_arrays(arrays, schema=pa.schema(fields))
+        result = pa.Table.from_arrays(arrays, schema=pa.schema(fields))
+        return result.to_pandas() if output == "pandas" else result
