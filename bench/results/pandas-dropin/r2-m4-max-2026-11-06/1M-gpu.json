@@ -1,0 +1,309 @@
+{
+  "case": "1M",
+  "variant": "arrow",
+  "execution": "gpu",
+  "hardware": "Apple M4 Max",
+  "macos": "26.6.2",
+  "python": "3.13.3",
+  "pandas": "3.0.5",
+  "pyarrow": "20.0.0",
+  "manifest_sha256": "339fcdf18c7dd1d833591f3b3a7194467559bcc4464629a67d152c1a37ca2b48",
+  "adr_sha256": "8f6c2cbb668f0f1d67d07632070def97ffc0a784a245422ae191f387f99674f8",
+  "source": {
+    "root": "/Users/tunguz/Programming/metal-arrow",
+    "commit": "3eb13c4ff2f2a02b1b101ccc595ec685948c988e",
+    "adapter_changes": [
+      "M CMakeLists.txt",
+      " M include/ma/detail/backend.hpp",
+      " M include/ma/detail/cpu.hpp",
+      " M include/ma/detail/storage.hpp",
+      " M include/ma_arrow.h",
+      " M include/ma_policy.h",
+      " M python/metal_arrow/__init__.py",
+      " M python/metal_arrow/_context.py",
+      " M python/metal_arrow/_ffi.py",
+      " M python/metal_arrow/_residency.py",
+      " M python/metal_arrow/pandas/_patch.py",
+      " M python/metal_arrow/polars.py",
+      " M src/column/column.cpp",
+      " M src/runtime/metal_compute.cpp",
+      " M src/runtime/metal_compute.hpp",
+      " M src/runtime/metal_disabled.cpp",
+      " M src/runtime/metal_storage.cpp",
+      " M src/runtime/storage.cpp",
+      "?? include/ma/detail/relational_group.hpp",
+      "?? include/ma/detail/relational_join.hpp",
+      "?? python/metal_arrow/relational.py",
+      "?? src/column/relational_group.cpp",
+      "?? src/column/relational_join.cpp",
+      "?? src/kernels/ma_relational_join.h",
+      "?? src/kernels/relational_group.h",
+      "?? src/kernels/relational_group.metal",
+      "?? src/kernels/relational_join.metal",
+      "?? src/runtime/gpu_relational_group.cpp",
+      "?? src/runtime/gpu_relational_join.cpp"
+    ],
+    "package_sha256": "6e694cd2fe9008c872d2655c5761df3b5a8da9c44fbb65fe20ec97fc135f20ea",
+    "thresholds_sha256": "ca9b060236b5fb96a1fd4ee9a84719c1e45956028160615061a21588a7fa38c1",
+    "library": "/Users/tunguz/Programming/metal-arrow/.build/pandas-r2-metal/libmetalarrow.dylib",
+    "library_sha256": "8abafc323064c8d9c92a5395e0a281eb0f013c0f04eff82ff9f58966c92f53c8"
+  },
+  "runner_sha256": "028212570345a331e86b801401a29ce4fd0e0ec8739c3749a65701ac1064bc14",
+  "prepare_ms": 8.029416,
+  "samples": [
+    {
+      "elapsed_ms": 52.955542,
+      "stage_ms": {
+        "import": 4.581792,
+        "from_pandas": 1.009,
+        "filter": 43.895,
+        "join": 2.27425,
+        "group_sum": 0.371125,
+        "to_pandas": 0.814375
+      }
+    },
+    {
+      "elapsed_ms": 6.91175,
+      "stage_ms": {
+        "import": 0.001042,
+        "from_pandas": 0.427333,
+        "filter": 2.56675,
+        "join": 2.767042,
+        "group_sum": 0.59525,
+        "to_pandas": 0.547208
+      }
+    },
+    {
+      "elapsed_ms": 5.102208,
+      "stage_ms": {
+        "import": 0.000792,
+        "from_pandas": 0.324208,
+        "filter": 2.275667,
+        "join": 1.700041,
+        "group_sum": 0.42325,
+        "to_pandas": 0.371834
+      }
+    },
+    {
+      "elapsed_ms": 6.547458,
+      "stage_ms": {
+        "import": 0.00075,
+        "from_pandas": 0.309125,
+        "filter": 2.982292,
+        "join": 2.4135,
+        "group_sum": 0.570041,
+        "to_pandas": 0.265875
+      }
+    }
+  ],
+  "inputs": {
+    "input_sha256": {
+      "fact": {
+        "customer_id": "299f673f1e6fdfdbdf1042d9358b4ca5e32fa6185e41bcf1119fac9dd431be04",
+        "amount": "4883f4319854af4bd9e623cb1bb1dccb1bdedebcf1ce7e757ebedbb3f67e98ac"
+      },
+      "dimension": {
+        "customer_id": "d5d06a3ab1f96630cc2df84d7bea9372c1925d6b8dc77f1368db677ba58d6b1b",
+        "region_id": "7baa95eb0dbe2d8a49bb28d6799452d14eab196fac3d9f9cc47982ab01cded6b"
+      }
+    },
+    "selected_rows": 506660,
+    "matched_rows": 450389,
+    "unmatched_rows": 56271,
+    "merged_rows": 506660,
+    "groups": 128,
+    "selected_max_key_multiplicity": 13,
+    "selected_distinct_keys": 142808,
+    "output_sha256": "5a3a8ae52fff53620e97df141838eeee37ff701d7cce31507f1cdb12f5533b65"
+  },
+  "result": {
+    "output_sha256": "5a3a8ae52fff53620e97df141838eeee37ff701d7cce31507f1cdb12f5533b65",
+    "groups": 128,
+    "dtype": "int64[pyarrow]",
+    "index_dtype": "int64[pyarrow]",
+    "name": "amount",
+    "index_name": "region_id"
+  },
+  "verified_stages": {
+    "selected_rows": 506660,
+    "matched_rows": 450389,
+    "unmatched_rows": 56271
+  },
+  "replay_stage_counters": {
+    "import": {
+      "gpu_operations": 0,
+      "gpu_command_buffers": 0,
+      "gpu_dispatches": 0,
+      "gpu_time_ns": 0,
+      "native_allocations": 0,
+      "cached_reuses": 0,
+      "host_wait_ns": 0,
+      "host_fill_bytes": 0,
+      "imported_bytes": 0,
+      "native_memory_after": {
+        "limit_bytes": 2147483648,
+        "owned_bytes": 0,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 53379072,
+        "scratch_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 53379072,
+        "peak_bytes": 61784064,
+        "allocation_count": 0,
+        "external_accounting_complete": 0
+      }
+    },
+    "from_pandas": {
+      "gpu_operations": 0,
+      "gpu_command_buffers": 0,
+      "gpu_dispatches": 0,
+      "gpu_time_ns": 0,
+      "native_allocations": 0,
+      "cached_reuses": 0,
+      "host_wait_ns": 0,
+      "host_fill_bytes": 0,
+      "imported_bytes": 0,
+      "native_memory_after": {
+        "limit_bytes": 2147483648,
+        "owned_bytes": 0,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 53379072,
+        "scratch_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 53379072,
+        "peak_bytes": 61784064,
+        "allocation_count": 0,
+        "external_accounting_complete": 0
+      }
+    },
+    "filter": {
+      "gpu_operations": 1,
+      "gpu_command_buffers": 3,
+      "gpu_dispatches": 18,
+      "gpu_time_ns": 900457,
+      "native_allocations": 0,
+      "cached_reuses": 36,
+      "host_wait_ns": 2045292,
+      "host_fill_bytes": 457590,
+      "imported_bytes": 25296898,
+      "native_memory_after": {
+        "limit_bytes": 2147483648,
+        "owned_bytes": 12189696,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 41189376,
+        "scratch_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 53379072,
+        "peak_bytes": 61784064,
+        "allocation_count": 9,
+        "external_accounting_complete": 0
+      }
+    },
+    "join": {
+      "gpu_operations": 2,
+      "gpu_command_buffers": 5,
+      "gpu_dispatches": 7,
+      "gpu_time_ns": 552247,
+      "native_allocations": 0,
+      "cached_reuses": 22,
+      "host_wait_ns": 2409625,
+      "host_fill_bytes": 829146,
+      "imported_bytes": 2097152,
+      "native_memory_after": {
+        "limit_bytes": 2147483648,
+        "owned_bytes": 16318464,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 37060608,
+        "scratch_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 53379072,
+        "peak_bytes": 61784064,
+        "allocation_count": 11,
+        "external_accounting_complete": 0
+      }
+    },
+    "group_sum": {
+      "gpu_operations": 1,
+      "gpu_command_buffers": 1,
+      "gpu_dispatches": 1,
+      "gpu_time_ns": 102458,
+      "native_allocations": 0,
+      "cached_reuses": 6,
+      "host_wait_ns": 257250,
+      "host_fill_bytes": 96256,
+      "imported_bytes": 0,
+      "native_memory_after": {
+        "limit_bytes": 2147483648,
+        "owned_bytes": 16351232,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 37027840,
+        "scratch_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 53379072,
+        "peak_bytes": 61784064,
+        "allocation_count": 13,
+        "external_accounting_complete": 0
+      }
+    },
+    "to_pandas": {
+      "gpu_operations": 0,
+      "gpu_command_buffers": 0,
+      "gpu_dispatches": 0,
+      "gpu_time_ns": 0,
+      "native_allocations": 0,
+      "cached_reuses": 0,
+      "host_wait_ns": 0,
+      "host_fill_bytes": 0,
+      "imported_bytes": 0,
+      "native_memory_after": {
+        "limit_bytes": 2147483648,
+        "owned_bytes": 16351232,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 37027840,
+        "scratch_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 53379072,
+        "peak_bytes": 61784064,
+        "allocation_count": 13,
+        "external_accounting_complete": 0
+      }
+    }
+  },
+  "native_memory_through_samples": {
+    "limit_bytes": 2147483648,
+    "owned_bytes": 0,
+    "borrowed_bytes": 0,
+    "reserved_bytes": 0,
+    "cached_bytes": 53379072,
+    "scratch_bytes": 0,
+    "external_bytes": 0,
+    "total_bytes": 53379072,
+    "peak_bytes": 61784064,
+    "allocation_count": 0,
+    "external_accounting_complete": 0
+  },
+  "process_memory_through_samples": {
+    "lifetime_peak_rss_bytes": 190676992,
+    "footprint_bytes": 335905704,
+    "wired_bytes": 0,
+    "lifetime_peak_footprint_bytes": 335954880
+  },
+  "memory_budgets": {
+    "process_footprint": {
+      "limit_bytes": 4294967296,
+      "peak_bytes": 335954880,
+      "within_limit": true
+    },
+    "native_charged": {
+      "limit_bytes": 2147483648,
+      "peak_bytes": 61784064,
+      "within_limit": true
+    }
+  }
+}

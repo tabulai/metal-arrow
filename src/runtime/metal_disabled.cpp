@@ -1,5 +1,7 @@
 #include "ma/detail/backend.hpp"
 #include "ma/detail/gpu.hpp"
+#include "ma/detail/relational_group.hpp"
+#include "ma/detail/relational_join.hpp"
 
 namespace ma::detail {
 RawAllocation allocate_metal(uint64_t) {
@@ -14,6 +16,10 @@ namespace ma::detail::gpu {
 namespace {
 [[noreturn]] void disabled() { throw Error(MA_ENOTSUP, "GPU execution is disabled in this build"); }
 } // namespace
+LookupBuffers left_lookup_i64(ma_context*, const ChunkedView&, const ChunkedView&, const ChunkedView*) { disabled(); }
+std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool) {
+    disabled();
+}
 void take(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&, ma_fixed_width_result&) { disabled(); }
 BufferPtr exclusive_scan_u64(ma_context*, const ma_buffer*, uint64_t, uint64_t, bool) { disabled(); }
 void sort_pairs(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view*, uint32_t, ma_sort_pairs_result&) {

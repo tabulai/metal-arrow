@@ -1,0 +1,387 @@
+{
+  "chip": "Apple M4 Max",
+  "versions": {
+    "pandas": "3.0.5",
+    "numpy": "2.5.2",
+    "pyarrow": "20.0.0"
+  },
+  "manifest_sha256": "339fcdf18c7dd1d833591f3b3a7194467559bcc4464629a67d152c1a37ca2b48",
+  "runner_sha256": "8d05e11b9cf5030524713f676ab1b923e95f93402e7f622f0c169f71d3b5ec04",
+  "seed": 20261106,
+  "resamples": 100000,
+  "method": "Positive elapsed_ms. Nearest-rank p95. Ratio of arm medians over the candidate median. Percentile CIs resample whole pairs within each cell. A single pair has no CI. R3 dispatch ranges cover timed deltas only; the shipped adapter lacks these counters.",
+  "over_budget": [],
+  "cells": [
+    {
+      "size": "16M",
+      "variant": "arrow",
+      "regime": "fresh",
+      "pairs": 20,
+      "binding_case": true,
+      "arms": {
+        "stock": {
+          "median_ms": 619.275646,
+          "p95_ms": 630.070458,
+          "peak_bytes": {
+            "process_footprint": 1355531824,
+            "native_charged": 0
+          },
+          "r3_gpu_dispatches_min_max": {},
+          "total_gpu_dispatches_min_max": [
+            0,
+            0
+          ]
+        },
+        "baseline": {
+          "median_ms": 654.4201869999999,
+          "p95_ms": 669.08525,
+          "peak_bytes": {
+            "process_footprint": 1964525536,
+            "native_charged": 614514688
+          },
+          "r3_gpu_dispatches_min_max": {},
+          "total_gpu_dispatches_min_max": [
+            9,
+            9
+          ]
+        },
+        "candidate": {
+          "median_ms": 206.418646,
+          "p95_ms": 219.73,
+          "peak_bytes": {
+            "process_footprint": 1539098256,
+            "native_charged": 622972928
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              4,
+              4
+            ],
+            "left_join": [
+              3,
+              3
+            ],
+            "group_sum": [
+              1,
+              1
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            12,
+            12
+          ]
+        },
+        "no-frame-filter": {
+          "median_ms": 208.394083,
+          "p95_ms": 215.145458,
+          "peak_bytes": {
+            "process_footprint": 1421264456,
+            "native_charged": 488689664
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              0,
+              0
+            ],
+            "left_join": [
+              3,
+              3
+            ],
+            "group_sum": [
+              1,
+              1
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            13,
+            13
+          ]
+        },
+        "no-left-join": {
+          "median_ms": 627.7462915,
+          "p95_ms": 639.090583,
+          "peak_bytes": {
+            "process_footprint": 1951811528,
+            "native_charged": 614567936
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              4,
+              4
+            ],
+            "left_join": [
+              0,
+              0
+            ],
+            "group_sum": [
+              1,
+              1
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            9,
+            9
+          ]
+        },
+        "no-group-sum": {
+          "median_ms": 225.145479,
+          "p95_ms": 229.27925,
+          "peak_bytes": {
+            "process_footprint": 1540064984,
+            "native_charged": 622936064
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              4,
+              4
+            ],
+            "left_join": [
+              3,
+              3
+            ],
+            "group_sum": [
+              0,
+              0
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            11,
+            11
+          ]
+        }
+      },
+      "comparisons": {
+        "stock": {
+          "median_ratio_to_candidate": 3.0000954758709155,
+          "pointwise_95pct_ci": [
+            2.9481700710949816,
+            3.040055740181845
+          ],
+          "bonferroni_95pct_ci": [
+            2.908605355124158,
+            3.059956696382234
+          ]
+        },
+        "baseline": {
+          "median_ratio_to_candidate": 3.170354033811461,
+          "pointwise_95pct_ci": [
+            3.107899792489097,
+            3.210159387792776
+          ],
+          "bonferroni_95pct_ci": [
+            3.0694370964413658,
+            3.2264196389674034
+          ]
+        },
+        "no-frame-filter": {
+          "median_ratio_to_candidate": 1.0095700511474142,
+          "pointwise_95pct_ci": [
+            0.9901679512671816,
+            1.0235249003968885
+          ]
+        },
+        "no-left-join": {
+          "median_ratio_to_candidate": 3.0411317178197166,
+          "pointwise_95pct_ci": [
+            2.9829392530204997,
+            3.07779867841253
+          ]
+        },
+        "no-group-sum": {
+          "median_ratio_to_candidate": 1.09072258423786,
+          "pointwise_95pct_ci": [
+            1.064511811630529,
+            1.104926924716849
+          ]
+        }
+      }
+    },
+    {
+      "size": "16M",
+      "variant": "arrow",
+      "regime": "resident",
+      "pairs": 20,
+      "binding_case": true,
+      "arms": {
+        "stock": {
+          "median_ms": 583.617334,
+          "p95_ms": 606.087875,
+          "peak_bytes": {
+            "process_footprint": 1630619520,
+            "native_charged": 0
+          },
+          "r3_gpu_dispatches_min_max": {},
+          "total_gpu_dispatches_min_max": [
+            0,
+            0
+          ]
+        },
+        "baseline": {
+          "median_ms": 535.35275,
+          "p95_ms": 548.604792,
+          "peak_bytes": {
+            "process_footprint": 2434517416,
+            "native_charged": 810369024
+          },
+          "r3_gpu_dispatches_min_max": {},
+          "total_gpu_dispatches_min_max": [
+            9,
+            9
+          ]
+        },
+        "candidate": {
+          "median_ms": 108.2870415,
+          "p95_ms": 111.319584,
+          "peak_bytes": {
+            "process_footprint": 1539917528,
+            "native_charged": 688898048
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              4,
+              4
+            ],
+            "left_join": [
+              3,
+              3
+            ],
+            "group_sum": [
+              1,
+              1
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            12,
+            12
+          ]
+        },
+        "no-frame-filter": {
+          "median_ms": 112.5195625,
+          "p95_ms": 119.5745,
+          "peak_bytes": {
+            "process_footprint": 1421346376,
+            "native_charged": 554614784
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              0,
+              0
+            ],
+            "left_join": [
+              3,
+              3
+            ],
+            "group_sum": [
+              1,
+              1
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            13,
+            13
+          ]
+        },
+        "no-left-join": {
+          "median_ms": 516.4201875,
+          "p95_ms": 536.337084,
+          "peak_bytes": {
+            "process_footprint": 2288781616,
+            "native_charged": 680493056
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              4,
+              4
+            ],
+            "left_join": [
+              0,
+              0
+            ],
+            "group_sum": [
+              1,
+              1
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            9,
+            9
+          ]
+        },
+        "no-group-sum": {
+          "median_ms": 121.597542,
+          "p95_ms": 126.0855,
+          "peak_bytes": {
+            "process_footprint": 1539770048,
+            "native_charged": 688898048
+          },
+          "r3_gpu_dispatches_min_max": {
+            "frame_filter": [
+              4,
+              4
+            ],
+            "left_join": [
+              3,
+              3
+            ],
+            "group_sum": [
+              0,
+              0
+            ]
+          },
+          "total_gpu_dispatches_min_max": [
+            11,
+            11
+          ]
+        }
+      },
+      "comparisons": {
+        "stock": {
+          "median_ratio_to_candidate": 5.389539929392198,
+          "pointwise_95pct_ci": [
+            5.332509718027766,
+            5.521506184061157
+          ],
+          "bonferroni_95pct_ci": [
+            5.312334188378039,
+            5.585600967955201
+          ]
+        },
+        "baseline": {
+          "median_ratio_to_candidate": 4.943830236603149,
+          "pointwise_95pct_ci": [
+            4.893311925564467,
+            5.075068197677535
+          ],
+          "bonferroni_95pct_ci": [
+            4.875483402691994,
+            5.116326131591422
+          ]
+        },
+        "no-frame-filter": {
+          "median_ratio_to_candidate": 1.0390861264780238,
+          "pointwise_95pct_ci": [
+            1.0167478293092436,
+            1.0750774392289626
+          ]
+        },
+        "no-left-join": {
+          "median_ratio_to_candidate": 4.768993411829429,
+          "pointwise_95pct_ci": [
+            4.685539708233408,
+            4.902270699039172
+          ]
+        },
+        "no-group-sum": {
+          "median_ratio_to_candidate": 1.1229186827493112,
+          "pointwise_95pct_ci": [
+            1.1039465851171602,
+            1.1581339285193912
+          ]
+        }
+      }
+    }
+  ],
+  "simultaneous_family": 12,
+  "simultaneous_family_basis": "Conservative planned family: eight stock/candidate contrasts (two hosts, two versions, two regimes), plus up to four shipped-adapter/candidate contrasts on pandas 3.0.5. Published R0 confirms the two M4 3.0.5 contrasts; pandas 3.1.1 excludes the shipped adapter on both hosts. The two M1 3.0.5 contrasts await its R0 oracle. This bound does not establish release qualification.",
+  "input_sha256": "4a5841ab3f5d7830bea2dbe464d74d79fd91e2d0e262a9c88b7fb7b8b2a628a3"
+}

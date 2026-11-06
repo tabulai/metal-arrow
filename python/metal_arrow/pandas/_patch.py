@@ -17,19 +17,28 @@ Every patch checks its preconditions and otherwise calls the saved original,
 so unsupported dtypes, options and small inputs keep PyArrow's exact behaviour.
 """
 import contextlib
+import os
+import sys
 import threading
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from .. import _residency
+from .. import _ffi, _residency
 from .._context import NativeError, get_context
 from . import _routing as r
 
 _originals = {}
+_relational_patches = {}
+relational_hooks = {}
 _install_lock = threading.Lock()
 _memo = threading.local()
+
+# Promote a pandas version only after it passes the R4 gates on this exact
+# dependency lock and host. Other 3.0.x installations retain the legacy hooks.
+RELEASED_PANDAS = frozenset()
+_PILOT_PANDAS = {"3.0.5", "3.1.1"}
 
 
 # -- dtype guards ------------------------------------------------------------
@@ -61,34 +70,51 @@ def _sortable(t):
 def _execution(context):
     if r.config.execution is not None:
         return r.config.execution
-    from .. import _ffi as f
-    return f.GPU if context.metal else f.CPU
+    return _ffi.GPU if context.metal else _ffi.CPU
 
 
 def _gate(op, rows, pa_type, type_check):
     """None when op should run natively, otherwise the fallback reason."""
-    if not r.config.enabled or op not in r.config.operations:
-        return "disabled"
-    if r.active():
-        return "reentrant"
-    if rows < r.config.min_rows[op]:
-        return "below threshold"
+    reason = r.fallback_reason(op, rows)
+    if reason:
+        return reason
     if not type_check(pa_type):
         return f"type {pa_type}"
     return None
 
 
+class _Delegate(Exception):
+    """An expected admission refusal; pandas owns the result, even in strict mode."""
+
+
 def _run(op, native, fallback):
     """Run native(); on a native error fall back unless strict."""
+    dispatches = 0
     try:
         with r.bypass():
-            result = native()
+            if op in r.RELATIONAL:
+                ctx = get_context()
+                with ctx.lock:
+                    before = ctx.counters()["gpu_dispatches"]
+                    result = native()
+                    dispatches = ctx.counters()["gpu_dispatches"] - before
+            else:
+                result = native()
+    except _Delegate as refused:
+        return _fallback(op, str(refused), fallback)
     except (NativeError, OSError) as error:
+        if (isinstance(error, NativeError) and error.status == _ffi.EINVAL
+                and str(error).endswith(": Arrow null count disagrees with bitmap")):
+            # A writable bitmap can change after Arrow caches its null_count.
+            # Only the original pandas operation can decide which representation
+            # to use. Its nested take/filter calls must see the same inputs.
+            with r.bypass():
+                return _fallback(op, "changed Arrow validity bitmap", fallback)
         if r.config.strict:
             raise
         r.record(op, "fallback", f"native error: {error}")
         return fallback()
-    r.record(op, "native")
+    r.record(op, "native", gpu_dispatches=dispatches)
     return result
 
 
@@ -100,9 +126,7 @@ def _fallback(op, reason, original):
 def _export(context, handle, pa_type):
     """Native chunked result -> pa.ChunkedArray, kept resident for later calls."""
     try:
-        result = context.export_chunked(handle, pa_type)
-        _residency.register(context, result, handle)
-        return result
+        return _residency.export(context, handle, pa_type)
     finally:
         context.release("chunked", handle)
 
@@ -176,8 +200,9 @@ def _take(self, indices, allow_fill=False, fill_value=None):
         context = get_context()
         with context.lock:
             values, _ = _residency.acquire(context, data)
-            positions = _index_column(context, indices, indices_array, mask)
+            positions = None
             try:
+                positions = _index_column(context, indices, indices_array, mask)
                 handle = context.chunked_take(values, positions, _execution(context))
             finally:
                 context.release("chunked", positions)
@@ -202,8 +227,9 @@ def _getitem(self, item):
         context = get_context()
         with context.lock:
             values, _ = _residency.acquire(context, data)
-            selection, _ = context.import_chunked(pa.chunked_array([pa.array(item, type=pa.bool_())]))
+            selection = None
             try:
+                selection, _ = context.import_chunked(pa.chunked_array([pa.array(item, type=pa.bool_())]))
                 handle = context.chunked_filter(values, selection, _execution(context))
             finally:
                 context.release("chunked", selection)
@@ -232,25 +258,9 @@ def _argsort(self, *, ascending=True, kind="quicksort", na_position="last", **kw
                                                       _execution(context))
             finally:
                 context.release("chunked", values)
-            return _positions(context, _wrap_column(context, column))
+            return _positions(context, context.wrap_column(column))
 
     return _run("argsort", native, original)
-
-
-def _wrap_column(context, column):
-    """A one-chunk native chunked column over a native column (consumes column)."""
-    import ctypes as c
-    from .. import _ffi as f
-    schema = f.ArrowSchema()
-    out = c.c_void_p()
-    try:
-        context.check(context.lib.ma_column_export_schema(column, c.byref(schema)))
-        context.check(context.lib.ma_chunked_create(context.handle, c.byref(schema),
-                                                    (c.c_void_p * 1)(column), 1, c.byref(out)))
-    finally:
-        f.release_export(schema)
-        context.release("column", column)
-    return out.value
 
 
 def _positions(context, handle):
@@ -329,7 +339,7 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
                                                     _execution(context))
             finally:
                 context.release("table", table)
-            return _positions(context, _wrap_column(context, column))
+            return _positions(context, context.wrap_column(column))
 
     return _run("lexsort", native, original)
 
@@ -340,15 +350,103 @@ def _manager_take(self, *args, **kwargs):
 
 
 # -- installation ----------------------------------------------------------------
+def _pilot_reason():
+    import pandas as pd
+
+    if r.config.chip != "Apple M4 Max":
+        return "host outside the M4 Max pilot"
+    if sys.version_info[:3] != (3, 13, 3):
+        return "unqualified Python version"
+    if pd.__version__ not in _PILOT_PANDAS or (pa.__version__, np.__version__) != ("20.0.0", "2.5.2"):
+        return "unqualified pandas/PyArrow/NumPy versions"
+    if pd.__version__ not in RELEASED_PANDAS and os.environ.get("MA_PANDAS_R4_PILOT") != "1":
+        return "staged candidate (set MA_PANDAS_R4_PILOT=1 before enable)"
+    return None
+
+
+def _install_relational():
+    import importlib
+    import inspect
+
+    try:
+        lib = _ffi.load()
+    except (AttributeError, OSError):
+        relational_hooks.update(dict.fromkeys(r.RELATIONAL, "native library unavailable"))
+        return
+    required = inspect.Parameter.empty
+    hooks = {"frame_filter": ("ma_table_take", "pandas.core.frame", (required, required)),
+             "left_join": ("ma_chunked_left_lookup_i64", "pandas.core.reshape.merge", (required,)),
+             "group_sum": ("ma_chunked_group_sum_i64", "pandas.core.groupby.groupby",
+                           (required, False, 0, True, None, None))}
+    for op, (symbol, module, defaults) in hooks.items():
+        if not hasattr(lib, symbol):
+            relational_hooks[op] = f"missing native symbol {symbol}"
+            continue
+        try:
+            owner, attr, factory, params = importlib.import_module(f"._{op}", __package__).HOOK
+            original = getattr(owner, attr)
+            parameters = inspect.signature(original, follow_wrapped=False).parameters
+        except (ImportError, AttributeError, TypeError, ValueError):
+            relational_hooks[op] = "pandas hook unavailable"
+            continue
+        if (tuple(parameters) != params or getattr(original, "__globals__", {}).get("__name__") != module
+                or any(p.kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
+                       or type(p.default) is not type(default) or p.default != default
+                       for p, default in zip(parameters.values(), defaults))):
+            relational_hooks[op] = "unrecognized pandas hook"
+            continue
+        local = attr in vars(owner)
+        wrapper = factory(original)
+        setattr(owner, attr, wrapper)
+        _relational_patches[op] = (owner, attr, original, wrapper, local)
+        relational_hooks[op] = "installed"
+
+
+def _legacy_311_available(array, manager, sorting):
+    """Check the private methods before enabling the existing routes on 3.1.1."""
+    import inspect
+
+    signatures = (
+        (array, "take", "pandas.core.arrays.arrow.array", "(self, indices, allow_fill=False, fill_value=None)"),
+        (array, "__getitem__", "pandas.core.arrays.arrow.array", "(self, item)"),
+        (array, "argsort", "pandas.core.arrays.arrow.array",
+         "(self, *, ascending=True, kind='quicksort', na_position='last', **kwargs)"),
+        (manager, "take", "pandas.core.internals.managers", "(self, indexer, axis=1, verify=True)"),
+        (sorting, "lexsort_indexer", "pandas.core.sorting",
+         "(keys, orders=None, na_position='last', key=None, codes_given=False)"),
+    )
+    for owner, name, module, expected in signatures:
+        original = getattr(owner, name, None)
+        if getattr(original, "__globals__", {}).get("__name__") != module:
+            return False
+        try:
+            signature = inspect.signature(original, follow_wrapped=False)
+            params = [p.replace(annotation=inspect.Parameter.empty) for p in signature.parameters.values()]
+        except (TypeError, ValueError):
+            return False
+        if str(inspect.Signature(params)) != expected:
+            return False
+    return True
+
+
 def install():
     """Install the patches once; enable/disable only flips config.enabled."""
     with _install_lock:
         if _originals:
             return
+        import pandas as pd
+        reason = _pilot_reason()
+        if reason:
+            relational_hooks.update(dict.fromkeys(r.RELATIONAL, reason))
+            if not pd.__version__.startswith("3.0."):
+                return
         import pandas.core.frame as frame
         import pandas.core.sorting as sorting
         from pandas.core.arrays.arrow.array import ArrowExtensionArray
         from pandas.core.internals.managers import BaseBlockManager
+        if pd.__version__ == "3.1.1" and not _legacy_311_available(ArrowExtensionArray, BaseBlockManager, sorting):
+            relational_hooks.update(dict.fromkeys(r.RELATIONAL, "unrecognized legacy pandas hook"))
+            return
         _originals.update(take=ArrowExtensionArray.take, getitem=ArrowExtensionArray.__getitem__,
                           argsort=ArrowExtensionArray.argsort, lexsort=sorting.lexsort_indexer,
                           manager_take=BaseBlockManager.take)
@@ -359,12 +457,15 @@ def install():
         if getattr(frame, "lexsort_indexer", None) is _originals["lexsort"]:
             frame.lexsort_indexer = _lexsort_indexer
         BaseBlockManager.take = _manager_take
+        if reason is None:
+            _install_relational()
 
 
 def uninstall():
     """Restore pandas' original methods (only call when no other thread is using pandas)."""
     with _install_lock:
         if not _originals:
+            relational_hooks.clear()
             return
         import pandas.core.frame as frame
         import pandas.core.sorting as sorting
@@ -377,4 +478,12 @@ def uninstall():
         if getattr(frame, "lexsort_indexer", None) is _lexsort_indexer:
             frame.lexsort_indexer = _originals["lexsort"]
         BaseBlockManager.take = _originals["manager_take"]
+        for owner, attr, original, wrapper, local in _relational_patches.values():
+            if getattr(owner, attr) is wrapper:
+                if local:
+                    setattr(owner, attr, original)
+                else:
+                    delattr(owner, attr)
+        _relational_patches.clear()
+        relational_hooks.clear()
         _originals.clear()

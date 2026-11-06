@@ -1,123 +1,127 @@
-"""Keeps PyArrow columns resident as native chunked columns between calls.
+"""Reuse handles only for exact, live PyArrow objects exported by this adapter.
 
-pandas Arrow-backed columns are immutable ``pa.ChunkedArray`` values. The cache
-maps a column to the native chunked column holding the same rows, so that a
-column used by several operations (or produced by an earlier native operation
-and exported back to PyArrow) is imported once.
-
-The key is the column's type plus the address, offset and length of every
-buffer of every chunk. Each entry keeps a strong reference to its PyArrow
-column, so those buffers cannot be freed and their addresses cannot be reused
-by a different column while the entry exists. Entries are evicted least
-recently used first once their bytes exceed the budget
-(``MA_RESIDENCY_BYTES``, default half of the native memory limit).
+An arbitrary Arrow array can alias writable NumPy or Arrow-pool memory even
+when its buffers appear read-only. Every unregistered input goes through the
+native validating importer on every call. Its own-export recognition can
+still retain individual native buffers after checking the complete tree.
 """
 import os
 import threading
+import weakref
 from collections import OrderedDict
 
+from . import _ffi
+from ._context import NativeError, _default_memory_limit
+
 _lock = threading.RLock()
-_entries = OrderedDict()   # key -> [chunked pa.ChunkedArray, native handle, context, nbytes]
+_entries = OrderedDict()  # (context, object id) -> (weak reference, native handle, logical bytes)
 _bytes = 0
-stats = {"hits": 0, "misses": 0, "imported_bytes": 0, "registered": 0, "evictions": 0}
+stats = {"hits": 0, "misses": 0, "imported_bytes": 0, "unregistered_imports": 0,
+         "native_hit_bytes": 0, "registered": 0, "evictions": 0}
 
 
-def _budget(context):
-    if os.environ.get("MA_RESIDENCY_BYTES"):
-        return int(os.environ["MA_RESIDENCY_BYTES"])
-    from ._context import _default_memory_limit
-    return _default_memory_limit() // 2
+def _budget():
+    configured = os.environ.get("MA_RESIDENCY_BYTES")
+    return int(configured) if configured else _default_memory_limit() // 2
 
 
-def _buffers(array):
-    parts = [array.offset, len(array)]
-    for buffer in array.buffers():
-        parts.append(0 if buffer is None else buffer.address)
-        parts.append(0 if buffer is None else buffer.size)
-    if hasattr(array, "dictionary"):
-        parts.append(_buffers(array.dictionary))
-    return tuple(parts)
+def _check_context(context):
+    if context.pid != os.getpid() or context.handle is None:
+        raise NativeError(_ffi.ESTATE, "residency requires a live context in the current process")
 
 
-def key(chunked):
-    return (str(chunked.type), chunked.num_chunks, tuple(_buffers(chunk) for chunk in chunked.chunks))
-
-
-def _nbytes(chunked):
-    try:
-        return chunked.nbytes
-    except Exception:
-        return 0
-
-
-def _release(owner, handle):
-    # Never touch handles inherited through fork or owned by a closed context.
-    if owner.handle is not None and owner.pid == os.getpid():
-        owner.release("chunked", handle)
-
-
-def _evict(context, keep=None):
+def _remove(key):
     global _bytes
-    budget = _budget(context)
-    while _bytes > budget and _entries:
-        oldest = next((k for k in _entries if k != keep), None)
-        if oldest is None:
-            break
-        _, handle, owner, nbytes = _entries.pop(oldest)
-        _bytes -= nbytes
+    _, handle, nbytes = _entries.pop(key)
+    _bytes -= nbytes
+    context, _ = key
+    # The retained chunked handle owns its own native context reference,
+    # including after Context.close(). Only its creating process releases it.
+    if context.pid == os.getpid():
+        context.release("chunked", handle)
+
+
+def _forget_export(key, dead_ref):
+    with _lock:
+        entry = _entries.get(key)
+        if entry is not None and entry[0] is dead_ref:
+            _remove(key)
+
+
+def _trim(budget):
+    while _entries and _bytes > budget:
+        _remove(next(iter(_entries)))
         stats["evictions"] += 1
-        _release(owner, handle)
 
 
 def acquire(context, chunked):
-    """A new native reference for chunked (caller releases it) and the bytes copied."""
-    global _bytes
+    """Return a new caller-owned reference and the bytes copied by this import."""
+    _check_context(context)
     with _lock:
-        k = key(chunked)
-        entry = _entries.get(k)
-        if entry is not None and entry[2] is context:
-            _entries.move_to_end(k)
-            stats["hits"] += 1
+        _trim(_budget())
+        key = (context, id(chunked))
+        entry = _entries.get(key)
+        if entry is not None and entry[0]() is chunked:
+            _entries.move_to_end(key)
             context.lib.ma_chunked_retain(entry[1])
+            stats["hits"] += 1
+            stats["native_hit_bytes"] += entry[2]
             return entry[1], 0
-        stats["misses"] += 1
-        handle, copied = context.import_chunked(chunked)
-        stats["imported_bytes"] += copied
-        if _budget(context) > 0:
-            context.lib.ma_chunked_retain(handle)
-            nbytes = _nbytes(chunked)
-            _entries[k] = [chunked, handle, context, nbytes]
-            _bytes += nbytes
-            _evict(context, keep=k)
-        return handle, copied
 
-
-def register(context, chunked, handle):
-    """Record that the native handle already holds chunked's rows (e.g. an
-    exported result). Takes a new reference; the caller keeps its own."""
-    global _bytes
-    if _budget(context) <= 0:
-        return
+    handle, copied = context.import_chunked(chunked)
     with _lock:
-        k = key(chunked)
-        if k in _entries:
-            return
-        context.lib.ma_chunked_retain(handle)
-        nbytes = _nbytes(chunked)
-        _entries[k] = [chunked, handle, context, nbytes]
-        _bytes += nbytes
-        stats["registered"] += 1
-        _evict(context, keep=k)
+        stats["misses"] += 1
+        stats["unregistered_imports"] += 1
+        stats["imported_bytes"] += copied
+    return handle, copied
+
+
+def export(context, handle, pa_type):
+    """Export a native result and remember that exact object while it is live.
+
+    Only this constructor creates a cache entry. The native result owns its
+    immutable data, including children and dictionaries, and exports read-only
+    Arrow buffers. A new wrapper or slice must go through import validation.
+    The caller retains ownership of its handle.
+    """
+    global _bytes
+    _check_context(context)
+    result = context.export_chunked(handle, pa_type)
+    with _lock:
+        budget = _budget()
+        _trim(budget)
+        nbytes = result.nbytes
+        if 0 < nbytes <= budget:
+            key = (context, id(result))
+            ref = weakref.ref(result, lambda dead: _forget_export(key, dead))
+            _trim(budget - nbytes)
+            _entries[key] = ref, handle, nbytes
+            context.lib.ma_chunked_retain(handle)
+            _bytes += nbytes
+            stats["registered"] += 1
+    return result
 
 
 def clear():
-    global _bytes
     with _lock:
         while _entries:
-            _, (_, handle, owner, _) = _entries.popitem()
-            _release(owner, handle)
-        _bytes = 0
+            _remove(next(iter(_entries)))
 
 
 def resident_bytes():
-    return _bytes
+    with _lock:
+        return _bytes
+
+
+def _after_fork():
+    # Another thread might have owned the lock at fork. The child must never
+    # wait on it or release inherited handles.
+    global _lock, _entries, _bytes
+    _lock = threading.RLock()
+    _entries = OrderedDict()
+    _bytes = 0
+    for name in stats:
+        stats[name] = 0
+
+
+os.register_at_fork(after_in_child=_after_fork)

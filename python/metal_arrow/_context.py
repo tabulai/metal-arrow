@@ -16,6 +16,12 @@ import pyarrow as pa
 from . import _ffi as f
 
 
+def execution_route(context, execution):
+    if execution is None:
+        return f.GPU if context.metal else f.CPU
+    return {"cpu": f.CPU, "gpu": f.GPU, "auto": f.AUTO}[execution]
+
+
 class NativeError(RuntimeError):
     def __init__(self, status, message):
         super().__init__(f"metal-arrow status {status}: {message}")
@@ -169,6 +175,19 @@ class Context:
         return out.value
 
     # -- native -> PyArrow ------------------------------------------------
+    def wrap_column(self, column):
+        """Consume one native column and return a caller-owned, one-chunk collection."""
+        schema = f.ArrowSchema()
+        out = c.c_void_p()
+        try:
+            self.check(self.lib.ma_column_export_schema(column, c.byref(schema)))
+            self.check(self.lib.ma_chunked_create(self.handle, c.byref(schema),
+                                                  (c.c_void_p * 1)(column), 1, c.byref(out)))
+        finally:
+            f.release_export(schema)
+            self.release("column", column)
+        return out.value
+
     def export_column(self, handle):
         array, schema = f.ArrowArray(), f.ArrowSchema()
         self.check(self.lib.ma_column_export(handle, c.byref(array), c.byref(schema)))

@@ -51,6 +51,7 @@ STRUCTS = {
     "ma_table_info": f.TableInfo,
     "ma_sort_key": f.SortKey,
     "ma_predicate_options": f.PredicateOptions,
+    "ma_group_sum_options": f.GroupSumOptions,
     "ma_factorize_options": f.FactorizeOptions,
     "ma_factorize_result": f.FactorizeResult,
     "ma_table_factorize_result": f.TableFactorizeResult,

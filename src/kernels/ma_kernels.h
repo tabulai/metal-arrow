@@ -255,6 +255,15 @@ struct MAFilterFusedParams {
     ma_u32 emit_nulls;
 };
 
+// One fixed-width source chunk, with every selected payload known valid:
+// 1 column's chunk table, 2 global selection words, 3 scanned word counts,
+// 4 this chunk's output values. output_base is its first global output rank.
+struct MAFilterChunkParams {
+    ma_u64 output_base;
+    ma_u32 chunk;
+    ma_u32 reserved;
+};
+
 // Sort records of one key, in logical row order: value words, then the class
 // byte as the most significant, split into 4- or 8-byte radix keys. Bindings:
 // 1 chunk table, 2 classes present (atomic bits), 3 ranks (dictionary keys),

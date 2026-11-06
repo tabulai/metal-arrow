@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "id": "pandas-p2",
+  "revision": 1,
+  "stage": "R0",
+  "description": "Unchanged pandas integer filter, many-to-one left join and grouped sum, from existing ordinary pandas inputs through a materialized Series.",
+  "baseline": {
+    "adapter_commit": "3eb13c4ff2f2a02b1b101ccc595ec685948c988e",
+    "reference": {
+      "python_by_host": {"Apple M4 Max": "3.13.3", "Apple M1 Ultra": "3.13.11"},
+      "pandas": "3.0.5",
+      "pyarrow": "20.0.0",
+      "numpy": "2.5.2"
+    },
+    "additional_pandas_target": {"pandas": "3.1.1", "pyarrow": "20.0.0", "numpy": "2.5.2", "python_by_host": {"Apple M4 Max": "3.13.3", "Apple M1 Ultra": "3.13.11"}, "existing_adapter": "unavailable under its shipped package constraints"},
+    "policy": "Record the exact installed dependency versions, source, native library and settings hashes for every arm. Compare within one host and dependency lock. Keep the adapter's shipped package/version guards and routing thresholds. On 3.1.1 record B as unavailable and use A as effective incumbent if B cannot run as shipped. Qualification of the new adapter is per version.",
+    "arms": {
+      "A": "stock pandas in a process that never imports metal_arrow",
+      "B": "pinned existing adapter enabled as shipped",
+      "C": "candidate with release routing; no forced operations"
+    },
+    "attribution": "Record an R1-only build and C with each new route disabled in turn. Assert operation-specific GPU work for filter, lookup and grouped sum in a candidate binding run."
+  },
+  "generator": {
+    "function": "bench.pandas_dropin.p2_fixture.make_frames",
+    "seed": 20261106,
+    "rng": "numpy.random.Generator(PCG64(seed)), reset for every size and variant",
+    "draw_order": [
+      "shuffle arange(d, dtype=int64) in place for unique dimension customer IDs",
+      "draw d region IDs uniformly in [0,min(128,d)) as int64",
+      "draw n fact customer IDs uniformly in [0,d+d//8) as int64",
+      "draw n amounts uniformly in [-4096,4096] inclusive as int64"
+    ],
+    "nulls": "Amount missing at positions 0,31,62,... Both sides' customer_id and all input region_id values are valid. Left lookup of an absent customer yields a missing region.",
+    "multiplicity": "Dimension distinct key count equals d, max multiplicity 1, null keys 0. Selected fact distinct keys and maximum multiplicity are frozen per case. Selected fact null keys 0. Merged cardinality equals selected rows.",
+    "schema": {
+      "fact": [
+        "customer_id",
+        "amount"
+      ],
+      "dimension": [
+        "customer_id",
+        "region_id"
+      ],
+      "index": "unnamed RangeIndex(0, len(frame), 1) for both inputs"
+    }
+  },
+  "variants": {
+    "arrow": {
+      "frame": "Separate writable C-contiguous NumPy int64 allocation per logical column. Slice by the four physical cuts, call pa.array with an optional boolean missing mask, and use pd.arrays.ArrowExtensionArray(pa.chunked_array(chunks)) in pd.DataFrame(copy=False). PyArrow retains each NumPy value owner, and allocates packed validity for amount where needed. Check that pandas retains the original buffers. No IPC, native exports or prepared immutable inputs.",
+      "input_dtypes": {
+        "fact": [
+          "int64[pyarrow]",
+          "int64[pyarrow]"
+        ],
+        "dimension": [
+          "int64[pyarrow]",
+          "int64[pyarrow]"
+        ]
+      },
+      "result_dtypes": [
+        "int64[pyarrow]",
+        "int64[pyarrow]"
+      ]
+    },
+    "default": {
+      "frame": "Same NumPy draws and values. Use a writable, per-column int64 allocation for each key and region, and float64 with np.nan for nullable amount. Create pandas.DataFrame(copy=False), verify each array shares memory, and retain default NumPy-backed dtypes.",
+      "input_dtypes": {
+        "fact": [
+          "int64",
+          "float64"
+        ],
+        "dimension": [
+          "int64",
+          "int64"
+        ]
+      },
+      "result_dtypes": [
+        "float64",
+        "float64"
+      ]
+    }
+  },
+  "semantics": {
+    "pipeline": "fact[fact['amount'] > 0].merge(dim, on='customer_id', how='left', sort=False).groupby('region_id', sort=False, dropna=True)['amount'].sum(min_count=0)",
+    "adapter": "Admit a native lookup only after proving the dimension keys unique; its cost belongs to the timed call. Pandas call omits validate. One output row per selected fact, in source order. Aggregate only matched groups, in first-observed order.",
+    "result": "Eager Series named amount with index named region_id; no final sort. result_dtypes lists value dtype then index dtype. Integer-valued amounts keep float64 default sums exact in all fixtures."
+  },
+  "oracle": {
+    "input_sha256": "Per named column, row order, consecutive little-endian signed int64 words. Missing mapped to INT64_MIN outside every generated domain. Logical content common to both variants. Validate actual pandas dtypes, indexes and chunk extents separately.",
+    "output_sha256": "SHA-256 of consecutive pairs of little-endian signed int64 words (region_id, exact sum) in first-observed order; validate output dtypes, Series/index names, and every ordered pair separately.",
+    "method": "Independent NumPy direct region-by-key lookup after checking the dimension key permutation. For positive valid amounts, record minimum source position and exact integer sum per matched region. Sort the observed groups by minimum source position. Untimed stage verification compares every filtered/merged value, row position and missing region with that lookup."
+  },
+  "timing": {
+    "hosts": [
+      "Apple M4 Max",
+      "Apple M1 Ultra"
+    ],
+    "pandas_versions": [
+      "3.0.5",
+      "3.1.1"
+    ],
+    "timer": "Both ordinary frames exist at timer start. Measure unchanged code through materialized Series; include all adapter import/enable/initialization on fresh uses, actual conversions and proof of unique keys. Exclude startup, frame generation, oracle checks, telemetry inspection, phase diagnostics and result destruction; report preparation and startup separately.",
+    "regimes": {
+      "fresh": "Independent fresh process per arm and trial. Build ordinary frames before starting adapter import/enable and the pipeline. Defer integrity scans until after the timed call.",
+      "resident": "Repeat the complete pipeline on the same ordinary frames after warmup. Report safe reuse per buffer; never substitute a prepared native or immutable IPC input.",
+      "miss": "Clear input residency between trials; distinguish allocation-cache reuse.",
+      "idle": "At least 3.5 seconds without GPU work before the timed call.",
+      "retained": "Keep a prior materialized output alive while timing the next complete call."
+    },
+    "trials": "At least 20 paired trial blocks per binding cell and regime; randomize arm order within each block. Preserve raw samples. Report medians and nearest-rank p95. R0 reports descriptive baseline evidence.",
+    "inference": "Freeze before tuning. On completed matched blocks within each cell/regime, speedup = ratio of arm medians. Seed 20261106 for paired, block-wise percentile bootstrap. Use 100000 resamples; report unadjusted two-sided 95% CIs and simultaneous two-sided Bonferroni percentile CIs over the 8 A/C and all eligible B/C binding contrasts (2 hosts x 2 versions x 2 regimes). Freeze B eligibility from R0 before timing C. Never pool host, pandas version, dtype or regime.",
+    "release_gate": "Each 16M ArrowDtype fresh and resident cell on both hosts and both pandas versions requires median A/C >=1.25 and simultaneous CI lower bound >1.0. Require B/C simultaneous lower bound >1.0 wherever B was available and oracle-correct. Existing P1 gate changes only upon the scope ADR.",
+    "controls": "P1 and P1_REAL, smoke and 1M P2, default-dtype P2 and routing-boundary cases are correctness/latency controls. For each, upper 95% paired-bootstrap bound for both median and nearest-rank p95 candidate/stock latency ratios <=1.10 in miss, resident and idle. Reroute and repeat failures. 64M is diagnostic.",
+    "memory": "Host limits below are identical for the two 128 GiB reference machines. Bound process peak physical footprint and peak native charged bytes separately; native allocations are part of the process footprint. Report scratch, live, external, retained, permissions/accounting gaps separately. Verify oversized and pressure fallbacks. Preserve B's default routing and allocator behavior."
+  },
+  "cases": {
+    "smoke": {
+      "role": "quick correctness control",
+      "fact_rows": 257,
+      "dimension_rows": 32,
+      "null_amounts": 9,
+      "arrow_chunk_boundaries": {
+        "fact": {
+          "customer_id": [0, 33, 127, 224, 257],
+          "amount": [0, 34, 126, 225, 257]
+        },
+        "dimension": {
+          "customer_id": [0, 5, 15, 28, 32],
+          "region_id": [0, 6, 14, 29, 32]
+        }
+      },
+      "budget_bytes": {
+        "process_footprint": 2147483648,
+        "native_charged": 1073741824
+      },
+      "expected": {
+        "input_sha256": {
+          "fact": {
+            "customer_id": "efb9dfee1d0b97039e48a4acfc70f1385f42c2d39bd6189ee793965a1830420a",
+            "amount": "0aeba7266e10282600ad513c55d718015eec2389ad11835dbc00e12584713d4b"
+          },
+          "dimension": {
+            "customer_id": "fcf7407b808d59f2e08c50aa80ddd3453f5a99192dd11a674e363fe0a74ce3b8",
+            "region_id": "b27622afc9497df10a8df61d7d4e9994922d1d3aecea89c7796a187aa9f193a5"
+          }
+        },
+        "selected_rows": 124,
+        "matched_rows": 111,
+        "unmatched_rows": 13,
+        "merged_rows": 124,
+        "groups": 19,
+        "selected_max_key_multiplicity": 7,
+        "selected_distinct_keys": 36,
+        "output_sha256": "431c3db41d9342bc122ec55ccd502beac818c936f08bcf88894c8f8351f6afc4",
+        "ordered_region_ids": [2, 4, 31, 23, 9, 29, 1, 3, 11, 8, 25, 12, 26, 6, 7, 17, 20, 16, 21],
+        "ordered_amount_sums": [18978, 16133, 6973, 19230, 13854, 10862, 16059, 13831, 30331, 16725, 19168, 5226, 5791, 15409, 14007, 6444, 8746, 821, 3342]
+      }
+    },
+    "1M": {
+      "role": "small/control",
+      "fact_rows": 1048576,
+      "dimension_rows": 131072,
+      "null_amounts": 33826,
+      "arrow_chunk_boundaries": {
+        "fact": {
+          "customer_id": [0, 131073, 524287, 917504, 1048576],
+          "amount": [0, 131074, 524286, 917505, 1048576]
+        },
+        "dimension": {
+          "customer_id": [0, 16385, 65535, 114688, 131072],
+          "region_id": [0, 16386, 65534, 114689, 131072]
+        }
+      },
+      "budget_bytes": {
+        "process_footprint": 4294967296,
+        "native_charged": 2147483648
+      },
+      "expected": {
+        "input_sha256": {
+          "fact": {
+            "customer_id": "299f673f1e6fdfdbdf1042d9358b4ca5e32fa6185e41bcf1119fac9dd431be04",
+            "amount": "4883f4319854af4bd9e623cb1bb1dccb1bdedebcf1ce7e757ebedbb3f67e98ac"
+          },
+          "dimension": {
+            "customer_id": "d5d06a3ab1f96630cc2df84d7bea9372c1925d6b8dc77f1368db677ba58d6b1b",
+            "region_id": "7baa95eb0dbe2d8a49bb28d6799452d14eab196fac3d9f9cc47982ab01cded6b"
+          }
+        },
+        "selected_rows": 506660,
+        "matched_rows": 450389,
+        "unmatched_rows": 56271,
+        "merged_rows": 506660,
+        "groups": 128,
+        "selected_max_key_multiplicity": 13,
+        "selected_distinct_keys": 142808,
+        "output_sha256": "5a3a8ae52fff53620e97df141838eeee37ff701d7cce31507f1cdb12f5533b65",
+        "ordered_region_ids": [29, 94, 7, 88, 112, 45, 5, 76, 44, 124, 37, 6, 80, 15, 110, 67, 30, 95, 26, 27, 50, 3, 33, 8, 19, 32, 101, 1, 22, 106, 4, 59, 100, 93, 53, 90, 17, 81, 102, 92, 84, 11, 73, 25, 74, 39, 20, 113, 79, 126, 82, 49, 119, 16, 43, 55, 60, 69, 65, 127, 51, 12, 14, 109, 35, 96, 61, 78, 99, 41, 97, 63, 34, 46, 52, 91, 9, 77, 57, 125, 87, 108, 83, 123, 75, 31, 111, 18, 72, 2, 66, 47, 42, 115, 98, 89, 116, 23, 21, 13, 36, 0, 56, 64, 68, 120, 107, 85, 121, 104, 24, 28, 38, 70, 71, 86, 103, 114, 105, 117, 10, 48, 58, 54, 40, 118, 62, 122],
+        "ordered_amount_sums": [7360567, 7043294, 7035525, 7280221, 7586647, 7337917, 6921371, 7320647, 7227354, 7509716, 6836648, 7313209, 7405840, 7354362, 7487224, 7086061, 7217460, 7709221, 7379452, 7281460, 7225407, 7340945, 7542331, 7215501, 6633360, 7211270, 6917576, 7547974, 7186699, 6968685, 6972435, 7064138, 7194775, 7205571, 7298607, 6781555, 7443787, 7352233, 7345714, 7020382, 7230112, 6962639, 7249538, 7269346, 7580142, 7294000, 6954845, 7201932, 7404058, 7106463, 7395569, 7348546, 7052189, 6953715, 7058805, 7149822, 6919493, 7430761, 7514910, 7770452, 6880803, 7606775, 7124102, 7130155, 7377670, 7243159, 7116013, 7358379, 6901879, 6961162, 7388994, 6949445, 7118208, 7191630, 7200105, 7408442, 6784150, 6927226, 7612507, 7117033, 6832472, 6949829, 7069769, 7065501, 7228726, 7442919, 6773623, 7323724, 7120150, 7189296, 7035692, 6823702, 7110500, 7264396, 7458175, 7023345, 7147193, 7315042, 7352598, 7225700, 7312598, 7360196, 6733712, 7188550, 7194927, 7094296, 7570696, 7077823, 7150020, 7541671, 6727139, 7285062, 7183719, 7620945, 7597190, 7248536, 6922683, 7486873, 7191638, 7216686, 7364224, 7121121, 7046080, 7308642, 7409120, 7344987, 7097251, 7471805]
+      }
+    },
+    "16M": {
+      "role": "binding (Arrow); correctness/no-regression control (default)",
+      "fact_rows": 16777216,
+      "dimension_rows": 2097152,
+      "null_amounts": 541201,
+      "arrow_chunk_boundaries": {
+        "fact": {
+          "customer_id": [0, 2097153, 8388607, 14680064, 16777216],
+          "amount": [0, 2097154, 8388606, 14680065, 16777216]
+        },
+        "dimension": {
+          "customer_id": [0, 262145, 1048575, 1835008, 2097152],
+          "region_id": [0, 262146, 1048574, 1835009, 2097152]
+        }
+      },
+      "budget_bytes": {
+        "process_footprint": 17179869184,
+        "native_charged": 8589934592
+      },
+      "expected": {
+        "input_sha256": {
+          "fact": {
+            "customer_id": "953b79550eb2e0ef18b1fcaabff7c74abeb62557c25040f8a1345d8e8bcbb7ec",
+            "amount": "12a67970e25fbf07c01312a77b92a210c203f915aa2995783152a45a4245de10"
+          },
+          "dimension": {
+            "customer_id": "0b261909313b612cfdc7e98da087a2a4bbf68f380ea9940fedbf17e3098c5a3a",
+            "region_id": "f7832196c13c8bea8deff74c2b4fb0f8f4deef8bbc4d384a5599f7a9b9d80080"
+          }
+        },
+        "selected_rows": 8116520,
+        "matched_rows": 7214068,
+        "unmatched_rows": 902452,
+        "merged_rows": 8116520,
+        "groups": 128,
+        "selected_max_key_multiplicity": 17,
+        "selected_distinct_keys": 2284174,
+        "output_sha256": "9b009d51cc8888882efae9e57773b615dfe7747752a67957c20f65bc8650b9cf",
+        "ordered_region_ids": [109, 58, 83, 86, 106, 71, 125, 28, 37, 99, 108, 114, 65, 81, 59, 51, 54, 34, 84, 57, 105, 111, 92, 63, 96, 45, 104, 6, 31, 91, 32, 90, 11, 0, 36, 98, 62, 122, 77, 85, 126, 103, 119, 48, 12, 19, 47, 79, 70, 78, 43, 39, 2, 127, 15, 112, 116, 52, 33, 93, 16, 100, 68, 60, 50, 74, 21, 89, 87, 22, 41, 124, 46, 102, 88, 8, 118, 20, 69, 56, 101, 42, 73, 53, 121, 7, 115, 55, 64, 24, 67, 17, 30, 18, 9, 38, 35, 80, 49, 25, 1, 14, 110, 120, 26, 40, 4, 75, 66, 29, 61, 95, 72, 97, 113, 23, 13, 123, 76, 107, 10, 44, 82, 5, 3, 94, 27, 117],
+        "ordered_amount_sums": [116217567, 115878444, 114554253, 113667371, 115423344, 115730487, 115450411, 115353641, 114938845, 114422346, 116380953, 113927909, 116535165, 116457335, 115514371, 113797142, 113700240, 115840305, 113641654, 117104512, 115474102, 116060416, 114174309, 112423091, 114312227, 115737475, 117387032, 115432002, 115677859, 114979504, 115767446, 115956449, 115033459, 116313776, 112906029, 113927343, 116743884, 115403546, 115600212, 115819993, 114790784, 116148462, 116041936, 115919918, 117298963, 115292612, 115156337, 116193946, 114539912, 114114568, 116363652, 115130088, 117800301, 115196716, 118755336, 117429254, 115450040, 115439175, 115368241, 115233328, 117027549, 115890295, 116594532, 115118584, 114064203, 115327045, 115200238, 117033755, 116841247, 113870037, 113804669, 114993147, 116059887, 115739340, 116149855, 116626745, 115747333, 116040131, 115183155, 114320933, 115270542, 117601522, 114622648, 114562384, 114188543, 115320771, 115354297, 116044567, 118084623, 115148678, 114528392, 117314097, 114772062, 116382105, 115502964, 117330074, 116543631, 113301133, 115932697, 113971103, 116987674, 115372793, 115381271, 115740696, 115015125, 114764480, 115143601, 114583328, 116250926, 116410344, 116934368, 116275342, 114573798, 115024763, 114257909, 113909566, 116094358, 113421661, 115041149, 115793026, 114633249, 114753921, 115576321, 115954807, 114704947, 115902545, 114085526, 116144943]
+      }
+    },
+    "64M": {
+      "role": "scale diagnostic",
+      "fact_rows": 67108864,
+      "dimension_rows": 2097152,
+      "null_amounts": 2164803,
+      "arrow_chunk_boundaries": {
+        "fact": {
+          "customer_id": [0, 8388609, 33554431, 58720256, 67108864],
+          "amount": [0, 8388610, 33554430, 58720257, 67108864]
+        },
+        "dimension": {
+          "customer_id": [0, 262145, 1048575, 1835008, 2097152],
+          "region_id": [0, 262146, 1048574, 1835009, 2097152]
+        }
+      },
+      "budget_bytes": {
+        "process_footprint": 51539607552,
+        "native_charged": 25769803776
+      },
+      "expected": {
+        "input_sha256": {
+          "fact": {
+            "customer_id": "9874853248b32e520924284883e80286feb4ce6df24766d4d679b126ed316f94",
+            "amount": "0c4298c458e2437bd7c8e9dcaa2435a5c952698ae0672eba06d56f90ef43c403"
+          },
+          "dimension": {
+            "customer_id": "0b261909313b612cfdc7e98da087a2a4bbf68f380ea9940fedbf17e3098c5a3a",
+            "region_id": "f7832196c13c8bea8deff74c2b4fb0f8f4deef8bbc4d384a5599f7a9b9d80080"
+          }
+        },
+        "selected_rows": 32465451,
+        "matched_rows": 28857585,
+        "unmatched_rows": 3607866,
+        "merged_rows": 32465451,
+        "groups": 128,
+        "selected_max_key_multiplicity": 36,
+        "selected_distinct_keys": 2359293,
+        "output_sha256": "0e70e5308def84104e203c4f2db4e84e671cff8c62d2156a60c599e9b4226083",
+        "ordered_region_ids": [109, 83, 86, 114, 125, 111, 34, 5, 28, 37, 112, 99, 65, 51, 54, 53, 84, 94, 100, 92, 79, 102, 16, 61, 68, 104, 87, 59, 12, 31, 32, 90, 20, 89, 127, 7, 36, 122, 57, 88, 85, 126, 82, 44, 103, 108, 22, 62, 48, 2, 121, 78, 43, 116, 52, 33, 113, 58, 93, 45, 1, 60, 4, 50, 74, 63, 39, 47, 13, 18, 118, 124, 25, 120, 24, 67, 46, 29, 101, 8, 42, 41, 49, 6, 10, 76, 56, 106, 64, 19, 119, 30, 69, 98, 55, 107, 96, 35, 17, 81, 9, 0, 14, 115, 105, 70, 3, 97, 11, 40, 75, 38, 66, 23, 72, 77, 21, 15, 95, 117, 26, 80, 123, 91, 110, 73, 71, 27],
+        "ordered_amount_sums": [463018486, 463474399, 456499486, 460070830, 462713008, 462296477, 463837325, 463311650, 459392767, 461789830, 470346242, 460397857, 460676475, 454334519, 456721751, 458487288, 456840112, 461415398, 463438607, 461152751, 461044108, 462652577, 465752495, 464532818, 463954666, 467062731, 465817811, 464133127, 466012258, 466009605, 463680850, 464237912, 465244005, 465165023, 460745997, 459387574, 454897862, 459669103, 467613158, 461535643, 462755624, 457094507, 462737036, 457374615, 463021868, 463172377, 460845811, 464495114, 467648383, 471420719, 455230939, 457483115, 466009421, 462071653, 462958840, 461088239, 462111965, 462569317, 459182714, 463465189, 469456037, 462754485, 462313593, 459033929, 462344079, 453632062, 461257973, 460648822, 466031948, 466235897, 459347938, 462126016, 457197097, 463391942, 462166965, 460189409, 461525138, 463883534, 458456011, 463052864, 467531938, 457622396, 461830776, 463409748, 458233065, 459783842, 456273422, 464442324, 469531954, 461658777, 461472742, 456837976, 458020263, 453078442, 461456042, 463308071, 458957891, 467249726, 469142630, 463716768, 458434837, 464216754, 462350109, 463049499, 465920079, 457174271, 458568221, 463437896, 459239310, 458990433, 459631969, 464330035, 465283898, 456310703, 458804272, 462841516, 460853052, 470751473, 466252196, 464124638, 457440886, 452938709, 454886746, 463088493, 463846593, 457622860, 460809168, 459355857]
+      }
+    }
+  }
+}

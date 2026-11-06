@@ -240,6 +240,40 @@ typedef struct ma_predicate_options {
 } ma_predicate_options;
 ma_status ma_table_filter_where(ma_context*, const ma_table*, int64_t column,
                                 const ma_predicate_options*, ma_execution, ma_table** out);
+
+/* For each int64 probe key return its matching build row, in probe order.
+ * Null matches null. The entire build column must be unique (including null)
+ * even for an empty probe; duplicates return MA_ENOTSUP. An unmatched row
+ * has a null validity bit and -1 in its int64 value slot. The GPU supports
+ * fewer than 2^32 rows per side. Checking uniqueness needs budgeted scratch. */
+ma_status ma_chunked_left_lookup_i64(ma_context*, const ma_chunked_column* probe,
+                                     const ma_chunked_column* build, ma_execution, ma_column** out);
+
+/* Unique left lookup with one int64 payload aligned by row to build. Returns
+ * an unnamed nullable int64 column in probe order. Unmatched rows and null
+ * payloads produce nulls. The same full-build uniqueness and null-key rules
+ * apply as for ma_chunked_left_lookup_i64. Output is published on success. */
+ma_status ma_chunked_left_gather_i64(ma_context*, const ma_chunked_column* probe,
+                                     const ma_chunked_column* build, const ma_chunked_column* payload,
+                                     ma_execution, ma_column** out);
+
+typedef struct ma_group_sum_options {
+    uint32_t struct_size;
+    uint32_t abi_version;    /* MA_ARROW_ABI_VERSION */
+    uint32_t overflow_mode;  /* ma_overflow_mode */
+    uint32_t flags;          /* zero */
+    uint64_t reserved[2];    /* zero */
+} ma_group_sum_options;
+/* Equal-length int64 inputs, independently chunked. Emit one non-null key
+ * and sum in first-observed order, dropping null keys and skipping null
+ * values. An observed all-null group sums to zero. CHECKED tests the final
+ * mathematical sum for int64 overflow; WRAP returns its low 64 bits. Both
+ * output locations must be distinct and are written only on success.
+ * Group discovery needs budgeted scratch and can return MA_EOOM before
+ * an overflow is known. The GPU supports fewer than 2^32 input rows. */
+ma_status ma_chunked_group_sum_i64(ma_context*, const ma_chunked_column* keys,
+                                   const ma_chunked_column* values, const ma_group_sum_options*,
+                                   ma_execution, ma_column** group_keys, ma_column** sums);
 /* Count valid key rows satisfying the same integer comparison. Only the key
  * column is needed; empty inputs return zero. Output is published on success.
  * The forced GPU route supports fewer than 2^32 rows. */

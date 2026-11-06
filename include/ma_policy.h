@@ -6,4 +6,8 @@ typedef enum ma_compare_op {
     MA_COMPARE_LE = 3, MA_COMPARE_GT = 4, MA_COMPARE_GE = 5
 } ma_compare_op;
 
+typedef enum ma_overflow_mode {
+    MA_OVERFLOW_CHECKED = 0, MA_OVERFLOW_WRAP = 1
+} ma_overflow_mode;
+
 #endif

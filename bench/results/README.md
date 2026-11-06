@@ -1,5 +1,10 @@
 # Recorded evidence
 
+The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
+covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
+target and exceeded the latency limit on smaller controls. The report links
+the stock comparisons, single-route ablations and default-policy repeats.
+
 The [2–8 predicate sweep](polars-poc/m4-max-2026-11-06-small-count.md)
 compares the optimized Metal kernel with one Polars query, including a fresh
 key import on every call. The [matched baseline](polars-poc/m4-max-2026-11-06-small-count-before.md)

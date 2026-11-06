@@ -813,10 +813,18 @@ void fused_filter_columns(ma_context* ctx) {
 // Compare the predicate kernel against an independently constructed Boolean
 // mask, including output chunk boundaries, validity bytes and null payloads.
 void predicate_filter_routes(ma_context* ctx) {
-    struct Case { int64_t length; int columns; bool split_key; };
+    struct Case {
+        int64_t length;
+        int columns;
+        bool split_key;
+        bool all_payloads_valid = false;
+        int32_t threshold = -1;
+    };
     for (const Case test : {Case{31, 2, false}, Case{32, 2, false}, Case{33, 2, false},
                             Case{8193, 4, false}, Case{32768, 4, false}, Case{32769, 4, false},
-                            Case{97, 5, false}, Case{129, 2, true}, Case{0, 2, true}}) {
+                            Case{97, 5, false}, Case{129, 2, true}, Case{0, 2, true},
+                            Case{32771, 5, true, true}, Case{257, 5, true, true, 4},
+                            Case{258, 5, true, true, -3}}) {
         const auto length = test.length;
         Source key = fixed("i", length + 3, 0.24);
         Source mask = boolean(length, 0);
@@ -825,7 +833,7 @@ void predicate_filter_routes(ma_context* ctx) {
             const auto at = row + 3;
             const int32_t value = static_cast<int32_t>(row % 7) - 3;
             std::memcpy(key.values.data() + at * sizeof(value), &value, sizeof(value));
-            if ((key.validity[at / 8] & (1u << (at % 8))) && value >= -1)
+            if ((key.validity[at / 8] & (1u << (at % 8))) && value >= test.threshold)
                 mask.values[row / 8] |= static_cast<uint8_t>(1u << (row % 8));
         }
         // Slice from bit 3. Force an empty interior chunk and boundaries at
@@ -842,11 +850,11 @@ void predicate_filter_routes(ma_context* ctx) {
 
         std::vector<std::unique_ptr<Collection>> payloads;
         std::vector<ma_chunked_column*> columns;
-        const char* formats[] = {"g", "i", "s", "I", "C"};
+        const char* formats[] = {"g", "i", "s", "w:16", "C"};
         for (int col = 0; col < test.columns; ++col) {
             if (col == 1) columns.push_back(key_column);
             else {
-                auto source = fixed(formats[col], length, 0.3);
+                auto source = fixed(formats[col], length, test.all_payloads_valid ? 0 : 0.3);
                 payloads.push_back(std::make_unique<Collection>(ctx, source, test.split_key ? 3 : 1));
                 columns.push_back(payloads.back()->handle);
             }
@@ -857,7 +865,7 @@ void predicate_filter_routes(ma_context* ctx) {
         CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), length, &table) == MA_OK);
         current = "predicate filter rows " + std::to_string(length) + " cols " + std::to_string(test.columns);
         const ma_predicate_options predicate{sizeof(ma_predicate_options), MA_ARROW_ABI_VERSION,
-                                            MA_COMPARE_GE, 0, static_cast<uint64_t>(-1), {0, 0}};
+                                            MA_COMPARE_GE, 0, static_cast<uint64_t>(test.threshold), {0, 0}};
         const auto before = counters(ctx);
         CHECK(both<ma_table>(ctx, [&](ma_execution route, ma_table** out) {
             if (route == MA_EXECUTION_CPU)
@@ -865,7 +873,7 @@ void predicate_filter_routes(ma_context* ctx) {
             return ma_table_filter_where(ctx, table, 1, &predicate, route, out);
         }) == MA_OK);
         if (length) {
-            const uint64_t expected = !test.split_key && test.columns <= 4 ? 2 : 3;
+            const uint64_t expected = (!test.split_key && test.columns <= 4) || test.all_payloads_valid ? 2 : 3;
             CHECK(counters(ctx).gpu_command_buffers - before.gpu_command_buffers == expected);
         }
         ma_table_release(table);

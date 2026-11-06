@@ -23,6 +23,7 @@ POISON_UNWRITTEN = 1                          # MA_CONTEXT_POISON_UNWRITTEN
 BUFFER_HOST_READABLE, BUFFER_IMMUTABLE, BUFFER_PRODUCER_COMPLETE = 1, 2, 4  # ma_buffer_view.flags
 COPY_AUTO, COPY_NEVER, COPY_ALWAYS = 0, 1, 2  # ma_copy_policy
 SEGMENT_SUM, SEGMENT_MIN, SEGMENT_MAX = 0, 1, 2  # ma_segment_op
+OVERFLOW_CHECKED, OVERFLOW_WRAP = 0, 1        # ma_overflow_mode
 VALUE_INT32, VALUE_INT64, VALUE_UINT32, VALUE_UINT64, VALUE_FLOAT32, VALUE_FLOAT64 = 1, 2, 3, 4, 5, 6  # ma_value_type
 FACTORIZE_FIRST, FACTORIZE_SORTED = 0, 1      # ma_factorize_order
 NULLS_MASK, NULLS_SENTINEL, NULLS_ENCODE = 0, 1, 2  # ma_factorize_nulls
@@ -65,6 +66,11 @@ class SortKey(c.Structure):
 class PredicateOptions(c.Structure):  # ma_predicate_options, ma_arrow.h
     _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("op", c.c_uint32),
                 ("flags", c.c_uint32), ("scalar_bits", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class GroupSumOptions(c.Structure):  # ma_group_sum_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("overflow_mode", c.c_uint32),
+                ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
 
 
 class ArrowSchema(c.Structure):
@@ -170,7 +176,8 @@ class TableFactorizeResult(c.Structure):  # ma_table_factorize_result, ma_arrow.
 # Sizes of the C layouts (LP64: 8-byte pointers, natural alignment), so a field
 # added, dropped or retyped here without the header changing fails at import.
 for _struct, _size in ((Options, 48), (ExecutionInfo, 72), (ColumnInfo, 56), (ChunkedInfo, 24), (TableInfo, 32),
-                       (SortKey, 16), (PredicateOptions, 40), (ArrowSchema, 72), (ArrowArray, 80), (ArrowArrayStream, 40),
+                       (SortKey, 16), (PredicateOptions, 40), (GroupSumOptions, 32),
+                       (ArrowSchema, 72), (ArrowArray, 80), (ArrowArrayStream, 40),
                        (BufferView, 128), (MemoryInfo, 96), (ImportResult, 24), (FixedWidthView, 56),
                        (FixedWidthResult, 32), (SortPairsResult, 24), (CooResult, 40), (CooToCsrOptions, 56),
                        (CsrResult, 40), (SegmentReduceOptions, 48), (ArrowImportOptions, 48),
@@ -294,6 +301,12 @@ def load(path=None):
                                                          v, c.c_uint64, v, c.c_uint64, p(v)]
     if hasattr(lib, "ma_table_filter_where"):
         signatures["ma_table_filter_where"] = [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_left_lookup_i64"):
+        signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_left_gather_i64"):
+        signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_group_sum_i64"):
+        signatures["ma_chunked_group_sum_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v)]
     if hasattr(lib, "ma_chunked_filter_count"):
         signatures["ma_chunked_filter_count"] = [v, v, c.c_int, p(c.c_uint64)]
     if hasattr(lib, "ma_chunked_count_where"):

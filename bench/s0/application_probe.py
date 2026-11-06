@@ -185,10 +185,7 @@ def _timed(report, name, function):
     return output
 
 
-def _pandas(report, manifest, airports, routes, zones, repeat):
-    pd, pa = geo_probe._imports("pandas", "pyarrow")
-    oracle = _pandas_oracle(airports)
-    _frozen_oracle(manifest, "P1_REAL", oracle)
+def pandas_fixtures(airports, pd, pa):
     fixtures = {}
     strings = ["name", "city", "country", "iata", "icao"]
     for variant in ("default", "arrow", "mixed"):
@@ -203,27 +200,42 @@ def _pandas(report, manifest, airports, routes, zones, repeat):
                 frame[key] = frame[key].astype("string[pyarrow]")
             frame["altitude_ft"] = frame["altitude_ft"].astype("Int64")
         fixtures[variant] = frame, pa.Table.from_pandas(frame, preserve_index=True)
+    return fixtures
+
+
+def measure_pandas_pipeline(table, variant, report, pd):
+    """Run the P1_REAL timed phases on a previously prepared Arrow table."""
+    start = time.perf_counter_ns()
+    frame = _timed(report, f"{variant}.ingest", table.to_pandas)
+    selected = _timed(report, f"{variant}.filter", lambda: frame.loc[
+        frame["name"].str.contains("Airport", regex=False, na=False)
+        & (frame["altitude_ft"] >= 0)])
+
+    def factorize():
+        codes, unique = pd.factorize(selected["country"], sort=False)
+        counts = (pd.Series(codes).value_counts(sort=False)
+                  .reindex(range(len(unique)), fill_value=0).tolist())
+        return codes, unique.tolist(), counts
+
+    codes, dictionary, counts = _timed(report, f"{variant}.factorize_count", factorize)
+    output = _timed(report, f"{variant}.stable_sort", lambda: selected.assign(
+        factor_code=codes).sort_values("country", kind="stable"))
+    elapsed = (time.perf_counter_ns() - start) / 1e6
+    return elapsed, output, dictionary, counts
+
+
+def _pandas(report, manifest, airports, routes, zones, repeat):
+    pd, pa = geo_probe._imports("pandas", "pyarrow")
+    oracle = _pandas_oracle(airports)
+    _frozen_oracle(manifest, "P1_REAL", oracle)
+    fixtures = pandas_fixtures(airports, pd, pa)
     report["details"]["modules"] = geo_probe._provenance(pd, pa)
     report["details"]["variant_dtypes"] = {}
     for _ in range(repeat):
         total, verification = 0.0, 0.0
         for variant, (source, table) in fixtures.items():
-            start = time.perf_counter_ns()
-            frame = _timed(report, f"{variant}.ingest", table.to_pandas)
-            selected = _timed(report, f"{variant}.filter", lambda: frame.loc[
-                frame["name"].str.contains("Airport", regex=False, na=False)
-                & (frame["altitude_ft"] >= 0)])
-
-            def factorize():
-                codes, unique = pd.factorize(selected["country"], sort=False)
-                counts = (pd.Series(codes).value_counts(sort=False)
-                          .reindex(range(len(unique)), fill_value=0).tolist())
-                return codes, unique.tolist(), counts
-
-            codes, dictionary, counts = _timed(report, f"{variant}.factorize_count", factorize)
-            output = _timed(report, f"{variant}.stable_sort", lambda: selected.assign(
-                factor_code=codes).sort_values("country", kind="stable"))
-            total += (time.perf_counter_ns() - start) / 1e6
+            elapsed, output, dictionary, counts = measure_pandas_pipeline(table, variant, report, pd)
+            total += elapsed
             verify_start = time.perf_counter_ns()
             _require(output[source.columns].dtypes.equals(source.dtypes), "P1_REAL dtype changed")
             _require(output.index.name == source.index.name, "P1_REAL index name changed")

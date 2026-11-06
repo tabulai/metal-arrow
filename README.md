@@ -123,6 +123,38 @@ python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
 
 These use the experimental C ABI from this checkout. AUTO continues to select CPU.
 
+### Explicit relational operations
+
+Given Arrow tables `fact` and `dim`, the three calls below run the integer
+filter, left join and grouped sum from the frozen pandas P2 workload. Each
+also accepts an Arrow table stream producer.
+
+```python
+import metal_arrow as ma
+
+selected = ma.filter_where(fact, "amount", ">", 0, execution="gpu")
+enriched = ma.left_join_unique(selected, dim, on="customer_id", execution="gpu")
+totals = ma.group_sum(enriched, "region_id", "amount", overflow="wrap", execution="gpu")
+```
+
+The filter drops rows with a null predicate and preserves input order. The
+join checks every right-side int64 key, including null, on each call. A null
+matches a single null. An unmatched key yields null right-side payloads.
+Repeated right keys raise `NativeError` with status `MA_ENOTSUP`. Payload
+names must be distinct and right-side payloads must support native take.
+
+The grouped sum takes one int64 key and one int64 value. It drops null keys,
+emits groups in first-observed order and sums valid values, yielding zero
+for an observed group whose values are all null. Its default `overflow="checked"`
+raises on a final sum outside int64. The example requests pandas-compatible
+wraparound. Each operation returns a PyArrow table and supports forced CPU
+execution with `execution="cpu"`.
+
+The M4 Max benchmarks include conversion from ordinary pandas frames through
+the final pandas Series. The [paired speedup measurements](bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)
+compare the chunk-aware filter and direct join gather with the
+[original R2 implementation](bench/results/pandas-dropin/r2-m4-max-2026-11-06/README.md).
+
 ## Polars selection (proof of concept)
 
 Install the optional dependency with `pip install '.[polars]'`. The explicit
@@ -289,7 +321,7 @@ metal_arrow.pandas.enable()
 # unchanged pandas code: df[mask], df.iloc[pos], df.sort_values([...]), reindex, ...
 ```
 
-`enable()` patches four pandas entry points:
+`enable()` routes row selection and sorting through four pandas entry points.
 
 - `ArrowExtensionArray.take`
 - `ArrowExtensionArray.__getitem__` (Boolean mask only)
@@ -302,14 +334,17 @@ Native routes support fixed-width numeric, Boolean, temporal and decimal types,
 plus dictionary-encoded columns for take and filter. Multi-key sorts with NaN
 float keys, string keys or `Categorical` keys keep pandas' own ordering path.
 
-Imported columns and native results stay resident between calls, so chained
-operations avoid repeated conversion. Native errors fall back to the original
-path unless `MA_PANDAS_STRICT=1`. `metal_arrow.pandas.status()` reports native
-calls, fallback reasons, residency hits and GPU counters.
+Each call imports foreign inputs afresh so writes through a NumPy or Arrow-pool
+alias are visible. Chained operations can reuse the exact live Arrow object
+returned by the adapter. Rewrapped or sliced results go through the validating
+importer, which can still share eligible native buffers.
+`metal_arrow.pandas.status()` reports native calls, fallbacks, residency hits,
+unregistered imports and copied bytes. Native errors delegate to pandas unless
+`MA_PANDAS_STRICT=1`.
 
-Per-operation size thresholds come from `bench/pandas_dropin/sweep.py` and are
-stored per chip in `python/metal_arrow/pandas/thresholds.json`. On the recorded
-M4 Max these thresholds are:
+The size thresholds for these four routes come from `bench/pandas_dropin/sweep.py`
+and are stored per chip in `python/metal_arrow/pandas/thresholds.json`.
+The M4 Max measurements gave the following thresholds.
 
 | Operation | Native from |
 |---|---|
@@ -318,8 +353,51 @@ M4 Max these thresholds are:
 | Single-key argsort | 4M rows |
 | Series Boolean-mask filter | never (PyArrow was faster at every tested size) |
 
-`MA_PANDAS_MIN_ROWS` overrides all of them. DataFrame Boolean filtering
-reaches the native take route, because pandas converts the mask to positions.
+`MA_PANDAS_MIN_ROWS` overrides all row thresholds. When the frame-level
+filter is ineligible, pandas computes positions and can still use the
+existing per-column take route.
+
+### Relational pilot for ordinary pandas calls
+
+The pilot hooks into three calls in an ordinary pandas filter, left merge
+and grouped sum. The explicit R2 API accepts Arrow tables and lets callers
+request each native operation directly. With R3, pandas evaluates the
+expression below and the adapter handles the eligible parts. [Explicit R2 operations](#explicit-relational-operations)
+
+```python
+selected = fact[fact["amount"] > 0]
+joined = selected.merge(dim, on="customer_id", how="left", sort=False)
+totals = joined.groupby("region_id", sort=False, dropna=True)["amount"].sum(min_count=0)
+```
+
+| Switch | Eligible work | Provisional minimum |
+|---|---|---:|
+| `frame_filter` | Given an aligned Arrow Boolean Series and a frame of Arrow int64 columns, computes the selected row positions and gathers all columns in one native table call. Pandas evaluates the comparison and keeps the row labels. An all-true mask takes pandas' shallow-copy path. | 1,048,576 frame rows |
+| `left_join` | For a left merge on one shared Arrow int64 key with `sort=False`, checks the right keys for uniqueness and computes matching row positions. Pandas assembles the result. Duplicate right keys, including repeated nulls, delegate to pandas. | 262,144 left rows |
+| `group_sum` | Sums one Arrow int64 value column by one in-frame Arrow int64 key with `sort=False`, `dropna=True` and `min_count=0`. It skips missing values and preserves first-seen group order and pandas integer overflow behavior. Other aggregations, options or previously factorized groups use pandas. | 262,144 grouped input rows |
+
+R4 stages the relational hooks on **Apple M4 Max with Python 3.13.3, pandas
+3.0.5 or 3.1.1, PyArrow 20.0.0 and NumPy 2.5.2**. To try the candidate, set
+`MA_PANDAS_R4_PILOT=1` before calling `metal_arrow.pandas.enable()` in a fresh
+process. The switch uses the normal row thresholds. Each hook checks its pandas
+method signature and native library symbol. Ordinary enablement on pandas
+3.0.x retains the previously shipped selection and sorting routes. On
+pandas 3.1.1, ordinary enablement delegates to pandas. The published dependency
+range stays on pandas 3.0.x. To test 3.1.1, use the isolated checkout described
+in the [R4 reproduction instructions](bench/results/pandas-dropin/r4-m4-max-2026-11-06/README.md#reproduction).
+`metal_arrow.pandas.status()["relational_hooks"]` shows which hooks installed
+and why others were skipped. The same status report includes native calls,
+GPU dispatches by route and fallback reasons.
+
+`enable(operations=...)` or `configure(operations=...)` selects the full set
+of active switches. For example, to try the grouped sum alongside the four
+existing selection and sorting routes, call
+`metal_arrow.pandas.enable(operations=["take", "filter", "argsort", "lexsort", "group_sum"])`.
+The pilot thresholds are provisional. The M4 Max reports compare the full
+expression with stock pandas, disable each route in turn, and track the
+release decision separately for each version. [R3 pandas pilot measurements](bench/results/pandas-dropin/r3-m4-max-2026-11-06/README.md) · [R4 qualification](bench/results/pandas-dropin/r4-m4-max-2026-11-06/README.md)
+
+### Selection and sorting benchmarks
 
 ```sh
 pip install .            # builds libmetalarrow with Metal into the wheel
