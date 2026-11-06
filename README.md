@@ -221,7 +221,8 @@ totals = mapl.fused_star_agg(sales, locations, on="customer_id",
 
 The Metal adapter imports the four projected Int64 columns on each call and
 validates uniqueness of the non-null dimension keys. For ordinary inputs, it
-copies value buffers of at least 8 MiB in parallel into owned Metal storage.
+copies into fresh Metal buffers on the calling thread. When a destination
+buffer comes from the context’s cache, copies of at least 8 MiB can run in parallel.
 All copies finish before the importer releases the source, so a subsequent
 call sees changes to the original frame. The fact scan tests each
 amount, looks up its customer's region and accumulates counts and sums directly.

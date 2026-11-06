@@ -411,7 +411,8 @@ void register_native(State& state, const std::shared_ptr<Allocation>& allocation
 }
 } // namespace
 
-BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint64_t logical, Fill fill) {
+BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint64_t logical, Fill fill,
+                            bool* from_cache) {
     check_context(context);
     if (!reservation.impl_ || reservation.impl_->pid != getpid())
         throw Error(MA_ESTATE, "missing or inherited reservation");
@@ -465,6 +466,7 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
         allocation->charged = true;
     }
     (reused ? state.cached_reuses : state.native_allocations).fetch_add(1, std::memory_order_relaxed);
+    if (from_cache) *from_cache = reused;
     return buffer;
 }
 

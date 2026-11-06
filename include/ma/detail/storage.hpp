@@ -28,14 +28,15 @@ public:
     ~Reservation();
 private:
     Impl* impl_ = nullptr;
-    friend BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t, Fill);
+    friend BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t, Fill, bool*);
     friend BufferPtr wrap_immutable(ma_context*, const void*, uint64_t, const void*, uint64_t, std::shared_ptr<void>);
 };
 
 uint64_t padded_capacity(uint64_t logical, ma_context* context = nullptr);
 Reservation reserve(ma_context*, uint64_t bytes);
-// Metal storage may reuse an idle cached buffer of the same capacity.
-BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t logical, Fill = Fill::zero);
+// On success, from_cache reports whether this allocation reused idle Metal storage.
+BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t logical, Fill = Fill::zero,
+                            bool* from_cache = nullptr);
 // Only entire VM pages within the producer's witnessed immutable allocation
 // may be exposed to Metal. The logical view can start at an interior byte.
 BufferPtr wrap_immutable(ma_context*, const void* bytes, uint64_t length, const void* owner_base,

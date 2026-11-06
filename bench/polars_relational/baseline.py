@@ -304,6 +304,16 @@ def benchmark(args, manifest):
             "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
             "runner_sha256": hashlib.sha256((tree / "bench/polars_relational/baseline.py").read_bytes()).hexdigest(),
         }
+    if args.reference_tree or args.fused_reference_tree:
+        # -B stops workers writing bytecode but still lets them read it. Give
+        # every adapter the installed-package starting state, including an
+        # otherwise pristine candidate checkout. This does not import the adapter.
+        roots = {tree for tree, _, mode in workers.values() if mode not in ("lazy", "eager")}
+        for python in runtimes.values():
+            for tree in sorted(roots):
+                subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                                str(tree / "python/metal_arrow")], env=env, check=True)
+        report["adapter_bytecode"] = "precompiled in every native checkout before fresh worker processes"
     blocks = {q: args.blocks if q == "star" else args.companion_blocks for q in args.workloads}
     for block in range(max(blocks.values())):
         scheduled = [j for j in jobs if block < blocks[j[1]]]

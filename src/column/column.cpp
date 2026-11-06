@@ -297,11 +297,12 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
         // partial bitmap byte. Keep zero fill for Zero and Offsets buffers.
         const auto fill=buffer.kind==BufferPlan::Kind::Copy || buffer.kind==BufferPlan::Kind::Bitmap
             ? Fill::unfilled : Fill::zero;
-        auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill);
+        bool from_cache = false;
+        auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill,&from_cache);
         auto* data=mutable_data(output.get());
         if (buffer.kind==BufferPlan::Kind::Copy) {
             const auto bytes = static_cast<size_t>(buffer.bytes);
-            if (gpu_key_snapshot) copy_metal_key_values(data, buffer.source, bytes);
+            if (gpu_key_snapshot && from_cache) copy_metal_key_values(data, buffer.source, bytes);
             else std::memcpy(data, buffer.source, bytes);
         } else if (buffer.kind==BufferPlan::Kind::Bitmap) {
             const auto* source=static_cast<const uint8_t*>(buffer.source);
