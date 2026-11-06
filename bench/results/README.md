@@ -1,5 +1,9 @@
 # Recorded evidence
 
+The [stock Polars relational baseline](polars-relational/m4-max-2026-11-06-stock.md)
+times a filter, left join and grouped aggregation on Polars 1.3.0 and 1.44.2.
+It includes the materialized join, stage timings, memory peaks and reproduction commands.
+
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
 target and exceeded the latency limit on smaller controls. The report links
