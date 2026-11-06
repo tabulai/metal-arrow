@@ -1,5 +1,58 @@
 # Implementation progress
 
+## 2026-11-06 — Small batches of fused integer predicates
+
+`count_where_many` now uses a 256-row tile for two through eight predicates.
+Each lane reuses eight keys and a byte of validity across comparisons. The
+host reduces the six comparisons to equality or an inclusive upper bound
+and recovers complements from the exact count of valid rows.
+[Kernel details](s1/gpu-columns.md)
+
+On the M4 Max, the optimized kernel reduced the eight-predicate GPU time
+on 16,777,216 rows from 3.248 to 0.360 ms in a matched sweep. Zero-copy
+end-to-end time fell from 6.168 to 3.217 ms. Median key preparation was
+1.197 ms. Time from command submission until host completion, less device
+execution, had a median of 1.504 ms. All three routes started from the same
+eager IPC-backed frame with a nullable Int64 key. Each Metal call imported
+the key, dispatched once, returned the counts and released the key. Polars
+evaluated all expressions in one query. Each result matched PyArrow.
+[Baseline](../bench/results/polars-poc/m4-max-2026-11-06-small-count-before.md),
+[matched sweep](../bench/results/polars-poc/m4-max-2026-11-06-small-count.md).
+
+| Eight predicates, median ms | Zero-copy Metal | Snapshot Metal | Single Polars query |
+|---|---:|---:|---:|
+| 1,048,576 rows | 0.349 | 0.346 | 0.290 |
+| 4,194,304 rows | 0.968 | 0.924 | 0.865 |
+| 16,777,216 rows | 3.217 | 3.175 | 2.884 |
+
+Polars led at every batch size from two through eight at 4.2M and 16.8M rows
+in both 31-repetition sweeps. At 1.05M rows, Polars led throughout the first
+sweep. Zero-copy Metal won at seven and eight in the second. A third seed
+with 101 repetitions gave zero-copy a five-microsecond lead at four and
+Polars the lead at seven and eight. Copying Metal first won at two in that
+third run. The winner depended on the run.
+[Second seed](../bench/results/polars-poc/m4-max-2026-11-06-small-count-confirmation.md),
+[1M-row repeat](../bench/results/polars-poc/m4-max-2026-11-06-small-count-1m-repeat.md).
+
+Polars led at every tested size on first use of fresh IPC owners. At 16.8M
+rows and eight predicates it took 2.424 ms versus 3.377 ms for zero-copy
+Metal. With an ordinary single-chunk Polars frame the corresponding times
+were 2.470 ms for Polars, 3.053 ms for Metal's normal snapshot and 4.888 ms
+for a timed freeze followed by zero-copy import.
+[Fresh IPC inputs](../bench/results/polars-poc/m4-max-2026-11-06-small-count-fresh.md),
+[ordinary frames](../bench/results/polars-poc/m4-max-2026-11-06-small-count-ordinary.md).
+
+A separate comparison alternated builds of main and the experiment on both Macs.
+At 16,777,216 rows, the eight-predicate zero-copy batch went from 3.109 to
+2.807 ms on the M4 Max and from 6.777 to 5.585 ms on the M1 Ultra. The M4
+controls varied with workload order. [Two-Mac comparison and control runs](../bench/results/polars-poc/2026-11-06-small-count-paired.md)
+
+On each Mac, all 33 adapter tests passed on Metal and CPU-only builds with
+Polars 1.3.0 and 1.44.2. The five native presets passed all 173 tests per Mac,
+including GPU shader validation, ASan/UBSan and TSan. The expanded tests cover every small batch
+width, all eight integer types, type minima, duplicate predicates and chunks
+ending on either side of a tile boundary.
+
 ## 2026-11-06 — Guarded zero-copy import for integer keys
 
 Prepared Polars keys accept `import_mode="zero_copy"` and an

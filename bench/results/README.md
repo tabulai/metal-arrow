@@ -1,5 +1,16 @@
 # Recorded evidence
 
+The [2–8 predicate sweep](polars-poc/m4-max-2026-11-06-small-count.md)
+compares the optimized Metal kernel with one Polars query, including a fresh
+key import on every call. The [matched baseline](polars-poc/m4-max-2026-11-06-small-count-before.md)
+uses the previous kernel. The [second seed](polars-poc/m4-max-2026-11-06-small-count-confirmation.md)
+and [101-repetition 1M-row run](polars-poc/m4-max-2026-11-06-small-count-1m-repeat.md)
+show the variability near a tie. Separate runs cover
+[fresh IPC owners](polars-poc/m4-max-2026-11-06-small-count-fresh.md) and
+[ordinary Polars input](polars-poc/m4-max-2026-11-06-small-count-ordinary.md).
+The [two-Mac comparison](polars-poc/2026-11-06-small-count-paired.md)
+alternates main and the experiment and includes separate M4 control runs.
+
 The [zero-copy integer-key benchmark](polars-poc/m4-max-2026-11-06-zero-copy-count.md)
 compares a fresh guarded Metal registration, a copying Metal import, and a single
 Polars query on the same immutable IPC-backed frame. The
