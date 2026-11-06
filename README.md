@@ -155,6 +155,32 @@ the final pandas Series. The [paired speedup measurements](bench/results/pandas-
 compare the chunk-aware filter and direct join gather with the
 [original R2 implementation](bench/results/pandas-dropin/r2-m4-max-2026-11-06/README.md).
 
+## Polars left join (experimental)
+
+Use `metal_arrow.polars.join` to enrich an eager Polars DataFrame with a
+dimension keyed by a single, equally named `Int64` column. The native join
+checks right-key uniqueness on each call and returns the rows in left input order.
+
+```python
+import polars as pl
+from metal_arrow import polars as mapl
+
+sales = pl.DataFrame({"customer_id": [2, 7, None], "amount": [15, 30, 8]})
+locations = pl.DataFrame({"customer_id": [2, 5], "region_id": [4, 9]})
+enriched = mapl.join(sales, locations, on="customer_id", how="left",
+                     validate="m:1", execution="gpu")
+# enriched["region_id"].to_list() == [4, None, None]
+```
+
+Null keys are unequal by default. Set `nulls_equal=True` to match them.
+For one Int64 dimension payload Metal can gather the value while looking
+up the key. For other payloads the native lookup returns row positions and
+Polars gathers the values. With the default `validate="m:m"`, duplicate
+matching dimension keys delegate to stock Polars when execution is omitted
+or set to `"auto"`. Forced `"cpu"` and `"gpu"` report an unsupported
+native join in that case. Use `validate="m:1"` to enforce the installed
+Polars version's many-to-one rule.
+
 ## Polars selection (proof of concept)
 
 Install the optional dependency with `pip install '.[polars]'`. The explicit

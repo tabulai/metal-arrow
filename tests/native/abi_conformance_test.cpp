@@ -35,6 +35,7 @@
 //   Unknown version, flags and reserved fields -> MA_ENOTSUP:
 //   ma_buffer_view             EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   kind ENOTSUP
 //   ma_predicate_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op ENOTSUP; scalar out of range EINVAL
+//   ma_left_join_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   nulls_equal ENOTSUP
 //   ma_group_sum_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   overflow_mode ENOTSUP
 //   ma_fixed_width_view        EINVAL  ENOTSUP  -        ENOTSUP   byte_width outside 1,2,4,8,16 ENOTSUP
 //                                                                  (take indices: EINVAL); a supported width
@@ -725,6 +726,31 @@ void predicate_options(const Fixtures& f) {
     });
 }
 
+void left_join_options(const Fixtures& f) {
+    using T = ma_left_join_options;
+    const T valid{sizeof(T), MA_ARROW_ABI_VERSION, 0, 0, {0, 0}};
+    Producer source("l", nullptr, 0);
+    ma_chunked_column* empty = nullptr;
+    CHECK(ma_chunked_create(f.ctx, &source.schema, nullptr, 0, &empty) == MA_OK);
+    for (const bool gather : {false, true}) {
+        const Entry entry{gather ? "ma_chunked_left_gather_i64_with_options" : "ma_chunked_left_lookup_i64_with_options",
+                          f.ctx, true, true};
+        const auto call = [&](const T* options, ma_execution mode) {
+            return produce<ma_column*>([&](ma_column** out) {
+                return gather ? ma_chunked_left_gather_i64_with_options(f.ctx, empty, empty, empty, options, mode, out)
+                              : ma_chunked_left_lookup_i64_with_options(f.ctx, empty, empty, options, mode, out);
+            });
+        };
+        tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+        changed(entry, "nulls_equal 1", MA_OK, valid, [](T& v) { v.nulls_equal = 1; }, call);
+        changed(entry, "nulls_equal 2", MA_ENOTSUP, valid, [](T& v) { v.nulls_equal = 2; }, call);
+        changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+        changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+        changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+    }
+    ma_chunked_release(empty);
+}
+
 void group_sum_options(const Fixtures& f) {
     using T = ma_group_sum_options;
     const Entry entry{"ma_chunked_group_sum_i64", f.ctx, true, true};
@@ -830,6 +856,7 @@ int main(int argc, char** argv) {
         import_options(fixtures);
         factorize_options(fixtures);
         predicate_options(fixtures);
+        left_join_options(fixtures);
         group_sum_options(fixtures);
         sort_keys(fixtures);
         scalar_enums(fixtures);

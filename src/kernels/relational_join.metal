@@ -20,7 +20,7 @@ kernel void ma_lookup_build_dense(constant MALeftLookupParams& p [[buffer(0)]],
         device const MAChunk& chunk = keys[ma_find(keys, p.build_chunks, row)];
         const ulong local = row - chunk.first;
         if (chunk.validity && !ma_bit(chunk.validity, local)) {
-            if (atomic_exchange_explicit(state + 1, row + 1, memory_order_relaxed))
+            if (p.nulls_equal && atomic_exchange_explicit(state + 1, row + 1, memory_order_relaxed))
                 flags = MA_GPU_ERROR_REPEAT;
         } else {
             const long key = ((device const long*)chunk.values)[local];
@@ -33,20 +33,20 @@ kernel void ma_lookup_build_dense(constant MALeftLookupParams& p [[buffer(0)]],
     if (lane == 0 && group_flags) atomic_fetch_or_explicit(state, group_flags, memory_order_relaxed);
 }
 
-// sort_indices has placed a possible null at the end. Adjacent equality is
+// sort_indices has placed all nulls at the end. Adjacent equality is
 // sufficient for uniqueness of the remaining signed, sorted values.
 kernel void ma_lookup_check_sorted(constant MALeftLookupParams& p [[buffer(0)]],
                                    device const MAChunk* keys [[buffer(1)]],
                                    device const ulong* order [[buffer(2)]],
                                    device atomic_uint* state [[buffer(3)]], uint row [[thread_position_in_grid]]) {
-    if (row > 0 && row < p.build_rows - (p.null_row_plus_one != 0) &&
+    if (row > 0 && row < p.sorted_rows &&
         ma_lookup_value(keys, p.build_chunks, order[row]) == ma_lookup_value(keys, p.build_chunks, order[row-1]))
         atomic_fetch_or_explicit(state, MA_GPU_ERROR_REPEAT, memory_order_relaxed);
 }
 
 inline long ma_lookup_sorted(constant MALeftLookupParams& p, device const MAChunk* build,
                              device const ulong* order, long key) {
-    const uint count = uint(p.build_rows) - (p.null_row_plus_one != 0);
+    const uint count = p.sorted_rows;
     uint low = 0, high = count;
     while (low < high) {
         const uint mid = low + (high - low) / 2;
@@ -63,7 +63,7 @@ inline long ma_lookup_match(constant MALeftLookupParams& p, device const MAChunk
     const ulong local = row - chunk.first;
     if (chunk.validity && !ma_bit(chunk.validity, local)) return long(p.null_row_plus_one) - 1;
     const long key = ((device const long*)chunk.values)[local];
-    if (p.sorted) return ma_lookup_sorted(p, build, (device const ulong*)index, key);
+    if (p.sorted_rows) return ma_lookup_sorted(p, build, (device const ulong*)index, key);
     return key >= 0 && ulong(key) < p.build_rows ? long(index[key]) - 1 : -1;
 }
 

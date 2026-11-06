@@ -1,4 +1,4 @@
-"""Benchmark the stock Polars star query from existing frames, in isolated processes."""
+"""Time stock Polars relational queries or compare materialized native left joins."""
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -40,6 +40,26 @@ def environment():
             "wheels": wheels}
 
 
+def filter_join(fact, dim, mode, *, phases=None):
+    import polars as pl
+    import metal_arrow.polars as adapter
+
+    start = perf_counter_ns() if phases is not None else 0
+    selected = fact.filter(pl.col("amount") > 0)
+    middle = perf_counter_ns() if phases is not None else 0
+    enriched = adapter.join(selected, dim, on="customer_id", how="left", execution=mode)
+    if phases is not None:
+        phases.update(filter=(middle - start) / 1e6, left_join=(perf_counter_ns() - middle) / 1e6)
+    return enriched
+
+
+def native_counters():
+    from metal_arrow import _residency
+    from metal_arrow._context import get_context
+
+    return {**get_context().counters(), "input_copy_bytes": _residency.stats["imported_bytes"]}
+
+
 def worker(job):
     from bench.polars_relational import fixture, queries
 
@@ -47,14 +67,31 @@ def worker(job):
     fact, dim = fixture.make_frames(job["size"])
     prepare_ms = (perf_counter_ns() - start) / 1e6
     workload, mode = job["workload"], job["mode"]
+    native = mode in ("cpu", "gpu")
+
+    def query():
+        if native:
+            return filter_join(fact, dim, mode)
+        return queries.run_stock(fact, dim, workload, mode)
+
+    counters_before = {}
     if job["regime"] == "repeated":
-        queries.run_stock(fact, dim, workload, mode)  # discard before timing
+        query()  # discard before timing
+        if native:
+            counters_before = native_counters()
 
     before = process_memory()
     start = perf_counter_ns()
-    result = queries.run_stock(fact, dim, workload, mode)
+    result = query()
     elapsed_ms = (perf_counter_ns() - start) / 1e6
     through_result = process_memory()
+    counters = {}
+    if native:
+        counters = {k: n - counters_before.get(k, 0) for k, n in native_counters().items()}
+        if (counters["gpu_dispatches"] > 0) != (mode == "gpu"):
+            raise AssertionError(f"{mode} join dispatch mismatch: {counters}")
+        if not (counters["native_allocations"] or counters["cached_reuses"]):
+            raise AssertionError("join returned without native allocations or buffer reuse")
 
     oracle = fixture.build_oracle(job["size"], fact, dim)
     verification = oracle.verify(workload, result)
@@ -62,9 +99,14 @@ def worker(job):
     del result
     sample = {"elapsed_ms": elapsed_ms, "prepare_ms": prepare_ms, "memory_before": before,
               "memory_through_result": through_result, "output_bytes": output_bytes, "verification": verification}
+    if native:
+        sample["native_counters"] = counters
 
     if job["diagnostic"]:
-        if mode == "eager":
+        if native:
+            sample["eager_replay_ms"] = {}
+            replay = filter_join(fact, dim, mode, phases=sample["eager_replay_ms"])
+        elif mode == "eager":
             replay, stages = queries.eager_phases(fact, dim, workload)
             sample["eager_replay_ms"] = stages
         else:
@@ -73,7 +115,7 @@ def worker(job):
             replay, nodes = plan.profile()
             sample["lazy_profile_us"] = nodes.to_dicts()
         oracle.verify(workload, replay)
-    if "metal_arrow" in sys.modules:
+    if not native and "metal_arrow" in sys.modules:
         raise RuntimeError("stock process imported the Metal adapter")
     return {"sample": sample, "oracle": oracle.summary()}
 
@@ -109,7 +151,11 @@ def summarize(samples):
 
 
 def benchmark(args, manifest):
-    env = dict(os.environ, POLARS_MAX_THREADS=str(args.threads))
+    env = {key: value for key, value in os.environ.items() if not key.startswith("POLARS_")}
+    env["POLARS_MAX_THREADS"] = str(args.threads)
+    if args.library:
+        env["MA_LIBRARY"] = str(args.library.resolve(strict=True))
+        env["PYTHONPATH"] = str(ROOT / "python")
     runtimes = {}
     versions = {}
     for python in args.python or [sys.executable]:
@@ -122,13 +168,15 @@ def benchmark(args, manifest):
         runtimes[version] = python
         versions[version] = info
 
-    jobs = list(itertools.product(runtimes, args.workloads, ("lazy", "eager"), ("first", "repeated")))
+    jobs = list(itertools.product(runtimes, args.workloads, args.modes, ("first", "repeated")))
     rng = random.Random(args.seed)
     report = {"workload": manifest["id"], "revision": manifest["revision"], "size": args.size,
               "host": args.host, "platform": platform.platform(), "macos": platform.mac_ver()[0],
               "utc_start": datetime.now(timezone.utc).isoformat(), "versions": versions,
               "git_head": subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip(),
               "source_sha256": source_hashes(manifest), "schedule_seed": args.seed, "samples": []}
+    if args.library:
+        report["library_sha256"] = hashlib.sha256(args.library.read_bytes()).hexdigest()
     blocks = {q: args.blocks if q == "star" else args.companion_blocks for q in args.workloads}
     for block in range(max(blocks.values())):
         scheduled = [j for j in jobs if block < blocks[j[1]]]
@@ -164,6 +212,9 @@ def main():
     parser.add_argument("--python", action="append", help="Python with stock Polars installed (repeat for each version)")
     parser.add_argument("--size", choices=manifest["input_cases"], default="smoke")
     parser.add_argument("--workloads", nargs="+", choices=manifest["queries"], default=list(manifest["queries"]))
+    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu"), default=["lazy", "eager"],
+                        help="cpu/gpu compare the explicit adapter join on the enriched workload")
+    parser.add_argument("--library", type=Path, help="built native library for cpu/gpu comparison")
     parser.add_argument("--blocks", type=int, default=5, help="independent process blocks for the star query")
     parser.add_argument("--companion-blocks", type=int, help="blocks for the other workloads (default: --blocks)")
     parser.add_argument("--seed", type=int, default=20261106)
@@ -175,6 +226,10 @@ def main():
         args.companion_blocks = args.blocks
     if min(args.blocks, args.companion_blocks, args.threads) < 1 or len(set(args.workloads)) != len(args.workloads):
         parser.error("thread and block counts must be positive and workloads unique")
+    if len(set(args.modes)) != len(args.modes):
+        parser.error("modes must be unique")
+    if set(args.modes) & {"cpu", "gpu"} and (args.workloads != ["enriched"] or not args.library):
+        parser.error("native modes require --workloads enriched and --library")
     benchmark(args, manifest)
 
 

@@ -1,4 +1,4 @@
-"""Experimental, explicit Polars selection via Metal Arrow.
+"""Experimental, explicit Polars selection and dimension joins via Metal Arrow.
 
 ``take``, ``filter`` and ``filter_where`` select rows of numeric Series
 and DataFrames. ``filter_count`` returns the number of rows kept by a Boolean
@@ -17,6 +17,7 @@ import pyarrow as pa
 import metal_arrow as ma
 from . import _ffi
 from ._context import get_context
+from ._polars_join import join
 
 
 _INTEGER_BITS = {pl.Int8: 8, pl.Int16: 16, pl.Int32: 32, pl.Int64: 64,

@@ -257,6 +257,24 @@ ma_status ma_chunked_left_gather_i64(ma_context*, const ma_chunked_column* probe
                                      const ma_chunked_column* build, const ma_chunked_column* payload,
                                      ma_execution, ma_column** out);
 
+/* Zero nulls_equal leaves all null probe keys unmatched and excludes null keys
+ * from build uniqueness. One matches null to null and requires a unique null
+ * on the build side, as in the two entry points above. In both modes duplicate
+ * non-null build keys fail even when the probe is empty. */
+typedef struct ma_left_join_options {
+    uint32_t struct_size;
+    uint32_t abi_version; /* MA_ARROW_ABI_VERSION */
+    uint32_t nulls_equal; /* 0 or 1 */
+    uint32_t flags;       /* zero */
+    uint64_t reserved[2]; /* zero */
+} ma_left_join_options;
+ma_status ma_chunked_left_lookup_i64_with_options(ma_context*, const ma_chunked_column* probe,
+                                                  const ma_chunked_column* build, const ma_left_join_options*,
+                                                  ma_execution, ma_column** out);
+ma_status ma_chunked_left_gather_i64_with_options(ma_context*, const ma_chunked_column* probe,
+                                                  const ma_chunked_column* build, const ma_chunked_column* payload,
+                                                  const ma_left_join_options*, ma_execution, ma_column** out);
+
 typedef struct ma_group_sum_options {
     uint32_t struct_size;
     uint32_t abi_version;    /* MA_ARROW_ABI_VERSION */

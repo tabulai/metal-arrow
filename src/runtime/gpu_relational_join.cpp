@@ -28,7 +28,9 @@ BufferPtr build_index(ma_context* context, const ChunkedView& build, const Table
     // Arbitrary signed/sparse values: reuse the stable GPU sort rather than
     // reserving storage proportional to a possibly 2^64-wide key range.
     index.reset();
-    params.sorted = 1;
+    // Out-of-domain non-null keys triggered sorting, so this prefix is nonempty.
+    params.sorted_rows = static_cast<uint32_t>(params.build_rows);
+    for (const auto& chunk : *build.chunks) params.sorted_rows -= static_cast<uint32_t>(chunk->null_count);
     std::vector<Key> keys{{rows_of(build), spec_of(*build.schema), build.schema.get()}};
     index = sort_indices(context, keys, params.build_rows, MA_NULLS_AT_END);
     Batch check(context);
@@ -43,7 +45,7 @@ BufferPtr build_index(ma_context* context, const ChunkedView& build, const Table
 } // namespace
 
 LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
-                              const ChunkedView* payload) {
+                              bool nulls_equal, const ChunkedView* payload) {
     const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();
     require_gpu(context, std::max(probe_rows, build_rows));
     LookupBuffers result;
@@ -53,7 +55,7 @@ LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, con
     }
     std::vector<MTL::Buffer*> resources;
     const auto build_table = make_table(context, arrays_of(*build.chunks), build.offsets->data(), 8, resources);
-    MALeftLookupParams params{probe_rows, build_rows, 0, build_table.count, 0, 0, 0, 0};
+    MALeftLookupParams params{probe_rows, build_rows, 0, build_table.count, 0, 0, 0, nulls_equal};
     auto index = build_index(context, build, build_table, resources, params);
     if (probe_rows) {
         // The build passed uniqueness, so exactly one output slot per probe.
