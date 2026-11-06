@@ -1,0 +1,105 @@
+{
+  "engine": "metal-group-sum-i64-gpu",
+  "dataset": "G1_1e7_1e2_0_0.feather",
+  "input_rows": 10000000,
+  "python": "3.14.2",
+  "packages": {
+    "pyarrow": "23.0.0",
+    "numpy": "2.3.5"
+  },
+  "symbol": "ma_chunked_group_sum_i64",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-two-key/libmetalarrow.dylib",
+  "library_sha256": "ad911ec1735c20570d8bedabd6b3cd339c850ae916291f53dd64f72f58c9d80f",
+  "python_bindings": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_ffi.py",
+  "bindings_checkout_commit": "cf9a585922645e9c3116b12f0675607657c149a9",
+  "benchmark_sha256": "8ac173dc95c276e2a3dc8f8b9405ffca79c3eaa705b3e05dfaf8c4734f783843",
+  "results": {
+    "q1": {
+      "warmup_ms": 6.854542,
+      "samples_ms": [
+        1.012334,
+        0.943458,
+        0.987875,
+        1.603125,
+        1.391542
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 449499,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 834167,
+          "host_fill_bytes": 96704
+        },
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 416459,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 775291,
+          "host_fill_bytes": 96704
+        },
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 439958,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 825916,
+          "host_fill_bytes": 96704
+        },
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 397125,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 1451458,
+          "host_fill_bytes": 96704
+        },
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 414917,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 1246583,
+          "host_fill_bytes": 96704
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id1",
+          "v1"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 1.012334,
+      "timed_snapshot_bytes_per_call": 0,
+      "context_memory_after_query": {
+        "owned_bytes": 240041984,
+        "cached_bytes": 32768,
+        "total_bytes": 240074752,
+        "peak_bytes": 240110720
+      }
+    }
+  },
+  "adapter_setup_ms": 454.592625,
+  "resident_snapshot_bytes": 240000000,
+  "context_memory_after_setup": {
+    "owned_bytes": 240009216,
+    "cached_bytes": 0,
+    "total_bytes": 240009216,
+    "peak_bytes": 240009216
+  }
+}

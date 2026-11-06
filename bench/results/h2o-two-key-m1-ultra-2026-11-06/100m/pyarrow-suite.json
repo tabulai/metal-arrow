@@ -1,0 +1,165 @@
+{
+  "engine": "pyarrow",
+  "dataset": "G1_1e8_1e2_0_0.feather",
+  "input_rows": 100000000,
+  "python": "3.14.2",
+  "os": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "cpu_count": 20,
+  "packages": {
+    "pandas": "2.3.3",
+    "numpy": "2.3.5",
+    "pyarrow": "23.0.0",
+    "polars": "1.40.0",
+    "duckdb": "2.0.0"
+  },
+  "results": {
+    "q1": {
+      "warmup_ms": 359.790125,
+      "samples_ms": [
+        57.366083,
+        50.907834,
+        56.070167
+      ],
+      "adapter_setup_ms": 1053.903833,
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id1",
+          "v1"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 56.070167
+    },
+    "q2": {
+      "warmup_ms": 76.607666,
+      "samples_ms": [
+        65.944083,
+        65.307083,
+        66.027084
+      ],
+      "adapter_setup_ms": 1981.464208,
+      "validation": {
+        "matches": "polars",
+        "rows": 10000,
+        "columns": [
+          "id1",
+          "id2",
+          "v1"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 65.944083
+    },
+    "q3": {
+      "warmup_ms": 1427.201958,
+      "samples_ms": [
+        1356.753458,
+        1397.020416,
+        1377.2705
+      ],
+      "adapter_setup_ms": 8976.395584,
+      "validation": {
+        "matches": "polars",
+        "rows": 1000000,
+        "columns": [
+          "id3",
+          "v1",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v3": 8.526512829121202e-14
+        }
+      },
+      "median_ms": 1377.2705
+    },
+    "q4": {
+      "warmup_ms": 89.518916,
+      "samples_ms": [
+        49.266791,
+        46.771041,
+        50.275083
+      ],
+      "adapter_setup_ms": 0.039916,
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id4",
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v1": 0.0,
+          "v2": 0.0,
+          "v3": 2.3447910280083306e-13
+        }
+      },
+      "median_ms": 49.266791
+    },
+    "q5": {
+      "warmup_ms": 1443.241708,
+      "samples_ms": [
+        1363.814542,
+        1387.837917,
+        1359.776125
+      ],
+      "adapter_setup_ms": 0.040125,
+      "validation": {
+        "matches": "polars",
+        "rows": 1000000,
+        "columns": [
+          "id6",
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v3": 9.094947017729282e-12
+        }
+      },
+      "median_ms": 1363.814542
+    },
+    "q7": {
+      "warmup_ms": 1426.043875,
+      "samples_ms": [
+        1365.317708,
+        1355.336875,
+        1433.278458
+      ],
+      "adapter_setup_ms": 8929.661417,
+      "validation": {
+        "matches": "polars",
+        "rows": 1000000,
+        "columns": [
+          "id3",
+          "range_v1_v2"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 1365.317708
+    },
+    "q8": {
+      "warmup_ms": 35352.72375,
+      "samples_ms": [
+        35413.516042,
+        35469.658791,
+        35551.078917
+      ],
+      "adapter_setup_ms": 0.038083,
+      "validation": {
+        "matches": "polars",
+        "rows": 2000000,
+        "columns": [
+          "id6",
+          "v3"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 35469.658791
+    }
+  },
+  "threads": 20
+}

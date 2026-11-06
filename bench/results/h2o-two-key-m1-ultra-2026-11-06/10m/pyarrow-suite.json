@@ -1,0 +1,208 @@
+{
+  "engine": "pyarrow",
+  "dataset": "G1_1e7_1e2_0_0.feather",
+  "input_rows": 10000000,
+  "python": "3.14.2",
+  "os": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "cpu_count": 20,
+  "packages": {
+    "pandas": "2.3.3",
+    "numpy": "2.3.5",
+    "pyarrow": "23.0.0",
+    "polars": "1.40.0",
+    "duckdb": "2.0.0"
+  },
+  "results": {
+    "q1": {
+      "warmup_ms": 242.002,
+      "samples_ms": [
+        6.41175,
+        6.865916,
+        6.6375,
+        5.746084,
+        7.917166
+      ],
+      "adapter_setup_ms": 94.74825,
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id1",
+          "v1"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 6.6375
+    },
+    "q2": {
+      "warmup_ms": 11.657834,
+      "samples_ms": [
+        10.444292,
+        11.343584,
+        12.163209,
+        11.76675,
+        10.549709
+      ],
+      "adapter_setup_ms": 185.49075,
+      "validation": {
+        "matches": "polars",
+        "rows": 10000,
+        "columns": [
+          "id1",
+          "id2",
+          "v1"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 11.343584
+    },
+    "q3": {
+      "warmup_ms": 59.130375,
+      "samples_ms": [
+        38.834667,
+        41.766291,
+        39.862042,
+        40.549584,
+        41.271375
+      ],
+      "adapter_setup_ms": 329.723083,
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "columns": [
+          "id3",
+          "v1",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v3": 7.105427357601002e-14
+        }
+      },
+      "median_ms": 40.549584
+    },
+    "q4": {
+      "warmup_ms": 9.499042,
+      "samples_ms": [
+        9.778041,
+        8.3645,
+        8.036666,
+        7.921334,
+        10.341375
+      ],
+      "adapter_setup_ms": 0.03775,
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id4",
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v1": 0.0,
+          "v2": 0.0,
+          "v3": 1.1368683772161603e-13
+        }
+      },
+      "median_ms": 8.3645
+    },
+    "q5": {
+      "warmup_ms": 48.222459,
+      "samples_ms": [
+        44.886083,
+        44.96975,
+        44.993917,
+        44.085875,
+        45.095041
+      ],
+      "adapter_setup_ms": 0.042,
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "columns": [
+          "id6",
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v3": 7.275957614183426e-12
+        }
+      },
+      "median_ms": 44.96975
+    },
+    "q7": {
+      "warmup_ms": 41.944875,
+      "samples_ms": [
+        37.082,
+        38.6975,
+        37.992292,
+        37.098916,
+        37.205084
+      ],
+      "adapter_setup_ms": 272.128208,
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "columns": [
+          "id3",
+          "range_v1_v2"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 37.205084
+    },
+    "q8": {
+      "warmup_ms": 1455.882291,
+      "samples_ms": [
+        1464.201959,
+        1449.272709,
+        1459.405417,
+        1460.678333,
+        1459.546334
+      ],
+      "adapter_setup_ms": 0.037334,
+      "validation": {
+        "matches": "polars",
+        "rows": 200000,
+        "columns": [
+          "id6",
+          "v3"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 1459.546334
+    },
+    "q10": {
+      "warmup_ms": 877.575667,
+      "samples_ms": [
+        871.842083,
+        877.503,
+        884.103583,
+        849.497916,
+        848.376209
+      ],
+      "adapter_setup_ms": 465.90425,
+      "validation": {
+        "matches": "polars",
+        "rows": 10000000,
+        "columns": [
+          "id1",
+          "id2",
+          "id3",
+          "id4",
+          "id5",
+          "id6",
+          "v3",
+          "count"
+        ],
+        "max_abs_float_error": {
+          "v3": 0.0
+        }
+      },
+      "median_ms": 871.842083
+    }
+  },
+  "threads": 20
+}

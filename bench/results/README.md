@@ -1,5 +1,9 @@
 # Recorded evidence
 
+On the M1 Ultra, H2O's 100M-row two-key sum took 18.64 ms with resident Metal
+inputs and 285.03 ms from a pandas frame through pandas output. Corresponding
+PyArrow times were 65.34 ms and 308.92 ms. [10M and 100M timings, controls and replay](h2o-two-key-m1-ultra-2026-11-06/README.md)
+
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
 target and exceeded the latency limit on smaller controls. The report links

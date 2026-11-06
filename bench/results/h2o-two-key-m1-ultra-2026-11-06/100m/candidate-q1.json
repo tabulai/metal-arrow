@@ -1,0 +1,83 @@
+{
+  "engine": "metal-group-sum-i64-gpu",
+  "dataset": "G1_1e8_1e2_0_0.feather",
+  "input_rows": 100000000,
+  "python": "3.14.2",
+  "packages": {
+    "pyarrow": "23.0.0",
+    "numpy": "2.3.5"
+  },
+  "symbol": "ma_chunked_group_sum_i64",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-two-key/libmetalarrow.dylib",
+  "library_sha256": "ad911ec1735c20570d8bedabd6b3cd339c850ae916291f53dd64f72f58c9d80f",
+  "python_bindings": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_ffi.py",
+  "bindings_checkout_commit": "cf9a585922645e9c3116b12f0675607657c149a9",
+  "benchmark_sha256": "8ac173dc95c276e2a3dc8f8b9405ffca79c3eaa705b3e05dfaf8c4734f783843",
+  "results": {
+    "q1": {
+      "warmup_ms": 25.969625,
+      "samples_ms": [
+        3.86725,
+        3.499708,
+        4.232875
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 2972541,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 3679375,
+          "host_fill_bytes": 96704
+        },
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 2975750,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 3328083,
+          "host_fill_bytes": 96704
+        },
+        {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 1,
+          "gpu_dispatches": 1,
+          "gpu_time_ns": 3090750,
+          "native_allocations": 0,
+          "cached_reuses": 6,
+          "host_wait_ns": 4071625,
+          "host_fill_bytes": 96704
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id1",
+          "v1"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 3.86725,
+      "timed_snapshot_bytes_per_call": 0,
+      "context_memory_after_query": {
+        "owned_bytes": 2400075776,
+        "cached_bytes": 32768,
+        "total_bytes": 2400108544,
+        "peak_bytes": 2400144512
+      }
+    }
+  },
+  "adapter_setup_ms": 2716.102041,
+  "resident_snapshot_bytes": 2400000000,
+  "context_memory_after_setup": {
+    "owned_bytes": 2400043008,
+    "cached_bytes": 0,
+    "total_bytes": 2400043008,
+    "peak_bytes": 2400043008
+  }
+}

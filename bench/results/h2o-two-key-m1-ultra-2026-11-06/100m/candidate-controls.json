@@ -1,0 +1,206 @@
+{
+  "engine": "metal",
+  "dataset": "G1_1e8_1e2_0_0.feather",
+  "input_rows": 100000000,
+  "python": "3.14.2",
+  "os": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "cpu_count": 20,
+  "packages": {
+    "pandas": "2.3.3",
+    "numpy": "2.3.5",
+    "pyarrow": "23.0.0",
+    "polars": "1.40.0",
+    "duckdb": "2.0.0"
+  },
+  "results": {
+    "q3": {
+      "warmup_ms": 732.663208,
+      "samples_ms": [
+        599.696958,
+        560.558375,
+        553.239416
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 7,
+          "gpu_dispatches": 39,
+          "gpu_time_ns": 490798907
+        },
+        {
+          "gpu_operations": 7,
+          "gpu_dispatches": 39,
+          "gpu_time_ns": 489724947
+        },
+        {
+          "gpu_operations": 7,
+          "gpu_dispatches": 39,
+          "gpu_time_ns": 485892244
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 1000000,
+        "columns": [
+          "id3",
+          "v1",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v3": 8.526512829121202e-14
+        }
+      },
+      "median_ms": 560.558375
+    },
+    "q4": {
+      "warmup_ms": 158.539667,
+      "samples_ms": [
+        148.734583,
+        149.343708,
+        149.114959
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 9,
+          "gpu_dispatches": 65,
+          "gpu_time_ns": 79630777
+        },
+        {
+          "gpu_operations": 9,
+          "gpu_dispatches": 65,
+          "gpu_time_ns": 81110772
+        },
+        {
+          "gpu_operations": 9,
+          "gpu_dispatches": 65,
+          "gpu_time_ns": 80142866
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 100,
+        "columns": [
+          "id4",
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v1": 0.0,
+          "v2": 0.0,
+          "v3": 2.5579538487363607e-13
+        }
+      },
+      "median_ms": 149.114959
+    },
+    "q5": {
+      "warmup_ms": 688.038667,
+      "samples_ms": [
+        671.2705,
+        672.137917,
+        669.10425
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 9,
+          "gpu_dispatches": 51,
+          "gpu_time_ns": 602193198
+        },
+        {
+          "gpu_operations": 9,
+          "gpu_dispatches": 51,
+          "gpu_time_ns": 601749694
+        },
+        {
+          "gpu_operations": 9,
+          "gpu_dispatches": 51,
+          "gpu_time_ns": 599023907
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 1000000,
+        "columns": [
+          "id6",
+          "v1",
+          "v2",
+          "v3"
+        ],
+        "max_abs_float_error": {
+          "v3": 9.094947017729282e-12
+        }
+      },
+      "median_ms": 671.2705
+    },
+    "q7": {
+      "warmup_ms": 501.041375,
+      "samples_ms": [
+        500.819,
+        495.206708,
+        496.986041
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 8,
+          "gpu_dispatches": 49,
+          "gpu_time_ns": 484826532
+        },
+        {
+          "gpu_operations": 8,
+          "gpu_dispatches": 49,
+          "gpu_time_ns": 481923946
+        },
+        {
+          "gpu_operations": 8,
+          "gpu_dispatches": 49,
+          "gpu_time_ns": 483546197
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 1000000,
+        "columns": [
+          "id3",
+          "range_v1_v2"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 496.986041
+    },
+    "q8": {
+      "warmup_ms": 899.891791,
+      "samples_ms": [
+        824.103292,
+        823.805833,
+        818.386125
+      ],
+      "metal_counters_per_sample": [
+        {
+          "gpu_operations": 7,
+          "gpu_dispatches": 70,
+          "gpu_time_ns": 807970035
+        },
+        {
+          "gpu_operations": 7,
+          "gpu_dispatches": 70,
+          "gpu_time_ns": 807972072
+        },
+        {
+          "gpu_operations": 7,
+          "gpu_dispatches": 70,
+          "gpu_time_ns": 807948079
+        }
+      ],
+      "validation": {
+        "matches": "polars",
+        "rows": 2000000,
+        "columns": [
+          "id6",
+          "v3"
+        ],
+        "max_abs_float_error": {}
+      },
+      "median_ms": 823.805833
+    }
+  },
+  "adapter_setup_ms": 12367.438625
+}
