@@ -441,11 +441,22 @@ class Runner:
                 selected += [name for name in matches if name not in selected]
             mutant.ctest = selected
 
+    def target_path(self, mutant):
+        # The source copy preserves symlinks, including links back to the checkout.
+        try:
+            path = (self.copy / mutant.file).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            self.invalid(mutant, f"cannot resolve {mutant.file}: {error}")
+            return None
+        if not path.is_relative_to(self.copy) or not path.is_file():
+            self.invalid(mutant, f"{mutant.file} must resolve to a file inside the source copy")
+            return None
+        return path
+
     def check_finds(self):
         for mutant in self.mutants:
-            path = self.copy / mutant.file
-            if not path.is_file():
-                self.invalid(mutant, f"{mutant.file} does not exist")
+            path = self.target_path(mutant)
+            if path is None:
                 continue
             count = occurrences(path.read_bytes(), mutant.find.encode())
             if count != 1:
@@ -539,7 +550,10 @@ class Runner:
     # ---- mutants -----------------------------------------------------------------
 
     def run_mutant(self, mutant, index):
-        path = self.copy / mutant.file
+        path = self.target_path(mutant)
+        if path is None:
+            self.say(f"{mutant.id}: INVALID ({mutant.reason})")
+            return
         original = path.read_bytes()
         mutated = original.replace(mutant.find.encode(), mutant.replace.encode(), 1)
         prefix = f"[{index:>2}/{self.runnable}] {mutant.id}"
