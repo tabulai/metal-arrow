@@ -10,6 +10,8 @@ raises. Views carry storage, not logical types: an array's itemsize is the byte
 width and its bytes pass unchanged, so a signed array given where a primitive
 reads unsigned storage is read as its two's-complement bits. Validity is an
 optional boolean mask (True = valid), packed least-significant bit first.
+Array inputs must be one-dimensional. Integer options outside their native
+unsigned range raise OverflowError.
 
 ``context`` is a ``metal_arrow._context.Context`` (default: the shared
 ``get_context()``). ``execution`` is "cpu", "gpu" or "auto"; None selects the
@@ -18,6 +20,7 @@ Native failures raise ``NativeError`` with the status and the context's message.
 """
 import collections
 import ctypes as c
+import operator
 
 import numpy as np
 
@@ -42,14 +45,22 @@ _NO_LIMIT = (1 << 64) - 1
 
 def _array(values, name):
     """A one-dimensional, contiguous, native-endian array with plain storage."""
-    array = np.ascontiguousarray(values)
+    array = np.asarray(values)
     if array.ndim != 1:
         raise ValueError(f"{name} must be one-dimensional")
     if array.dtype.hasobject:
         raise TypeError(f"{name} must hold fixed-width values, not Python objects")
     if not array.dtype.isnative:
         array = array.astype(array.dtype.newbyteorder("="))
-    return array
+    return np.ascontiguousarray(array)
+
+
+def _uint(value, bits, name):
+    """ctypes silently wraps unsigned arguments. Check before it converts them."""
+    value = operator.index(value)
+    if not 0 <= value < (1 << bits):
+        raise OverflowError(f"{name} must fit in an unsigned {bits}-bit integer")
+    return value
 
 
 class _Call:
@@ -158,7 +169,7 @@ def sort_pairs(keys, values=None, key_bits=None, context=None, execution=None):
     moved values), or (sorted keys, uint64 source positions) without values."""
     keys = _array(keys, "keys")
     values = None if values is None else _array(values, "values")
-    bits = 8 * keys.dtype.itemsize if key_bits is None else key_bits
+    bits = 8 * keys.dtype.itemsize if key_bits is None else _uint(key_bits, 32, "key_bits")
     with _Call(context, execution) as call:
         out = f.SortPairsResult()
         call.check(call.lib.ma_cpu_sort_pairs(call.handle, c.byref(call.view(keys)), call.optional_view(values), bits,
@@ -172,7 +183,8 @@ def sort_positions(keys, key_bits=None, ascending=True, position_width=8, contex
     bits (``ma_cpu_sort_positions``); equal keys keep input order in both
     directions. Positions are uint32 for position_width 4, else uint64."""
     keys = _array(keys, "keys")
-    bits = 8 * keys.dtype.itemsize if key_bits is None else key_bits
+    bits = 8 * keys.dtype.itemsize if key_bits is None else _uint(key_bits, 32, "key_bits")
+    position_width = _uint(position_width, 32, "position_width")
     with _Call(context, execution) as call:
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_sort_positions(call.handle, c.byref(call.view(keys)), bits,
@@ -186,6 +198,8 @@ def histogram(keys, bins, count_width=8, context=None, execution=None):
     """out[b] = number of keys equal to b (``ma_cpu_histogram``) for unsigned 4- or
     8-byte keys, as uint32 (count_width 4) or uint64 counts; a key >= bins raises."""
     keys = _array(keys, "keys")
+    bins = _uint(bins, 64, "bins")
+    count_width = _uint(count_width, 32, "count_width")
     with _Call(context, execution) as call:
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_histogram(call.handle, c.byref(call.view(keys)), bins, count_width, call.mode,
@@ -242,6 +256,7 @@ def segment_reduce(offsets, values, op="sum", valid=None, min_count=0, context=N
     or fewer than min_count valid values, is null. Returns (results, valid),
     valid None when no segment is null."""
     offsets, values = _array(offsets, "offsets"), _array(values, "values")
+    min_count = _uint(min_count, 64, "min_count")
     if values.dtype not in _VALUE_TYPES:
         raise TypeError(f"segment values must be int32, int64, uint32, uint64, float32 or float64, not {values.dtype}")
     if op not in _SEGMENT_OPS:
@@ -270,11 +285,13 @@ def symmetrize_coo(rows, columns, vertices, values=None, max_entries=None, id_wi
     values, ids): ids is each entry's input row, uint32 for id_width 4, else uint64."""
     rows, columns = _array(rows, "rows"), _array(columns, "columns")
     values = None if values is None else _array(values, "values")
+    vertices = _uint(vertices, 64, "vertices")
+    max_entries = _NO_LIMIT if max_entries is None else _uint(max_entries, 64, "max_entries")
+    id_width = _uint(id_width, 32, "id_width")
     with _Call(context, execution) as call:
         out = f.CooResult()
         call.check(call.lib.ma_cpu_symmetrize_coo(call.handle, c.byref(call.view(rows)), c.byref(call.view(columns)),
-                                                  call.optional_view(values), vertices,
-                                                  _NO_LIMIT if max_entries is None else max_entries, id_width,
+                                                  call.optional_view(values), vertices, max_entries, id_width,
                                                   call.mode, c.byref(out)))
         call.keep(out.rows, out.columns, out.values, out.ids)
         return Coo(call.read(out.rows, rows.dtype), call.read(out.columns, columns.dtype),
@@ -292,6 +309,10 @@ def coo_to_csr(rows, columns, num_rows, num_columns, values=None, offset_width=8
     else uint64) and each slot's input row (position_width 4 or 8; 0 gives None)."""
     rows, columns = _array(rows, "rows"), _array(columns, "columns")
     values = None if values is None else _array(values, "values")
+    num_rows = _uint(num_rows, 64, "num_rows")
+    num_columns = _uint(num_columns, 64, "num_columns")
+    offset_width = _uint(offset_width, 32, "offset_width")
+    position_width = _uint(position_width, 32, "position_width")
     with _Call(context, execution) as call:
         options = f.CooToCsrOptions(c.sizeof(f.CooToCsrOptions), f.RUNTIME_ABI_VERSION, num_rows, num_columns,
                                     offset_width, position_width)

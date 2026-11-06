@@ -858,6 +858,31 @@ class PrimitiveTests(BindingCase):
                                                          context=self.context, execution=mode),
                       f.EINVAL, "CSR row key is outside the row count")
 
+    def test_integer_options_reject_out_of_range_values_before_ctypes(self):
+        keys = np.array([0], np.uint32)
+        cases = [
+            (primitives.sort_pairs, (keys,), {}, {"key_bits": 32}),
+            (primitives.sort_positions, (keys,), {}, {"key_bits": 32, "position_width": 32}),
+            (primitives.histogram, (keys,), {"bins": 1}, {"bins": 64, "count_width": 32}),
+            (primitives.segment_reduce, ([0, 1], keys), {}, {"min_count": 64}),
+            (primitives.symmetrize_coo, (keys, keys), {"vertices": 1},
+             {"vertices": 64, "max_entries": 64, "id_width": 32}),
+            (primitives.coo_to_csr, (keys, keys), {"num_rows": 1, "num_columns": 1},
+             {"num_rows": 64, "num_columns": 64, "offset_width": 32, "position_width": 32}),
+        ]
+        for function, args, defaults, widths in cases:
+            for name, bits in widths.items():
+                for bad in (-1, 1 << bits):
+                    with self.subTest(function=function.__name__, name=name, value=bad):
+                        with self.assertRaisesRegex(OverflowError, name):
+                            function(*args, **(defaults | {name: bad}), context=self.context)
+
+        with self.assertRaises(TypeError):
+            primitives.histogram(keys, bins=1.5, context=self.context)
+        out = primitives.symmetrize_coo(keys, keys, vertices=np.uint64(2**64 - 1),
+                                        id_width=np.int32(4), context=self.context)
+        self.assertSame(out.ids, keys)
+
     def test_default_context_execution_and_argument_checks(self):
         keys = np.array([1, 0, 1, 1], np.uint32)
         before = self.counters(self.context).gpu_operations
@@ -870,6 +895,8 @@ class PrimitiveTests(BindingCase):
             primitives.histogram(keys, 2, context=self.context, execution="metal")
         with self.assertRaises(ValueError):
             primitives.gather(np.zeros((2, 2), np.uint32), np.array([0], np.uint32), context=self.context)
+        with self.assertRaisesRegex(ValueError, "values must be one-dimensional"):
+            primitives.gather(np.uint32(7), np.array([0], np.uint32), context=self.context)
         with self.assertRaises(TypeError):
             primitives.gather(np.array([None, 1], dtype=object), np.array([0], np.uint32), context=self.context)
         with self.assertRaises(TypeError):
