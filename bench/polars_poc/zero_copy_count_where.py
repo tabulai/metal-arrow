@@ -226,6 +226,16 @@ def markdown(report):
     for group in report["results"]:
         cells = [crossover(group["batches"], ("polars_query",), route) for route in ("zero_copy", "snapshot")]
         lines.append(f"| {group['rows']:,} | " + " | ".join(cells) + " |")
+    if report.get("gpu_breakdown"):
+        lines += ["", "Metal command-buffer GPU time in milliseconds, measured on the device. "
+                  "The end-to-end table above also includes key preparation, submission, waiting, "
+                  "readback and release.", "",
+                  f"| Rows | Predicates | {subject} GPU ms | {control} GPU ms |", "|---:|---:|---:|---:|"]
+        for group in report["results"]:
+            for batch in group["batches"]:
+                gpu = [statistics.median(s["gpu_time_ns"] for s in batch["samples"][route]) / 1e6
+                       for route in ("zero_copy", "snapshot")]
+                lines.append(f"| {group['rows']:,} | {batch['predicates']} | {gpu[0]:.3f} | {gpu[1]:.3f} |")
     lines += ["", "| Rows | Source key chunks | Registered key chunks | IPC source files |",
               "|---:|---:|---:|---:|"]
     for group in report["results"]:
@@ -300,10 +310,11 @@ def main():
                  "bench/polars_poc/predicate.py", "python/metal_arrow/_context.py", "python/metal_arrow/_ffi.py",
                  "include/ma_arrow.h", "include/ma/detail/predicate_bins.hpp", "src/column/predicate.cpp",
                  "src/kernels/predicate.metal", "src/runtime/gpu_filter_count.cpp",
-                 "src/runtime/storage.cpp", "src/runtime/metal_storage.cpp"):
+                 "src/runtime/storage.cpp", "src/runtime/metal_storage.cpp", "src/runtime/metal_compute.cpp"):
         env["source_sha256"][path] = digest(ROOT / path)
     report = {"repeat": args.repeat, "warmup": args.warmup, "seed": args.seed, "ordinary": args.ordinary,
-              "hot_key": args.hot_key, "predicates": predicates(max(counts)), "provenance": env, "results": results}
+              "hot_key": args.hot_key, "gpu_breakdown": True, "predicates": predicates(max(counts)),
+              "provenance": env, "results": results}
     if args.fresh_input:
         report["fresh_input"] = True
     print(markdown(report))

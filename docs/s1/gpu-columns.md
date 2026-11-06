@@ -124,9 +124,13 @@ the Boolean count. This route needs only the chunk descriptors and a four-byte
 result. The CPU route also accumulates matches directly.
 
 **Batched integer predicate counts.** The single-predicate case uses the
-scalar kernel. For two through eight predicates, each lane loads a valid key
-once, evaluates each comparison and accumulates its own counts. The kernel
-reduces these within each threadgroup before adding to the result counters.
+scalar kernel. For two through eight predicates, each lane reads up to eight
+consecutive keys and the validity byte covering them. It counts the set bits
+where both validity and the comparison match. The kernel reduces these counts
+within each threadgroup. The host expresses all six operators using equality
+or an inclusive upper bound and, when needed, subtracts the result from the
+number of valid rows. It handles the integer type's minimum before applying
+that complement.
 For nine through 1,024 predicates, the host sorts the distinct thresholds.
 The kernel locates each valid key by binary search and increments a
 threadgroup-local histogram. Separate bins count equality with a threshold
