@@ -1,5 +1,47 @@
 # Implementation progress
 
+## 2026-11-06 — Guarded zero-copy import for integer keys
+
+Prepared Polars keys accept `import_mode="zero_copy"` and an
+`immutable_owner` holding the original bytes. The adapter matches the actual
+value and bitmap addresses. The native importer checks logical bounds before
+reading the bitmap, verifies the page ranges, wraps those pages with Metal
+and retains the producer through the final Metal resource release.
+`import_mode="auto"` can snapshot unsupported chunks. The default is the
+existing snapshot path. Tests check buffer address identity, retained owners,
+allocation rollback, and a short bitmap witness ending at a guard page.
+
+On the M4 Max, the uniform 16,777,216-row IPC workload used four 4,194,304-row
+chunks for all three routes. The original single-chunk IPC layout crossed
+two VM regions and was ineligible for strict import on this host. Each
+successful strict preparation shared all 136,314,880 logical bytes of key
+values and validity. The matched snapshot control copied the same bytes.
+
+Across two seeded runs, zero-copy Metal's first sustained median win over a
+single Polars query was at 13 predicates for 1,048,576 rows, 12–13 for
+4,194,304 rows, and 12–14 for 16,777,216 rows. At the largest size the
+copying control first won at 14 and 13 respectively. In the 31-repetition
+run, 64 predicates took 4.820 ms on zero-copy Metal, 4.972 ms on copying
+Metal, and 16.811 ms in Polars. Median preparation took 1.111 and 2.021 ms
+on the two Metal routes. At 256 predicates the end-to-end medians were
+5.641, 5.744, and 73.186 ms. [Initial sweep](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count.md)
+and [confirmation sweep](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-confirmation.md).
+
+On first registration of newly allocated IPC owners, both Metal imports first
+won at 15 predicates at 16,777,216 rows. This test used a warm GPU runtime.
+The allocator reused four key address ranges across 1,292 owner objects.
+With an ordinary single-chunk frame, a timed key-only freeze into immutable
+bytes moved the first observed win to 24, compared with 15 for the automatic
+snapshot fallback. For IPC keys with 95% of valid values equal to zero,
+both routes first won at the tested batch of 20. All results matched PyArrow,
+and every timed Metal batch submitted one dispatch. [Fresh IPC owners](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-fresh.md),
+[ordinary input](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-ordinary.md)
+and [skewed input](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-skewed.md).
+
+All 32 adapter tests passed on CPU and physical Metal with Polars 1.3.0 and
+1.44.2. The native Metal and Metal ASan/UBSan suites passed 43/43 each,
+and the CPU-only suite passed 22/22.
+
 ## 2026-11-06 — Counting a batch of integer predicates in one scan
 
 `PreparedCountWhere.count_where_many(predicates)` returns one count for each
