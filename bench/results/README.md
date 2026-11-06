@@ -1,5 +1,10 @@
 # Recorded evidence
 
+At 100M rows on the M1 Ultra, H2O Q8 took 58.43 ms with grouped top-two
+selection, 911.40 ms with the previous Metal sort, 885.02 ms with DuckDB,
+and 35,413.95 ms with PyArrow. The timings include materializing both winners.
+[10M and 100M Q8 samples, pandas timings and replay](h2o-q8-m1-ultra-2026-11-06/README.md)
+
 On the M1 Ultra, H2O's 100M-row two-key sum took 18.64 ms with resident Metal
 inputs and 285.03 ms from a pandas frame through pandas output. Corresponding
 PyArrow times were 65.34 ms and 308.92 ms. [10M and 100M timings, controls and replay](h2o-two-key-m1-ultra-2026-11-06/README.md)

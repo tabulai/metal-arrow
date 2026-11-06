@@ -1,0 +1,313 @@
+{
+  "diagnostic": "Q8 wall time after an immediately preceding same-route query",
+  "primary": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-q8-m1-ultra-2026-11-06/10m.json",
+  "primary_sha256": "a4cbce1abde7f36d3b7ead56a7fde98f75f87f4b9290a553a4e4f58e43ca65c4",
+  "harness_sha256": "eb7e4d5d689479ab64f7d393ec36dbbcdc4a513f75c6824291f79a8ed33c2b09",
+  "primary_harness_sha256": "51beeeb4c94d7dbe536413e7df135e1452679fd0399456ec9de0118f5e677696",
+  "input": "/private/tmp/metal-arrow-h2o-data/G1_1e7_1e2_0_0.feather",
+  "input_sha256": "ad0a5577fc1d5f44597732f7074e261724b7f962239c622f581a520a44f40d6f",
+  "polars_oracle_sha256": "0bb98143af64c5a7c9c1165a0581417fca8a0dfbfccd3c2d048ad3813afd4f64",
+  "input_rows": 10000000,
+  "output_rows": 200000,
+  "cardinality": 100001,
+  "python": "3.14.2",
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "pyarrow": "23.0.0",
+  "pyarrow_threads": 20,
+  "pairs": [
+    {
+      "order": [
+        "sort",
+        "direct"
+      ],
+      "arms": {
+        "sort": {
+          "ms": 66.05775,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 14,
+            "gpu_command_buffers": 28,
+            "gpu_dispatches": 140,
+            "gpu_time_ns": 123243195,
+            "native_allocations": 16,
+            "cached_reuses": 44,
+            "host_wait_ns": 169103835,
+            "host_fill_bytes": 644608
+          }
+        },
+        "direct": {
+          "ms": 3.257459,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 4,
+            "gpu_command_buffers": 8,
+            "gpu_dispatches": 20,
+            "gpu_time_ns": 3118370,
+            "native_allocations": 10,
+            "cached_reuses": 20,
+            "host_wait_ns": 24111418,
+            "host_fill_bytes": 3565784
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "direct",
+        "sort"
+      ],
+      "arms": {
+        "direct": {
+          "ms": 3.492,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 4,
+            "gpu_command_buffers": 8,
+            "gpu_dispatches": 20,
+            "gpu_time_ns": 3232493,
+            "native_allocations": 0,
+            "cached_reuses": 30,
+            "host_wait_ns": 6015208,
+            "host_fill_bytes": 3565784
+          }
+        },
+        "sort": {
+          "ms": 60.730333,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 14,
+            "gpu_command_buffers": 28,
+            "gpu_dispatches": 140,
+            "gpu_time_ns": 114440701,
+            "native_allocations": 0,
+            "cached_reuses": 60,
+            "host_wait_ns": 125209042,
+            "host_fill_bytes": 644608
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "sort",
+        "direct"
+      ],
+      "arms": {
+        "sort": {
+          "ms": 58.970916,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 14,
+            "gpu_command_buffers": 28,
+            "gpu_dispatches": 140,
+            "gpu_time_ns": 106104906,
+            "native_allocations": 0,
+            "cached_reuses": 60,
+            "host_wait_ns": 116239879,
+            "host_fill_bytes": 644608
+          }
+        },
+        "direct": {
+          "ms": 2.915583,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 4,
+            "gpu_command_buffers": 8,
+            "gpu_dispatches": 20,
+            "gpu_time_ns": 3127953,
+            "native_allocations": 0,
+            "cached_reuses": 30,
+            "host_wait_ns": 5895293,
+            "host_fill_bytes": 3565784
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "direct",
+        "sort"
+      ],
+      "arms": {
+        "direct": {
+          "ms": 2.786125,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 4,
+            "gpu_command_buffers": 8,
+            "gpu_dispatches": 20,
+            "gpu_time_ns": 3020455,
+            "native_allocations": 0,
+            "cached_reuses": 30,
+            "host_wait_ns": 5620832,
+            "host_fill_bytes": 3565784
+          }
+        },
+        "sort": {
+          "ms": 59.777625,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 14,
+            "gpu_command_buffers": 28,
+            "gpu_dispatches": 140,
+            "gpu_time_ns": 111156025,
+            "native_allocations": 0,
+            "cached_reuses": 60,
+            "host_wait_ns": 121361876,
+            "host_fill_bytes": 644608
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "sort",
+        "direct"
+      ],
+      "arms": {
+        "sort": {
+          "ms": 59.96275,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 14,
+            "gpu_command_buffers": 28,
+            "gpu_dispatches": 140,
+            "gpu_time_ns": 107923403,
+            "native_allocations": 0,
+            "cached_reuses": 60,
+            "host_wait_ns": 117584586,
+            "host_fill_bytes": 644608
+          }
+        },
+        "direct": {
+          "ms": 2.858833,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 4,
+            "gpu_command_buffers": 8,
+            "gpu_dispatches": 20,
+            "gpu_time_ns": 3143326,
+            "native_allocations": 0,
+            "cached_reuses": 30,
+            "host_wait_ns": 5773499,
+            "host_fill_bytes": 3565784
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "direct",
+        "sort"
+      ],
+      "arms": {
+        "direct": {
+          "ms": 2.818292,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 4,
+            "gpu_command_buffers": 8,
+            "gpu_dispatches": 20,
+            "gpu_time_ns": 2983579,
+            "native_allocations": 0,
+            "cached_reuses": 30,
+            "host_wait_ns": 5140000,
+            "host_fill_bytes": 3565784
+          }
+        },
+        "sort": {
+          "ms": 59.7025,
+          "validation": {
+            "matches": "polars",
+            "rows": 200000,
+            "logical_output_bytes": 2400000
+          },
+          "counters_for_primer_and_measured_call": {
+            "gpu_operations": 14,
+            "gpu_command_buffers": 28,
+            "gpu_dispatches": 140,
+            "gpu_time_ns": 107964644,
+            "native_allocations": 0,
+            "cached_reuses": 60,
+            "host_wait_ns": 120045542,
+            "host_fill_bytes": 644608
+          }
+        }
+      }
+    }
+  ],
+  "setup": {
+    "sort": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-two-key/libmetalarrow.dylib",
+      "symbol": "ma_cpu_sort_positions",
+      "library_sha256": "ad911ec1735c20570d8bedabd6b3cd339c850ae916291f53dd64f72f58c9d80f",
+      "ms": 282.134208,
+      "input_snapshot_bytes": 120000000
+    },
+    "direct": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-top-two/libmetalarrow.dylib",
+      "symbol": "ma_chunked_group_top2_positions_f64",
+      "library_sha256": "96f9c238628339f2debaa5d3def97e4b29e65c8c454dc1b8afbbe42b9166f09c",
+      "ms": 11.034584,
+      "input_snapshot_bytes": 120000000
+    }
+  },
+  "median_ms": {
+    "sort": 59.8701875,
+    "direct": 2.887208
+  },
+  "min_ms": {
+    "sort": 58.970916,
+    "direct": 2.786125
+  },
+  "max_ms": {
+    "sort": 66.05775,
+    "direct": 3.492
+  },
+  "speedup_ratio_of_medians": 20.736361044995718,
+  "direct_wins": 6
+}
