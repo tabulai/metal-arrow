@@ -1,4 +1,4 @@
-"""Time stock Polars relational queries or compare materialized native left joins."""
+"""Compare stock Polars relational queries with explicit, materialized native operations."""
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -40,17 +40,75 @@ def environment():
             "wheels": wheels}
 
 
-def filter_join(fact, dim, mode, *, phases=None):
+def native_query(fact, dim, workload, mode, mark=None):
     import polars as pl
     import metal_arrow.polars as adapter
 
-    start = perf_counter_ns() if phases is not None else 0
-    selected = fact.filter(pl.col("amount") > 0)
-    middle = perf_counter_ns() if phases is not None else 0
-    enriched = adapter.join(selected, dim, on="customer_id", how="left", execution=mode)
-    if phases is not None:
-        phases.update(filter=(middle - start) / 1e6, left_join=(perf_counter_ns() - middle) / 1e6)
-    return enriched
+    route = "gpu" if mode == "gpu-stock-group" else mode
+    if workload == "star":
+        selected = adapter.filter_where(fact, "amount", ">", 0, execution=route)
+    else:
+        # The existing enriched-table comparison uses the stock eager filter.
+        selected = fact.filter(pl.col("amount") > 0)
+    if mark:
+        mark("filter")
+    enriched = adapter.join(selected, dim, on="customer_id", how="left", execution=route)
+    if mark:
+        mark("left_join")
+    if workload == "enriched":
+        return enriched
+
+    if mode == "gpu-stock-group":
+        from bench.polars_relational.queries import aggregate_star
+        totals = aggregate_star(enriched)
+    else:
+        totals = adapter.group_agg(enriched, by=["region_id"], aggs=[
+            adapter.Aggregate("len", alias="rows"),
+            adapter.Aggregate("count", "amount", alias="valid"),
+            adapter.Aggregate("sum", "amount", alias="revenue"),
+        ], execution=route)
+    if mark:
+        mark("group")
+    result = totals.sort("region_id", nulls_last=True)
+    if mark:
+        mark("sort")
+    return result
+
+
+def native_replay(fact, dim, workload, mode):
+    # Measure actual import bytes even for filter_where, which imports directly
+    # rather than through the residency cache. Instrument only the separate replay.
+    from unittest.mock import patch
+    from metal_arrow._context import get_context
+
+    ctx = get_context()
+    original_import = ctx.import_chunked
+    copied = 0
+
+    def measured_import(*args, **kwargs):
+        nonlocal copied
+        handle, size = original_import(*args, **kwargs)
+        copied += size
+        return handle, size
+
+    times, copies, dispatches = {}, {}, {}
+    previous = ctx.counters()["gpu_dispatches"]
+
+    def mark(stage):
+        nonlocal copied, previous, start
+        end = perf_counter_ns()
+        current = ctx.counters()["gpu_dispatches"]
+        times[stage] = (end - start) / 1e6
+        copies[stage] = copied
+        dispatches[stage] = current - previous
+        copied = 0
+        previous = current
+        start = perf_counter_ns()
+
+    with patch.object(ctx, "import_chunked", measured_import):
+        start = perf_counter_ns()
+        result = native_query(fact, dim, workload, mode, mark)
+    return result, {"eager_replay_ms": times, "stage_input_copy_bytes": copies, "stage_gpu_dispatches": dispatches}
 
 
 def native_counters():
@@ -67,11 +125,11 @@ def worker(job):
     fact, dim = fixture.make_frames(job["size"])
     prepare_ms = (perf_counter_ns() - start) / 1e6
     workload, mode = job["workload"], job["mode"]
-    native = mode in ("cpu", "gpu")
+    native = mode in ("cpu", "gpu", "gpu-stock-group")
 
     def query():
         if native:
-            return filter_join(fact, dim, mode)
+            return native_query(fact, dim, workload, mode)
         return queries.run_stock(fact, dim, workload, mode)
 
     counters_before = {}
@@ -88,10 +146,14 @@ def worker(job):
     counters = {}
     if native:
         counters = {k: n - counters_before.get(k, 0) for k, n in native_counters().items()}
-        if (counters["gpu_dispatches"] > 0) != (mode == "gpu"):
-            raise AssertionError(f"{mode} join dispatch mismatch: {counters}")
+        if workload == "star":
+            # This counter covers join/group imports through _residency. The
+            # replay reports bytes for every stage, including the native filter.
+            counters["residency_input_copy_bytes"] = counters.pop("input_copy_bytes")
+        if bool(counters["gpu_dispatches"]) != (mode != "cpu"):
+            raise AssertionError(f"{mode} dispatch mismatch: {counters}")
         if not (counters["native_allocations"] or counters["cached_reuses"]):
-            raise AssertionError("join returned without native allocations or buffer reuse")
+            raise AssertionError("native query returned without native allocations or buffer reuse")
 
     oracle = fixture.build_oracle(job["size"], fact, dim)
     verification = oracle.verify(workload, result)
@@ -104,8 +166,10 @@ def worker(job):
 
     if job["diagnostic"]:
         if native:
-            sample["eager_replay_ms"] = {}
-            replay = filter_join(fact, dim, mode, phases=sample["eager_replay_ms"])
+            replay, diagnostics = native_replay(fact, dim, workload, mode)
+            sample.update(diagnostics)
+            if workload == "star" and bool(diagnostics["stage_gpu_dispatches"]["group"]) != (mode == "gpu"):
+                raise AssertionError("group stage used an unexpected execution route")
         elif mode == "eager":
             replay, stages = queries.eager_phases(fact, dim, workload)
             sample["eager_replay_ms"] = stages
@@ -212,8 +276,8 @@ def main():
     parser.add_argument("--python", action="append", help="Python with stock Polars installed (repeat for each version)")
     parser.add_argument("--size", choices=manifest["input_cases"], default="smoke")
     parser.add_argument("--workloads", nargs="+", choices=manifest["queries"], default=list(manifest["queries"]))
-    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu"), default=["lazy", "eager"],
-                        help="cpu/gpu compare the explicit adapter join on the enriched workload")
+    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group"), default=["lazy", "eager"],
+                        help="cpu/gpu use explicit native operators; gpu-stock-group uses native filter/join and stock groups")
     parser.add_argument("--library", type=Path, help="built native library for cpu/gpu comparison")
     parser.add_argument("--blocks", type=int, default=5, help="independent process blocks for the star query")
     parser.add_argument("--companion-blocks", type=int, help="blocks for the other workloads (default: --blocks)")
@@ -228,8 +292,11 @@ def main():
         parser.error("thread and block counts must be positive and workloads unique")
     if len(set(args.modes)) != len(args.modes):
         parser.error("modes must be unique")
-    if set(args.modes) & {"cpu", "gpu"} and (args.workloads != ["enriched"] or not args.library):
-        parser.error("native modes require --workloads enriched and --library")
+    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group"}:
+        if not args.library or "drop_null" in args.workloads:
+            parser.error("native modes require --library and the star or enriched workload")
+        if "gpu-stock-group" in args.modes and args.workloads != ["star"]:
+            parser.error("gpu-stock-group is a star-query comparison")
     benchmark(args, manifest)
 
 

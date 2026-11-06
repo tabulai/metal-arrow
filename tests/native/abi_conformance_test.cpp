@@ -753,7 +753,6 @@ void left_join_options(const Fixtures& f) {
 
 void group_sum_options(const Fixtures& f) {
     using T = ma_group_sum_options;
-    const Entry entry{"ma_chunked_group_sum_i64", f.ctx, true, true};
     const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_OVERFLOW_CHECKED, 0, {0, 0}};
     const int64_t data[] = {3, 1, 3};
     ma_column* column = import_column(f.ctx, "l", data);
@@ -763,25 +762,36 @@ void group_sum_options(const Fixtures& f) {
     CHECK(ma_chunked_create(f.ctx, &schema, &column, 1, &chunked) == MA_OK);
     schema.release(&schema);
     ma_column_release(column);
-    const auto call = [&](const T* options, ma_execution mode) {
-        Out<ma_column*> keys, sums;
-        auto status = ma_chunked_group_sum_i64(f.ctx, chunked, chunked, options, mode, &keys.value, &sums.value);
-        if (status == MA_OK) {
-            release(keys.value);
-            release(sums.value);
-        } else CHECK(keys.untouched() && sums.untouched());
-        return status;
-    };
-    tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
-    changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
-    changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
-    changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
-    changed(entry, "unknown overflow_mode", MA_ENOTSUP, valid, [](T& v) { v.overflow_mode = 2; }, call);
-    probe(entry, "aliased outputs", MA_EINVAL, [&](ma_execution mode) {
-        return produce<ma_column*>([&](ma_column** out) {
-            return ma_chunked_group_sum_i64(f.ctx, chunked, chunked, &valid, mode, out, out);
+    for (const bool stats : {false, true}) {
+        const Entry entry{stats ? "ma_chunked_group_stats_i64" : "ma_chunked_group_sum_i64", f.ctx, true, true};
+        const auto call = [&](const T* options, ma_execution mode) {
+            Out<ma_column*> keys, rows, valid_counts, sums;
+            const auto status = stats ? ma_chunked_group_stats_i64(f.ctx, chunked, chunked, options, mode,
+                                           &keys.value, &rows.value, &valid_counts.value, &sums.value)
+                                      : ma_chunked_group_sum_i64(f.ctx, chunked, chunked, options, mode,
+                                           &keys.value, &sums.value);
+            if (status == MA_OK) {
+                release(keys.value);
+                release(sums.value);
+                if (stats) {
+                    release(rows.value);
+                    release(valid_counts.value);
+                }
+            } else CHECK(keys.untouched() && rows.untouched() && valid_counts.untouched() && sums.untouched());
+            return status;
+        };
+        tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+        changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+        changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+        changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+        changed(entry, "unknown overflow_mode", MA_ENOTSUP, valid, [](T& v) { v.overflow_mode = 2; }, call);
+        probe(entry, "aliased outputs", MA_EINVAL, [&](ma_execution mode) {
+            return produce<ma_column*>([&](ma_column** out) {
+                return stats ? ma_chunked_group_stats_i64(f.ctx, chunked, chunked, &valid, mode, out, out, out, out)
+                             : ma_chunked_group_sum_i64(f.ctx, chunked, chunked, &valid, mode, out, out);
+            });
         });
-    });
+    }
     ma_chunked_release(chunked);
 }
 

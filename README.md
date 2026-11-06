@@ -182,6 +182,31 @@ native join in that case. Use `validate="m:1"` to enforce the installed
 Polars version's many-to-one rule.
 [Materialized join timings, including import and validation](bench/results/polars-relational/m4-max-2026-11-06-left-join.md).
 
+## Polars grouped aggregation (experimental)
+
+Group an eager DataFrame by one Int64 key and compute several aggregates over
+one Int64 measure. The key appears first, followed by the requested aggregates
+in their declared order. In the sales example, the two unmatched customers
+contribute to the same region.
+
+```python
+by_region = mapl.group_agg(enriched, by="region_id", aggs=[
+    mapl.Aggregate("len", alias="rows"),
+    mapl.Aggregate("count", "amount", alias="valid"),
+    mapl.Aggregate("sum", "amount", alias="revenue"),
+], execution="gpu")
+# by_region.rows() == [(4, 1, 1, 15), (None, 2, 2, 38)]
+```
+
+CPU and Metal share group membership across the three outputs. Null keys form
+one group in first-observed order, so unmatched sales contribute to the null
+region. Row count includes every row, non-null count skips missing amounts,
+and a group with only missing amounts sums to zero. Empty input returns an
+empty frame with the requested schema. Counts use the installed Polars index
+dtype and support up to 2³² − 1 rows per group. The GPU accepts fewer than
+2³² total input rows. Int64 sums wrap on overflow.
+[End-to-end timings and the null-region oracle result](bench/results/polars-relational/m4-max-2026-11-06-grouped-star.md).
+
 ## Polars selection (proof of concept)
 
 Install the optional dependency with `pip install '.[polars]'`. The explicit

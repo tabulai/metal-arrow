@@ -29,6 +29,9 @@ class GroupSumTests(NativeTableCase):
         cls.lib.ma_chunked_group_sum_i64.argtypes = [
             ptr, ptr, ptr, c.POINTER(GroupSumOptions), c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
         cls.lib.ma_chunked_group_sum_i64.restype = c.c_int
+        cls.lib.ma_chunked_group_stats_i64.argtypes = [
+            ptr, ptr, ptr, c.POINTER(GroupSumOptions), c.c_int, *([c.POINTER(ptr)] * 4)]
+        cls.lib.ma_chunked_group_stats_i64.restype = c.c_int
         cls.lib.ma_context_execution_info.argtypes = [ptr, c.POINTER(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
         cls.lib.ma_context_set_cache_limit.argtypes = [ptr, c.c_uint64]
@@ -103,6 +106,27 @@ class GroupSumTests(NativeTableCase):
         values = [None if i % 7 == 0 else i % 103 - 51 for i in range(len(keys))]
         self.compare(keys, values)
 
+    def test_null_group_checked_overflow_and_wrap_publish_all_four_outputs_together(self):
+        keys = self.native_chunks(split_slices([None, 0, None, -1, 0], 1))
+        high = (1 << 63) - 1
+        values = self.native_chunks(split_slices([high, None, 1, -3, None], 3))
+        call = self.lib.ma_chunked_group_stats_i64
+        for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            with self.subTest(route=route):
+                outputs = [c.c_void_p(n) for n in (7, 8, 9, 10)]
+                pointers = [c.byref(out) for out in outputs]
+                options = GroupSumOptions(c.sizeof(GroupSumOptions), 1, 0, 0)
+                status = call(self.context, keys, values, c.byref(options), route, *pointers)
+                self.assertEqual(status, EOVERFLOW, self.diagnostic())
+                self.assertEqual([out.value for out in outputs], [7, 8, 9, 10])
+                options.overflow_mode = 1
+                self.ok(call(self.context, keys, values, c.byref(options), route, *pointers))
+                self.columns.extend(out.value for out in outputs)
+                arrays = [self.export_array(out.value)[0] for out in outputs]
+                self.assertEqual([a.type for a in arrays], [pa.int64(), pa.uint32(), pa.uint32(), pa.int64()])
+                self.assertEqual([a.to_pylist() for a in arrays],
+                                 [[None, 0, -1], [2, 2, 1], [2, 0, 1], [-(1 << 63), 0, -3]])
+
     def test_argument_errors_leave_both_outputs_untouched(self):
         one = self.native_chunks(pa.chunked_array([[4]], type=pa.int64()))
         two = self.native_chunks(pa.chunked_array([[7, 2]], type=pa.int64()))
@@ -152,8 +176,10 @@ class GroupSumTests(NativeTableCase):
         column = self.native_chunks(split_slices(source, 47), "key")
         opts = GroupSumOptions(c.sizeof(GroupSumOptions), 1, 0, 0)
         ready = self.memory()
-        for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            with self.subTest(route=route):
+        calls = [(self.lib.ma_chunked_group_sum_i64, [source, source]),
+                 (self.lib.ma_chunked_group_stats_i64, [source, [1] * len(source), [1] * len(source), source])]
+        for call, expected in calls:
+            for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
                 blocker = c.c_void_p()
                 # Capacities include 64 tail bytes plus alignment to 64 bytes
                 # (CPU) or the VM page (Metal). Leave exactly 64 KiB available.
@@ -161,12 +187,12 @@ class GroupSumTests(NativeTableCase):
                                                  c.byref(blocker)))
                 try:
                     pinned = self.memory()
-                    k, v = c.c_void_p(7), c.c_void_p(9)
+                    outputs = [c.c_void_p(i + 7) for i in range(len(expected))]
+                    pointers = [c.byref(out) for out in outputs]
                     before = self.dispatches()
-                    status = self.lib.ma_chunked_group_sum_i64(self.context, column, column, c.byref(opts),
-                                                              route, c.byref(k), c.byref(v))
+                    status = call(self.context, column, column, c.byref(opts), route, *pointers)
                     self.assertEqual(status, EOOM, self.diagnostic())
-                    self.assertEqual((k.value, v.value), (7, 9))
+                    self.assertEqual([out.value for out in outputs], list(range(7, 7 + len(outputs))))
                     self.assertEqual(self.dispatches() > before, route == GPU)
                     after = self.memory()
                     self.assertEqual((after.owned, after.reserved, after.total, after.allocation_count),
@@ -174,10 +200,9 @@ class GroupSumTests(NativeTableCase):
                     self.assertLessEqual(after.peak, after.limit)
                 finally:
                     self.lib.ma_buffer_release(blocker)
-                self.ok(self.lib.ma_chunked_group_sum_i64(self.context, column, column, c.byref(opts),
-                                                         route, c.byref(k), c.byref(v)))
-                self.columns.extend((k.value, v.value))
-                for handle in (k.value, v.value):
-                    self.assertEqual(self.export_array(handle)[0].to_pylist(), source)
-                    self.drop_column(handle)
+                self.ok(call(self.context, column, column, c.byref(opts), route, *pointers))
+                self.columns.extend(out.value for out in outputs)
+                for out, elements in zip(outputs, expected, strict=True):
+                    self.assertEqual(self.export_array(out.value)[0].to_pylist(), elements)
+                    self.drop_column(out.value)
                 self.assertEqual(self.memory().total, ready.total)

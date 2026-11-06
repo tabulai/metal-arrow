@@ -292,6 +292,16 @@ typedef struct ma_group_sum_options {
 ma_status ma_chunked_group_sum_i64(ma_context*, const ma_chunked_column* keys,
                                    const ma_chunked_column* values, const ma_group_sum_options*,
                                    ma_execution, ma_column** group_keys, ma_column** sums);
+/* Equal-length plain int64 inputs, independently chunked. Compute row count,
+ * non-null value count (both uint32), and int64 sum from the same groups.
+ * Preserve one group for observed null keys and order groups by first input
+ * occurrence. An all-null measure sums to zero. Sum overflow follows options;
+ * a row count beyond UINT32_MAX returns MA_EOVERFLOW. All four output locations
+ * must be distinct and are written only on success. GPU input is < 2^32 rows. */
+ma_status ma_chunked_group_stats_i64(ma_context*, const ma_chunked_column* keys,
+                                     const ma_chunked_column* values, const ma_group_sum_options*,
+                                     ma_execution, ma_column** group_keys, ma_column** row_counts,
+                                     ma_column** valid_counts, ma_column** sums);
 /* Count valid key rows satisfying the same integer comparison. Only the key
  * column is needed; empty inputs return zero. Output is published on success.
  * The forced GPU route supports fewer than 2^32 rows. */
