@@ -11,6 +11,9 @@
 #include <mutex>
 #include <unordered_set>
 #include <unistd.h>
+#if defined(MA_ENABLE_METAL)
+#include <dispatch/dispatch.h>
+#endif
 
 namespace {
 using namespace ma::detail;
@@ -284,6 +287,32 @@ struct Planner {
         return result;
     }
 };
+void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination, const void* source, size_t bytes) {
+#if defined(MA_ENABLE_METAL)
+    constexpr size_t min_lane_bytes = 8u << 20;
+    if (bytes >= 2 * min_lane_bytes && storage_kind(ctx) == MA_BUFFER_METAL) {
+        const size_t lanes = std::min<size_t>(4, bytes / min_lane_bytes);
+        struct Copy {
+            uint8_t* destination;
+            const uint8_t* source;
+            size_t bytes, stride, lanes;
+        };
+        // Keep the first lanes page-aligned on Apple Silicon; the final lane
+        // owns the remainder. All copies complete before the producer is released.
+        constexpr size_t alignment = 16u << 10;
+        Copy copy{destination, static_cast<const uint8_t*>(source), bytes, bytes / lanes / alignment * alignment, lanes};
+        dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &copy, [](void* data, size_t lane) {
+            const auto& work = *static_cast<const Copy*>(data);
+            const size_t start = lane * work.stride;
+            const size_t length = lane + 1 == work.lanes ? work.bytes - start : work.stride;
+            std::memcpy(work.destination + start, work.source + start, length);
+        });
+        return;
+    }
+#endif
+    std::memcpy(destination, source, bytes);
+}
+
 std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& plan, Reservation& reservation) {
     auto result=std::make_shared<ArrayData>();
     result->schema=plan.schema;result->length=plan.length;result->null_count=plan.null_count;
@@ -298,7 +327,7 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
             ? Fill::unfilled : Fill::zero;
         auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill);
         auto* data=mutable_data(output.get());
-        if (buffer.kind==BufferPlan::Kind::Copy) std::memcpy(data,buffer.source,static_cast<size_t>(buffer.bytes));
+        if (buffer.kind==BufferPlan::Kind::Copy) copy_import_payload(ctx,data,buffer.source,static_cast<size_t>(buffer.bytes));
         else if (buffer.kind==BufferPlan::Kind::Bitmap) {
             const auto* source=static_cast<const uint8_t*>(buffer.source);
             if (buffer.start%8==0) {

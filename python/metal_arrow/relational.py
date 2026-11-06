@@ -9,6 +9,7 @@ import pyarrow.compute as pc
 
 from . import _ffi as f, _residency
 from ._context import NativeError, execution_route, get_context
+from ._pandas_group import categorical_inputs, pandas_result
 
 __all__ = ["filter_where", "left_join_unique", "group_sum", "group_top_two", "group_max_minus_min"]
 
@@ -266,8 +267,7 @@ def _category_codes(column):
     return pa.chunked_array(codes, type=width), labels
 
 
-def _group_max_minus_min(context, key_handle, max_handle, min_handle, cardinality, route,
-                         key_field, result_name, dictionary=None, metadata=None):
+def _group_range_arrays(context, key_handle, max_handle, min_handle, cardinality, route):
     native = _native(context, "ma_chunked_group_max_minus_min_i32")
     with context.lock, ExitStack() as resources:
         codes, differences = c.c_void_p(), c.c_void_p()
@@ -275,18 +275,23 @@ def _group_max_minus_min(context, key_handle, max_handle, min_handle, cardinalit
                              c.byref(codes), c.byref(differences)))
         resources.callback(context.release, "column", codes.value)
         resources.callback(context.release, "column", differences.value)
-        keys = context.export_column(codes.value)
-        if pa.types.is_dictionary(key_field.type):
-            keys = pa.DictionaryArray.from_arrays(keys.cast(key_field.type.index_type), dictionary,
-                                                  ordered=key_field.type.ordered)
-        elif dictionary is not None:
-            keys = pc.take(dictionary, keys)
-        schema = pa.schema([key_field.with_nullable(False), pa.field(result_name, pa.int64())], metadata=metadata)
-        return pa.Table.from_arrays([keys, context.export_column(differences.value)], schema=schema)
+        return context.export_column(codes.value), context.export_column(differences.value)
+
+
+def _group_max_minus_min(context, key_handle, max_handle, min_handle, cardinality, route,
+                         key_field, result_name, dictionary=None, metadata=None):
+    keys, differences = _group_range_arrays(context, key_handle, max_handle, min_handle, cardinality, route)
+    if pa.types.is_dictionary(key_field.type):
+        keys = pa.DictionaryArray.from_arrays(keys.cast(key_field.type.index_type), dictionary,
+                                              ordered=key_field.type.ordered)
+    elif dictionary is not None:
+        keys = pc.take(dictionary, keys)
+    schema = pa.schema([key_field.with_nullable(False), pa.field(result_name, pa.int64())], metadata=metadata)
+    return pa.Table.from_arrays([keys, differences], schema=schema)
 
 
 def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_minus_min",
-                        cardinality=None, execution=None):
+                        cardinality=None, execution=None, output="arrow"):
     """Compute max(max_value) - min(min_value) for each observed non-null key.
 
     The two measures are signed int32. Nulls are skipped independently, and
@@ -295,12 +300,34 @@ def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_min
     order (dictionary order for categoricals, first occurrence for strings).
     Up to 2**20 group codes and fewer than 2**32 rows are supported. For
     integer keys, pass their exclusive upper bound to skip the maximum scan.
+    Request output="pandas" for a pandas DataFrame. On a pandas frame with
+    string categories and NumPy int32 measures, this uses the group codes
+    directly and builds the output categorical from a fresh label snapshot.
     """
+    if output not in ("arrow", "pandas"):
+        raise ValueError("output must be 'arrow' or 'pandas'")
+    if not isinstance(result_name, str) or result_name == by:
+        raise ValueError("result_name must be a string distinct from the group key")
+    direct = categorical_inputs(table, by, max_value, min_value, cardinality, output)
+    if direct is not None:
+        keys, maxima, minima, dictionary, index_dtype, ordered = direct
+        context = get_context()
+        route = execution_route(context, execution)
+        with context.lock, ExitStack() as resources:
+            key_handle = _acquire(context, resources, keys)
+            max_handle = _acquire(context, resources, maxima)
+            min_handle = max_handle if minima is maxima else _acquire(context, resources, minima)
+            if output == "pandas":
+                codes, diffs = _group_range_arrays(context, key_handle, max_handle, min_handle,
+                                                   len(dictionary.categories), route)
+                return pandas_result(by, result_name, codes, diffs, dictionary)
+            dtype = pa.dictionary(pa.from_numpy_dtype(index_dtype), dictionary.type, ordered=ordered)
+            return _group_max_minus_min(context, key_handle, max_handle, min_handle, len(dictionary), route,
+                                        pa.field(by, dtype), result_name, dictionary)
+
     table = _table(table)
     key_index = _index(table, by)
     max_index, min_index = _index(table, max_value), _index(table, min_value)
-    if not isinstance(result_name, str) or result_name == by:
-        raise ValueError("result_name must be a string distinct from the group key")
     maxima, minima = table.column(max_index), table.column(min_index)
     if maxima.type != pa.int32() or minima.type != pa.int32():
         raise TypeError("group_max_minus_min requires two int32 measure columns")
@@ -329,8 +356,9 @@ def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_min
         key_handle = _acquire(context, resources, keys if keys.type == pa.int32() else keys.cast(pa.int32()))
         max_handle = _acquire(context, resources, maxima)
         min_handle = max_handle if max_index == min_index else _acquire(context, resources, minima)
-        return _group_max_minus_min(context, key_handle, max_handle, min_handle, bound, route,
-                                    key_field, result_name, dictionary, metadata or None)
+        result = _group_max_minus_min(context, key_handle, max_handle, min_handle, bound, route,
+                                      key_field, result_name, dictionary, metadata or None)
+        return result.to_pandas() if output == "pandas" else result
 
 
 def _dense_category_sum(codes, cards, values, execution):

@@ -199,6 +199,21 @@ Plain strings are dictionary-encoded on each call. Results follow code order
 and retain their labels. Use the explicit function on a pandas frame and
 call `ranges.to_pandas()` for a pandas result.
 
+For a pandas DataFrame with a categorical key and NumPy int32 measures,
+request pandas output directly to avoid converting category labels to Arrow
+and back:
+
+```python
+ranges = ma.group_max_minus_min(frame, "id3", "v1", "v2",
+                                result_name="range_v1_v2",
+                                execution="gpu", output="pandas")
+```
+
+The adapter reads the categorical codes and the requested measure columns
+directly. It takes fresh native snapshots on every call, so subsequent calls
+see edits to the frame. The default `output="arrow"` retains the Arrow-table
+return type and also benefits from the direct input path.
+
 The M4 Max benchmarks include conversion from ordinary pandas frames through
 the final pandas Series. The [paired speedup measurements](bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)
 compare the chunk-aware filter and direct join gather with the
