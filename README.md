@@ -203,7 +203,9 @@ one group in first-observed order, so unmatched sales contribute to the null
 region. Row count includes every row, non-null count skips missing amounts,
 and a group with only missing amounts sums to zero. Empty input returns an
 empty frame with the requested schema. Counts use the installed Polars index
-dtype and support up to 2³² − 1 rows per group. Int64 sums wrap on overflow.
+dtype and support up to 2³² − 1 rows per group. The GPU accepts fewer than
+2³² total input rows. Int64 sums wrap on overflow.
+[End-to-end timings and the null-region oracle result](bench/results/polars-relational/m4-max-2026-11-06-grouped-star.md).
 
 ## Polars selection (proof of concept)
 
