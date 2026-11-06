@@ -1,0 +1,978 @@
+{
+  "query": "H2O Q7: max(v1) - min(v2) by id3",
+  "input": "/private/tmp/metal-arrow-h2o-data/G1_1e7_1e2_0_0.feather",
+  "input_rows": 10000000,
+  "input_bytes": 240000000,
+  "input_sha256": "ad0a5577fc1d5f44597732f7074e261724b7f962239c622f581a520a44f40d6f",
+  "load_ms": 43.658625,
+  "value_bounds": {
+    "v1": {
+      "min": 1,
+      "max": 5
+    },
+    "v2": {
+      "min": 1,
+      "max": 15
+    }
+  },
+  "input_chunks": {
+    "id3": 1,
+    "v1": 1,
+    "v2": 1
+  },
+  "polars_oracle_sha256": "29f161f1fea75f032b500406b06557a03f2188116fcfe2bc8cf6a75135cc2dce",
+  "harness_sha256": "7825554b048eb26a125e5efc5ede48935a3856f04edffaebbce37ca8a38f0deb",
+  "python": "3.14.2",
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "numpy": "2.3.5",
+  "duckdb": "2.0.0",
+  "pyarrow": "23.0.0",
+  "pyarrow_threads": 20,
+  "seed": 20261106,
+  "cycles": 2,
+  "warmups": {
+    "sort": {
+      "ms": 70.870917,
+      "counters": {
+        "gpu_operations": 8,
+        "gpu_command_buffers": 20,
+        "gpu_dispatches": 49,
+        "gpu_time_ns": 31414237,
+        "native_allocations": 19,
+        "cached_reuses": 22,
+        "host_wait_ns": 64154793,
+        "host_fill_bytes": 418176
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 120438784,
+        "cached_bytes": 253788160,
+        "total_bytes": 374226944,
+        "peak_bytes": 413827072
+      },
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "logical_output_bytes": 2400000,
+        "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+        "difference_type": "int32"
+      }
+    },
+    "direct": {
+      "ms": 20.591,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 6,
+        "gpu_time_ns": 1439751,
+        "native_allocations": 9,
+        "cached_reuses": 1,
+        "host_wait_ns": 18489083,
+        "host_fill_bytes": 1311584
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 121241600,
+        "cached_bytes": 2097152,
+        "total_bytes": 123338752,
+        "peak_bytes": 124141568
+      },
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "logical_output_bytes": 2800000,
+        "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+        "difference_type": "int64"
+      }
+    },
+    "duckdb": {
+      "ms": 56.523542,
+      "arrow_export_ms": 1.719167,
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "logical_output_bytes": 2025000,
+        "key_type": "string",
+        "difference_type": "int32"
+      }
+    },
+    "pyarrow": {
+      "ms": 86.63625,
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "logical_output_bytes": 7212500,
+        "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+        "difference_type": "int32"
+      }
+    }
+  },
+  "setup": {
+    "sort": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-top-two/libmetalarrow.dylib",
+      "symbol": "ma_cpu_sort_pairs",
+      "library_sha256": "96f9c238628339f2debaa5d3def97e4b29e65c8c454dc1b8afbbe42b9166f09c",
+      "cardinality": 100000,
+      "dictionary_bytes": 1600000,
+      "snapshot_bytes": 120000000,
+      "chunks_per_native_input": 1,
+      "ms": 559.435458,
+      "native_memory": {
+        "owned_bytes": 120029184,
+        "cached_bytes": 0,
+        "total_bytes": 120029184,
+        "peak_bytes": 120029184
+      }
+    },
+    "direct": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-max-min/libmetalarrow.dylib",
+      "symbol": "ma_chunked_group_max_minus_min_i32",
+      "library_sha256": "239e65e42e7fa7e9687f20b56775c6d7283a3f61bfec6025b5ad5b6e3c6c5e6d",
+      "cardinality": 100000,
+      "dictionary_bytes": 1600000,
+      "snapshot_bytes": 120000000,
+      "chunks_per_native_input": 1,
+      "ms": 302.39075,
+      "native_memory": {
+        "owned_bytes": 120029184,
+        "cached_bytes": 0,
+        "total_bytes": 120029184,
+        "peak_bytes": 120029184
+      }
+    },
+    "duckdb": {
+      "sql": "CREATE OR REPLACE TEMP TABLE answer AS SELECT id3, max(v1) - min(v2) AS range_v1_v2 FROM x GROUP BY id3",
+      "threads": 20,
+      "key_type": "VARCHAR",
+      "ms": 42.564584
+    },
+    "pyarrow": {
+      "ms": 330.999541,
+      "key_type": "dictionary<int32,string>"
+    }
+  },
+  "rounds": [
+    {
+      "order": [
+        "pyarrow",
+        "sort",
+        "duckdb",
+        "direct"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 37.631334,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "sort": {
+          "ms": 36.618375,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 29137234,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 35669670,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "duckdb": {
+          "ms": 45.835625,
+          "arrow_export_ms": 1.646541,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        },
+        "direct": {
+          "ms": 2.748416,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1440622,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 2432708,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "sort",
+        "direct",
+        "pyarrow",
+        "duckdb"
+      ],
+      "arms": {
+        "sort": {
+          "ms": 35.576875,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 27901280,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 34594248,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "direct": {
+          "ms": 2.19425,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1085666,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 1954875,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        },
+        "pyarrow": {
+          "ms": 37.708041,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "duckdb": {
+          "ms": 46.911166,
+          "arrow_export_ms": 1.668708,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "direct",
+        "duckdb",
+        "sort",
+        "pyarrow"
+      ],
+      "arms": {
+        "direct": {
+          "ms": 2.922291,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1417251,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 2636166,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        },
+        "duckdb": {
+          "ms": 46.65525,
+          "arrow_export_ms": 1.641333,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        },
+        "sort": {
+          "ms": 34.94675,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 27586954,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 34177460,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "pyarrow": {
+          "ms": 42.656,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "pyarrow",
+        "direct",
+        "sort"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 44.831209,
+          "arrow_export_ms": 1.665042,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        },
+        "pyarrow": {
+          "ms": 36.156791,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "direct": {
+          "ms": 3.427791,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1463246,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 3106499,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        },
+        "sort": {
+          "ms": 36.93425,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 28761241,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 36059002,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "sort",
+        "direct",
+        "duckdb",
+        "pyarrow"
+      ],
+      "arms": {
+        "sort": {
+          "ms": 36.435292,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 29217191,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 35617379,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "direct": {
+          "ms": 2.715541,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1426293,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 2449833,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        },
+        "duckdb": {
+          "ms": 46.414833,
+          "arrow_export_ms": 1.811958,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        },
+        "pyarrow": {
+          "ms": 37.712584,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "direct",
+        "pyarrow",
+        "sort",
+        "duckdb"
+      ],
+      "arms": {
+        "direct": {
+          "ms": 2.424375,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1427667,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 2166667,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        },
+        "pyarrow": {
+          "ms": 38.158625,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "sort": {
+          "ms": 36.123625,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 29010907,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 35395124,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "duckdb": {
+          "ms": 44.982208,
+          "arrow_export_ms": 1.744458,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "duckdb",
+        "direct",
+        "sort"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 42.466875,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "duckdb": {
+          "ms": 47.71075,
+          "arrow_export_ms": 1.686166,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        },
+        "direct": {
+          "ms": 2.762167,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1465249,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 2448959,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        },
+        "sort": {
+          "ms": 34.018709,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 27008568,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 33290669,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "sort",
+        "pyarrow",
+        "direct"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 46.013083,
+          "arrow_export_ms": 1.625792,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2025000,
+            "key_type": "string",
+            "difference_type": "int32"
+          }
+        },
+        "sort": {
+          "ms": 37.975667,
+          "counters": {
+            "gpu_operations": 8,
+            "gpu_command_buffers": 20,
+            "gpu_dispatches": 49,
+            "gpu_time_ns": 30859071,
+            "native_allocations": 0,
+            "cached_reuses": 41,
+            "host_wait_ns": 37085417,
+            "host_fill_bytes": 418176
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 120438784,
+            "cached_bytes": 253788160,
+            "total_bytes": 374226944,
+            "peak_bytes": 494239744
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2400000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "pyarrow": {
+          "ms": 35.907875,
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 7212500,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int32"
+          }
+        },
+        "direct": {
+          "ms": 2.754167,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 2,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 1426375,
+            "native_allocations": 0,
+            "cached_reuses": 10,
+            "host_wait_ns": 2497125,
+            "host_fill_bytes": 1311584
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 121241600,
+            "cached_bytes": 2097152,
+            "total_bytes": 123338752,
+            "peak_bytes": 124551168
+          },
+          "validation": {
+            "matches": "polars",
+            "rows": 100000,
+            "logical_output_bytes": 2800000,
+            "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+            "difference_type": "int64"
+          }
+        }
+      }
+    }
+  ],
+  "duckdb_threads": 20,
+  "median_ms": {
+    "sort": 36.2794585,
+    "direct": 2.7512915,
+    "duckdb": 46.213958000000005,
+    "pyarrow": 37.7103125
+  },
+  "pandas_input": {
+    "pandas": "2.3.3",
+    "frame_setup_ms": 313.154625,
+    "context_setup_ms": 0.799916,
+    "input_dtypes": {
+      "id3": "category",
+      "v1": "int32",
+      "v2": "int32"
+    },
+    "samples": [
+      {
+        "ms": 59.3645,
+        "counters": {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 2,
+          "gpu_dispatches": 6,
+          "gpu_time_ns": 1475122,
+          "native_allocations": 0,
+          "cached_reuses": 13,
+          "host_wait_ns": 2417749,
+          "host_fill_bytes": 1340768
+        },
+        "native_memory_with_result": {
+          "owned_bytes": 409600,
+          "cached_bytes": 122929152,
+          "total_bytes": 123338752,
+          "peak_bytes": 163348480
+        },
+        "validation": {
+          "matches": "polars",
+          "rows": 100000,
+          "logical_output_bytes": 2800000,
+          "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+          "difference_type": "int64"
+        },
+        "residency": {
+          "hits": 0,
+          "misses": 3,
+          "imported_bytes": 120000000,
+          "unregistered_imports": 3,
+          "native_hit_bytes": 0,
+          "registered": 0,
+          "evictions": 0
+        }
+      },
+      {
+        "ms": 50.753708,
+        "counters": {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 2,
+          "gpu_dispatches": 6,
+          "gpu_time_ns": 1458873,
+          "native_allocations": 0,
+          "cached_reuses": 13,
+          "host_wait_ns": 2107917,
+          "host_fill_bytes": 1340768
+        },
+        "native_memory_with_result": {
+          "owned_bytes": 409600,
+          "cached_bytes": 122929152,
+          "total_bytes": 123338752,
+          "peak_bytes": 163348480
+        },
+        "validation": {
+          "matches": "polars",
+          "rows": 100000,
+          "logical_output_bytes": 2800000,
+          "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+          "difference_type": "int64"
+        },
+        "residency": {
+          "hits": 0,
+          "misses": 3,
+          "imported_bytes": 120000000,
+          "unregistered_imports": 3,
+          "native_hit_bytes": 0,
+          "registered": 0,
+          "evictions": 0
+        }
+      },
+      {
+        "ms": 49.207291,
+        "counters": {
+          "gpu_operations": 1,
+          "gpu_command_buffers": 2,
+          "gpu_dispatches": 6,
+          "gpu_time_ns": 1452581,
+          "native_allocations": 0,
+          "cached_reuses": 13,
+          "host_wait_ns": 2647625,
+          "host_fill_bytes": 1340768
+        },
+        "native_memory_with_result": {
+          "owned_bytes": 409600,
+          "cached_bytes": 122929152,
+          "total_bytes": 123338752,
+          "peak_bytes": 163348480
+        },
+        "validation": {
+          "matches": "polars",
+          "rows": 100000,
+          "logical_output_bytes": 2800000,
+          "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+          "difference_type": "int64"
+        },
+        "residency": {
+          "hits": 0,
+          "misses": 3,
+          "imported_bytes": 120000000,
+          "unregistered_imports": 3,
+          "native_hit_bytes": 0,
+          "registered": 0,
+          "evictions": 0
+        }
+      }
+    ],
+    "warmup": {
+      "ms": 68.665208,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 6,
+        "gpu_time_ns": 1461249,
+        "native_allocations": 12,
+        "cached_reuses": 1,
+        "host_wait_ns": 5068625,
+        "host_fill_bytes": 1340768
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 409600,
+        "cached_bytes": 122929152,
+        "total_bytes": 123338752,
+        "peak_bytes": 124141568
+      },
+      "validation": {
+        "matches": "polars",
+        "rows": 100000,
+        "logical_output_bytes": 2800000,
+        "key_type": "dictionary<values=string, indices=int32, ordered=0>",
+        "difference_type": "int64"
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 3,
+        "imported_bytes": 120000000,
+        "unregistered_imports": 3,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      }
+    },
+    "median_ms": 50.753708
+  }
+}

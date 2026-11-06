@@ -1,5 +1,11 @@
 # Recorded evidence
 
+At 100M prepared rows on the M1 Ultra, H2O Q7 grouped maximum minus minimum
+took 43.81 ms with fused Metal, 565.82 ms with the previous Metal sort,
+483.22 ms with DuckDB and 1,449.88 ms with PyArrow. From the same prepared
+pandas frame through pandas output, Metal took 605.87 ms, DuckDB 957.06 ms
+and PyArrow 1,824.52 ms. [10M and 100M Q7 timings, checks and replay](h2o-q7-m1-ultra-2026-11-06/README.md)
+
 At 100M rows on the M1 Ultra, H2O Q8 took 58.43 ms with grouped top-two
 selection, 911.40 ms with the previous Metal sort, 885.02 ms with DuckDB,
 and 35,413.95 ms with PyArrow. The timings include materializing both winners.
