@@ -194,7 +194,9 @@ original narrow categorical codes and builds its output from the observed pairs.
 For a NumPy int32 key and float64 values, top-two reads those two columns
 directly and lets the selection kernel skip NaNs. Both operations take fresh
 input snapshots on every call. These input paths also apply to the default
-Arrow output.
+Arrow output. On the M1 Ultra with pandas 3.0.5, the 100M-row sum took
+40.87 ms and grouped top-two took 98.09 ms from a prepared frame through pandas
+output. [Q2 and Q8 comparisons with DuckDB and PyArrow](bench/results/h2o-q2-q8-pandas-m1-ultra-2026-11-06/README.md)
 
 For H2O Q7, compute the maximum of one int32 column minus the minimum of
 another in a single pass over the rows:

@@ -1,5 +1,7 @@
 # Recorded evidence
 
+The M1 Ultra completed the 100M-row H2O two-key sum in 40.87 ms and grouped top two in 98.09 ms from pandas 3.0.5 input through pandas output. DuckDB took 96.78 ms and 817.88 ms respectively. [Q2 and Q8 comparison across pandas versions, raw samples and replay](h2o-q2-q8-pandas-m1-ultra-2026-11-06/README.md)
+
 Starting from a categorical pandas 3.0.5 frame, the optimized H2O Q7 path
 on the M1 Ultra took 13.30 ms at 10M rows and 150.43 ms at 100M rows,
 including pandas output. At 100M the previous Metal path took 603.93 ms,
