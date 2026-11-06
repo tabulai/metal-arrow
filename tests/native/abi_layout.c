@@ -191,6 +191,13 @@ PIN(ma_predicate_options, flags, 12, 4, uint32_t);
 PIN(ma_predicate_options, scalar_bits, 16, 8, uint64_t);
 PIN(ma_predicate_options, reserved, 24, 16, pin_u64x2);
 
+PIN_STRUCT(ma_left_join_options, 32);
+PIN(ma_left_join_options, struct_size, 0, 4, uint32_t);
+PIN(ma_left_join_options, abi_version, 4, 4, uint32_t);
+PIN(ma_left_join_options, nulls_equal, 8, 4, uint32_t);
+PIN(ma_left_join_options, flags, 12, 4, uint32_t);
+PIN(ma_left_join_options, reserved, 16, 16, pin_u64x2);
+
 PIN_STRUCT(ma_group_sum_options, 32);
 PIN(ma_group_sum_options, struct_size, 0, 4, uint32_t);
 PIN(ma_group_sum_options, abi_version, 4, 4, uint32_t);

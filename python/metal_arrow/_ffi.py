@@ -73,6 +73,11 @@ class GroupSumOptions(c.Structure):  # ma_group_sum_options, ma_arrow.h
                 ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
 
 
+class LeftJoinOptions(c.Structure):  # ma_left_join_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("nulls_equal", c.c_uint32),
+                ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
+
+
 class ArrowSchema(c.Structure):
     pass
 
@@ -305,6 +310,10 @@ def load(path=None):
         signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_left_gather_i64"):
         signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_left_lookup_i64_with_options"):
+        signatures["ma_chunked_left_lookup_i64_with_options"] = [v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_left_gather_i64_with_options"):
+        signatures["ma_chunked_left_gather_i64_with_options"] = [v, v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_group_sum_i64"):
         signatures["ma_chunked_group_sum_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v)]
     if hasattr(lib, "ma_chunked_filter_count"):

@@ -1,8 +1,17 @@
 #include "ma/detail/keys.hpp"
+#include "ma/detail/options.hpp"
 #include "ma/detail/relational_join.hpp"
 
 namespace {
 using namespace ma::detail;
+
+constexpr ma_left_join_options legacy_options{sizeof(ma_left_join_options), MA_ARROW_ABI_VERSION, 1, 0, {0, 0}};
+
+bool match_nulls(const ma_left_join_options* options) {
+    const auto& opts = checked_options(options, MA_ARROW_ABI_VERSION);
+    if (opts.nulls_equal > 1) throw Error(MA_ENOTSUP, "unsupported left join null matching mode");
+    return opts.nulls_equal != 0;
+}
 
 void check_key(const ChunkedView& column) {
     const auto& type = *column.schema;
@@ -107,12 +116,14 @@ gpu::LookupBuffers probe_index(ma_context* context, const Rows& probe, int64_t n
     return result;
 }
 
-gpu::LookupBuffers dense_lookup(ma_context* context, const Rows& probe, const Rows& build, DenseRange range) {
+gpu::LookupBuffers dense_lookup(ma_context* context, const Rows& probe, const Rows& build, DenseRange range,
+                                bool nulls_equal) {
     Scratch<uint32_t> slots(context, range.slots); // zero = absent; value = original row + 1
     int64_t null_row = -1;
     visit_keys(context, build, [&](uint64_t start, uint64_t n, const uint8_t* values, const uint8_t* validity) {
         for (uint64_t i = 0; i < n; ++i) {
             if (validity && !cpu::bit(validity, i)) {
+                if (!nulls_equal) continue;
                 if (null_row >= 0) throw Error(MA_ENOTSUP, gpu::duplicate_lookup_key);
                 null_row = static_cast<int64_t>(start + i);
             } else {
@@ -128,8 +139,8 @@ gpu::LookupBuffers dense_lookup(ma_context* context, const Rows& probe, const Ro
     });
 }
 
-gpu::LookupBuffers cpu_lookup(ma_context* context, const Rows& probe, const Rows& build) {
-    if (const auto range = dense_range(context, build)) return dense_lookup(context, probe, build, *range);
+gpu::LookupBuffers cpu_lookup(ma_context* context, const Rows& probe, const Rows& build, bool nulls_equal) {
+    if (const auto range = dense_range(context, build)) return dense_lookup(context, probe, build, *range, nulls_equal);
 
     // Sparse domains retain the stable source positions inside sorted entries.
     Scratch<BuildRow> entries(context, build.length());
@@ -138,6 +149,7 @@ gpu::LookupBuffers cpu_lookup(ma_context* context, const Rows& probe, const Rows
     visit_keys(context, build, [&](uint64_t start, uint64_t n, const uint8_t* values, const uint8_t* validity) {
         for (uint64_t i = 0; i < n; ++i) {
             if (validity && !cpu::bit(validity, i)) {
+                if (!nulls_equal) continue;
                 if (null_row >= 0) throw Error(MA_ENOTSUP, gpu::duplicate_lookup_key);
                 null_row = static_cast<int64_t>(start + i);
             } else {
@@ -163,32 +175,34 @@ gpu::LookupBuffers cpu_lookup(ma_context* context, const Rows& probe, const Rows
 }
 } // namespace
 
-extern "C" ma_status ma_chunked_left_lookup_i64(ma_context* context, const ma_chunked_column* probe,
-                                               const ma_chunked_column* build, ma_execution execution,
-                                               ma_column** out) {
+extern "C" ma_status ma_chunked_left_lookup_i64_with_options(
+    ma_context* context, const ma_chunked_column* probe, const ma_chunked_column* build,
+    const ma_left_join_options* options, ma_execution execution, ma_column** out) {
     using namespace ma::detail;
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "left lookup output pointer is null");
         const bool on_gpu = cpu::gpu_route(execution);
+        const bool nulls_equal = match_nulls(options);
         const auto left = chunked_data(probe, context);
         const auto right = chunked_data(build, context);
         check_key(left);
         check_key(right);
-        auto result = on_gpu ? gpu::left_lookup_i64(context, left, right)
-                             : cpu_lookup(context, rows_of(left), rows_of(right));
+        auto result = on_gpu ? gpu::left_lookup_i64(context, left, right, nulls_equal)
+                             : cpu_lookup(context, rows_of(left), rows_of(right), nulls_equal);
         auto array = result_array(context, result_schema(*right.schema, ARROW_FLAG_NULLABLE), left.offsets->back(),
                                   result.nulls, std::move(result.validity), std::move(result.values));
         *out = make_column(context, std::move(array)).release();
     });
 }
 
-extern "C" ma_status ma_chunked_left_gather_i64(ma_context* context, const ma_chunked_column* probe,
-                                                const ma_chunked_column* build, const ma_chunked_column* payload,
-                                                ma_execution execution, ma_column** out) {
+extern "C" ma_status ma_chunked_left_gather_i64_with_options(
+    ma_context* context, const ma_chunked_column* probe, const ma_chunked_column* build,
+    const ma_chunked_column* payload, const ma_left_join_options* options, ma_execution execution, ma_column** out) {
     using namespace ma::detail;
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "left gather output pointer is null");
         const bool on_gpu = cpu::gpu_route(execution);
+        const bool nulls_equal = match_nulls(options);
         const auto left = chunked_data(probe, context);
         const auto right = chunked_data(build, context);
         const auto values = chunked_data(payload, context);
@@ -201,14 +215,26 @@ extern "C" ma_status ma_chunked_left_gather_i64(ma_context* context, const ma_ch
         auto schema = result_schema(*values.schema, ARROW_FLAG_NULLABLE);
         const auto length = left.offsets->back();
         if (on_gpu) {
-            auto result = gpu::left_lookup_i64(context, left, right, &values);
+            auto result = gpu::left_lookup_i64(context, left, right, nulls_equal, &values);
             auto array = result_array(context, schema, length, result.nulls,
                                       std::move(result.validity), std::move(result.values));
             *out = make_column(context, std::move(array)).release();
         } else {
-            auto pos = cpu_lookup(context, rows_of(left), rows_of(right));
+            auto pos = cpu_lookup(context, rows_of(left), rows_of(right), nulls_equal);
             auto indices = result_array(context, schema, length, pos.nulls, std::move(pos.validity), std::move(pos.values));
             *out = make_column(context, take_rows(context, values, *indices, schema, true)).release();
         }
     });
+}
+
+extern "C" ma_status ma_chunked_left_lookup_i64(ma_context* context, const ma_chunked_column* probe,
+                                                const ma_chunked_column* build, ma_execution execution,
+                                                ma_column** out) {
+    return ma_chunked_left_lookup_i64_with_options(context, probe, build, &legacy_options, execution, out);
+}
+
+extern "C" ma_status ma_chunked_left_gather_i64(ma_context* context, const ma_chunked_column* probe,
+                                                const ma_chunked_column* build, const ma_chunked_column* payload,
+                                                ma_execution execution, ma_column** out) {
+    return ma_chunked_left_gather_i64_with_options(context, probe, build, payload, &legacy_options, execution, out);
 }
