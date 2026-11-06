@@ -180,6 +180,7 @@ matching dimension keys delegate to stock Polars when execution is omitted
 or set to `"auto"`. Forced `"cpu"` and `"gpu"` report an unsupported
 native join in that case. Use `validate="m:1"` to enforce the installed
 Polars version's many-to-one rule.
+[Materialized join timings, including import and validation](bench/results/polars-relational/m4-max-2026-11-06-left-join.md).
 
 ## Polars selection (proof of concept)
 
