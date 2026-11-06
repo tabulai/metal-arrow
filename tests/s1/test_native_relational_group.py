@@ -1,5 +1,6 @@
-"""Exact grouped sums with independently sliced inputs, extreme values and stable first group order."""
+"""Native grouped sums and top-two positions over independently chunked columns."""
 import ctypes as c
+import math
 import random
 
 import pyarrow as pa
@@ -32,6 +33,8 @@ class GroupSumTests(NativeTableCase):
         cls.lib.ma_chunked_group_sum_codes2_i32.argtypes = [
             ptr, ptr, ptr, ptr, c.c_uint32, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr), c.POINTER(ptr)]
         cls.lib.ma_chunked_group_sum_codes2_i32.restype = c.c_int
+        cls.lib.ma_chunked_group_top2_positions_f64.argtypes = [ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr)]
+        cls.lib.ma_chunked_group_top2_positions_f64.restype = c.c_int
         cls.lib.ma_context_execution_info.argtypes = [ptr, c.POINTER(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
         cls.lib.ma_context_set_cache_limit.argtypes = [ptr, c.c_uint64]
@@ -45,6 +48,126 @@ class GroupSumTests(NativeTableCase):
         info = ExecutionInfo(c.sizeof(ExecutionInfo), 1)
         self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
         return info.gpu_dispatches
+
+    def compare_top2(self, keys, values, cardinality, fragmented=False):
+        eligible = {}
+        for i, (key, value) in enumerate(zip(keys, values, strict=True)):
+            if key is not None and value is not None and not math.isnan(value):
+                eligible.setdefault(key, []).append(i)
+        # Python's sort is stable. Preserve input order for equal values.
+        expected = [i for key in sorted(eligible)
+                    for i in sorted(eligible[key], key=values.__getitem__, reverse=True)[:2]]
+
+        def column(data, dtype, cut):
+            if fragmented:
+                arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in (data[:cut], [], data[cut:])]
+            else:
+                arrays = [pa.array(data, type=dtype)]
+            return self.native_chunks(pa.chunked_array(arrays))
+
+        k = column(keys, pa.int32(), len(keys) // 3)
+        v = column(values, pa.float64(), len(values) // 2)
+        for execution in ([CPU, AUTO, GPU] if self.storage_kind == 2 else [CPU, AUTO]):
+            with self.subTest(n=len(keys), fragmented=fragmented, execution=execution):
+                positions = c.c_void_p(7)
+                before = self.dispatches()
+                self.ok(self.lib.ma_chunked_group_top2_positions_f64(
+                    self.context, k, v, cardinality, execution, c.byref(positions)))
+                self.columns.append(positions.value)
+                self.assertEqual(self.dispatches() > before, execution == GPU and bool(keys))
+                result = self.export_array(positions.value)[0]
+                self.assertEqual(result.type, pa.uint64())
+                self.assertIsNone(result.buffers()[0])
+                self.assertEqual(result.to_pylist(), expected)
+
+    def test_top2_duplicates_special_values_and_independent_slices(self):
+        # Include an all-missing group, a singleton, signed-zero ties and
+        # adjacent binary64 values which round to the same float32 value.
+        tiny = math.nextafter(0.0, 1.0)
+        keys = [3, 1, 3, 1, 0, 0, 0, None, 2, 2, 2, 4, 0, 3, 3, 5, 6, 6, 6, 7, 7, 7]
+        values = [1.0, None, math.nextafter(1.0, 2.0), math.nan, -0.0, +0.0, -0.0, math.inf,
+                  -math.inf, -3.0, -math.inf, 0.0, -2.0, math.inf, math.inf, -math.nan,
+                  -tiny, 0.0, tiny, -1.0, math.nextafter(-1.0, 0.0), math.nextafter(-1.0, -2.0)]
+        self.compare_top2(keys, values, 11, fragmented=True)
+        self.compare_top2([], [], 1)
+        self.compare_top2([None, 0, 1], [math.inf, math.nan, None], 2)
+
+    def test_top2_contended_ties_and_distinct_float64_low_words(self):
+        rng = random.Random(245)
+        keys = [9 if i % 3 else rng.randrange(11) for i in range(8237)]
+        # The maximum in each group recurs across threadgroups.
+        values = [1.0 + rng.randrange(7) * math.ulp(1.0) for _ in keys]
+        self.compare_top2(keys, values, 12)
+        self.compare_top2(keys, values, 12, fragmented=True)
+        # Exercise both stages of the GPU reduction: competing exponents
+        # eliminate most rows, then low-word distinctions decide the winners.
+        varied = [math.ldexp(v, rng.randrange(-1022, 1024)) * rng.choice((-1, 1)) for v in values]
+        self.compare_top2(keys, varied, 12)
+
+    def test_top2_maximum_domain_last_code(self):
+        cardinality = 1 << 20
+        self.compare_top2([cardinality - 1, 1, cardinality - 1], [-math.inf, 0.0, math.inf], cardinality)
+
+    def test_top2_compacts_mixed_group_sizes_across_simd_and_tile_boundaries(self):
+        # Two full 256-code tiles and a seven-code tail. Cycling 0, 1, 2
+        # winners makes the offsets change across codes 31/32, 255/256 and 511/512.
+        cardinality = 519
+        keys = list(reversed(range(cardinality)))
+        values = [None if code % 3 == 0 else -float(code) for code in keys]
+        for code in range(2, cardinality, 3):
+            keys.append(code)
+            values.append(float(code))
+        self.compare_top2(keys, values, cardinality, fragmented=True)
+
+    def test_top2_rejections_leave_output_untouched(self):
+        def column(data, dtype):
+            return self.native_chunks(pa.chunked_array([data], type=dtype))
+
+        k = column([0, 1], pa.int32())
+        v = column([1.5, None], pa.float64())
+        nan = column([1.5, math.nan], pa.float64())
+        invalid = column([0, -1], pa.int32())
+        outside = column([0, 2], pa.int32())
+        short = column([0.0], pa.float64())
+        call = self.lib.ma_chunked_group_top2_positions_f64
+        for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            out = c.c_void_p(17)
+            for kh, vh, cardinality, execution, expected in [
+                (invalid, v, 2, route, EINVAL), (outside, nan, 2, route, EINVAL),
+                (outside, v, 2, route, EINVAL), (invalid, nan, 2, route, EINVAL),
+                (k, v, 0, route, ENOTSUP), (k, v, (1 << 20) + 1, route, ENOTSUP),
+                (k, k, 2, route, ENOTSUP), (v, v, 2, route, ENOTSUP),
+                (k, short, 2, route, EINVAL), (k, v, 2, 99, EINVAL), (None, v, 2, route, EINVAL),
+            ]:
+                with self.subTest(keys=kh, values=vh, cardinality=cardinality, execution=execution):
+                    self.assertEqual(call(self.context, kh, vh, cardinality, execution, c.byref(out)),
+                                     expected, self.diagnostic())
+                    self.assertEqual(out.value, 17)
+            self.assertEqual(call(self.context, k, v, 2, route, None), EINVAL)
+
+    def test_top2_budget_rollback_and_retry(self):
+        self.context = self.new_context(16 << 20)
+        self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
+        keys = self.native_chunks(pa.chunked_array([[2, 0, 2]], type=pa.int32()))
+        values = self.native_chunks(pa.chunked_array([[3.0, -4.0, 7.0]], type=pa.float64()))
+        ready = self.memory()
+        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            out = c.c_void_p(17)
+            args = (self.context, keys, values, 65536, execution, c.byref(out))
+            blocker = c.c_void_p()
+            self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
+            try:
+                pinned = self.memory()
+                self.assertEqual(self.lib.ma_chunked_group_top2_positions_f64(*args), EOOM, self.diagnostic())
+                self.assertEqual(out.value, 17)
+                self.assertEqual(self.memory().total, pinned.total)
+            finally:
+                self.lib.ma_buffer_release(blocker)
+            self.ok(self.lib.ma_chunked_group_top2_positions_f64(*args))
+            self.columns.append(out.value)
+            self.assertEqual(self.export_array(out.value)[0].to_pylist(), [1, 2, 0])
+            self.drop_column(out.value)
+            self.assertEqual(self.memory().total, ready.total)
 
     def compare(self, keys, values):
         key_handle = self.native_chunks(split_slices(keys, len(keys) // 3), "key")

@@ -8,10 +8,10 @@ import pyarrow as pa
 
 from . import _ffi
 from ._context import NativeError, execution_route as _execution, get_context
-from .relational import filter_where, group_sum, left_join_unique
+from .relational import filter_where, group_sum, group_top_two, left_join_unique
 
 __version__ = "0.1.0.dev0"
-__all__ = ["take", "filter", "sort_indices", "filter_where", "left_join_unique", "group_sum",
+__all__ = ["take", "filter", "sort_indices", "filter_where", "left_join_unique", "group_sum", "group_top_two",
            "NativeError", "get_context", "__version__"]
 
 

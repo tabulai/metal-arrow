@@ -33,6 +33,42 @@ class Once:
 
 
 class RelationalApiTest(unittest.TestCase):
+    def test_group_top_two_gathers_original_values_and_preserves_ties(self):
+        keys = pa.chunked_array([[4, 1, 4], [], [1, 0, None, 3, 3, 4, 4, 2, 2]], type=pa.int32())
+        vals = pa.chunked_array([[0.0, -np.inf, -0.0, None, np.inf], [9, np.nan, None, -1, -7, 8, 8]],
+                                type=pa.float64())
+        schema = pa.schema([pa.field("group", pa.int32()), pa.field("v", pa.float64(), metadata={"unit": "m"})],
+                           metadata={"source": "fixture"})
+        table = pa.Table.from_arrays([keys, vals], schema=schema)
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            result = rel.group_top_two(Once(table), "group", "v", execution=route)
+            self.assertEqual(result["group"].to_pylist(), [0, 1, 2, 2, 4, 4])
+            values = result["v"].to_numpy()
+            np.testing.assert_array_equal(values, [np.inf, -np.inf, 8, 8, 0., -0.])
+            np.testing.assert_array_equal(np.signbit(values[-2:]), [False, True])
+            self.assertEqual(result.schema.metadata, schema.metadata)
+            self.assertEqual(result.schema.field("v").metadata, {b"unit": b"m"})
+
+    def test_group_top_two_from_pandas_and_empty_inputs(self):
+        df = pd.DataFrame({"code": np.array([1, 0, 1, 1], dtype=np.int32), "val": [4.5, 2., 7., 7.],
+                           "unused": [5, 6, 7, 8]}, index=[99, 88, 77, 66])
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            result = rel.group_top_two(df, "code", "val", cardinality=2, execution=route).to_pandas()
+            pd.testing.assert_frame_equal(result, df.iloc[[1, 2, 3], :2].reset_index(drop=True))
+            empty = rel.group_top_two(df.iloc[:0], "code", "val", execution=route)
+            self.assertEqual(empty.to_pydict(), {"code": [], "val": []})
+
+    def test_group_top_two_bounds_and_types(self):
+        table = pa.table({"g": pa.array([3], type=pa.int32()), "v": [np.nan]})
+        for bound in (0, True, 2**20 + 1):
+            with self.assertRaisesRegex(ValueError, "cardinality"):
+                rel.group_top_two(table, "g", "v", cardinality=bound)
+        with self.assertRaises(rel.NativeError) as error:
+            rel.group_top_two(table, "g", "v", cardinality=3, execution="cpu")
+        self.assertEqual(error.exception.status, f.EINVAL)
+        with self.assertRaisesRegex(TypeError, "int32 key"):
+            rel.group_top_two(table, "v", "g")
+
     def test_two_categorical_keys_from_pandas(self):
         frame = pd.DataFrame({
             "a": pd.Categorical(["z", "x", "z", None, "x", "z"], categories=["x", "unused", "z"]),

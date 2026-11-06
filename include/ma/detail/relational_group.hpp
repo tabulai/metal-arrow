@@ -20,9 +20,12 @@ CodePairOutput finish_code_pairs(ma_context*, const ChunkedView& key0, const Chu
 // Both aggregates use the same final overflow, stable order and output accounting.
 GroupOutput finish_groups(ma_context*, const ChunkedView& keys, const ChunkedView& values,
                           Group* groups, uint64_t count, bool checked);
+ColumnPtr finish_top2_positions(ma_context*, BufferPtr positions, uint64_t count);
 }
 namespace ma::detail::gpu {
 std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool checked);
 relational::CodePairOutput group_sum_codes2_i32(ma_context*, const ChunkedView& key0, const ChunkedView& key1,
                                                const ChunkedView& values, uint32_t card0, uint32_t card1);
+ColumnPtr group_top2_positions_f64(ma_context*, const ChunkedView& keys, const ChunkedView& values,
+                                   uint32_t cardinality);
 }

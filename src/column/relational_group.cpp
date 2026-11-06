@@ -3,6 +3,7 @@
 #include "ma/detail/options.hpp"
 
 #include <bit>
+#include <cmath>
 
 namespace ma::detail::relational {
 
@@ -85,7 +86,57 @@ CodePairOutput finish_code_pairs(ma_context* context, const ChunkedView& key0, c
             make_column(context, result_array(context, std::move(sum_schema), count, 0, nullptr, std::move(sums)))};
 }
 
+ColumnPtr finish_top2_positions(ma_context* context, BufferPtr positions, uint64_t count) {
+    Schema type;
+    type.format = "L";
+    type.layout = {LayoutKind::Fixed, sizeof(uint64_t)};
+    return make_column(context, result_array(context, result_schema(type, 0), count, 0, nullptr, std::move(positions)));
+}
+
 namespace {
+ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const ChunkedView& values,
+                             uint32_t cardinality) {
+    const auto key_rows = rows_of(keys), value_rows = rows_of(values);
+    if (!key_rows.length()) return finish_top2_positions(context, nullptr, 0);
+    struct Winners {
+        double best, next;
+        uint32_t first, second;  // One-based positions; zero means vacant.
+    };
+    Scratch<Winners> winners(context, cardinality);
+    Cursor key_cursor(context, key_rows), value_cursor(context, value_rows);
+    uint64_t count = 0;
+    for (uint64_t row = 0; row < key_rows.length(); ++row) {
+        const auto key = code_at(key_cursor.at(row), sizeof(int32_t), cardinality);
+        if (key < 0) continue;
+        const auto value = value_cursor.at(row);
+        if (value.null()) continue;
+        double amount;
+        std::memcpy(&amount, value.values + value.row * sizeof(amount), sizeof(amount));
+        if (std::isnan(amount)) continue;
+        auto& group = winners[key];
+        const auto position = static_cast<uint32_t>(row + 1);
+        if (!group.first || amount > group.best) {
+            count += !group.second;
+            group = {amount, group.best, position, group.first};
+        } else if (!group.second || amount > group.next) {
+            count += !group.second;
+            group.next = amount;
+            group.second = position;
+        }
+    }
+    if (!count) return finish_top2_positions(context, nullptr, 0);
+    const auto bytes = count * sizeof(uint64_t); // count <= 2 * cardinality
+    auto reservation = reserve(context, padded_capacity(bytes, context));
+    auto output = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+    auto* position = reinterpret_cast<uint64_t*>(mutable_data(output.get()));
+    for (uint32_t key = 0; key < cardinality; ++key) {
+        const auto& group = winners[key];
+        if (group.first) *position++ = group.first - 1;
+        if (group.second) *position++ = group.second - 1;
+    }
+    return finish_top2_positions(context, std::move(output), count);
+}
+
 CodePairOutput cpu_code_pairs(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
                               const ChunkedView& values, uint32_t card0, uint32_t card1) {
     const auto rows0 = rows_of(key0), rows1 = rows_of(key1), rowsv = rows_of(values);
@@ -157,6 +208,28 @@ GroupOutput cpu_groups(ma_context* context, const ChunkedView& keys, const Chunk
 }
 } // namespace
 } // namespace ma::detail::relational
+
+extern "C" ma_status ma_chunked_group_top2_positions_f64(ma_context* context, const ma_chunked_column* keys,
+        const ma_chunked_column* values, uint32_t cardinality, ma_execution execution, ma_column** positions) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!positions) throw Error(MA_EINVAL, "group top two requires an output location");
+        const bool gpu = cpu::gpu_route(execution);
+        const auto k = chunked_data(keys, context), v = chunked_data(values, context);
+        if (k.schema->format != "i" || k.schema->dictionary || extension(*k.schema) ||
+            v.schema->format != "g" || v.schema->dictionary || extension(*v.schema))
+            throw Error(MA_ENOTSUP, "group top two requires plain int32 keys and float64 values");
+        if (k.offsets->back() != v.offsets->back())
+            throw Error(MA_EINVAL, "group top two key and value lengths differ");
+        if (!cardinality || cardinality > MA_GROUP_TOP2_MAX_GROUPS)
+            throw Error(MA_ENOTSUP, "group top two requires cardinality from 1 to 1048576");
+        if (k.offsets->back() > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "group top two supports fewer than 2^32 rows");
+        auto result = gpu ? gpu::group_top2_positions_f64(context, k, v, cardinality)
+                          : relational::cpu_top2_positions(context, k, v, cardinality);
+        *positions = result.release();
+    });
+}
 
 extern "C" ma_status ma_chunked_group_sum_i64(ma_context* context, const ma_chunked_column* keys,
                                                const ma_chunked_column* values, const ma_group_sum_options* options,

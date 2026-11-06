@@ -295,6 +295,21 @@ ma_status ma_chunked_group_sum_codes2_i32(ma_context*, const ma_chunked_column* 
                                          uint32_t card0, uint32_t card1, ma_execution,
                                          ma_column** group_key0, ma_column** group_key1, ma_column** sums);
 
+/* Return the zero-based uint64 positions of up to two rows per observed key.
+ * Groups appear in ascending key order. Within a group, larger values win
+ * and ties keep earlier rows. Signed zeros tie, and infinities participate.
+ * Skip null keys, null values and NaNs. Every non-null key must be in
+ * [0, cardinality), including keys paired with a null or NaN (MA_EINVAL).
+ * The independently chunked inputs must have equal lengths, with plain
+ * int32 keys and binary64 values. Both routes support fewer than 2^32 rows
+ * and cardinality from 1 through MA_GROUP_TOP2_MAX_GROUPS (inclusive).
+ * Unsupported types, cardinalities or row counts return MA_ENOTSUP.
+ * Scratch is charged to the context budget. Publish the output only on success. */
+#define MA_GROUP_TOP2_MAX_GROUPS 1048576u
+ma_status ma_chunked_group_top2_positions_f64(ma_context*, const ma_chunked_column* keys,
+                                             const ma_chunked_column* values, uint32_t cardinality,
+                                             ma_execution, ma_column** positions);
+
 /* Count valid key rows satisfying the same integer comparison. Only the key
  * column is needed; empty inputs return zero. Output is published on success.
  * The forced GPU route supports fewer than 2^32 rows. */

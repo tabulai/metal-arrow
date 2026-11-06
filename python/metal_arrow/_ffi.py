@@ -311,6 +311,8 @@ def load(path=None):
         signatures["ma_chunked_group_sum_codes2_i32"] = [
             v, v, v, v, c.c_uint32, c.c_uint32, c.c_int, p(v), p(v), p(v),
         ]
+    if hasattr(lib, "ma_chunked_group_top2_positions_f64"):
+        signatures["ma_chunked_group_top2_positions_f64"] = [v, v, v, c.c_uint32, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_filter_count"):
         signatures["ma_chunked_filter_count"] = [v, v, c.c_int, p(c.c_uint64)]
     if hasattr(lib, "ma_chunked_count_where"):

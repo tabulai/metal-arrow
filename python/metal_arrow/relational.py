@@ -1,4 +1,4 @@
-"""Explicit filter, unique-key left join and grouped sum over Arrow tables."""
+"""Explicit relational operations over Arrow tables and table streams."""
 
 import ctypes as c
 from contextlib import ExitStack
@@ -10,7 +10,7 @@ import pyarrow.compute as pc
 from . import _ffi as f, _residency
 from ._context import NativeError, execution_route, get_context
 
-__all__ = ["filter_where", "left_join_unique", "group_sum"]
+__all__ = ["filter_where", "left_join_unique", "group_sum", "group_top_two"]
 
 _COMPARISONS = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5}
 
@@ -55,6 +55,18 @@ def _acquire(context, resources, column):
     return handle
 
 
+def _export_table(context, handle, schema):
+    arrays = []
+    for i, field in enumerate(schema):
+        selected = c.c_void_p()
+        context.check(context.lib.ma_table_get_column(handle, i, c.byref(selected)))
+        try:
+            arrays.append(_residency.export(context, selected.value, field.type))
+        finally:
+            context.release("chunked", selected.value)
+    return pa.Table.from_arrays(arrays, schema=schema)
+
+
 def _predicate(dtype, op, value):
     if not pa.types.is_integer(dtype):
         raise TypeError(f"predicate column must have integer type, got {dtype}")
@@ -97,15 +109,59 @@ def filter_where(table, column, op, value, *, execution=None):
         context.check(native(context.handle, source, index, c.byref(predicate), route, c.byref(output)))
         resources.callback(context.release, "table", output.value)
 
-        arrays = []
-        for i, field in enumerate(table.schema):
-            selected = c.c_void_p()
-            context.check(context.lib.ma_table_get_column(output, i, c.byref(selected)))
-            try:
-                arrays.append(_residency.export(context, selected.value, field.type))
-            finally:
-                context.release("chunked", selected.value)
-        return pa.Table.from_arrays(arrays, schema=table.schema)
+        return _export_table(context, output, table.schema)
+
+
+def _group_top_two(context, key_handle, value_handle, cardinality, route, rows, schema):
+    native = _native(context, "ma_chunked_group_top2_positions_f64")
+    with context.lock, ExitStack() as resources:
+        positions = c.c_void_p()
+        context.check(native(context.handle, key_handle, value_handle, cardinality, route, c.byref(positions)))
+        indices = context.wrap_column(positions.value)  # consumes the owned column
+        resources.callback(context.release, "chunked", indices)
+        # Gather from the same snapshots that determined the winners. Each
+        # measured public call produces both output columns, including ties.
+        source = context.table_create([key_handle, value_handle], rows)
+        resources.callback(context.release, "table", source)
+        out = c.c_void_p()
+        context.check(context.lib.ma_table_take(context.handle, source, indices, route, c.byref(out)))
+        resources.callback(context.release, "table", out.value)
+        return _export_table(context, out, schema)
+
+
+def group_top_two(table, by, value, *, cardinality=None, execution=None):
+    """Return up to two (key, value) rows per group, by ascending key and descending value.
+
+    The key is a nonnegative int32 group code and the measure is float64.
+    Null keys, null values and NaNs are skipped. Equal values (including
+    signed zeros) retain input order. Singletons contribute one row.
+    Cardinality is an exclusive upper bound on codes, up to 2**20. Omit it
+    to infer the bound from the largest key. Both routes support <2**32 rows.
+    """
+    table = _table(table)
+    key_index, value_index = _index(table, by), _index(table, value)
+    if key_index == value_index:
+        raise ValueError("group key and value must have different names")
+    keys, values = table.column(key_index), table.column(value_index)
+    if keys.type != pa.int32() or values.type != pa.float64():
+        raise TypeError("group_top_two requires an int32 key and a float64 value")
+    if table.num_rows >= 1 << 32:
+        raise NativeError(f.ENOTSUP, "group_top_two supports fewer than 2**32 rows")
+    if cardinality is None:
+        largest = pc.max(keys).as_py()
+        cardinality = max(1, largest + 1) if largest is not None else 1
+    if isinstance(cardinality, bool) or not isinstance(cardinality, Integral) or not 1 <= cardinality <= 1 << 20:
+        raise ValueError("cardinality must be an integer from 1 through 1,048,576")
+    metadata = dict(table.schema.metadata or {})
+    metadata.pop(b"pandas", None)  # the selected rows have a new index
+    schema = pa.schema([table.schema.field(i).with_nullable(False) for i in (key_index, value_index)],
+                       metadata=metadata or None)
+    context = get_context()
+    route = execution_route(context, execution)
+    with context.lock, ExitStack() as resources:
+        key_handle = _acquire(context, resources, keys)
+        value_handle = _acquire(context, resources, values)
+        return _group_top_two(context, key_handle, value_handle, int(cardinality), route, table.num_rows, schema)
 
 
 def _try_left_gather(context, native, probe_handle, build_handle, payload):

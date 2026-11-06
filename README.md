@@ -167,6 +167,21 @@ Use distinct, non-null category labels and a common ordering across chunks of
 an ordered categorical. Calling this API on a foreign frame includes the cost
 of importing its inputs. Ordinary pandas `groupby` uses its existing routing.
 
+Use `group_top_two` for the two largest float64 values within each nonnegative
+int32 group code, as in H2O Q8:
+
+```python
+winners = ma.group_top_two(frame, "id6", "v3", execution="gpu")
+```
+
+The result is an Arrow table with those two columns. Groups appear in ascending
+code order, and values descend within each group. Equal maxima can occupy both
+places, with earlier rows winning ties. A group with one eligible row returns
+that row. Null keys, null values, and NaNs drop out. Infinities participate and
+signed zeros retain their original bits. If the exclusive upper bound on codes
+is known, pass it as `cardinality` to skip a scan for the maximum. The bound
+can be up to 1,048,576 and the input must contain fewer than 2³² rows.
+
 The M4 Max benchmarks include conversion from ordinary pandas frames through
 the final pandas Series. The [paired speedup measurements](bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)
 compare the chunk-aware filter and direct join gather with the
