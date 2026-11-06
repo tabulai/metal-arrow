@@ -226,6 +226,7 @@ An unmatched customer and a customer with a missing region belong to the same
 null group. Missing amounts fail the predicate, so `rows` and `valid` agree.
 Groups follow their first qualifying fact row. Use
 `totals.sort("region_id", nulls_last=True)` for region order.
+[First-use and repeat measurements against PR #9 and stock Polars](bench/results/polars-relational/m4-max-2026-11-06-fused-star.md).
 
 ## Polars selection (proof of concept)
 
