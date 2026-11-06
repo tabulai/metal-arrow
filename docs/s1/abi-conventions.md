@@ -59,12 +59,9 @@ typedef struct ma_<op>_options {
   `ma_overflow_mode` {CHECKED, WRAP}, `ma_nan_result` {KEEP, TO_NULL},
   `ma_minmax_mode` {POSITIONAL, ARROW}, `ma_null_keys` {MATCH, NEVER} and
   `ma_output_chunking` {VALUES, SINGLE, ALIGNED_NONEMPTY}.
-- One parser, `include/ma/detail/options.hpp`, will apply the status rules
-  below, so every entry point answers the same defect with the same status.
-- Neither header exists yet. X0 sets the rules and pins today's statuses;
-  the first entry point that uses a shared enum or the new options rule (F0's
-  predicate and filter options, or S-A1's aggregation options, whichever lands
-  first) adds both headers, owned by the shared lane.
+- The predicate prototype uses `include/ma/detail/options.hpp` for the common
+  size, version, flags and reserved-word checks. Its six integer comparisons
+  are defined in `include/ma_policy.h`.
 - `abi_version` is the struct's version. A library accepts every version it
   implements. A caller that uses an enum value, flag or field added in version N
   sets `abi_version` to N, so an older library refuses the request at the

@@ -335,6 +335,51 @@ static void non_nullable_field_rejects_null_rows() {
     ma_context_release(ctx);
 }
 
+static void integer_predicate_selection() {
+    auto* ctx = context();
+    TwoColumns source(ctx);
+    auto* value = table(ctx, {source.numbers, source.words}, 6);
+    const auto where = [&](ma_table* input, int64_t index, uint32_t op, uint64_t scalar,
+                           ma_execution execution, ma_table** out) {
+        const ma_predicate_options options{sizeof(options), MA_ARROW_ABI_VERSION, op, 0, scalar, {0, 0}};
+        return ma_table_filter_where(ctx, input, index, &options, execution, out);
+    };
+    ma_table* result = nullptr;
+    CHECK(where(value, 0, MA_COMPARE_GE, 12, MA_EXECUTION_CPU, &result) == MA_OK);
+    const auto rows = read_rows(result);
+    CHECK((rows.numbers == std::vector<int64_t>{12, 13, 15}));
+    CHECK((rows.words == std::vector<std::string>{"cc", "", "e"}));
+    CHECK(column_chunks(result, 0) == 4 && column_chunks(result, 1) == 4);
+    ma_table_release(result);
+
+    // Invalid parameters fail before any allocation or output publication.
+    int8_t narrow_values[] = {-128, 0, 127};
+    Fixture small("c", 3, {nullptr, narrow_values});
+    auto* small_column = import(ctx, small);
+    auto* small_chunks = chunked(ctx, small_column, {small_column});
+    auto* narrow = table(ctx, {small_chunks}, 3);
+    auto* sentinel = reinterpret_cast<ma_table*>(uintptr_t{17});
+    const auto before = memory(ctx);
+    for (const auto run : {MA_EXECUTION_GPU, MA_EXECUTION_CPU}) {
+        CHECK(where(value, -1, MA_COMPARE_GT, 0, run, &sentinel) == MA_EINVAL);
+        CHECK(where(value, 2, MA_COMPARE_GT, 0, run, &sentinel) == MA_EINVAL);
+        CHECK(where(value, 0, 6, 0, run, &sentinel) == MA_ENOTSUP);
+        CHECK(where(value, 1, MA_COMPARE_GT, 0, run, &sentinel) == MA_ENOTSUP);
+        CHECK(where(narrow, 0, MA_COMPARE_EQ, 128, run, &sentinel) == MA_EINVAL);
+        CHECK(where(narrow, 0, MA_COMPARE_EQ, uint64_t(-129), run, &sentinel) == MA_EINVAL);
+        CHECK(sentinel == reinterpret_cast<ma_table*>(uintptr_t{17}));
+    }
+    CHECK(memory(ctx).peak_bytes == before.peak_bytes && same_accounting(before, memory(ctx)));
+    CHECK(where(narrow, 0, MA_COMPARE_EQ, uint64_t(-128), MA_EXECUTION_AUTO, &result) == MA_OK);
+    CHECK(table_info(result).num_rows == 1);
+    ma_table_release(result);
+    ma_table_release(narrow);
+    ma_chunked_release(small_chunks);
+    ma_column_release(small_column);
+    ma_table_release(value);
+    ma_context_release(ctx);
+}
+
 static void zero_columns_zero_rows_and_range_limit() {
     auto* ctx = context();
     RootSchema empty_schema({});
@@ -514,6 +559,7 @@ int main(int argc, char** argv) {
     table_selection_and_explicit_coalescing();
     validation_preserves_outputs();
     non_nullable_field_rejects_null_rows();
+    integer_predicate_selection();
     zero_columns_zero_rows_and_range_limit();
     own_table_stream_reimport();
     fork_guards();

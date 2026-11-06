@@ -813,20 +813,8 @@ Selection by_runs(RunsPtr runs) { return {std::move(runs), nullptr, {}}; }
 Selection by_picks(PicksPtr picks) { return {nullptr, std::move(picks), {}}; }
 
 bool nullable(const Schema& schema) { return (schema.flags & ARROW_FLAG_NULLABLE) != 0; }
-// A single array as a one-chunk collection, for routes over chunked views.
-class OneChunk {
-public:
-    explicit OneChunk(std::shared_ptr<const ArrayData> data) : chunks_{std::move(data)}, offsets_{0, chunks_[0]->length} {}
-    OneChunk(const OneChunk&) = delete;
-    OneChunk& operator=(const OneChunk&) = delete;
-    ChunkedView view() const { return {chunks_[0]->schema, &chunks_, &offsets_}; }
-private:
-    std::vector<std::shared_ptr<const ArrayData>> chunks_;
-    std::vector<int64_t> offsets_;
-};
 void check_indices_schema(const Schema& schema) {
-    if (schema.layout.kind != LayoutKind::Fixed || schema.dictionary || schema.format.size() != 1 ||
-        std::string_view("cCsSiIlL").find(schema.format[0]) == std::string_view::npos)
+    if (!integer_storage(schema))
         throw Error(MA_EINVAL, "take indices require a non-dictionary integer column");
 }
 void check_selection_schema(const Schema& schema) {
@@ -875,7 +863,7 @@ public:
     // Throws what a row-by-row resolve() scan throws first. Blocks of 64 rows
     // are checked branch-free; a failing block is rescanned with resolve().
     void validate(uint64_t total, bool nullable_root) const {
-        with_type([&](auto zero) { validate_as<decltype(zero)>(total, nullable_root); });
+        visit_integer_type(width_, signed_, [&](auto zero) { validate_as<decltype(zero)>(total, nullable_root); });
     }
     // Logical rows of space, after validate(): 64-bit indices are read in
     // place; narrower ones are widened into charged scratch.
@@ -890,7 +878,7 @@ public:
         }
         result->charge = reserve(context, multiply(length_, sizeof(uint64_t), "selection scratch size overflow"));
         result->storage = std::make_unique_for_overwrite<uint64_t[]>(static_cast<size_t>(length_));
-        with_type([&](auto zero) {
+        visit_integer_type(width_, signed_, [&](auto zero) {
             using T = decltype(zero);
             for (uint64_t row = 0; row < length_; ++row) {
                 T value;
@@ -902,14 +890,6 @@ public:
         return result;
     }
 private:
-    template<class Visit> void with_type(Visit&& visit) const {
-        switch (width_) {
-        case 1: signed_ ? visit(int8_t{}) : visit(uint8_t{}); break;
-        case 2: signed_ ? visit(int16_t{}) : visit(uint16_t{}); break;
-        case 4: signed_ ? visit(int32_t{}) : visit(uint32_t{}); break;
-        default: signed_ ? visit(int64_t{}) : visit(uint64_t{}); break;
-        }
-    }
     template<class T> void validate_as(uint64_t total, bool nullable_root) const {
         for (uint64_t base = 0; base < length_; base += 64) {
             const auto count = static_cast<unsigned>(std::min<uint64_t>(64, length_ - base));
@@ -1067,20 +1047,54 @@ bool every_column_nullable(const TableView& table) {
     return std::all_of(table.columns.begin(), table.columns.end(),
                        [](const ChunkedView& column) { return nullable(*column.schema); });
 }
-uint64_t selected_rows(ma_context* context, const ArrayData& selection, uint32_t mode) {
+uint64_t count_true_valid(ma_context* context, const ArrayData& selection) {
     const auto length = static_cast<uint64_t>(selection.length);
     if (!length) return 0;
     const auto mask = rows_of(context, selection);
     if (!mask.values) throw Error(MA_EBACKEND, "internal Boolean selection has no values");
     if (!mask.validity) return cpu::count_set(mask.values, 0, length);
     uint64_t chosen = 0, row = 0;
-    for (; length - row >= 8; row += 8)
-        chosen += static_cast<uint64_t>(std::popcount(static_cast<uint8_t>(mask.values[row / 8] & mask.validity[row / 8])));
-    for (; row < length; ++row) chosen += mask.valid(row) && cpu::bit(mask.values, row);
-    const uint64_t nulls = length - cpu::count_set(mask.validity, 0, length);
-    return chosen + (mode == MA_NULL_SELECTION_EMIT_NULL ? nulls : 0);
+    for (; length - row >= 64; row += 64) {
+        uint64_t values, valid;
+        std::memcpy(&values, mask.values + row / 8, sizeof(values));
+        std::memcpy(&valid, mask.validity + row / 8, sizeof(valid));
+        chosen += std::popcount(values & valid);
+    }
+    const auto tail = static_cast<unsigned>(length - row);
+    if (tail) chosen += std::popcount(cpu::load_bits(mask.values, row, tail) & cpu::load_bits(mask.validity, row, tail));
+    return chosen;
 }
+uint64_t selected_rows(ma_context* context, const ChunkedView& selector, uint32_t mode) {
+    uint64_t rows = 0;
+    for (const auto& chunk : *selector.chunks) {
+        rows += count_true_valid(context, *chunk);
+        if (mode == MA_NULL_SELECTION_EMIT_NULL) rows += static_cast<uint64_t>(chunk->null_count);
+    }
+    return rows;
+}
+
 } // namespace
+
+namespace ma::detail::selection {
+// For GPU predicates, selector is the key itself. All routes publish the
+// table only after every output column has been built successfully.
+TablePtr filter_table(ma_context* context, const TableView& source, const ChunkedView& selector,
+                      uint32_t mode, bool on_gpu, const gpu::IntegerPredicate* predicate) {
+    uint64_t rows = 0;
+    std::vector<ChunkedPtr> columns;
+    columns.reserve(source.columns.size());
+    if (on_gpu) {
+        auto filtered = gpu::filter(context, source.columns, selector, mode, predicate);
+        rows = filtered.rows;
+        for (size_t index = 0; index < filtered.columns.size(); ++index)
+            columns.push_back(make_chunked(context, source.columns[index].schema, std::move(filtered.columns[index])));
+    } else {
+        rows = selected_rows(context, selector, mode);
+        for (const auto& column : source.columns) columns.push_back(filter_chunked(context, column, selector, mode));
+    }
+    return make_table(context, source.schema, std::move(columns), static_cast<int64_t>(rows), {});
+}
+} // namespace ma::detail::selection
 
 namespace ma::detail {
 using selection::chunks_of;
@@ -1191,6 +1205,16 @@ ma_status ma_chunked_filter(ma_context* context, const ma_chunked_column* values
         *out = filter_chunked(context, source, mask, mode).release();
     });
 }
+ma_status ma_chunked_filter_count(ma_context* context, const ma_chunked_column* selection,
+                                  ma_execution execution, uint64_t* out) {
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "filter count output pointer is null");
+        const bool on_gpu = cpu::gpu_route(execution);
+        const auto mask = chunked_data(selection, context);
+        check_selection_schema(*mask.schema);
+        *out = on_gpu ? gpu::filter_count(context, mask) : selected_rows(context, mask, MA_NULL_SELECTION_DROP);
+    });
+}
 ma_status ma_chunked_combine(ma_context* context, const ma_chunked_column* values, ma_execution execution,
                              ma_column** out) {
     return api(context, [&] {
@@ -1233,20 +1257,7 @@ ma_status ma_table_filter(ma_context* context, const ma_table* table, const ma_c
         const auto source = table_data(table, context);
         const auto mask = chunked_data(selection, context);
         validate_selection(mask, static_cast<uint64_t>(source.rows), mode, every_column_nullable(source));
-        uint64_t rows = 0;
-        std::vector<ChunkedPtr> columns;
-        columns.reserve(source.columns.size());
-        if (gpu) {
-            auto filtered = gpu::filter(context, source.columns, mask, mode);
-            rows = filtered.rows;
-            for (size_t index = 0; index < filtered.columns.size(); ++index)
-                columns.push_back(make_chunked(context, source.columns[index].schema, std::move(filtered.columns[index])));
-        } else {
-            for (const auto& chunk : *mask.chunks) rows += selected_rows(context, *chunk, mode);
-            for (const auto& column : source.columns) columns.push_back(filter_chunked(context, column, mask, mode));
-        }
-        auto result = make_table(context, source.schema, std::move(columns), static_cast<int64_t>(rows), {});
-        *out = result.release();
+        *out = filter_table(context, source, mask, mode, gpu).release();
     });
 }
 ma_status ma_table_combine(ma_context* context, const ma_table* table, ma_execution execution, ma_table** out) {

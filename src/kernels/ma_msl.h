@@ -3,6 +3,7 @@
 #define MA_MSL_H
 
 #include <metal_stdlib>
+#include "ma_kernels.h"
 using namespace metal;
 
 // MSL has no 64-bit SIMD shuffles or scans: move ulong values as two halves.
@@ -42,6 +43,44 @@ inline MAWide ma_simd_exclusive(MAWide inclusive, ushort lane) {
 // Arrow bitmaps are LSB-first.
 inline bool ma_bit(device const uchar* bits, ulong index) {
     return ((bits[index >> 3] >> (index & 7)) & 1) != 0;
+}
+
+// Last nonempty chunk whose first logical row is <= row.
+inline uint ma_find(device const MAChunk* chunks, uint count, ulong row) {
+    uint low = 0, high = count;
+    while (high - low > 1) {
+        const uint middle = low + (high - low) / 2;
+        if (chunks[middle].first <= row) low = middle;
+        else high = middle;
+    }
+    return low;
+}
+
+// A 32-bit validity word from a normalized bitmap, without reading beyond its
+// logical last byte. A missing bitmap means every input row is valid.
+inline uint ma_filter_valid_word(device const uchar* validity, ulong byte_first, ulong byte_count) {
+    if (!validity) return 0xffffffffu;
+    uint bits = 0;
+    for (uint byte = 0; byte < 4; ++byte) {
+        const ulong index = byte_first + byte;
+        if (index >= byte_count) break;
+        bits |= uint(validity[index]) << (8 * byte);
+    }
+    return bits;
+}
+
+// Merge per-thread filter counts into at most one device atomic per threadgroup.
+// Every thread participates, including lanes beyond the logical input.
+inline void ma_add_count(uint selected, threadgroup uint* partials, device atomic_uint* result,
+                         uint tid, ushort lane, ushort group) {
+    const uint subtotal = simd_sum(selected);
+    if (lane == 0) partials[group] = subtotal;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        uint total = 0;
+        for (uint i = 0; i < MA_GPU_SIMD_GROUPS; ++i) total += partials[i];
+        if (total) atomic_fetch_add_explicit(result, total, memory_order_relaxed);
+    }
 }
 
 #endif

@@ -97,15 +97,23 @@ class Context:
             self.handle = None
 
     # -- PyArrow -> native ------------------------------------------------
-    def import_array(self, array, field):
-        """Snapshot one pa.Array; returns (column handle, copied bytes)."""
+    def import_array(self, array, field, *, immutable_bounds=None):
+        """Import one pa.Array and return (column handle, copied bytes).
+
+        For the strict integer import the Arrow owner must pin both immutable
+        allocations. Bounds are (values base, size, validity base, size).
+        """
         exported, schema = f.ArrowArray(), f.ArrowSchema()
-        array._export_to_c(c.addressof(exported))
-        field._export_to_c(c.addressof(schema))
         handle = c.c_void_p()
         try:
-            self.check(self.lib.ma_column_import(self.handle, c.byref(exported), c.byref(schema), None,
-                                                 c.byref(handle)))
+            array._export_to_c(c.addressof(exported))
+            field._export_to_c(c.addressof(schema))
+            if immutable_bounds is None:
+                self.check(self.lib.ma_column_import(self.handle, c.byref(exported), c.byref(schema),
+                                                     None, c.byref(handle)))
+            else:
+                self.check(self.lib.ma_column_import_integer_nocopy(self.handle, c.byref(exported), c.byref(schema),
+                                                                    *immutable_bounds, c.byref(handle)))
         finally:
             f.release_export(exported)
             f.release_export(schema)
@@ -113,13 +121,15 @@ class Context:
         self.lib.ma_column_get_info(handle.value, c.byref(info))
         return handle.value, info.copied_bytes
 
-    def import_chunked(self, chunked):
+    def import_chunked(self, chunked, *, import_array=None):
         """pa.ChunkedArray -> (chunked handle, copied bytes)."""
         field = pa.field("", chunked.type)
+        if import_array is None:
+            import_array = self.import_array
         chunks, copied = [], 0
         try:
             for chunk in chunked.chunks:
-                handle, nbytes = self.import_array(chunk, field)
+                handle, nbytes = import_array(chunk, field)
                 chunks.append(handle)
                 copied += nbytes
             schema = f.ArrowSchema()

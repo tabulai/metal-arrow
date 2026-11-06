@@ -29,13 +29,19 @@ public:
 private:
     Impl* impl_ = nullptr;
     friend BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t, Fill);
+    friend BufferPtr wrap_immutable(ma_context*, const void*, uint64_t, const void*, uint64_t, std::shared_ptr<void>);
 };
 
 uint64_t padded_capacity(uint64_t logical, ma_context* context = nullptr);
 Reservation reserve(ma_context*, uint64_t bytes);
 // Metal storage may reuse an idle cached buffer of the same capacity.
 BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t logical, Fill = Fill::zero);
+// Only entire VM pages within the producer's witnessed immutable allocation
+// may be exposed to Metal. The logical view can start at an interior byte.
+BufferPtr wrap_immutable(ma_context*, const void* bytes, uint64_t length, const void* owner_base,
+                         uint64_t owner_size, std::shared_ptr<void> producer);
 ReadView read(const ma_buffer*, ma_context* expected = nullptr);
+uint64_t owned_capacity(const ma_buffer*);
 // The native Metal resource behind a buffer: offset is the buffer's first byte
 // within that resource. MA_ENOTSUP for storage without a Metal resource.
 struct DeviceView { void* resource; uint64_t offset; uint64_t size; };

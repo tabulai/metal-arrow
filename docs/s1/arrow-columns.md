@@ -35,6 +35,14 @@ terminal offset, including nested empties. Chunk boundaries and dictionary
 contents remain separate. This is the native counterpart of S0's PyArrow 20
 empty-sliced-chunk normalization policy, now tested through Arrow C consumers.
 
+After bounding the bitmap's address range, the importer counts validity a word
+at a time. Byte-aligned bitmaps are copied directly and their tail bits masked;
+unaligned bitmaps use a bounded word-wise repack. Copy and bitmap destinations
+are fully overwritten, so their logical bytes need no initial zero fill; their
+padding is still zeroed. A missing all-null values buffer still uses zero-filled
+storage. These choices preserve the same snapshot, null-count validation and
+tail-bit normalization as the earlier bit-at-a-time implementation.
+
 The importer checks layout/count consistency, checked sizes/ranges, bitmap null
 counts, monotonic nonnegative offsets, defined dictionary indices and UTF-8 in
 valid string values. It preserves nullability flags without treating physical
@@ -48,11 +56,11 @@ arbitrary foreign pointers safe.
 
 `ma_column_import` consumes both ArrowArray and ArrowSchema roots only on success.
 It marks their original `release` pointers NULL, releases their producer resources
-on the calling thread, and publishes a fully owned column. On failure, neither
+on the calling thread, and publishes a column retaining its storage. On failure, neither
 root nor the caller's output handle changes. Producer release callbacks must not
-throw. No foreign callbacks are retained in successful native columns.
+throw.
 
-Foreign payload is always snapshotted. The one exception is the context's own
+The generic importer snapshots foreign payload. It recognizes the context's own
 exports ([ADR 0007](../adr/0007-own-export-reimport.md)): every live exported
 native buffer is registered by its first byte for as long as its export owner
 lives. After the usual full validation, a buffer whose normalized bytes are
@@ -71,15 +79,34 @@ rows than the native buffer holds), a substituted buffer pointer or an export of
 another context fails the exact match and that buffer is snapshotted as before.
 Buffers that still match in the same import stay shared, so `copied_bytes` reports
 exactly what was copied. Retained buffers are already charged to the context and
-are not reserved again. `owned_capacity_bytes` still covers the whole tree.
+are not reserved again. `owned_capacity_bytes` covers owned storage in the tree.
 
 AUTO retains matches and snapshots the rest. ALWAYS snapshots everything. NEVER
 succeeds only when nothing would be copied, i.e. for unmodified own exports. Any
 array with a payload byte to copy (foreign memory, a consumer slice, another
 context) returns `MA_ENOTSUP` without consuming its roots. A stream fails at its
-first such chunk. Foreign producers are never borrowed: their physical
-capacities and mutability conventions are unknown. Source allocation capacity is
-unknown, and configured external headroom must cover source heaps.
+first such chunk. For this generic entry point, external headroom must cover
+foreign source heaps whose capacity is unknown.
+
+`ma_column_import_integer_nocopy` is a separate strict Metal entry point for
+plain integer keys. Its caller supplies the allocation bounds for values and
+validity and guarantees those bytes remain immutable and alive through the
+Arrow producer's release. The Polars adapter establishes this by comparing
+the actual buffer addresses to exact Python `bytes` owners and pinning those
+owners in the Arrow array. A read-only NumPy or Arrow view can still have
+writable aliases, so it cannot establish ownership by itself.
+
+Registration checks the whole page-rounded span and binds only the logical
+integer and bitmap ranges used by the kernels. Adjacent buffers that share a
+page within the same owner can share one Metal registration. Each span must
+fit inside its owner and one readable VM region. The adapter can snapshot an
+ineligible chunk in `auto` mode. [Apple's Metal buffer requirements](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28bytesnocopy%3Alength%3Aoptions%3Adeallocator%3A%29)
+
+Each Metal resource retains the Arrow producer through its deallocator.
+The context charges wrapped page capacity as borrowed storage, and these
+resources bypass the writable allocation cache. The prepared key reports
+logical bytes copied and shared. A large IPC bytes object backing a small
+key slice stays alive in its entirety while the resource needs it.
 
 Every exported array and schema has independent native release state. Repeated
 exports share immutable native payload buffers without duplicating their budget

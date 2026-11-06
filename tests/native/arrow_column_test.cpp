@@ -76,11 +76,12 @@ struct Export {
         if (schema.release) schema.release(&schema);
     }
 };
-static ma_context* context(uint64_t limit = 16 << 20) {
+static ma_context* context(uint64_t limit = 16 << 20, uint32_t flags = 0) {
     ma_context_options options{};
     options.struct_size = sizeof(options);
     options.abi_version = MA_RUNTIME_ABI_VERSION;
     options.storage_kind = storage_kind;
+    options.flags = flags;
     options.memory_limit_bytes = limit;
     ma_context* result = nullptr;
     CHECK(ma_context_create(&options, &result) == MA_OK);
@@ -186,6 +187,68 @@ static void slices_nulls_and_exact_release() {
     CHECK(null_output.array.n_buffers == 0 && null_output.array.null_count == 4);
     ma_column_release(column);
     ma_context_release(ctx);
+}
+
+// Every bit offset and boundary length, including dirty tail bits, must give
+// the same snapshot as a bit-at-a-time reference even on poisoned storage.
+static void bitmap_snapshot_boundaries() {
+    for (const uint32_t flags : {0u, MA_CONTEXT_POISON_UNWRITTEN}) {
+        auto* ctx = context(16 << 20, flags);
+        for (int offset = 0; offset < 16; ++offset) {
+            for (const int length : {0, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 127, 128, 129, 511}) {
+                for (int pattern = 0; pattern < 4; ++pattern) {
+                    const auto input_bytes = static_cast<size_t>((offset + length + 7) / 8);
+                    const auto output_bytes = static_cast<size_t>((length + 7) / 8);
+                    std::vector<unsigned char> valid(input_bytes), values(input_bytes);
+                    std::vector<unsigned char> expected_valid(output_bytes), expected_values(output_bytes);
+                    for (size_t i = 0; i < input_bytes; ++i) {
+                        valid[i] = pattern == 0 ? 0 : pattern == 1 ? 0xff : static_cast<unsigned char>(i * 73 + 0x95);
+                        values[i] = static_cast<unsigned char>(i * 41 + 0xdb);
+                    }
+                    int64_t nulls = 0;
+                    for (int row = 0; row < length; ++row) {
+                        const auto input = offset + row;
+                        const bool is_valid = (valid[input / 8] >> (input % 8)) & 1u;
+                        const bool value = (values[input / 8] >> (input % 8)) & 1u;
+                        nulls += !is_valid;
+                        if (is_valid) expected_valid[row / 8] |= static_cast<unsigned char>(1u << (row % 8));
+                        if (value) expected_values[row / 8] |= static_cast<unsigned char>(1u << (row % 8));
+                    }
+                    // Alternate unknown and declared counts, exercising both
+                    // bitmap counting and the consistency check.
+                    Fixture input("b", length, {valid.data(), values.data()}, offset,
+                                  pattern == 2 ? -1 : nulls);
+                    auto* column = import(ctx, input);
+                    CHECK(info(column).null_count == nulls);
+                    CHECK(info(column).copied_bytes == output_bytes * (nulls ? 2 : 1));
+                    Export result;
+                    CHECK(ma_column_export(column, &result.array, &result.schema) == MA_OK);
+                    CHECK(result.array.offset == 0 && result.array.null_count == nulls);
+                    if (output_bytes) {
+                        CHECK(std::memcmp(result.array.buffers[1], expected_values.data(), output_bytes) == 0);
+                        if (nulls) CHECK(std::memcmp(result.array.buffers[0], expected_valid.data(), output_bytes) == 0);
+                        else CHECK(!result.array.buffers[0]);
+                    }
+                    ma_column_release(column);
+                }
+            }
+        }
+        // A bogus declared count must still fail before consuming the input.
+        unsigned char valid[] = {0xff, 0xfe, 0xff};
+        unsigned char values[] = {0xff, 0xff, 0xff};
+        Fixture wrong("b", 17, {valid, values}, 3, 0);
+        failure(ctx, wrong);
+        // An entirely null array may omit its values buffer; this route must
+        // remain zero-filled even when other snapshot buffers are unfilled.
+        unsigned char no_valid = 0;
+        Fixture missing_values("l", 3, {&no_valid, nullptr}, 0, 3);
+        auto* column = import(ctx, missing_values);
+        Export result;
+        CHECK(ma_column_export(column, &result.array, &result.schema) == MA_OK);
+        for (size_t row = 0; row < 3; ++row) CHECK(at<int64_t>(result.array.buffers[1], row) == 0);
+        ma_column_release(column);
+        ma_context_release(ctx);
+    }
 }
 
 static void retained_nested_exports_and_threads() {
@@ -654,6 +717,7 @@ static void own_exports_reimport_without_copying() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage_kind = MA_BUFFER_METAL;
     slices_nulls_and_exact_release();
+    bitmap_snapshot_boundaries();
     retained_nested_exports_and_threads();
     dictionaries_and_lists();
     empty_recursive_variable_arrays();

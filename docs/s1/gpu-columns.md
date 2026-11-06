@@ -8,6 +8,10 @@ points in [`ma_arrow.h`](../../include/ma_arrow.h) run Metal kernels:
 | Family | Entry points | GPU layouts |
 |---|---|---|
 | Selection | `ma_{column,chunked,table}_{take,filter}`, `ma_{chunked,table}_combine` | null, Boolean, fixed-width (any width, zero included) and struct trees, including dictionary codes |
+| Predicate filter | `ma_table_filter_where` | One plain signed or unsigned 8–64 bit integer key. Payloads follow the selection rules. |
+| Filter count | `ma_chunked_filter_count` | Boolean mask, nulls dropped. Returns a scalar row count. |
+| Predicate count | `ma_chunked_count_where` | One plain signed or unsigned 8–64 bit integer key. Counts valid rows satisfying a scalar comparison. |
+| Batched predicate count | `ma_chunked_count_where_many` | One integer key, up to 1,024 comparisons, one count per comparison in caller order. |
 | Sorting | `ma_{column,chunked,table}_sort_indices` | numeric, temporal, decimal, Boolean, dictionary and null keys |
 | Inversion | `ma_{column,chunked}_invert_permutation` | every index type the CPU accepts |
 
@@ -38,7 +42,7 @@ the reads.
 
 ## Routes
 
-Every route checks data and counts nulls on the GPU, then plans its outputs on
+The materializing selection routes check data and count nulls on the GPU, then plan their outputs on
 the host as the CPU builder does. The host sums each node's per-threadgroup null
 counts, sizes its validity and values buffers, retains a dictionary, and computes
 copied bytes, page-padded capacity and empty arrays. It reserves each output
@@ -50,7 +54,9 @@ outputs skip the zero fill.
 | Route | Command buffers |
 |---|---|
 | take | (1) index check to global rows, first failing row per kind, dictionary chunk tracking, null counts; (2) gathers |
-| filter | (1) selection flags and their exclusive scan; (2) compaction to source rows, null counts; (3) gathers |
+| filter / filter_where | Eligible single-chunk fixed-width filters use (1) selection words, null counts and scan, then (2) direct scatter or compaction and gathers. Other nonempty cases use (1) selection and scan, (2) compaction and null counts, then (3) gathers. |
+| filter_count / count_where | One reduction dispatch in one command buffer for a nonempty mask or key. Empty inputs return zero with no dispatch. |
+| count_where_many | One dispatch in one command buffer for the entire nonempty batch. Zero rows or zero predicates require no dispatch. |
 | combine | (1) null counts; (2) gathers |
 | sort_indices | per key, least significant first: (1) record encoding; then per radix key (2) a gather by the current positions and the digit histograms and (3) every needed digit pass; one more to write the identity when no key reorders anything |
 | invert permutation | (1) check: seen bitmap, first negative and out-of-range rows, null counts; (2) the scatter, or, when a repeat and a range failure both occur, a recheck of the rows before the range failure, which then reports the first failure |
@@ -69,7 +75,65 @@ dictionary, or an empty dictionary when there is none.
 **Filter.** Flags mark selected rows, and emitted nulls under
 `MA_NULL_SELECTION_EMIT_NULL`. The raw scan kernels turn them into output
 positions. Each values chunk's output is the range of positions between its
-chunk boundaries, so the output keeps the values chunking.
+chunk boundaries, so the output keeps the values chunking. When the mask and
+every values column have exactly one chunk, the filter instead packs the
+selection into 32-bit words, scans their population counts and computes each
+selected row's within-word rank. This avoids expanding one flag and one scanned
+position per input row; the multi-chunk and empty cases keep the original path.
+For one to four fixed-width, non-dictionary columns with that single-chunk
+layout, a prototype also counts output nulls while packing the mask. The host
+then reserves exact-size outputs, and the second command buffer compacts and
+gathers them. Other layouts, wider tables, and tight budgets that cannot reserve
+the extra count scratch use the established three-buffer route. All paths
+preserve output bytes and null handling.
+
+For that two-buffer route, when every fixed-width column has width 1, 2, 4, 8
+or 16 bytes, a direct-scatter prototype writes each selected input row to its
+final output position instead of materializing int64 row positions. Nullable
+output validity is built as packed fragments with 32-bit atomic OR into a
+zeroed bitmap; output null payloads remain zero. A four-column frame can share
+the rank calculation in one payload kernel. If its small optional descriptor
+cannot be admitted, four independent scatter kernels run instead. Other widths
+retain the two-buffer compact-and-gather path.
+
+**Integer predicate filter.** `ma_table_filter_where` takes a predicate column
+index and versioned `ma_predicate_options`. It compares a signed or unsigned
+integer key with a same-type scalar and drops null keys. A Metal SIMD group
+compares 32 rows and packs the comparison results into one word. Eligible
+single-chunk payloads use the same count, scan and direct scatter described
+above. Other supported payloads also use packed predicate words. At each
+payload chunk boundary, the scanned word count plus the number of preceding
+set bits gives the exact boundary in the output. This preserves independently
+chunked columns, including empty chunks. The CPU reference builds one budgeted
+Boolean bitmap shared across the existing table filter.
+
+**Filter count.** Each thread counts set bits in the intersection of the
+Boolean values and validity words. Chunk descriptors index words within each
+physical bitmap, so the final word of each chunk is bounded by its own row
+count. Each threadgroup sums locally and adds its subtotal to one 32-bit
+counter. The existing forced-GPU row limit bounds that counter. The synchronous
+call returns the result as a 64-bit count. GPU scratch occupies 48 bytes per
+nonempty chunk plus a four-byte result, in two page-rounded allocations.
+The CPU route accumulates directly into a 64-bit count.
+
+**Integer predicate count.** `ma_chunked_count_where` takes the same comparison
+options as the predicate filter. Each SIMD group reads up to 32 consecutive
+integers within a chunk and counts valid lanes that satisfy the comparison.
+The threadgroup reduction, scalar readback and GPU row limit are shared with
+the Boolean count. This route needs only the chunk descriptors and a four-byte
+result. The CPU route also accumulates matches directly.
+
+**Batched integer predicate counts.** The single-predicate case uses the
+scalar kernel. For two through eight predicates, each lane loads a valid key
+once, evaluates each comparison and accumulates its own counts. The kernel
+reduces these within each threadgroup before adding to the result counters.
+For nine through 1,024 predicates, the host sorts the distinct thresholds.
+The kernel locates each valid key by binary search and increments a
+threadgroup-local histogram. Separate bins count equality with a threshold
+and values between adjacent thresholds, including the two end intervals.
+After one readback, a prefix sum of the bins gives exact counts for all six
+operators, including repeated predicates and signed and unsigned extrema.
+The CPU batch reference shares the threshold ordering and result reconstruction.
 
 **Combine.** One identity segment per column covers every row in order, and the
 nonempty chunks are its referenced chunks.
@@ -107,7 +171,10 @@ allocation page-rounded:
 |---|---|
 | every route | a chunk table (48 bytes per nonempty chunk) per read node; 4 bytes per 256 rows per output node with nulls |
 | take | 8 bytes per index row; per dictionary column, 4 bytes per index chunk plus 4 bytes per (index chunk, value chunk) pair |
-| filter | 16 bytes per selection row, 8 per scan tile and 8 per selected row |
+| filter | multi-chunk: 16 bytes per selection row, 8 per scan tile and 8 per selected row; single-chunk: 20 bytes per 32-row word, 8 per 1024-word scan tile and, except on direct scatter, 8 per selected row, plus small totals. The fused prototype adds 48 bytes per column and 4 bytes per column per 8192 input rows; the shared four-column scatter can use another 192 bytes. Allocations are page-rounded |
+| filter_where | Nonempty inputs use the packed word, scan and output scratch described above across all chunk layouts. The adapter imports each input column once. |
+| filter_count / count_where | One chunk table and one four-byte counter for nonempty input. |
+| count_where_many | One chunk table. Small batches use four bytes per predicate for counters. Larger batches use eight bytes per distinct threshold and four bytes per histogram bin (twice the distinct threshold count plus one). |
 | sort_indices | per key, 4 or 8 bytes per row per radix key and 8 per dictionary entry, plus the raw sort's scratch and a gathered copy of the key |
 | invert permutation | one bit per row and 4 bytes per 256 rows |
 

@@ -20,8 +20,8 @@ the CPU), whose composition reproduces metal-graph's `Graph::build` byte for
 byte.
 Schemas, nested layouts, dictionaries and metadata survive owned snapshot
 imports, independently retained exports, native selection and table streams.
-Python packaging, GPU routes for strings, lists and factorization, measured AUTO
-routing and production consumer adapters are still to come.
+GPU routes for strings, lists and factorization, measured AUTO routing and
+production consumer adapters are still to come.
 
 **S0 is complete for two reference environments**: feasibility contracts,
 native interchange experiments and incumbent application baselines. The
@@ -92,8 +92,9 @@ python3 -B -m unittest discover -s tests/s1 -p test_metal_graph_csr.py -v
 Without the oracle that suite is skipped as unavailable. See the
 [construction contract](docs/s1/construction.md).
 `include/ma_arrow.h` adds columns, exact schemas, chunk collections and Arrow C
-arrays/streams. Arrow imports snapshot under AUTO/ALWAYS; NEVER rejects. Exports
-share native storage and outlive their original handles. See the
+arrays/streams. Foreign Arrow imports snapshot under AUTO/ALWAYS; NEVER succeeds
+only when no copying is needed, such as a qualifying re-import of this context's
+own exports. Exports share native storage and outlive their original handles. See the
 [Arrow contract](docs/s1/arrow-columns.md) for supported layouts and memory limits.
 Column and chunk take/filter keep the values schema exactly, retain dictionaries
 and validate indices before allocating; see the [selection contract](docs/s1/selection.md)
@@ -121,6 +122,152 @@ python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
 ```
 
 These use the experimental C ABI from this checkout. AUTO continues to select CPU.
+
+## Polars selection (proof of concept)
+
+Install the optional dependency with `pip install '.[polars]'`. The explicit
+adapter supports eager Polars Series and DataFrames whose columns are 8–64 bit
+integers or 32/64 bit floats:
+
+```python
+import polars as pl
+from metal_arrow import polars as mapl
+
+frame = pl.DataFrame({"a": [1, 2, None, 4], "b": [1.5, 2.5, 3.5, 4.5]})
+taken = mapl.take(frame, [3, None, -4])
+filtered = mapl.filter(frame, frame["a"] > 1)
+filtered_on_gpu = mapl.filter_where(frame, "a", ">", 1, execution="gpu")
+rows_kept = mapl.filter_count(frame, frame["a"] > 1, execution="gpu")
+rows_from_predicate = mapl.count_where(frame, "a", ">", 1, execution="gpu")  # 2
+```
+
+`take` accepts integer positions, including negative and null positions;
+`filter` accepts Boolean masks and drops null mask entries. A length-one mask
+broadcasts through Polars. Results retain the Polars container type, names and
+dtypes. Expressions, lazy queries and other dtypes are outside this experiment.
+There is no patching or automatic acceleration of Polars operations.
+
+`filter_where` compares a named integer column with an in-range integer
+scalar using `==`, `!=`, `<`, `<=`, `>` or `>=`. For a Series, pass its
+name or `None`. A null predicate drops the row. Metal evaluates the comparison
+while packing the selection bits, saving the Polars mask allocation and import.
+Float payload columns are supported alongside an integer predicate.
+
+`filter_count` returns a Python integer equivalent to the height of a filtered
+DataFrame or the length of a filtered Series. It reads the input height and
+snapshots only the Boolean mask, so any eager Polars payload dtype is supported.
+True entries count, and false or null entries contribute zero. A length-one
+mask broadcasts over the input.
+
+`count_where` counts matches directly from an integer key and returns a Python
+integer. It accepts the same comparisons as `filter_where`. Only the key is
+snapshotted, so the other columns can have any dtype. Metal skips null keys
+and reduces the matches in one dispatch. Empty input returns zero.
+
+For several counts on the same data, prepare the key once. Each call reads
+the snapshot taken at preparation, even if the original column's backing
+memory changes. Leaving the `with` block releases the snapshot.
+
+```python
+with mapl.prepare_count_where(frame, "a", execution="gpu") as key:
+    above_one = key.count_where(">", 1)   # 2
+    below_four = key.count_where("<", 4)  # 2
+    counts = key.count_where_many([(">", 1), ("<", 4), ("==", 4)])  # (2, 2, 1)
+```
+
+`count_where_many` accepts up to 1,024 comparisons and returns a tuple of
+Python integers in the supplied order. On Metal a nonempty batch reads the
+key in one pass and returns all counts together. Null keys contribute zero.
+
+If a frame already shares its integer key with immutable Python `bytes`,
+Metal can import the key directly. One example is an uncompressed Arrow IPC
+file already in memory.
+
+```python
+import pyarrow as pa
+
+table = pa.ipc.open_file(pa.BufferReader(ipc_bytes)).read_all()
+frame = pl.from_arrow(table, rechunk=False)
+with mapl.prepare_count_where(frame, "amount", execution="gpu",
+                              import_mode="auto", immutable_owner=ipc_bytes) as key:
+    counts = key.count_where_many([(">", 0), ("==", 42)])
+    copied, shared = key.copied_bytes, key.zero_copy_bytes
+```
+
+`auto` checks the actual addresses of the values and validity bitmap and
+snapshots any ineligible chunk. Use `import_mode="zero_copy"` to require
+direct import. Each page span Metal wraps must fit in the supplied owner and
+a readable VM region. Sliced bitmaps must already start on a byte boundary
+and have zero unused tail bits. The default mode is `snapshot`. Holding a
+prepared key can keep the entire IPC bytes object alive until close. The
+counters above report logical key bytes.
+
+By default the adapter requests Metal when available and CPU otherwise;
+`execution="cpu"`, `"gpu"`, or `"auto"` explicitly selects a native route
+(`"auto"` currently selects CPU). A requested GPU route does not silently fall
+back. One-shot operations snapshot the foreign buffers they read because
+Polars can share mutable NumPy memory. Polars handles scalar mask broadcasts
+for materializing filters.
+
+```sh
+PYTHONPATH=python python3 -B -m unittest discover -s tests/polars -v
+PYTHONPATH=python python3 -B -m bench.polars_poc.selection --rows 1M,4M,16M --repeat 7
+PYTHONPATH=python python3 -B -m bench.polars_poc.predicate --rows 16M --density 0.5 --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.filter_count --rows 1M,4M,16M --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.count_where --rows 1M,4M,16M --density 0.5 --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --rows 1M,4M,16M --predicates 1,2,3,4,5,6,7,8,10,12,16,24,32,48,64 --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --fused --rows 1M,4M,16M --predicates 1,2,4,8,16,32,64,128,256 --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --repeat 15
+```
+
+On a 16.8M-row IPC-backed frame, guarded zero-copy Metal first beat a single
+Polars query at 12 and 14 predicates in two runs. Registering fresh IPC owners
+for the first time put the crossover at 15 for both zero-copy and copying
+Metal imports. All three routes used the same four-chunk key. With ordinary
+single-chunk input, explicitly freezing the key before borrowing it first won
+at a tested size of 24. The normal snapshot first won at 15 in that control.
+[Zero-copy sweep](bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count.md),
+[first-use control](bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-fresh.md)
+and [ordinary-frame control](bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-ordinary.md).
+
+With a single-chunk 16.8M-row Int64 key on the M4 Max, the fused batch overtook one
+Polars query at nine predicates in the first sweep and ten in the second.
+At 64 predicates, the confirmation medians were 3.57 ms on Metal including
+the import and 20.04 ms in Polars. At 256 they were 4.23 ms and 84.46 ms.
+[Fused benchmark](bench/results/polars-poc/m4-max-2026-11-06-fused-count-many.md)
+and [confirmation run](bench/results/polars-poc/m4-max-2026-11-06-fused-count-many-confirmation.md).
+
+For separate scalar calls on the same 16.8M-row key, the initial snapshot took about
+2 ms. Prepared Metal overtook successive Polars Series sums at two predicates
+in both runs. At 4.2M rows the first win varied between three and five. At
+1.05M rows successive Polars sums were faster across the tested sizes.
+A single Polars query evaluating all predicates together was faster at every
+tested size through 256 predicates.
+[Prepared-key sweep](bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where.md),
+[confirmation run](bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where-confirmation.md)
+and [larger batches](bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where-large-batches.md).
+
+The [direct predicate count benchmark](bench/results/polars-poc/m4-max-2026-11-06-count-where.md)
+starts from the integer key on each call. At 16.8M rows on the M4 Max,
+Metal took 3.517 ms to count matches directly and 11.762 ms to materialize the
+filtered frame and read its height. Native Polars took 1.876 ms for
+`(frame["i64"] >= 0).sum()`. Building the mask in Polars and counting it on
+Metal took 2.364 ms.
+
+The [row-count benchmark](bench/results/polars-poc/m4-max-2026-11-06-filter-count.md)
+compares scalar counts with materializing a four-column filtered frame. At
+16.8M rows Metal took 0.550 ms for the scalar and 10.260 ms for filter plus
+height. Native Polars `mask.sum()` took 0.327 ms and the adapter CPU count
+took 0.161 ms on that prebuilt mask.
+
+The recorded M4 Max workloads show gains from faster imports, packed selection
+and a direct-scatter filter prototype. The [interleaved benchmark](bench/results/polars-poc/m4-max-2026-11-05-scatter-four-interleaved.md)
+and [sequential comparison](bench/results/polars-poc/m4-max-2026-11-05-scatter-four-comparison.md)
+include the input shapes, timings, limitations and reproducibility details.
+The [integer predicate benchmark](bench/results/polars-poc/m4-max-2026-11-06-predicate.md)
+includes the comparison itself. At 16.8M rows, fusion reduced the Series
+median from 5.80 to 5.06 ms and the four-column frame from 12.54 to 11.52 ms
+versus building the predicate mask in Polars and passing it to Metal.
 
 ## Transparent pandas acceleration (experimental)
 

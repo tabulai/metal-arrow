@@ -8,16 +8,6 @@
 #include "ma_msl.h"
 #include "ma_kernels.h"
 
-// The entry holding logical row `row`: the last whose first row is <= row.
-inline uint ma_find(device const MAChunk* chunks, uint count, ulong row) {
-    uint low = 0, high = count;
-    while (high - low > 1) {
-        const uint middle = (low + high) / 2;
-        if (chunks[middle].first <= row) low = middle;
-        else high = middle;
-    }
-    return low;
-}
 inline bool ma_valid(device const MAChunk& chunk, ulong local) {
     return !chunk.validity || ma_bit(chunk.validity, local);
 }

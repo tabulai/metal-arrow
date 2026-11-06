@@ -50,7 +50,19 @@ struct Filtered {
     std::vector<std::vector<ArrayPtr>> columns; // per column: one output per values chunk
     uint64_t rows;                              // selected rows, emitted nulls included
 };
-Filtered filter(ma_context*, const std::vector<ChunkedView>& columns, const ChunkedView& selection, uint32_t mode);
+struct IntegerPredicate {
+    uint32_t op;     // MA_COMPARE_* operator
+    uint64_t scalar; // in the selection column's integer type, signed values sign-extended
+};
+// With a predicate, selection is its integer operand. Drop null predicate rows.
+Filtered filter(ma_context*, const std::vector<ChunkedView>& columns, const ChunkedView& selection, uint32_t mode,
+                const IntegerPredicate* predicate = nullptr);
+// Count true, valid mask rows without materializing a selection or payload.
+uint64_t filter_count(ma_context*, const ChunkedView& mask);
+// Count valid integer keys matching the scalar predicate; no column output.
+uint64_t count_where(ma_context*, const ChunkedView& key, const IntegerPredicate& predicate);
+// Count each predicate in caller order with one traversal of the key.
+void count_where_many(ma_context*, const ChunkedView& key, const std::vector<IntegerPredicate>&, uint64_t* out);
 std::vector<ArrayPtr> combine(ma_context*, const std::vector<ChunkedView>& columns);
 // Sorting positions of count rows, keys most significant first; null for no rows.
 BufferPtr sort_indices(ma_context*, std::vector<Key>& keys, uint64_t count, uint32_t null_placement);

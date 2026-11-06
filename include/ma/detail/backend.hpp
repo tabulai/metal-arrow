@@ -22,4 +22,6 @@ struct RawAllocation {
 // Called only after checked capacity and budget reservation. Never called for
 // CPU storage. A disabled build returns MA_ENOTSUP without driver initialization.
 RawAllocation allocate_metal(uint64_t capacity);
+// Wrap a verified, page-aligned span without transferring ownership of the pages.
+RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer);
 }

@@ -1,0 +1,623 @@
+{
+  "provenance": {
+    "utc": "2026-11-06T02:18:14.118691+00:00",
+    "machine": "Apple M4 Max",
+    "memory_bytes": 137438953472,
+    "macos": "26.6.2",
+    "python": "3.13.3",
+    "polars": "1.44.2",
+    "pyarrow": "20.0.0",
+    "numpy": "2.5.2",
+    "polars_threads": 16,
+    "git_head": "b58fb6d45799104c94ffb32cc44bfdad9445227d",
+    "git_dirty": true,
+    "source_sha256": {
+      "python/metal_arrow/polars.py": "50e55024c4dc0ca65fba35fb59eee8a3f565036115f2339ebb8384ced18c5cbf",
+      "src/column/column.cpp": "fb22df672ea31ee4901bba820fbc9e6ace96b3742191f138c12fd9ea4c0c2eb1",
+      "src/runtime/gpu_columns.cpp": "f5def9e6d477d4a966b17e62ea75e434da32d54ee260989369159f8121b61f37",
+      "src/kernels/columns.metal": "c8db6fe2652c1e09a964f825e4d58ace8de803e3abd5fe6f6cc07db5c01d2d14",
+      "src/kernels/select.metal": "54de51f5a00bb0686a254a70dc9ddf6e24c8fe0c5c94ac2301d28904059c3922",
+      "src/kernels/ma_kernels.h": "3c2f065b61b54837514712ded0ee91d1785fe78f7ff88a0cc60cc314f57cd55e",
+      "CMakeLists.txt": "78889dddce2ec8ec54f2be050f9f41a579927c23836d5a3b82c5a5d971df2269",
+      "include/ma/detail/cpu.hpp": "fe9eff8142c8fc5c8809f1a3ea0830d4f71895653a0ffc472871653d9110851a",
+      "bench/polars_poc/selection.py": "26237b151df9d39e3640a6294e1541bd08bc82d50ebbff9a97f4023a9b876c4b"
+    },
+    "library": "/Users/tunguz/Programming/metal-arrow/.build/s1/libmetalarrow.dylib",
+    "library_sha256": "f8a22e9af9320745d31c05defad96295df0bb11a16204994e6907618fb58b4e1",
+    "metal_storage": true
+  },
+  "seed": 20261105,
+  "repeat": 7,
+  "warmup": 2,
+  "method": "inputs prebuilt; eager outputs checked; snapshots each call; shuffled route order",
+  "results": [
+    {
+      "operation": "take",
+      "kind": "series",
+      "rows": 1048576,
+      "columns": 1,
+      "selector_rows": 524288,
+      "mask_nulls": null,
+      "output_rows": 524288,
+      "times": {
+        "polars": {
+          "median_ms": 1.210458,
+          "samples_ms": [
+            1.307458,
+            1.162708,
+            1.089334,
+            1.292917,
+            1.210458,
+            0.967541,
+            1.321625
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 1.33425,
+          "samples_ms": [
+            1.301708,
+            1.374333,
+            1.33425,
+            1.31275,
+            1.291375,
+            1.349625,
+            1.366208
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 1.588792,
+          "samples_ms": [
+            1.649917,
+            1.6765,
+            1.588792,
+            1.117458,
+            1.0005,
+            1.802875,
+            1.348791
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 4
+    },
+    {
+      "operation": "filter",
+      "kind": "series",
+      "rows": 1048576,
+      "columns": 1,
+      "selector_rows": 1048576,
+      "mask_nulls": 20792,
+      "output_rows": 514468,
+      "times": {
+        "polars": {
+          "median_ms": 0.276041,
+          "samples_ms": [
+            0.269375,
+            0.289125,
+            0.276041,
+            0.269042,
+            0.306958,
+            0.260792,
+            0.290583
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 1.224166,
+          "samples_ms": [
+            1.233833,
+            1.211625,
+            1.283209,
+            1.224166,
+            1.265542,
+            1.208125,
+            1.210208
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 1.0215,
+          "samples_ms": [
+            0.84575,
+            1.265167,
+            1.206125,
+            1.0105,
+            0.947833,
+            1.369625,
+            1.0215
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 7
+    },
+    {
+      "operation": "take",
+      "kind": "dataframe",
+      "rows": 1048576,
+      "columns": 4,
+      "selector_rows": 524288,
+      "mask_nulls": null,
+      "output_rows": 524288,
+      "times": {
+        "polars": {
+          "median_ms": 1.956667,
+          "samples_ms": [
+            2.167458,
+            2.041375,
+            1.797125,
+            1.9335,
+            2.042,
+            1.366291,
+            1.956667
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 5.146459,
+          "samples_ms": [
+            5.202042,
+            5.150917,
+            5.146459,
+            5.127083,
+            4.951333,
+            5.184417,
+            5.080917
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 2.688667,
+          "samples_ms": [
+            2.541958,
+            3.146958,
+            2.225417,
+            2.77,
+            2.688667,
+            2.792375,
+            2.6205
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 13
+    },
+    {
+      "operation": "filter",
+      "kind": "dataframe",
+      "rows": 1048576,
+      "columns": 4,
+      "selector_rows": 1048576,
+      "mask_nulls": 20792,
+      "output_rows": 514468,
+      "times": {
+        "polars": {
+          "median_ms": 0.457041,
+          "samples_ms": [
+            0.497375,
+            0.457041,
+            0.492291,
+            0.41125,
+            0.481208,
+            0.38325,
+            0.44975
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 4.888083,
+          "samples_ms": [
+            4.923708,
+            4.92475,
+            4.706375,
+            4.888083,
+            4.854459,
+            4.895,
+            4.730625
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 2.206,
+          "samples_ms": [
+            2.674375,
+            2.700917,
+            2.206,
+            2.087875,
+            1.801583,
+            2.241875,
+            2.188333
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 13
+    },
+    {
+      "operation": "take",
+      "kind": "series",
+      "rows": 4194304,
+      "columns": 1,
+      "selector_rows": 2097152,
+      "mask_nulls": null,
+      "output_rows": 2097152,
+      "times": {
+        "polars": {
+          "median_ms": 10.458541,
+          "samples_ms": [
+            10.376292,
+            10.27775,
+            11.161625,
+            10.458541,
+            10.957208,
+            10.185667,
+            10.648667
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 7.998459,
+          "samples_ms": [
+            7.720292,
+            8.1485,
+            8.574292,
+            7.912083,
+            7.998459,
+            8.442458,
+            7.893834
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 3.437458,
+          "samples_ms": [
+            3.495292,
+            3.462375,
+            3.180708,
+            3.382708,
+            3.437458,
+            3.356083,
+            3.859208
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 4
+    },
+    {
+      "operation": "filter",
+      "kind": "series",
+      "rows": 4194304,
+      "columns": 1,
+      "selector_rows": 4194304,
+      "mask_nulls": 83958,
+      "output_rows": 2054474,
+      "times": {
+        "polars": {
+          "median_ms": 1.74,
+          "samples_ms": [
+            1.738583,
+            1.74,
+            1.753167,
+            1.750792,
+            1.820417,
+            1.729709,
+            1.703666
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 4.966875,
+          "samples_ms": [
+            4.868542,
+            4.966875,
+            5.083958,
+            4.957,
+            4.942917,
+            5.079625,
+            5.105541
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 2.757625,
+          "samples_ms": [
+            3.005458,
+            2.4865,
+            2.757625,
+            2.779666,
+            3.03975,
+            2.71275,
+            2.294041
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 7
+    },
+    {
+      "operation": "take",
+      "kind": "dataframe",
+      "rows": 4194304,
+      "columns": 4,
+      "selector_rows": 2097152,
+      "mask_nulls": null,
+      "output_rows": 2097152,
+      "times": {
+        "polars": {
+          "median_ms": 12.285792,
+          "samples_ms": [
+            12.007708,
+            12.487042,
+            12.332791,
+            11.970166,
+            12.404334,
+            12.146291,
+            12.285792
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 26.212459,
+          "samples_ms": [
+            26.590459,
+            26.212459,
+            25.830167,
+            26.542125,
+            26.125541,
+            26.772459,
+            26.169
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 8.494875,
+          "samples_ms": [
+            8.568041,
+            9.122125,
+            8.428375,
+            8.7515,
+            7.928625,
+            8.262667,
+            8.494875
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 13
+    },
+    {
+      "operation": "filter",
+      "kind": "dataframe",
+      "rows": 4194304,
+      "columns": 4,
+      "selector_rows": 4194304,
+      "mask_nulls": 83958,
+      "output_rows": 2054474,
+      "times": {
+        "polars": {
+          "median_ms": 2.235958,
+          "samples_ms": [
+            2.235958,
+            2.18325,
+            2.375916,
+            2.348584,
+            2.138125,
+            2.091,
+            2.254458
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 19.593875,
+          "samples_ms": [
+            19.966875,
+            19.833958,
+            19.69875,
+            19.411334,
+            19.5835,
+            19.314375,
+            19.593875
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 4.585375,
+          "samples_ms": [
+            6.356083,
+            5.985041,
+            4.577042,
+            3.989875,
+            4.141541,
+            4.8595,
+            4.585375
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 13
+    },
+    {
+      "operation": "take",
+      "kind": "series",
+      "rows": 16777216,
+      "columns": 1,
+      "selector_rows": 8388608,
+      "mask_nulls": null,
+      "output_rows": 8388608,
+      "times": {
+        "polars": {
+          "median_ms": 53.430041,
+          "samples_ms": [
+            53.566959,
+            53.430041,
+            52.906666,
+            52.314417,
+            53.669333,
+            53.069625,
+            53.87225
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 39.1025,
+          "samples_ms": [
+            39.206542,
+            39.0065,
+            38.959917,
+            39.1025,
+            39.91125,
+            39.53225,
+            39.063125
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 14.381208,
+          "samples_ms": [
+            14.141417,
+            14.381208,
+            14.526125,
+            14.102375,
+            14.561625,
+            14.344542,
+            14.564708
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 4
+    },
+    {
+      "operation": "filter",
+      "kind": "series",
+      "rows": 16777216,
+      "columns": 1,
+      "selector_rows": 16777216,
+      "mask_nulls": 335267,
+      "output_rows": 8225184,
+      "times": {
+        "polars": {
+          "median_ms": 7.124083,
+          "samples_ms": [
+            7.124083,
+            7.3695,
+            7.068125,
+            7.253167,
+            7.06375,
+            6.864834,
+            7.211375
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 19.917083,
+          "samples_ms": [
+            19.972375,
+            20.159625,
+            20.226542,
+            19.917083,
+            19.789,
+            19.800208,
+            19.707875
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 6.0395,
+          "samples_ms": [
+            5.576916,
+            5.256292,
+            6.0395,
+            5.218042,
+            6.570416,
+            6.351834,
+            8.076333
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 7
+    },
+    {
+      "operation": "take",
+      "kind": "dataframe",
+      "rows": 16777216,
+      "columns": 4,
+      "selector_rows": 8388608,
+      "mask_nulls": null,
+      "output_rows": 8388608,
+      "times": {
+        "polars": {
+          "median_ms": 55.617584,
+          "samples_ms": [
+            55.617584,
+            55.415667,
+            56.116125,
+            55.3205,
+            55.5325,
+            55.887458,
+            56.001167
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 140.915875,
+          "samples_ms": [
+            141.084875,
+            138.813917,
+            140.841708,
+            140.909291,
+            141.355917,
+            140.915875,
+            140.949125
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 24.56425,
+          "samples_ms": [
+            22.81675,
+            35.472333,
+            18.185334,
+            28.98725,
+            23.024959,
+            36.535125,
+            24.56425
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 13
+    },
+    {
+      "operation": "filter",
+      "kind": "dataframe",
+      "rows": 16777216,
+      "columns": 4,
+      "selector_rows": 16777216,
+      "mask_nulls": 335267,
+      "output_rows": 8225184,
+      "times": {
+        "polars": {
+          "median_ms": 8.159208,
+          "samples_ms": [
+            8.08475,
+            8.159208,
+            8.337209,
+            8.200292,
+            8.126416,
+            8.066709,
+            8.387667
+          ]
+        },
+        "adapter_cpu": {
+          "median_ms": 77.426,
+          "samples_ms": [
+            79.421,
+            78.164917,
+            76.54025,
+            76.142584,
+            80.040042,
+            77.426,
+            76.594416
+          ]
+        },
+        "adapter_gpu": {
+          "median_ms": 18.404833,
+          "samples_ms": [
+            19.111458,
+            18.404833,
+            11.08675,
+            18.701667,
+            18.992333,
+            17.683125,
+            16.622666
+          ]
+        }
+      },
+      "gpu_operations_checked": 1,
+      "gpu_dispatches_checked": 13
+    }
+  ]
+}

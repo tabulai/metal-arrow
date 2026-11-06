@@ -1,5 +1,342 @@
 # Implementation progress
 
+## 2026-11-06 — Guarded zero-copy import for integer keys
+
+Prepared Polars keys accept `import_mode="zero_copy"` and an
+`immutable_owner` holding the original bytes. The adapter matches the actual
+value and bitmap addresses. The native importer checks logical bounds before
+reading the bitmap, verifies the page ranges, wraps those pages with Metal
+and retains the producer through the final Metal resource release.
+`import_mode="auto"` can snapshot unsupported chunks. The default is the
+existing snapshot path. Tests check buffer address identity, retained owners,
+allocation rollback, and a short bitmap witness ending at a guard page.
+
+On the M4 Max, the uniform 16,777,216-row IPC workload used four 4,194,304-row
+chunks for all three routes. The original single-chunk IPC layout crossed
+two VM regions and was ineligible for strict import on this host. Each
+successful strict preparation shared all 136,314,880 logical bytes of key
+values and validity. The matched snapshot control copied the same bytes.
+
+Across two seeded runs, zero-copy Metal's first sustained median win over a
+single Polars query was at 13 predicates for 1,048,576 rows, 12–13 for
+4,194,304 rows, and 12–14 for 16,777,216 rows. At the largest size the
+copying control first won at 14 and 13 respectively. In the 31-repetition
+run, 64 predicates took 4.820 ms on zero-copy Metal, 4.972 ms on copying
+Metal, and 16.811 ms in Polars. Median preparation took 1.111 and 2.021 ms
+on the two Metal routes. At 256 predicates the end-to-end medians were
+5.641, 5.744, and 73.186 ms. [Initial sweep](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count.md)
+and [confirmation sweep](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-confirmation.md).
+
+On first registration of newly allocated IPC owners, both Metal imports first
+won at 15 predicates at 16,777,216 rows. This test used a warm GPU runtime.
+The allocator reused four key address ranges across 1,292 owner objects.
+With an ordinary single-chunk frame, a timed key-only freeze into immutable
+bytes moved the first observed win to 24, compared with 15 for the automatic
+snapshot fallback. For IPC keys with 95% of valid values equal to zero,
+both routes first won at the tested batch of 20. All results matched PyArrow,
+and every timed Metal batch submitted one dispatch. [Fresh IPC owners](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-fresh.md),
+[ordinary input](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-ordinary.md)
+and [skewed input](../bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-skewed.md).
+
+All 32 adapter tests passed on CPU and physical Metal with Polars 1.3.0 and
+1.44.2. The native Metal and Metal ASan/UBSan suites passed 43/43 each,
+and the CPU-only suite passed 22/22.
+
+## 2026-11-06 — Counting a batch of integer predicates in one scan
+
+`PreparedCountWhere.count_where_many(predicates)` returns one count for each
+supplied comparison, in order, including duplicates. For nonempty inputs,
+Metal reads the key once and submits one dispatch. Small batches evaluate up
+to eight comparisons per lane. Larger batches sort the distinct thresholds
+and use a histogram to count keys equal to or between them. A prefix sum on
+the host recovers the requested counts. The batch limit is 1,024 predicates.
+
+Two interleaved runs on the M4 Max timed fresh preparation, computation,
+scalar readback and release on every Metal batch. Each Polars call evaluated
+the same prebuilt sum expressions together and returned the same tuple.
+At 16,777,216 rows and roughly 5% nulls, the first sustained median win over
+one Polars query was at nine predicates in one run and ten in the other.
+At 1,048,576 rows it was nine in both runs. At 4,194,304 rows it varied
+between eight and eleven. These are the first sizes to win at every larger
+sampled size, on a uniform single-chunk Int64 key.
+[Initial sweep](../bench/results/polars-poc/m4-max-2026-11-06-fused-count-many.md)
+and [confirmation sweep](../bench/results/polars-poc/m4-max-2026-11-06-fused-count-many-confirmation.md).
+
+In the 31-repetition sweep, 64 predicates over 16,777,216 rows took 3.571 ms
+for fused Metal, 20.035 ms for the Polars query and 45.487 ms for separate
+Metal calls sharing one snapshot. Of the fused time, the import took a median
+2.120 ms. With 256 predicates, the three totals were 4.230, 84.461 and
+162.139 ms. With about 95% of valid keys equal to zero, 256 predicates took
+4.682 ms on fused Metal and 86.729 ms in Polars.
+[Skewed-key benchmark](../bench/results/polars-poc/m4-max-2026-11-06-fused-count-many-skewed.md).
+
+Every measured result matched PyArrow. All 27 Polars tests passed on both CPU
+and physical Metal with Polars 1.3.0 and 1.44.2. The native Metal and Metal
+ASan/UBSan suites passed 43/43 each, and the native CPU suite passed 22/22.
+Cases cover all eight integer types, sliced and fragmented keys, extrema,
+duplicate and unsorted predicates, empty batches and the 1,024-predicate limit.
+
+## 2026-11-06 — Reusing an integer key for predicate counts
+
+`metal_arrow.polars.prepare_count_where(frame, "amount", execution="gpu")`
+owns one snapshot of the integer key. Repeated `key.count_where(op, value)`
+calls reuse its native buffers. Each nonempty call submits one command buffer
+and returns one Python integer. A `with` block releases the snapshot. A new
+preparation observes changes to the source data.
+
+On the M4 Max, the 16,777,216-row key took about 2.0 ms to prepare. With that
+cost included, two predicates beat successive Polars Series sums in both runs.
+In the 31-repetition run, two predicates took 3.692 ms on prepared Metal,
+4.025 ms as successive Series sums, and 2.123 ms in one Polars query. At 64
+predicates those medians were 42.750, 125.606 and 17.969 ms. Reimporting
+the key for every Metal count took 196.601 ms for the same 64 predicates.
+[Confirmation run](../bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where-confirmation.md)
+
+At 4,194,304 rows, the first median win over successive Series sums moved
+from three predicates to five in the second run. The first run had later
+losses at four and 16 predicates. At 1,048,576 rows the Series loop was faster
+at every batch size tested through 64. Each timing starts from an eager frame
+in a warmed process, includes preparation and release on the prepared route,
+and returns the same ordered scalar counts. Every count was checked against
+PyArrow. [Full sweep](../bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where.md)
+
+The single Polars query beat prepared Metal at all three row counts and every
+tested batch size, including 128 and 256. At 16,777,216 rows and 256 predicates
+it took 71.675 ms, compared with 136.136 ms for prepared Metal, 497.746 ms
+for successive Polars sums and 785.880 ms for successive one-shot Metal calls.
+[Large-batch results](../bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where-large-batches.md)
+
+All 25 Polars adapter tests passed on CPU and physical Metal with both Polars
+1.3.0 and 1.44.2. Tests check one import per preparation, independence from
+foreign buffer mutations, integer limits, nulls, empty and chunked inputs,
+dispatch counts and native handle cleanup.
+
+## 2026-11-06 — Direct integer predicate count
+
+`metal_arrow.polars.count_where(frame, "amount", ">=", 0, execution="gpu")`
+snapshots only the integer key and returns a Python integer. The fused kernel
+evaluates the comparison, skips nulls and reduces matches in one dispatch.
+Empty input returns zero without dispatching. The CPU reference uses the same
+comparison options and also counts directly.
+
+At 16,777,216 rows with about 5% nulls in the Int64 key, all routes returned 7,965,237
+matches. Over 15 interleaved calls on the M4 Max, the median end-to-end time
+was 3.517 ms for the fused Metal count and 11.762 ms for the Metal predicate
+filter followed by height. Native Polars took 1.876 ms for the Series sum and
+1.885 ms for the expression sum. A fresh Polars mask passed to Metal took
+2.364 ms. The direct GPU command itself took a median 1.178 ms. The full
+adapter timing includes snapshotting the key and synchronously returning the
+scalar. [Timings and methodology](../bench/results/polars-poc/m4-max-2026-11-06-count-where.md)
+
+At 4,194,304 rows the direct Metal counts took 1.215 ms for a 1% predicate
+and 1.206 ms for a 99% predicate, versus 0.498 and 0.492 ms for Polars
+Series sums. Density is the target fraction of non-null keys that match.
+[Sparse results](../bench/results/polars-poc/m4-max-2026-11-06-count-where-sparse.md)
+and [dense results](../bench/results/polars-poc/m4-max-2026-11-06-count-where-dense.md)
+
+All 21 Polars adapter tests passed on CPU and physical Metal with Polars
+1.3.0 and 1.44.2. Coverage includes all six comparisons across the eight
+supported integer types, sliced and fragmented keys, empty inputs, and one
+dispatch for nonempty keys. The native Metal and Metal ASan/UBSan suites
+passed 43/43 each, and the CPU-only suite passed 22/22.
+
+## 2026-11-06 — Fused filter and count
+
+`metal_arrow.polars.filter_count(values, mask, execution="gpu")` returns
+the number of rows kept by a Boolean mask. It imports only the mask. One
+Metal dispatch counts true and valid bits across nonempty chunks and returns
+a scalar. Empty masks return zero. The CPU route counts packed 64-bit words.
+The adapter supports scalar broadcasts and arbitrary eager payload dtypes.
+
+At 16,777,216 rows with a prebuilt mask and four payload columns, the M4 Max
+returned 8,221,039 matches in 0.550 ms on Metal. Materializing the existing
+Metal filter and reading its height took 10.260 ms. The two direct CPU routes
+were faster, with 0.327 ms for native Polars `mask.sum()` and 0.161 ms for
+the adapter CPU route. These are end-to-end medians of 15 interleaved calls.
+With fresh Polars mask objects over the same bitmaps, the medians were 0.640,
+11.459, 0.397 and 0.192 ms, respectively. [Shared-mask results](../bench/results/polars-poc/m4-max-2026-11-06-filter-count.md)
+and [fresh-mask results](../bench/results/polars-poc/m4-max-2026-11-06-filter-count-fresh.md)
+include all three sizes, timings and measurement boundaries.
+
+The Metal suite, including shader validation, and the Metal ASan/UBSan suite
+passed 43/43 each. The CPU-only suite passed 22/22. Tests cover disjoint and
+empty chunks, tails, the 32-bit GPU limit, a 64-bit CPU result, and allocation
+failure with an untouched result. All 19 Polars adapter tests passed on both
+CPU and GPU with Polars 1.3.0 and 1.44.2.
+
+## 2026-11-06 — Fused integer predicate and filter
+
+`metal_arrow.polars.filter_where(frame, "amount", ">", 0, execution="gpu")`
+evaluates the integer comparison in the kernel that builds packed selection
+words. It accepts six scalar comparisons on signed and unsigned 8–64 bit
+keys, drops null predicate rows and retains payload nulls and row order.
+The fast path reuses the exact-size scatter from the first two prototypes.
+Independently chunked inputs retain their output chunk boundaries.
+
+The [16,777,216-row M4 Max benchmark](../bench/results/polars-poc/m4-max-2026-11-06-predicate.md)
+measures fresh comparisons and materialized results, including snapshots and
+conversion. Over 15 interleaved calls per route, Series took 5.06 ms fused,
+5.80 ms with a Polars mask passed to Metal, and 7.71 ms in native Polars.
+The four-column frame took 11.52, 12.54 and 9.80 ms, respectively. Both Metal
+paths submitted two command buffers. At 4M rows Polars won both
+[sparse cases](../bench/results/polars-poc/m4-max-2026-11-06-predicate-sparse.md).
+For the [dense Series](../bench/results/polars-poc/m4-max-2026-11-06-predicate-dense.md)
+the existing mask route took 1.62 ms and fusion took 1.91 ms.
+
+Polars differential tests cover all integer widths and comparison operators,
+integer extremes, nulls, mutable inputs and chunk boundaries, on versions
+1.3.0 and 1.44.2. Native tests compare full output buffers and chunking, pin
+the C and Python ABI, and check cleanup under memory pressure.
+
+## 2026-11-05 — Direct filter scatter prototype
+
+The two-command-buffer filter prototype now scatters selected rows straight
+from packed mask words into fixed-width outputs of 1, 2, 4, 8 or 16 bytes,
+without the int64 position array. Output null payloads remain zero. Nullable
+validity is assembled from per-mask-word packed fragments using 32-bit atomic
+OR into zeroed output bitmaps. Four-column frames share a rank calculation in
+one payload kernel; if its small descriptor cannot fit the memory budget, four
+independent scatters run instead. Other widths and unsupported layouts keep
+their existing routes.
+
+Poisoned CPU/GPU comparisons cover both null-mask policies, sliced inputs,
+partial words, sparse masks whose validity fragments collide, all supported
+widths, four mixed-width columns, and tight-budget success/fallback cases. The
+budget sweep checks no partial output or leaked scratch on `MA_EOOM`. The Metal
+and Metal ASan/UBSan suites pass 43/43 each, including shader validation; the
+CPU-only suite passes 22/22. Python S1 (175), pandas (13) and Polars (10) suites
+pass, and a rebuilt wheel matches Polars for a nullable four-column GPU filter.
+
+In the [interleaved 16M-row M4 Max run](../bench/results/polars-poc/m4-max-2026-11-05-scatter-four-interleaved.md),
+Series filtering changed from 5.25 to 4.28 ms (Polars: 7.05 ms) and a
+four-column frame from 11.60 to 9.50 ms (Polars: 8.07 ms). This removes the
+62.75 MiB position allocation for the 8,225,184 selected rows in that workload.
+Foreign-input snapshots and conversion are included; generation and result
+destruction are excluded. Separate 4M-row interleaved runs cover
+[no nulls](../bench/results/polars-poc/m4-max-2026-11-05-scatter-nonnullable.md),
+[1%](../bench/results/polars-poc/m4-max-2026-11-05-scatter-sparse.md) and
+[99%](../bench/results/polars-poc/m4-max-2026-11-05-scatter-dense.md) selection;
+the sparse case showed little change. These are one-machine prototype results.
+
+## 2026-11-05 — Fused filter output-null counting prototype
+
+For nonempty single-chunk masks and one to four single-chunk fixed-width
+columns without dictionaries, one kernel now builds packed selection words
+and per-column output-null counts together. After the word scan completes, the
+host sizes and reserves outputs in the existing order; a second command buffer
+compacts source positions and gathers into those outputs. The GPU route thus
+commits two command buffers instead of three. Multi-chunk inputs, dictionaries,
+non-fixed layouts, wider tables and empty inputs retain the existing route. If
+the extra fused scratch cannot be admitted, the call retries the established
+packed route before dispatching GPU work.
+
+Poisoned CPU/GPU comparisons cover both null-mask modes, independent null rates,
+all-null masks, word and threadgroup boundaries, one through five columns, and
+the Boolean-layout fallback. Tests assert two command buffers for eligible
+inputs and three for fallbacks. Tight-budget cases exercise the explicit retry,
+and a page-by-page budget sweep checks success equivalence, unchanged outputs
+on `MA_EOOM` and no leaked scratch. The full Metal suite and GPU validation pass;
+the full Metal ASan/UBSan suite also passes 43/43, and the final budget sweep
+passes again under both validated builds. Python S1, pandas and Polars suites
+pass. A rebuilt wheel matches Polars while using two GPU command buffers.
+
+The [interleaved 16M-row benchmark](../bench/results/polars-poc/m4-max-2026-11-05-fused-interleaved.md)
+alternates the saved packed implementation and the fused prototype on one M4
+Max. Median Series filter time changed from 5.68 to 4.85 ms (Polars: 7.24 ms),
+and four-column DataFrame filter from 13.29 to 11.42 ms (Polars: 8.35 ms).
+Both paths include input snapshots and conversions. These are one-machine,
+synthetic measurements; the [sequential matrix](../bench/results/polars-poc/m4-max-2026-11-05-fused-comparison.md)
+retains the other sizes and variability.
+
+## 2026-11-05 — Packed single-chunk GPU filters
+
+For a nonempty selection with exactly one mask chunk and one chunk per values
+column, the GPU filter now builds one 32-bit selection word and one count per
+32 rows. It scans the counts and uses each row's word-local population count to
+compact selected positions. This avoids allocating and scanning two 64-bit
+values per input row. Empty and multi-chunk inputs retain the existing path.
+Both null-mask modes, output chunking and accounting remained unchanged at this
+checkpoint, which still used three command buffers; smaller scratch could admit
+a call under a tighter budget.
+
+New poisoned CPU-versus-GPU tests cover mask patterns, both null-selection
+modes, offset input slices and lengths on either side of 32-row words and the
+1024-word scan tile; a single-chunk table case tests shared selection. A 6 MiB
+budget case also requires the compact path to fit and verifies it leaves no
+live scratch. The full
+Metal and Metal ASan/UBSan suites, including API and shader validation, pass
+43/43 each; Python S1 (175), pandas (13) and Polars (10) suites pass. A rebuilt
+wheel also matches Polars on a 32,769-row GPU filter.
+
+The [interleaved 16M-row comparison](../bench/results/polars-poc/m4-max-2026-11-05-filter-interleaved.md)
+alternates calls from two warmed processes using the before and after libraries.
+Its median Series filter fell from 7.28 to 5.47 ms (Polars: 7.03 ms), and its
+four-column filter fell from 15.06 to 13.00 ms (Polars: 8.28 ms); a DataFrame
+take control was 18.11 versus 17.62 ms. A [separate sequential matrix](../bench/results/polars-poc/m4-max-2026-11-05-filter-comparison.md)
+shows different absolute timings and Polars ahead on the Series case. Both runs
+include foreign-input snapshots and conversion, and exclude input generation and
+result destruction. These one-machine measurements do not establish a general
+Polars speedup.
+
+## 2026-11-05 — Faster foreign Arrow bitmap snapshots
+
+The Arrow importer previously checked validity and repacked both validity and
+Boolean values one bit at a time, and zero-filled buffers before overwriting
+them. It now bounds the source first, counts validity with word-wise popcounts,
+copies byte-aligned bitmaps directly, and repacks unaligned bitmaps word-wise.
+Both bitmap paths write every output byte and clear unused tail bits. Copy and
+bitmap destinations skip logical-byte zero fill, while padding and genuinely
+zero-valued buffers remain zeroed. Null-count validation, snapshot semantics,
+failure handling and own-export re-import are unchanged.
+
+Native tests compare the exported bitmap bytes and null counts against an
+independent bit-at-a-time reference for every bit offset 0–15, lengths around
+byte and 64-bit boundaries, all-null/all-valid/mixed patterns, declared and
+unknown counts, dirty tail bits and poisoned storage. A wrong declared count
+must fail without consuming the input, and an absent all-null values buffer
+must still produce zeros. The native suites pass 43/43 on Metal and Metal
+ASan/UBSan, and 22/22 on CPU-only and CPU ASan/UBSan. The Python S1 (175),
+pandas (13) and Polars (10) tests pass on the Metal build; the Polars suite
+also passes against the CPU-only build. An installed wheel passes a Metal
+take/filter smoke test.
+
+The [Polars before/after comparison](../bench/results/polars-poc/m4-max-2026-11-05-import-comparison.md)
+uses the same input generator, Python adapter and benchmark on the M4 Max; the
+two seven-sample runs were sequential, not interleaved. At 16M rows Metal Series
+take improved from 111.72 to 14.27 ms (Polars: 53.11 ms in the after run), and
+Series filter from 290.85 to 14.65 ms (Polars: 6.94 ms). The four-column take
+improved from 419.79 to 25.77 ms (Polars: 55.84 ms), and filter from 607.13 to
+18.81 ms (Polars: 8.02 ms). The workload includes snapshots and conversions;
+it does not establish a general application speedup.
+
+## 2026-11-05 — Polars numeric selection proof of concept
+
+`metal_arrow.polars` provides explicit eager `take` and `filter` for Polars
+Series and numeric DataFrames. It preserves names and dtypes, implements
+negative and null gather indices, null-dropping Boolean masks and Polars'
+length-one mask broadcast, and uses the native table route for DataFrames.
+There is no Polars query-engine integration or automatic patching. Unsupported
+types and invalid arguments fail explicitly.
+
+Polars objects can share mutable NumPy storage. The adapter therefore avoids
+the Python residency cache and imports foreign buffers for each call, so a
+changed input is not replaced by a stale snapshot. The existing native buffer
+allocator cache remains available. A length-one mask that broadcasts is
+handled by Polars directly. Explicit `gpu` requests do not silently fall back.
+
+On the M4 Max, the 10-test differential suite passed with Polars 1.3.0 and
+1.44.2 on the Metal-enabled library (both CPU and GPU routes), and with Polars
+1.44.2 on the CPU-only library. It covers numeric widths, multiple independent
+chunks and slices, nulls, errors, mutable inputs and selectors, output lifetime,
+and GPU dispatch. The [end-to-end benchmark](../bench/results/polars-poc/m4-max-2026-11-05/README.md)
+checks results before timing and records seven warm calls per route on 1M, 4M
+and 16M rows. Native Polars was faster on every measured case: at 16M rows a
+Series take was 53.69 ms in Polars versus 104.99 ms through Metal, and a Series
+filter was 7.20 ms versus 278.46 ms. Foreign-input imports and selection are
+included; data/selector generation and result destruction are excluded. These
+are measurements of this adapter and workload on one machine, not a general
+comparison of Polars and Metal compute.
+
 ## 2026-11-04 — X0: correctness fixes, composition seams and the route test platform
 
 Stage X0 of the relational-operations plan prepares the code that the filtering,

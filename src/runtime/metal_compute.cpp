@@ -17,7 +17,10 @@ extern const size_t ma_metallib_size;
 
 static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof(MARadixParams) == 48 &&
               sizeof(MAPermuteParams) == 24 && sizeof(MAChunk) == 48 && sizeof(MAColumnTakeParams) == 32 &&
-              sizeof(MAGatherParams) == 40 && sizeof(MAFilterParams) == 16 && sizeof(MASortEncodeParams) == 40 &&
+              sizeof(MAGatherParams) == 40 && sizeof(MAFilterParams) == 16 && sizeof(MAFilterFusedParams) == 16 &&
+              sizeof(MAPredicateParams) == 32 && sizeof(MAFilterCountParams) == 16 && sizeof(MAPredicateCountParams) == 32 &&
+              sizeof(MAInlinePredicateParams) == 120 && sizeof(MAPredicateBinsParams) == 32 &&
+              sizeof(MASortEncodeParams) == 40 &&
               sizeof(MAInvertParams) == 24 && sizeof(MAHistogramParams) == 32 &&
               sizeof(MAIndexGatherParams) == 32 && sizeof(MASymmetrizeParams) == 40 && sizeof(MACsrParams) == 40 &&
               sizeof(MABoundaryParams) == 16 && sizeof(MASegmentParams) == 64,

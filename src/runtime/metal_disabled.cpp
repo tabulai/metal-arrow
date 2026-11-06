@@ -5,6 +5,9 @@ namespace ma::detail {
 RawAllocation allocate_metal(uint64_t) {
     throw Error(MA_ENOTSUP, "Metal storage is disabled in this build");
 }
+RawAllocation wrap_metal_pages(const void*, uint64_t, std::shared_ptr<void>) {
+    throw Error(MA_ENOTSUP, "Metal no-copy storage is disabled in this build");
+}
 } // namespace ma::detail
 
 namespace ma::detail::gpu {
@@ -38,7 +41,12 @@ std::vector<std::vector<ArrayPtr>> take(ma_context*, const std::vector<ChunkedVi
                                        bool) {
     disabled();
 }
-Filtered filter(ma_context*, const std::vector<ChunkedView>&, const ChunkedView&, uint32_t) { disabled(); }
+Filtered filter(ma_context*, const std::vector<ChunkedView>&, const ChunkedView&, uint32_t, const IntegerPredicate*) {
+    disabled();
+}
+uint64_t filter_count(ma_context*, const ChunkedView&) { disabled(); }
+uint64_t count_where(ma_context*, const ChunkedView&, const IntegerPredicate&) { disabled(); }
+void count_where_many(ma_context*, const ChunkedView&, const std::vector<IntegerPredicate>&, uint64_t*) { disabled(); }
 std::vector<ArrayPtr> combine(ma_context*, const std::vector<ChunkedView>&) { disabled(); }
 BufferPtr sort_indices(ma_context*, std::vector<Key>&, uint64_t, uint32_t) { disabled(); }
 Inverted invert_permutation(ma_context*, const Rows&, const Schema&) { disabled(); }
