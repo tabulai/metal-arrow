@@ -4,7 +4,7 @@ from importlib.util import find_spec
 from inspect import signature
 from random import Random
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -13,7 +13,7 @@ if find_spec("polars"):
     from polars.testing import assert_frame_equal
     import pyarrow as pa
 
-    from metal_arrow import NativeError, _ffi, polars as mp
+    from metal_arrow import NativeError, _ffi, _residency, polars as mp
     from metal_arrow._context import get_context
 
     _LEFT_ORDER = {"maintain_order": "left"} if "maintain_order" in signature(pl.DataFrame.join).parameters else {}
@@ -150,6 +150,59 @@ class FusedStarTests(unittest.TestCase):
         self.assertEqual(second.rows(), [(50, 1, 1, 2), (None, 1, 1, 8)])
         del fact, dim, second
         self.assertEqual(first.rows(), [(7, 1, 1, 2), (None, 2, 2, 12)])
+
+    def test_large_chunked_snapshots_and_misaligned_mutable_validity(self):
+        self.require_metal()
+        # Both fact columns contain a chunk above the 8 MiB copy threshold
+        # and a short tail at a different boundary. Start the bitmap at bit 3.
+        n = (1 << 20) + 69
+        keys = pa.array(np.arange(n, dtype=np.int64) % 3)
+        values = np.arange(n + 3, dtype=np.int64)
+        bitmap = bytearray([0xee]) * ((len(values) + 7) // 8)
+        amounts = pa.Array.from_buffers(pa.int64(), n, [pa.py_buffer(bitmap), pa.py_buffer(values)], offset=3)
+
+        def chunked(name, array, boundary):
+            parts = pa.chunked_array([array.slice(0, boundary), array.slice(boundary)])
+            return pl.from_arrow(parts, rechunk=False).rename(name)
+
+        fact = pl.DataFrame([chunked("customer_id", keys, 37), chunked("amount", amounts, n - 33)])
+        dim = pl.DataFrame({"customer_id": [1, 0], "region_id": [4, 7]})
+        value_bytes = (2 * n + 2 * dim.height) * 8
+        bitmap_bytes = sum((length + 7) // 8 for length in fact["amount"].chunk_lengths())
+        copied = _residency.stats["imported_bytes"]
+        misses = _residency.stats["unregistered_imports"]
+        lib = self.context.lib
+        operation = "ma_column_import_for_execution" if hasattr(lib, "ma_column_import_for_execution") else "ma_column_import"
+        with patch.object(lib, operation, wraps=getattr(lib, operation)) as imports:
+            first = self.compare(fact, dim)
+            first_rows = first.rows()
+            # Swap two validity bits while preserving the source's declared
+            # null count. Change values across stripes and query the same frames.
+            bitmap[0] ^= 0x18
+            values[:] += 5
+            second = self.compare(fact, dim)
+        self.assertEqual(imports.call_count, 2 * (2 + 2 + 1 + 1))
+        if operation == "ma_column_import_for_execution":
+            self.assertTrue(all(call.args[-2] == _ffi.GPU for call in imports.call_args_list))
+        self.assertEqual(_residency.stats["unregistered_imports"] - misses, 8)
+        self.assertEqual(_residency.stats["imported_bytes"] - copied, 2 * (value_bytes + bitmap_bytes))
+        self.assertNotEqual(second.rows(), first_rows)
+        self.assertEqual(first.rows(), first_rows)
+
+    def test_gpu_snapshot_falls_back_with_an_older_library(self):
+        # An older library has the validating serial importer only. Exercise
+        # its actual copy and receipt without requiring a second build in CI.
+        old_lib = Mock(spec=["ma_column_import", "ma_column_get_info"], wraps=self.context.lib)
+        values = np.array([2, 5, 11], dtype=np.int64)
+        with patch.object(self.context, "lib", old_lib):
+            handle, copied = self.context.import_array(pa.array(values), pa.field("", pa.int64()), execution=_ffi.GPU)
+        try:
+            old_lib.ma_column_import.assert_called_once()
+            self.assertEqual(copied, values.nbytes)
+            values[:] = 0
+            self.assertEqual(self.context.export_column(handle).to_pylist(), [2, 5, 11])
+        finally:
+            self.context.release("column", handle)
 
     def test_argument_and_backend_validation(self):
         fact, dim = frames([0], [1], [0], [7])

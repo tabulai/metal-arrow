@@ -94,13 +94,18 @@ def native_replay(fact, dim, workload, mode):
     original_import = ctx.import_chunked
     copied = 0
     import_ns = 0
+    column_imports = []
 
-    def measured_import(*args, **kwargs):
+    def measured_import(chunked, **kwargs):
         nonlocal copied, import_ns
         begin = perf_counter_ns()
-        handle, size = original_import(*args, **kwargs)
-        import_ns += perf_counter_ns() - begin
+        handle, size = original_import(chunked, **kwargs)
+        elapsed_ns = perf_counter_ns() - begin
+        import_ns += elapsed_ns
         copied += size
+        if mode == "fused":
+            column_imports.append({"chunk_rows": [len(chunk) for chunk in chunked.iterchunks()],
+                                   "copied_bytes": size, "elapsed_ms": elapsed_ns / 1e6})
         return handle, size
 
     times, copies, imports, dispatches = {}, {}, {}, {}
@@ -122,8 +127,11 @@ def native_replay(fact, dim, workload, mode):
     with patch.object(ctx, "import_chunked", measured_import):
         start = perf_counter_ns()
         result = native_query(fact, dim, workload, mode, mark)
-    return result, {"eager_replay_ms": times, "stage_input_copy_bytes": copies,
-                    "stage_import_ms": imports, "stage_gpu_dispatches": dispatches}
+    diagnostics = {"eager_replay_ms": times, "stage_input_copy_bytes": copies,
+                   "stage_import_ms": imports, "stage_gpu_dispatches": dispatches}
+    if column_imports:
+        diagnostics["fused_column_imports"] = column_imports
+    return result, diagnostics
 
 
 def native_counters():
@@ -281,26 +289,40 @@ def benchmark(args, manifest):
               "source_sha256": source_hashes(manifest), "schedule_seed": args.seed, "samples": []}
     if args.library:
         report["library_sha256"] = hashlib.sha256(args.library.read_bytes()).hexdigest()
-    if args.reference_tree:
-        reference = args.reference_tree.resolve(strict=True)
-        reference_env = {**env, "MA_LIBRARY": str(args.reference_library.resolve(strict=True)),
-                         "PYTHONPATH": str(reference / "python")}
-        report["gpu_reference"] = {
-            "git_head": subprocess.check_output(["git", "-C", reference, "rev-parse", "HEAD"], text=True).strip(),
-            "library_sha256": hashlib.sha256(args.reference_library.read_bytes()).hexdigest(),
-            "runner_sha256": hashlib.sha256((reference / "bench/polars_relational/baseline.py").read_bytes()).hexdigest(),
+    workers = {mode: (ROOT, env, mode) for mode in args.modes}
+    for mode, worker_mode, tree, library in (
+        ("gpu", "gpu", args.reference_tree, args.reference_library),
+        ("previous-fused", "fused", args.fused_reference_tree, args.fused_reference_library),
+    ):
+        if tree is None:
+            continue
+        tree = tree.resolve(strict=True)
+        library = library.resolve(strict=True)
+        workers[mode] = (tree, {**env, "MA_LIBRARY": str(library), "PYTHONPATH": str(tree / "python")}, worker_mode)
+        report[mode.replace("-", "_") + "_reference"] = {
+            "git_head": subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip(),
+            "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+            "runner_sha256": hashlib.sha256((tree / "bench/polars_relational/baseline.py").read_bytes()).hexdigest(),
         }
+    if args.reference_tree or args.fused_reference_tree:
+        # -B stops workers writing bytecode but still lets them read it. Give
+        # every adapter the installed-package starting state, including an
+        # otherwise pristine candidate checkout. This does not import the adapter.
+        roots = {tree for tree, _, mode in workers.values() if mode not in ("lazy", "eager")}
+        for python in runtimes.values():
+            for tree in sorted(roots):
+                subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                                str(tree / "python/metal_arrow")], env=env, check=True)
+        report["adapter_bytecode"] = "precompiled in every native checkout before fresh worker processes"
     blocks = {q: args.blocks if q == "star" else args.companion_blocks for q in args.workloads}
     for block in range(max(blocks.values())):
         scheduled = [j for j in jobs if block < blocks[j[1]]]
         rng.shuffle(scheduled)
         for version, workload, mode, regime in scheduled:
-            job = {"size": args.size, "workload": workload, "mode": mode, "regime": regime,
+            tree, worker_env, worker_mode = workers[mode]
+            job = {"size": args.size, "workload": workload, "mode": worker_mode, "regime": regime,
                    "diagnostic": regime == "first" and block < 3}
-            if mode == "gpu" and args.reference_tree:
-                result = child(runtimes[version], reference_env, "--worker", job, root=reference)
-            else:
-                result = child(runtimes[version], env, "--worker", job)
+            result = child(runtimes[version], worker_env, "--worker", job, root=tree)
             if report.setdefault("oracle", result["oracle"]) != result["oracle"]:
                 raise AssertionError("input or oracle changed between workers")
             report["samples"].append({"block": block + 1, "version": version, "workload": workload,
@@ -308,12 +330,15 @@ def benchmark(args, manifest):
         print(f"Block {block + 1}/{max(blocks.values())} verified ({len(report['samples'])} samples)",
               file=sys.stderr, flush=True)
     report["summary"] = summarize(report["samples"])
-    if "fused" in args.modes:
-        # Keep instrumentation and its extra imports out of all primary measurements.
-        report["fused_first_use_profiles"] = [
-            {"version": version, **child(python, env, "--profile-fused-first", args.size)}
-            for _ in range(min(args.blocks, 3)) for version, python in runtimes.items()
-        ]
+    # Run separate, alternating first-use profiles after all primary timings.
+    for block in range(min(args.blocks, 3)):
+        modes = [mode for mode in ("fused", "previous-fused") if mode in workers]
+        for mode in (reversed(modes) if block % 2 else modes):
+            tree, worker_env, _ = workers[mode]
+            profiles = report.setdefault(mode.replace("-", "_") + "_first_use_profiles", [])
+            for version, python in runtimes.items():
+                profile = child(python, worker_env, "--profile-fused-first", args.size, root=tree)
+                profiles.append({"version": version, **profile})
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(report, indent=2) + "\n").encode()
@@ -337,11 +362,13 @@ def main():
     parser.add_argument("--python", action="append", help="Python with stock Polars installed (repeat for each version)")
     parser.add_argument("--size", choices=manifest["input_cases"], default="smoke")
     parser.add_argument("--workloads", nargs="+", choices=manifest["queries"], default=list(manifest["queries"]))
-    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group", "fused"),
+    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group", "fused", "previous-fused"),
                         default=["lazy", "eager"], help="fused runs the filter, join and aggregates in one native call")
     parser.add_argument("--library", type=Path, help="built native library for cpu/gpu comparison")
     parser.add_argument("--reference-tree", type=Path, help="run the materialized gpu arm from this checkout")
     parser.add_argument("--reference-library", type=Path, help="native library built from the reference checkout")
+    parser.add_argument("--fused-reference-tree", type=Path, help="checkout for the previous-fused comparison")
+    parser.add_argument("--fused-reference-library", type=Path, help="library built from the previous fused checkout")
     parser.add_argument("--blocks", type=int, default=5, help="independent process blocks for the star query")
     parser.add_argument("--companion-blocks", type=int, help="blocks for the other workloads (default: --blocks)")
     parser.add_argument("--seed", type=int, default=20261106)
@@ -357,11 +384,15 @@ def main():
         parser.error("modes must be unique")
     if bool(args.reference_tree) != bool(args.reference_library) or (args.reference_tree and "gpu" not in args.modes):
         parser.error("a reference comparison requires --reference-tree, --reference-library and the gpu mode")
-    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group", "fused"}:
+    fused_reference = (bool(args.fused_reference_tree), bool(args.fused_reference_library),
+                       "previous-fused" in args.modes)
+    if any(fused_reference) and not all(fused_reference):
+        parser.error("previous-fused requires --fused-reference-tree and --fused-reference-library together")
+    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group", "fused", "previous-fused"}:
         if not args.library or "drop_null" in args.workloads:
             parser.error("native modes require --library and the star or enriched workload")
-        if set(args.modes) & {"fused", "gpu-stock-group"} and args.workloads != ["star"]:
-            parser.error("fused and gpu-stock-group require --workloads star")
+        if set(args.modes) & {"fused", "previous-fused", "gpu-stock-group"} and args.workloads != ["star"]:
+            parser.error("fused, previous-fused and gpu-stock-group require --workloads star")
     benchmark(args, manifest)
 
 

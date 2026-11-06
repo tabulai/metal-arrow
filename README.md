@@ -220,13 +220,19 @@ totals = mapl.fused_star_agg(sales, locations, on="customer_id",
 ```
 
 The Metal adapter imports the four projected Int64 columns on each call and
-validates uniqueness of the non-null dimension keys. The fact scan tests each
+validates uniqueness of the non-null dimension keys. For ordinary inputs, it
+copies into fresh Metal buffers on the calling thread. When a destination
+buffer comes from the context’s cache, copies of at least 8 MiB can run in parallel.
+All copies finish before the importer releases the source, so a subsequent
+call sees changes to the original frame. The fact scan tests each
 amount, looks up its customer's region and accumulates counts and sums directly.
 An unmatched customer and a customer with a missing region belong to the same
 null group. Missing amounts fail the predicate, so `rows` and `valid` agree.
 Groups follow their first qualifying fact row. Use
 `totals.sort("region_id", nulls_last=True)` for region order.
 [First-use and repeat measurements against PR #9 and stock Polars](bench/results/polars-relational/m4-max-2026-11-06-fused-star.md).
+The [optimized input-import benchmark](bench/results/polars-relational/m4-max-2026-11-06-fused-import.md)
+compares the current implementation with both earlier Metal paths and stock Polars.
 
 ## Polars selection (proof of concept)
 

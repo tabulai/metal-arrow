@@ -9,6 +9,7 @@ import os
 import threading
 import weakref
 from collections import OrderedDict
+from functools import partial
 
 from . import _ffi
 from ._context import NativeError, _default_memory_limit
@@ -54,7 +55,7 @@ def _trim(budget):
         stats["evictions"] += 1
 
 
-def acquire(context, chunked):
+def acquire(context, chunked, *, execution=None):
     """Return a new caller-owned reference and the bytes copied by this import."""
     _check_context(context)
     with _lock:
@@ -68,7 +69,11 @@ def acquire(context, chunked):
             stats["native_hit_bytes"] += entry[2]
             return entry[1], 0
 
-    handle, copied = context.import_chunked(chunked)
+    if execution is None:
+        handle, copied = context.import_chunked(chunked)
+    else:
+        snapshot = partial(context.import_array, execution=execution)
+        handle, copied = context.import_chunked(chunked, import_array=snapshot)
     with _lock:
         stats["misses"] += 1
         stats["unregistered_imports"] += 1

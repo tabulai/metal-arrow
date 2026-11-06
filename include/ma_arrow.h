@@ -66,6 +66,13 @@ typedef struct ma_chunked_info {
  */
 ma_status ma_column_import(ma_context*, struct ArrowArray*, struct ArrowSchema*,
                            const ma_arrow_import_options*, ma_column** out);
+/* Same import policy, bounds and ownership as ma_column_import. GPU is a hint
+ * that the snapshot will be consumed on the device: sufficiently large plain
+ * integer values may be copied concurrently when the destination reuses idle
+ * Metal storage. Fresh allocations use a serial copy. All copies finish before
+ * the producer is released. AUTO and CPU use the usual import. */
+ma_status ma_column_import_for_execution(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                         const ma_arrow_import_options*, ma_execution, ma_column** out);
 /* Strict Metal no-copy import for plain integer keys. The producer guarantees
  * both witnessed allocations are host-readable, immutable, and live through
  * release of the supplied ArrowArray. A read-only view of mutable storage

@@ -284,7 +284,8 @@ struct Planner {
         return result;
     }
 };
-std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& plan, Reservation& reservation) {
+std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& plan, Reservation& reservation,
+                                            bool gpu_key_snapshot = false) {
     auto result=std::make_shared<ArrayData>();
     result->schema=plan.schema;result->length=plan.length;result->null_count=plan.null_count;
     result->copied_bytes=plan.copied; result->owned_capacity_bytes=plan.capacity;result->normalized_empty_arrays=plan.empty_arrays;
@@ -296,10 +297,14 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
         // partial bitmap byte. Keep zero fill for Zero and Offsets buffers.
         const auto fill=buffer.kind==BufferPlan::Kind::Copy || buffer.kind==BufferPlan::Kind::Bitmap
             ? Fill::unfilled : Fill::zero;
-        auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill);
+        bool from_cache = false;
+        auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill,&from_cache);
         auto* data=mutable_data(output.get());
-        if (buffer.kind==BufferPlan::Kind::Copy) std::memcpy(data,buffer.source,static_cast<size_t>(buffer.bytes));
-        else if (buffer.kind==BufferPlan::Kind::Bitmap) {
+        if (buffer.kind==BufferPlan::Kind::Copy) {
+            const auto bytes = static_cast<size_t>(buffer.bytes);
+            if (gpu_key_snapshot && from_cache) copy_metal_key_values(data, buffer.source, bytes);
+            else std::memcpy(data, buffer.source, bytes);
+        } else if (buffer.kind==BufferPlan::Kind::Bitmap) {
             const auto* source=static_cast<const uint8_t*>(buffer.source);
             if (buffer.start%8==0) {
                 std::memcpy(data,source+buffer.start/8,static_cast<size_t>(buffer.bytes));
@@ -416,10 +421,13 @@ ma_arrow_import_options import_options(const ma_arrow_import_options* input) {
         throw Error(MA_EINVAL,"invalid Arrow copy policy");
     return result;
 }
-std::shared_ptr<const ArrayData> import_array_data(ma_context* ctx,const ArrowArray* array,std::shared_ptr<const Schema> schema,const ma_arrow_import_options& options) {
+std::shared_ptr<const ArrayData> import_array_data(ma_context* ctx,const ArrowArray* array,std::shared_ptr<const Schema> schema,
+                                                  const ma_arrow_import_options& options, ma_execution execution) {
     check_context(ctx);
     if (!array || array->length<0) throw Error(MA_EINVAL,"invalid Arrow array length");
     if (array->length>options.max_rows) throw Error(MA_EOOM,"Arrow array exceeds declared row bound");
+    const bool gpu_key_snapshot = cpu::gpu_route(execution) && storage_kind(ctx) == MA_BUFFER_METAL &&
+                                  selection::integer_storage(*schema) && !extension(*schema);
     Planner planner{ctx,0,{},options.copy_policy!=MA_COPY_ALWAYS};
     auto plan=planner.build(array,std::move(schema),0,static_cast<uint64_t>(array->length));
     // NEVER admits only arrays whose every payload byte is already ctx's: its
@@ -427,7 +435,7 @@ std::shared_ptr<const ArrayData> import_array_data(ma_context* ctx,const ArrowAr
     if (options.copy_policy==MA_COPY_NEVER && plan->copied)
         throw Error(MA_ENOTSUP,"MA_COPY_NEVER: Arrow array is not an unmodified export of this context");
     auto reservation=reserve(ctx,plan->reserve);
-    return materialize(ctx,*plan,reservation);
+    return materialize(ctx,*plan,reservation,gpu_key_snapshot);
 }
 const std::shared_ptr<const ArrayData>& column_data(const ma_column* column,ma_context* expected) {
     if (!column) throw Error(MA_EINVAL,"null column");
@@ -475,11 +483,15 @@ template<class Fn> ma_status column_api(const ma_column* column,Fn&& fn) noexcep
 }
 extern "C" {
 ma_status ma_column_import(ma_context* ctx,ArrowArray* array,ArrowSchema* schema,const ma_arrow_import_options* options,ma_column** out) {
+    return ma_column_import_for_execution(ctx, array, schema, options, MA_EXECUTION_CPU, out);
+}
+ma_status ma_column_import_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+                                         const ma_arrow_import_options* options, ma_execution execution, ma_column** out) {
     return ma::detail::api(ctx,[&] {
         if (!out || !array || !schema) throw Error(MA_EINVAL,"null Arrow import argument");
         const auto settings=ma::detail::import_options(options);
         auto copied_schema=ma::detail::clone_schema(schema);
-        auto data=ma::detail::import_array_data(ctx,array,std::move(copied_schema),settings);
+        auto data=ma::detail::import_array_data(ctx,array,std::move(copied_schema),settings,execution);
         auto column=ma::detail::make_column(ctx,std::move(data));
         // Move producer roots only after every fallible allocation/validation.
         ArrowArray moved_array=*array;ArrowSchema moved_schema=*schema;

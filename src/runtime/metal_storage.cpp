@@ -1,15 +1,41 @@
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION
 #include "metal_device.hpp"
+#include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 
+#include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <semaphore>
 #include <utility>
 #include <unistd.h>
 
 namespace ma::detail {
+void copy_metal_key_values(uint8_t* destination, const void* source, size_t bytes) {
+    // Multiple contexts may import concurrently. Let one import fan out at
+    // a time; other callers continue copying on their own thread.
+    static std::binary_semaphore available{1};
+    constexpr size_t minimum = 8u << 20;
+    if (bytes < minimum || !available.try_acquire()) {
+        std::memcpy(destination, source, bytes);
+        return;
+    }
+    const size_t stripes = std::min<size_t>(12, bytes / (1u << 20));
+    const size_t stride = (bytes / stripes / 64) * 64;
+    const auto* input = static_cast<const uint8_t*>(source);
+    // dispatch_apply joins every stripe before the caller publishes the buffer
+    // or releases the Arrow producer. Workers touch only their byte ranges.
+    dispatch_apply(stripes, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        const size_t start = i * stride;
+        const size_t length = i + 1 == stripes ? bytes - start : stride;
+        std::memcpy(destination + start, input + start, length);
+    });
+    available.release();
+}
+
 const std::shared_ptr<DeviceOwner>& shared_device() {
     require_original_process();
     static const auto owner = [] {

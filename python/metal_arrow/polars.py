@@ -297,7 +297,7 @@ def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="regi
     native = _native(context, "ma_chunked_fused_star_i64")
     outputs = {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
     with context.lock, ExitStack() as resources:
-        handles = [_acquire(context, resources, pa.chunked_array(column)) for column in columns]
+        handles = [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
         return _run_group_stats(context, resources, native, (*handles, threshold), outputs)
 
 
