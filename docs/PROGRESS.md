@@ -103,7 +103,7 @@ metallib is byte-identical to abbea92's (SHA-256 `119f2594…`).
   lenses, each with a refute-by-default verifier, plus a completeness critic. It
   found no correctness defect in the native refactors or the runtime changes.
   The confirmed findings were in tests, tooling and docs, and they are fixed,
-  except the two open items at the end of this entry.
+  with integration results recorded at the end of this entry.
 - **Docs.** [Kernel conventions](s1/kernel-conventions.md),
   [ABI conventions](s1/abi-conventions.md), the [ownership map](s1/ownership.md),
   [mutations](s1/mutations.md) and
@@ -163,13 +163,38 @@ Validation on the M4 Max (macOS 26.6.2, Xcode 26.4, Python 3.13.3, PyArrow
 | Clean copy without `../metal-graph` | builds, 43/43, metallib unchanged |
 | Mutation suites | `seed.json` 16/16 killed (95 s); `x0.json` 22 killed, 2 argued equivalents (136 s) |
 
-Open items:
-- The M1 Ultra (Xcode 16.3) was not rerun. Its presets, Python suites and both
-  mutation suites still need a run there before X0 closes on both hosts.
-- The plan's gate reads "equivalent within ±5%" for every case but
-  `column_filter_i64`. The seven filter and inversion cases above are faster
-  by more than that. Reading the gate as one-sided ("no case slower than 5%")
-  is the owner's call.
+### November 6 integration checks
+
+Review of [PR #3](https://github.com/tabulai/metal-arrow/pull/3) found two
+additional problems. The Python primitives now reject integer options that
+would wrap at the C boundary. They also check input dimensions before NumPy
+can turn a scalar into a one-element array. The mutation runner resolves each
+target inside its private source copy before reading or editing it. This also
+covers symlinks in parent directories.
+
+The owner accepted the measured 7–19% speedups outside the ±5% band for X0.
+The largest slower median was 1.3%.
+
+Both the M4 Max (macOS 26.6.2) and the M1 Ultra (macOS 26.5.1) passed all
+173 native tests across the five presets. The Metal, Metal ASan/UBSan and
+Metal TSan runs each passed 43 tests. CPU-only and CPU ASan/UBSan each passed 22.
+On the M1, Xcode 16.3 built the regular tests and compiled the Metal kernels.
+Its sanitizers failed during process startup. The three sanitizer presets passed
+with Xcode 26.4's C/C++ compiler and matching runtime on the same M1, using the
+Xcode 16.3 SDK and Metal compiler. The [build instructions](s1/ownership.md#merge-rule)
+record how to select this combination.
+
+With the Python fixes, each host ran 176 S1 and 13 pandas tests on both the
+Metal and CPU-only libraries, including the poisoned-storage runs. All passed
+on Metal. The CPU-only runs skipped 29 S1 and one pandas test requiring a GPU.
+At commit `4217cff`, both hosts caught all 16 seed mutations and 22 of 24 X0
+mutations. The two survivors match the existing equivalence arguments.
+
+On each Mac, all 35,660 upstream pandas 3.0.5 test cases produced the same
+outcome with and without acceleration. The comparison covered Arrow and
+string extension arrays, DataFrame sorting, iloc, loc and frame indexing.
+Each run recorded 32,346 passes, 2,726 skips, 551 expected failures and 37
+unexpected passes, with zero failures or errors.
 
 ## 2026-11-04 — Transparent pandas acceleration; zero-copy re-import of own exports
 

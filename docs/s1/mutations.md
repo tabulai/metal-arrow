@@ -95,7 +95,7 @@ A suite is a JSON object (a bare list of mutants is also accepted):
 | Field | Meaning |
 |---|---|
 | `id` | unique; letters, digits, `_`, `.` and `-` (it names the log files) |
-| `file` | path relative to the source root |
+| `file` | path relative to the source root. Symlinks in this path must resolve to a file inside the private source copy |
 | `find`, `replace` | exact text; `find` must occur exactly once in `file` and differ from `replace` |
 | `tests` | ctest name patterns, matched with Python `re.search` against `ctest --show-only` names (the same as `ctest -R` for ordinary patterns). Each must match at least one test; the union runs in one ctest call |
 | `python` | optional commands, each a string (split like a shell would, no shell features) or an argument list. They run from `WORK/src` with `MA_LIBRARY` and `MA_S1_LIBRARY` set to the copy's library and `WORK/src/python` first on `PYTHONPATH`; a leading `python` or `python3` becomes the interpreter running the runner. Nonzero exit kills the mutant; failing unittest names are parsed from the output |

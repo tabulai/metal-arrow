@@ -82,8 +82,16 @@ Other files more than one lane touches:
 
 ## Merge rule
 
-Every merge runs the full parity matrix. Every stage closes with it on both
-hosts: the M4 Max with Xcode 26.4 and the M1 Ultra with Xcode 16.3. The matrix:
+Run the full parity matrix for every merge. Stage closure requires results from
+the M4 Max with Xcode 26.4 and the M1 Ultra with Xcode 16.3.
+On the M1 running macOS 26.5.1, use Xcode 26.4's C/C++ compiler and matching
+runtime for the sanitizer presets. Keep Xcode 16.3 selected for the SDK and
+Metal compiler. In a fresh build directory, set `CC` and `CXX` to the newer
+toolchain's `clang` and `clang++`, and `SDKROOT` to the output of
+`xcrun --sdk macosx --show-sdk-path`. Older sanitizer runtimes can hang during
+process startup on macOS 26.4 and later. [Apple's Xcode 26.4 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-26_4-release-notes#Address-Sanitizer)
+
+Run these checks on each host.
 
 - ctest in the `metal`, `metal-asan-ubsan`, `metal-tsan`, `cpu-only` and
   `cpu-asan-ubsan` presets (`CMakePresets.json`, added in X0), with every GPU
