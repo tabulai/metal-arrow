@@ -1,6 +1,9 @@
 #include "gpu_internal.hpp"
 #include "../kernels/ma_relational_join.h"
 #include "ma/detail/relational_join.hpp"
+#include "ma/detail/relational_group.hpp"
+
+#include <bit>
 
 namespace ma::detail::gpu {
 namespace {
@@ -100,6 +103,85 @@ LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, con
                        groups(bytes, MA_GPU_THREADS));
         batch.commit_and_wait();
     }
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
+relational::GroupStatsOutput fused_star_i64(ma_context* context, const ChunkedView& fact_keys,
+                                             const ChunkedView& amount, const ChunkedView& dim_keys,
+                                             const ChunkedView& region, int64_t threshold) {
+    const uint64_t facts = fact_keys.offsets->back(), dims = dim_keys.offsets->back();
+    require_gpu(context, std::max(facts, dims));
+    // Validate the complete dimension even if no facts survive the predicate.
+    std::vector<MTL::Buffer*> resources;
+    auto chunks = [&](const ChunkedView& v) {
+        return make_table(context, arrays_of(*v.chunks), v.offsets->data(), 8, resources);
+    };
+    auto dim_table = chunks(dim_keys);
+    MALeftLookupParams lookup{facts, dims, 0, dim_table.count, 0, 0, 0, 0};
+    auto index = build_index(context, dim_keys, dim_table, resources, lookup);
+    if (!facts) {
+        auto result = relational::finish_group_stats(context, region, amount, nullptr, 0, 0, false);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
+    uint32_t slots = MA_GPU_THREADS;
+    bool dense = true;
+    BufferPtr groups_table;
+    {
+        const auto key_table = chunks(fact_keys), amount_table = chunks(amount), region_table = chunks(region);
+        lookup.probe_chunks = key_table.count;
+        // Only matched dimension rows can introduce a non-null region.
+        const uint64_t maximum = std::bit_ceil(std::min<uint64_t>(2 * std::min(facts, dims), uint64_t{1} << 31));
+        for (;;) {
+            groups_table = allocate(context, (uint64_t(slots) + 1) * sizeof(MAStarSlot), Fill::zero);
+            auto retry = allocate(context, sizeof(uint32_t), Fill::zero);
+            const MAFusedStarParams params{lookup, std::bit_cast<uint64_t>(threshold), amount_table.count,
+                                           region_table.count, slots, slots >= maximum ? slots : std::min(slots, 64u)};
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch(dense ? "ma_star_i64_dense" : "ma_star_i64_sparse", params,
+                           {bind_new(key_table.entries, context), bind_new(amount_table.entries, context),
+                            bind_new(dim_table.entries, context), bind_new(region_table.entries, context),
+                            bind_new(index, context), bind_new(groups_table, context), bind_new(retry, context)},
+                           groups(facts, dense ? MA_STAR_TILE : MA_GPU_THREADS));
+            batch.commit_and_wait();
+            if (!word(retry, context)) break;
+            groups_table.reset(); // never keep partial sums across a retry
+            if (!dense && slots == maximum) throw Error(MA_ENOTSUP, "fused star hash exceeds Metal slot limit");
+            slots = static_cast<uint32_t>(std::min(maximum, dense ? uint64_t{512} : uint64_t(slots) * 4));
+            dense = false;
+        }
+    }
+    dim_table.entries.reset();
+    index.reset();
+
+    const auto* cells = reinterpret_cast<const MAStarSlot*>(read(groups_table.get(), context).data);
+    uint64_t count = 0;
+    for (uint32_t slot = 0; slot <= slots; ++slot) count += cells[slot].first_inv != 0;
+    Scratch<relational::GroupStats> packed(context, count);
+    const auto region_rows = rows_of(region);
+    Cursor cursor(context, region_rows);
+    uint64_t written = 0, null_first = 0;
+    for (uint32_t slot = 0; slot <= slots; ++slot) {
+        const auto& cell = cells[slot];
+        if (!cell.first_inv) continue;
+        const uint64_t first = uint64_t(~cell.first_inv) + 1;
+        int64_t key = slot;
+        if (slot == slots) {
+            key = 0;
+            null_first = first;
+        } else if (!dense) {
+            const auto witness = cursor.at(cell.owner - 1);
+            key = signed_value(witness.values + 8 * witness.row, 8);
+        }
+        const uint64_t sum = (uint64_t(cell.hi) << 32) | cell.lo;
+        // Every counted row passed a signed comparison against its non-null amount.
+        packed[written++] = {first, key, std::bit_cast<int64_t>(sum), cell.rows, cell.rows};
+    }
+    groups_table.reset();
+    auto result = relational::finish_group_stats(context, region, amount, packed.data(), count, null_first, false);
     record_gpu(context, 1, 0, 0, 0);
     return result;
 }

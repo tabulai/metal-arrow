@@ -20,7 +20,27 @@ struct MALeftLookupParams {
     ma_u32 payload_chunks;
     ma_u32 nulls_equal;
 };
+// Fused star bindings: 1 fact key, 2 amount, 3 dimension key, 4 region
+// (all chunk tables), 5 validated dimension index, 6 group slots, 7 retry.
+#define MA_STAR_TILE (MA_GPU_THREADS * 16u)
+struct MAFusedStarParams {
+    MALeftLookupParams lookup;
+    ma_u64 threshold_bits;
+    ma_u32 amount_chunks, region_chunks, slots, probe_limit;
+};
+#ifdef __METAL_VERSION__
+using ma_star_word = metal::atomic_uint;
+#else
+using ma_star_word = uint32_t;
+#endif
+struct MAStarSlot {
+    ma_star_word owner;     // sparse route: a dimension row + 1, pointing to its immutable region
+    ma_star_word first_inv; // zero iff empty, otherwise inverted first fact row
+    ma_star_word rows, lo, hi;
+};
 #ifndef __METAL_VERSION__
+static_assert(sizeof(MAFusedStarParams) == 64);
+static_assert(sizeof(MAStarSlot) == 20);
 static_assert(sizeof(MALeftLookupParams) == 40);
 #endif
 #endif

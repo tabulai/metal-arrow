@@ -7,6 +7,7 @@ from an integer column. Use ``prepare_count_where`` to reuse a key snapshot.
 """
 
 import ctypes as c
+from contextlib import ExitStack
 from numbers import Integral
 import os
 from weakref import finalize
@@ -17,8 +18,9 @@ import pyarrow as pa
 import metal_arrow as ma
 from . import _ffi
 from ._context import get_context
-from ._polars_group import Aggregate, group_agg
+from ._polars_group import Aggregate, _run_group_stats, group_agg
 from ._polars_join import join
+from .relational import _acquire, _native
 
 
 _INTEGER_BITS = {pl.Int8: 8, pl.Int16: 16, pl.Int32: 32, pl.Int64: 64,
@@ -245,9 +247,7 @@ def _predicate_key(values, column):
     return key
 
 
-def _predicate_options(dtype, op, value):
-    if not isinstance(op, str) or op not in _COMPARISONS:
-        raise ValueError("op must be one of ==, !=, <, <=, >, >=")
+def _integer_scalar(dtype, value):
     if isinstance(value, bool) or not isinstance(value, Integral):
         raise TypeError("value must be an integer scalar")
     scalar = int(value)
@@ -258,8 +258,47 @@ def _predicate_options(dtype, op, value):
         minimum, maximum = 0, (1 << bits) - 1
     if not minimum <= scalar <= maximum:
         raise OverflowError(f"value {scalar} is outside the range of {dtype}")
+    return scalar
+
+
+def _predicate_options(dtype, op, value):
+    if not isinstance(op, str) or op not in _COMPARISONS:
+        raise ValueError("op must be one of ==, !=, <, <=, >, >=")
+    scalar = _integer_scalar(dtype, value)
     return _ffi.PredicateOptions(c.sizeof(_ffi.PredicateOptions), _ffi.ARROW_ABI_VERSION, _COMPARISONS[op], 0,
                                  c.c_uint64(scalar).value)
+
+
+def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="region_id", threshold=0):
+    """Filter fact rows by amount > threshold, left join their region and group on Metal.
+
+    The shared join key, fact amount and dimension region must be Int64. Null
+    amounts are filtered out. Non-null dimension keys must be unique, including
+    unused keys. Null keys never match. Unmatched rows and matched null regions
+    share one group. The result columns are the region, rows, valid and revenue
+    in first-selected-row order. Counts use Polars' index dtype and Int64
+    revenue wraps on overflow. Only the four input columns are imported.
+    """
+    if not isinstance(fact, pl.DataFrame) or not isinstance(dim, pl.DataFrame):
+        raise TypeError("fact and dim must be eager Polars DataFrames")
+    if not all(isinstance(name, str) for name in (on, amount, region)):
+        raise TypeError("on, amount and region must be column names")
+    if region in ("rows", "valid", "revenue"):
+        raise pl.exceptions.DuplicateError(f"duplicate output column {region!r}")
+    threshold = _integer_scalar(pl.Int64, threshold)
+    columns = (fact.get_column(on), fact.get_column(amount), dim.get_column(on), dim.get_column(region))
+    for column in columns:
+        if column.dtype != pl.Int64:
+            raise TypeError(f"column {column.name!r} must have Polars Int64 dtype")
+
+    context = get_context()
+    if not context.metal:
+        raise ma.NativeError(_ffi.ENOTSUP, "fused_star_agg requires a Metal context")
+    native = _native(context, "ma_chunked_fused_star_i64")
+    outputs = {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
+    with context.lock, ExitStack() as resources:
+        handles = [_acquire(context, resources, pa.chunked_array(column)) for column in columns]
+        return _run_group_stats(context, resources, native, (*handles, threshold), outputs)
 
 
 def filter_where(values, column, op, value, *, execution=None):

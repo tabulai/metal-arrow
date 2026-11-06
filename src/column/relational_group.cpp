@@ -156,16 +156,33 @@ struct GroupInputs {
     bool checked;
 };
 
+bool plain_i64(const ChunkedView& view) {
+    const Schema& schema = *view.schema;
+    return schema.format == "l" && !schema.dictionary && !extension(schema);
+}
+
+void validate_stats_outputs(ma_column** keys, ma_column** rows, ma_column** valid, ma_column** sums) {
+    ma_column** outputs[] = {keys, rows, valid, sums};
+    for (auto out : outputs)
+        if (!out || std::count(std::begin(outputs), std::end(outputs), out) != 1)
+            throw Error(MA_EINVAL, "group stats requires four distinct output locations");
+}
+
+void publish_stats(GroupStatsOutput result, ma_column** keys, ma_column** rows, ma_column** valid, ma_column** sums) {
+    *keys = result.keys.release();
+    *rows = result.rows.release();
+    *valid = result.valid.release();
+    *sums = result.sums.release();
+}
+
 GroupInputs group_inputs(ma_context* context, const ma_chunked_column* keys, const ma_chunked_column* values,
                          const ma_group_sum_options* options, ma_execution execution) {
     const bool gpu = cpu::gpu_route(execution);
     auto key_view = chunked_data(keys, context), value_view = chunked_data(values, context);
     const auto& opts = checked_options(options, MA_ARROW_ABI_VERSION);
     if (opts.overflow_mode > MA_OVERFLOW_WRAP) throw Error(MA_ENOTSUP, "unsupported group sum overflow mode");
-    for (const auto* schema : {key_view.schema.get(), value_view.schema.get()}) {
-        if (schema->format != "l" || schema->dictionary || extension(*schema))
-            throw Error(MA_ENOTSUP, "group sum requires plain int64 keys and values");
-    }
+    if (!plain_i64(key_view) || !plain_i64(value_view))
+        throw Error(MA_ENOTSUP, "group sum requires plain int64 keys and values");
     if (key_view.offsets->back() != value_view.offsets->back())
         throw Error(MA_EINVAL, "group key and value lengths differ");
     return {gpu, std::move(key_view), std::move(value_view), opts.overflow_mode == MA_OVERFLOW_CHECKED};
@@ -194,17 +211,31 @@ extern "C" ma_status ma_chunked_group_stats_i64(ma_context* context, const ma_ch
                                                  ma_column** valid_counts, ma_column** sums) {
     using namespace ma::detail;
     return api(context, [&] {
-        ma_column** outputs[] = {group_keys, row_counts, valid_counts, sums};
-        for (auto out : outputs) {
-            if (!out || std::count(std::begin(outputs), std::end(outputs), out) != 1)
-                throw Error(MA_EINVAL, "group stats requires four distinct output locations");
-        }
+        relational::validate_stats_outputs(group_keys, row_counts, valid_counts, sums);
         const auto in = relational::group_inputs(context, keys, values, options, execution);
         auto result = in.gpu ? gpu::group_stats_i64(context, in.keys, in.values, in.checked)
                              : relational::cpu_groups<relational::GroupStats>(context, in.keys, in.values, in.checked);
-        *group_keys = result.keys.release();
-        *row_counts = result.rows.release();
-        *valid_counts = result.valid.release();
-        *sums = result.sums.release();
+        relational::publish_stats(std::move(result), group_keys, row_counts, valid_counts, sums);
+    });
+}
+
+extern "C" ma_status ma_chunked_fused_star_i64(ma_context* context, const ma_chunked_column* fact_keys,
+                                               const ma_chunked_column* amount, const ma_chunked_column* dim_keys,
+                                               const ma_chunked_column* region, int64_t threshold,
+                                               ma_column** group_keys, ma_column** row_counts,
+                                               ma_column** valid_counts, ma_column** sums) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        relational::validate_stats_outputs(group_keys, row_counts, valid_counts, sums);
+        const auto facts = chunked_data(fact_keys, context), amounts = chunked_data(amount, context);
+        const auto dims = chunked_data(dim_keys, context), regions = chunked_data(region, context);
+        for (const auto* input : {&facts, &amounts, &dims, &regions})
+            if (!relational::plain_i64(*input)) throw Error(MA_ENOTSUP, "fused star requires plain int64 inputs");
+        if (facts.offsets->back() != amounts.offsets->back())
+            throw Error(MA_EINVAL, "fact key and amount lengths differ");
+        if (dims.offsets->back() != regions.offsets->back())
+            throw Error(MA_EINVAL, "dimension key and region lengths differ");
+        auto result = gpu::fused_star_i64(context, facts, amounts, dims, regions, threshold);
+        relational::publish_stats(std::move(result), group_keys, row_counts, valid_counts, sums);
     });
 }

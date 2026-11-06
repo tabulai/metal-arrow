@@ -314,6 +314,8 @@ def load(path=None):
         signatures["ma_chunked_left_lookup_i64_with_options"] = [v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_left_gather_i64_with_options"):
         signatures["ma_chunked_left_gather_i64_with_options"] = [v, v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_fused_star_i64"):
+        signatures["ma_chunked_fused_star_i64"] = [v, v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
     if hasattr(lib, "ma_chunked_group_stats_i64"):
         signatures["ma_chunked_group_stats_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v), p(v), p(v)]
     if hasattr(lib, "ma_chunked_group_sum_i64"):

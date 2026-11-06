@@ -54,6 +54,7 @@
 #include "ma_arrow.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -795,6 +796,55 @@ void group_sum_options(const Fixtures& f) {
     ma_chunked_release(chunked);
 }
 
+// The composed workload is intentionally GPU-only. The host must still reject
+// bad inputs before routing and leave every output untouched on a CPU context.
+void fused_star(const Fixtures& f) {
+    const Entry entry{"ma_chunked_fused_star_i64", f.ctx, false, false};
+    const int64_t data[] = {0, 1, 2};
+    ma_column* column = import_column(f.ctx, "l", data);
+    Producer type("l", nullptr, 0);
+    ma_chunked_column *chunked = nullptr, *empty = nullptr, *foreign = nullptr;
+    CHECK(ma_chunked_create(f.ctx, &type.schema, &column, 1, &chunked) == MA_OK);
+    CHECK(ma_chunked_create(f.ctx, &type.schema, nullptr, 0, &empty) == MA_OK);
+    ma_context_options opts{sizeof(opts), MA_RUNTIME_ABI_VERSION, MA_BUFFER_CPU, 0, 4096, 0, {0, 0}};
+    ma_context* other = nullptr;
+    CHECK(ma_context_create(&opts, &other) == MA_OK);
+    CHECK(ma_chunked_create(other, &type.schema, nullptr, 0, &foreign) == MA_OK);
+
+    using Inputs = std::array<ma_chunked_column*, 4>;
+    const Inputs good{chunked, chunked, chunked, chunked};
+    Out<ma_column*> keys, rows, valid, sums;
+    auto check = [&](const char* label, ma_status expected, const Inputs& inputs, ma_column** last,
+                     const char* message = nullptr) {
+        probe(entry, label, expected, [&](ma_execution) {
+            auto status = ma_chunked_fused_star_i64(f.ctx, inputs[0], inputs[1], inputs[2], inputs[3], 1,
+                                                    &keys.value, &rows.value, &valid.value, last);
+            CHECK(keys.untouched() && rows.untouched() && valid.untouched() && sums.untouched());
+            if (message) CHECK(diagnostic(f.ctx) == message);
+            return status;
+        });
+    };
+    check("CPU storage", MA_ENOTSUP, good, &sums.value);
+    check("missing output", MA_EINVAL, good, nullptr);
+    check("aliased outputs", MA_EINVAL, good, &rows.value);
+    for (size_t i = 0; i < good.size(); ++i) {
+        auto inputs = good;
+        inputs[i] = nullptr;
+        check("missing input", MA_EINVAL, inputs, &sums.value);
+        inputs[i] = foreign;
+        check("foreign context input", MA_EINVAL, inputs, &sums.value);
+        inputs[i] = empty;
+        check("mismatched lengths", MA_EINVAL, inputs, &sums.value);
+        inputs[i] = f.chunked;
+        check("int32 input", MA_ENOTSUP, inputs, &sums.value, "fused star requires plain int64 inputs");
+    }
+    ma_chunked_release(foreign);
+    ma_context_release(other);
+    ma_chunked_release(empty);
+    ma_chunked_release(chunked);
+    ma_column_release(column);
+}
+
 void sort_keys(const Fixtures& f) {
     using T = ma_sort_key;
     const Entry entry{"ma_table_sort_indices", f.ctx, true, true};
@@ -868,6 +918,7 @@ int main(int argc, char** argv) {
         predicate_options(fixtures);
         left_join_options(fixtures);
         group_sum_options(fixtures);
+        fused_star(fixtures);
         sort_keys(fixtures);
         scalar_enums(fixtures);
     }

@@ -207,6 +207,26 @@ dtype and support up to 2³² − 1 rows per group. The GPU accepts fewer than
 2³² total input rows. Int64 sums wrap on overflow.
 [End-to-end timings and the null-region oracle result](bench/results/polars-relational/m4-max-2026-11-06-grouped-star.md).
 
+## Fused Polars filter, left join and grouped aggregation (experimental)
+
+When the caller needs only regional totals, pass the original fact and dimension
+frames to `fused_star_agg`. For the sales and locations above, this query keeps
+amounts strictly greater than 10 and returns one row per observed region.
+
+```python
+totals = mapl.fused_star_agg(sales, locations, on="customer_id",
+                            amount="amount", region="region_id", threshold=10)
+# totals.rows() == [(4, 1, 1, 15), (None, 1, 1, 30)]
+```
+
+The Metal adapter imports the four projected Int64 columns on each call and
+validates uniqueness of the non-null dimension keys. The fact scan tests each
+amount, looks up its customer's region and accumulates counts and sums directly.
+An unmatched customer and a customer with a missing region belong to the same
+null group. Missing amounts fail the predicate, so `rows` and `valid` agree.
+Groups follow their first qualifying fact row. Use
+`totals.sort("region_id", nulls_last=True)` for region order.
+
 ## Polars selection (proof of concept)
 
 Install the optional dependency with `pip install '.[polars]'`. The explicit

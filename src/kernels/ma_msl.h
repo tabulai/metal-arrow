@@ -56,6 +56,20 @@ inline uint ma_find(device const MAChunk* chunks, uint count, ulong row) {
     return low;
 }
 
+inline bool ma_read_i64_bits(device const MAChunk* chunks, uint count, uint row, thread ulong& value) {
+    device const MAChunk& chunk = chunks[count == 1 ? 0 : ma_find(chunks, count, row)];
+    const ulong local = ulong(row) - chunk.first;
+    if (chunk.validity && !ma_bit(chunk.validity, local)) return false;
+    value = ((device const ulong*)chunk.values)[local];
+    return true;
+}
+
+inline uint ma_i64_hash_slot(ulong key, uint slots) {
+    ulong hash = (key ^ (key >> 33)) * 0xff51afd7ed558ccdUL;
+    hash = (hash ^ (hash >> 33)) * 0xc4ceb9fe1a85ec53UL;
+    return uint(hash ^ (hash >> 33)) & (slots - 1);
+}
+
 // A 32-bit validity word from a normalized bitmap, without reading beyond its
 // logical last byte. A missing bitmap means every input row is valid.
 inline uint ma_filter_valid_word(device const uchar* validity, ulong byte_first, ulong byte_count) {

@@ -86,15 +86,20 @@ def group_agg(frame, by, aggs, *, execution=None):
     with context.lock, ExitStack() as resources:
         key_handle = _acquire(context, resources, pa.chunked_array(keys))
         value_handle = key_handle if values is keys else _acquire(context, resources, pa.chunked_array(values))
-        handles = {op: c.c_void_p() for op in ("key", "len", "count", "sum")}
-        context.check(native(context.handle, key_handle, value_handle, c.byref(options), route,
-                             *(c.byref(handle) for handle in handles.values())))
-        for handle in handles.values():
-            resources.callback(context.release, "column", handle.value)
-        columns = {}
-        for op in dict.fromkeys(outputs.values()):
-            column = pl.from_arrow(context.export_column(handles[op].value), rechunk=False)
-            if op in ("len", "count") and column.dtype != pl.get_index_type():
-                column = column.cast(pl.get_index_type())
-            columns[op] = column
-        return pl.DataFrame([columns[op].rename(name) for name, op in outputs.items()])
+        arguments = (key_handle, value_handle, c.byref(options), route)
+        return _run_group_stats(context, resources, native, arguments, outputs)
+
+
+def _run_group_stats(context, resources, native, arguments, outputs):
+    """Call a native operation returning the four owned group-stat columns."""
+    handles = {op: c.c_void_p() for op in ("key", "len", "count", "sum")}
+    context.check(native(context.handle, *arguments, *(c.byref(handle) for handle in handles.values())))
+    for handle in handles.values():
+        resources.callback(context.release, "column", handle.value)
+    columns = {}
+    for op in dict.fromkeys(outputs.values()):
+        column = pl.from_arrow(context.export_column(handles[op].value), rechunk=False)
+        if op in ("len", "count") and column.dtype != pl.get_index_type():
+            column = column.cast(pl.get_index_type())
+        columns[op] = column
+    return pl.DataFrame([columns[op].rename(name) for name, op in outputs.items()])
