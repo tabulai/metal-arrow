@@ -25,6 +25,8 @@ std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context*, const ChunkedView&, c
     disabled();
 }
 ColumnPtr group_top2_positions_f64(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t) { disabled(); }
+relational::GroupOutput group_max_minus_min_i32(ma_context*, const ChunkedView&, const ChunkedView&,
+                                               const ChunkedView&, uint32_t) { disabled(); }
 void take(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view&, ma_fixed_width_result&) { disabled(); }
 BufferPtr exclusive_scan_u64(ma_context*, const ma_buffer*, uint64_t, uint64_t, bool) { disabled(); }
 void sort_pairs(ma_context*, const ma_fixed_width_view&, const ma_fixed_width_view*, uint32_t, ma_sort_pairs_result&) {

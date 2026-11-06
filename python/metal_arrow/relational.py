@@ -10,7 +10,7 @@ import pyarrow.compute as pc
 from . import _ffi as f, _residency
 from ._context import NativeError, execution_route, get_context
 
-__all__ = ["filter_where", "left_join_unique", "group_sum", "group_top_two"]
+__all__ = ["filter_where", "left_join_unique", "group_sum", "group_top_two", "group_max_minus_min"]
 
 _COMPARISONS = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5}
 
@@ -129,6 +129,15 @@ def _group_top_two(context, key_handle, value_handle, cardinality, route, rows, 
         return _export_table(context, out, schema)
 
 
+def _int32_group_bound(keys, cardinality):
+    if cardinality is None:
+        largest = pc.max(keys).as_py()
+        cardinality = max(1, largest + 1) if largest is not None else 1
+    if isinstance(cardinality, bool) or not isinstance(cardinality, Integral) or not 1 <= cardinality <= 1 << 20:
+        raise ValueError("cardinality must be an integer from 1 through 1,048,576")
+    return int(cardinality)
+
+
 def group_top_two(table, by, value, *, cardinality=None, execution=None):
     """Return up to two (key, value) rows per group, by ascending key and descending value.
 
@@ -147,11 +156,7 @@ def group_top_two(table, by, value, *, cardinality=None, execution=None):
         raise TypeError("group_top_two requires an int32 key and a float64 value")
     if table.num_rows >= 1 << 32:
         raise NativeError(f.ENOTSUP, "group_top_two supports fewer than 2**32 rows")
-    if cardinality is None:
-        largest = pc.max(keys).as_py()
-        cardinality = max(1, largest + 1) if largest is not None else 1
-    if isinstance(cardinality, bool) or not isinstance(cardinality, Integral) or not 1 <= cardinality <= 1 << 20:
-        raise ValueError("cardinality must be an integer from 1 through 1,048,576")
+    cardinality = _int32_group_bound(keys, cardinality)
     metadata = dict(table.schema.metadata or {})
     metadata.pop(b"pandas", None)  # the selected rows have a new index
     schema = pa.schema([table.schema.field(i).with_nullable(False) for i in (key_index, value_index)],
@@ -161,7 +166,7 @@ def group_top_two(table, by, value, *, cardinality=None, execution=None):
     with context.lock, ExitStack() as resources:
         key_handle = _acquire(context, resources, keys)
         value_handle = _acquire(context, resources, values)
-        return _group_top_two(context, key_handle, value_handle, int(cardinality), route, table.num_rows, schema)
+        return _group_top_two(context, key_handle, value_handle, cardinality, route, table.num_rows, schema)
 
 
 def _try_left_gather(context, native, probe_handle, build_handle, payload):
@@ -232,7 +237,7 @@ def _category_codes(column):
     dtype = column.type
     widths = (pa.int8(), pa.int16(), pa.int32())
     if not pa.types.is_dictionary(dtype) or dtype.index_type not in widths:
-        raise TypeError("two-key group_sum requires dictionary keys with signed int8, int16 or int32 indices")
+        raise TypeError("categorical grouping requires dictionary keys with signed int8, int16 or int32 indices")
     chunks = column.chunks
     dictionaries = [chunk.dictionary for chunk in chunks]
     first = dictionaries[0] if chunks else pa.array([], type=dtype.value_type)
@@ -259,6 +264,73 @@ def _category_codes(column):
         mapping = pc.index_in(chunk.dictionary, value_set=labels).cast(width)
         codes.append(pc.take(mapping, chunk.indices))
     return pa.chunked_array(codes, type=width), labels
+
+
+def _group_max_minus_min(context, key_handle, max_handle, min_handle, cardinality, route,
+                         key_field, result_name, dictionary=None, metadata=None):
+    native = _native(context, "ma_chunked_group_max_minus_min_i32")
+    with context.lock, ExitStack() as resources:
+        codes, differences = c.c_void_p(), c.c_void_p()
+        context.check(native(context.handle, key_handle, max_handle, min_handle, cardinality, route,
+                             c.byref(codes), c.byref(differences)))
+        resources.callback(context.release, "column", codes.value)
+        resources.callback(context.release, "column", differences.value)
+        keys = context.export_column(codes.value)
+        if pa.types.is_dictionary(key_field.type):
+            keys = pa.DictionaryArray.from_arrays(keys.cast(key_field.type.index_type), dictionary,
+                                                  ordered=key_field.type.ordered)
+        elif dictionary is not None:
+            keys = pc.take(dictionary, keys)
+        schema = pa.schema([key_field.with_nullable(False), pa.field(result_name, pa.int64())], metadata=metadata)
+        return pa.Table.from_arrays([keys, context.export_column(differences.value)], schema=schema)
+
+
+def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_minus_min",
+                        cardinality=None, execution=None):
+    """Compute max(max_value) - min(min_value) for each observed non-null key.
+
+    The two measures are signed int32. Nulls are skipped independently, and
+    the int64 result is null when either group extremum is missing. Keys may
+    be categorical, strings or nonnegative int32 codes. Output is in code
+    order (dictionary order for categoricals, first occurrence for strings).
+    Up to 2**20 group codes and fewer than 2**32 rows are supported. For
+    integer keys, pass their exclusive upper bound to skip the maximum scan.
+    """
+    table = _table(table)
+    key_index = _index(table, by)
+    max_index, min_index = _index(table, max_value), _index(table, min_value)
+    if not isinstance(result_name, str) or result_name == by:
+        raise ValueError("result_name must be a string distinct from the group key")
+    maxima, minima = table.column(max_index), table.column(min_index)
+    if maxima.type != pa.int32() or minima.type != pa.int32():
+        raise TypeError("group_max_minus_min requires two int32 measure columns")
+    if table.num_rows >= 1 << 32:
+        raise NativeError(f.ENOTSUP, "group_max_minus_min supports fewer than 2**32 rows")
+    key_field = table.schema.field(key_index)
+    keys = table.column(key_index)
+    dictionary = None
+    if keys.type != pa.int32():
+        if cardinality is not None:
+            raise ValueError("cardinality can only be supplied for integer group codes")
+        if pa.types.is_string(keys.type) or pa.types.is_large_string(keys.type):
+            keys = pc.dictionary_encode(keys)
+        elif not pa.types.is_dictionary(keys.type):
+            raise TypeError("group_max_minus_min requires a string, categorical or int32 key")
+        keys, dictionary = _category_codes(keys)
+        cardinality = max(1, len(dictionary))
+        if pa.types.is_dictionary(key_field.type):
+            key_field = key_field.with_type(pa.dictionary(keys.type, dictionary.type, ordered=key_field.type.ordered))
+    bound = _int32_group_bound(keys, cardinality)
+    context = get_context()
+    route = execution_route(context, execution)
+    metadata = dict(table.schema.metadata or {})
+    metadata.pop(b"pandas", None)  # the result has new columns and a new index
+    with context.lock, ExitStack() as resources:
+        key_handle = _acquire(context, resources, keys if keys.type == pa.int32() else keys.cast(pa.int32()))
+        max_handle = _acquire(context, resources, maxima)
+        min_handle = max_handle if max_index == min_index else _acquire(context, resources, minima)
+        return _group_max_minus_min(context, key_handle, max_handle, min_handle, bound, route,
+                                    key_field, result_name, dictionary, metadata or None)
 
 
 def _dense_category_sum(codes, cards, values, execution):

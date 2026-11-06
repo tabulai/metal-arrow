@@ -310,6 +310,23 @@ ma_status ma_chunked_group_top2_positions_f64(ma_context*, const ma_chunked_colu
                                              const ma_chunked_column* values, uint32_t cardinality,
                                              ma_execution, ma_column** positions);
 
+/* For each observed non-null key, subtract min(min_values) from max(max_values)
+ * in int64. Ignore nulls independently in the two value columns. Emit a null
+ * difference when either column has no valid value for the group. Outputs are
+ * the ascending observed int32 keys and their nullable int64 differences.
+ * All three inputs must be plain int32, equally long and independently chunked.
+ * A non-null key outside [0, cardinality) returns MA_EINVAL, including rows
+ * with two missing values. Both routes support fewer than 2^32 rows and
+ * cardinality from 1 through MA_GROUP_MAX_MINUS_MIN_MAX_GROUPS, inclusive.
+ * Unsupported types, cardinalities and row counts return MA_ENOTSUP.
+ * Scratch is charged to the context. Output locations must be distinct and
+ * are written only on success. */
+#define MA_GROUP_MAX_MINUS_MIN_MAX_GROUPS 1048576u
+ma_status ma_chunked_group_max_minus_min_i32(ma_context*, const ma_chunked_column* keys,
+                                            const ma_chunked_column* max_values, const ma_chunked_column* min_values,
+                                            uint32_t cardinality, ma_execution,
+                                            ma_column** group_keys, ma_column** differences);
+
 /* Count valid key rows satisfying the same integer comparison. Only the key
  * column is needed; empty inputs return zero. Output is published on success.
  * The forced GPU route supports fewer than 2^32 rows. */

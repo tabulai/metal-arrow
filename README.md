@@ -182,6 +182,23 @@ signed zeros retain their original bits. If the exclusive upper bound on codes
 is known, pass it as `cardinality` to skip a scan for the maximum. The bound
 can be up to 1,048,576 and the input must contain fewer than 2³² rows.
 
+For H2O Q7, compute the maximum of one int32 column minus the minimum of
+another in a single pass over the rows:
+
+```python
+ranges = ma.group_max_minus_min(frame, "id3", "v1", "v2",
+                                result_name="range_v1_v2", execution="gpu")
+```
+
+The result has one row per observed non-null key. Each aggregate skips
+nulls independently; if a group has no value on either side, its difference
+is null. Subtraction uses int64 and is exact over the full int32 input range.
+The operation accepts pandas categoricals, Arrow dictionary or string keys,
+and nonnegative int32 codes, with the same group and row limits as above.
+Plain strings are dictionary-encoded on each call. Results follow code order
+and retain their labels. Use the explicit function on a pandas frame and
+call `ranges.to_pandas()` for a pandas result.
+
 The M4 Max benchmarks include conversion from ordinary pandas frames through
 the final pandas Series. The [paired speedup measurements](bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)
 compare the chunk-aware filter and direct join gather with the

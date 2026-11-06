@@ -33,6 +33,53 @@ class Once:
 
 
 class RelationalApiTest(unittest.TestCase):
+    def test_group_max_minus_min_independent_nulls_and_wide_differences(self):
+        i32 = pa.int32()
+        keys = pa.chunked_array([["b", "a", "c"], [], ["a", None, "b", "d", "e"]])
+        a = pa.chunked_array([[2**31-1], [None, -2**31, 5, 100, None, 3, None]], type=i32)
+        b = pa.chunked_array([[None, 12, 2**31-1, None, -20], [-2**31, None, 8]], type=i32)
+        table = pa.table({"dept": keys, "high": a, "low": b}).replace_schema_metadata({b"source": b"fixture"})
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            answer = rel.group_max_minus_min(Once(table), "dept", "high", "low", result_name="span", execution=route)
+            self.assertEqual(answer.to_pydict(), {"dept": ["b", "a", "c", "d", "e"],
+                                                  "span": [2**32-1, -7, -(2**32-1), None, None]})
+            self.assertEqual(answer["span"].type, pa.int64())
+            self.assertEqual(answer["dept"].type, pa.string())
+            self.assertEqual(answer.schema.metadata, table.schema.metadata)
+
+    def test_group_max_minus_min_pandas_categories_and_integer_codes(self):
+        df = pd.DataFrame({"k": pd.Categorical(["B", "A", None, "B"], categories=["unused", "A", "B"],
+                                               ordered=True),
+                           "v": np.array([4, 9, -6, -3], dtype=np.int32)})
+        field = pa.field("k", pa.dictionary(pa.int8(), pa.string(), ordered=True))
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            out = rel.group_max_minus_min(df, "k", "v", "v", execution=route)
+            self.assertEqual(out.to_pydict(), {"k": ["A", "B"], "max_minus_min": [0, 7]})
+            self.assertTrue(out["k"].type.ordered)
+            self.assertEqual(out["k"].chunk(0).dictionary.to_pylist(), df.k.cat.categories.tolist())
+            table = pa.table({"g": pa.array([4, 2, 4], pa.int32()), "v": pa.array([9, 8, 3], pa.int32())})
+            bounded = rel.group_max_minus_min(table, "g", "v", "v", cardinality=5, execution=route)
+            inferred = rel.group_max_minus_min(table, "g", "v", "v", execution=route)
+            self.assertTrue(inferred.equals(bounded))
+            self.assertEqual(bounded.to_pydict(), {"g": [2, 4], "max_minus_min": [0, 6]})
+            empty = pa.Table.from_batches([], schema=pa.schema([field, pa.field("v", pa.int32())]))
+            self.assertEqual(rel.group_max_minus_min(empty, "k", "v", "v", execution=route).num_rows, 0)
+
+    def test_group_max_minus_min_remaps_labels_and_rejects_bad_codes(self):
+        def chunk(indices, labels):
+            return pa.DictionaryArray.from_arrays(pa.array(indices, type=pa.int8()), labels)
+        keys = pa.chunked_array([chunk([0, 1], ["x", "y"]), chunk([0, 1], ["y", "x"])])
+        table = pa.table({"k": keys, "v": pa.array([5, -1, 2, 3], pa.int32())})
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            rel.group_max_minus_min(table, "k", "v", "v", result_name="k")
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            out = rel.group_max_minus_min(table, "k", "v", "v", execution=route)
+            self.assertEqual(out.to_pydict(), {"k": ["x", "y"], "max_minus_min": [2, 3]})
+            bad = pa.table({"k": pa.array([2], pa.int32()), "v": pa.array([None], pa.int32())})
+            with self.assertRaises(rel.NativeError) as error:
+                rel.group_max_minus_min(bad, "k", "v", "v", cardinality=2, execution=route)
+            self.assertEqual(error.exception.status, f.EINVAL)
+
     def test_group_top_two_gathers_original_values_and_preserves_ties(self):
         keys = pa.chunked_array([[4, 1, 4], [], [1, 0, None, 3, 3, 4, 4, 2, 2]], type=pa.int32())
         vals = pa.chunked_array([[0.0, -np.inf, -0.0, None, np.inf], [9, np.nan, None, -1, -7, 8, 8]],

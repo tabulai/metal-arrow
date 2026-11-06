@@ -93,7 +93,82 @@ ColumnPtr finish_top2_positions(ma_context* context, BufferPtr positions, uint64
     return make_column(context, result_array(context, result_schema(type, 0), count, 0, nullptr, std::move(positions)));
 }
 
+GroupOutput finish_group_max_minus_min_i32(ma_context* context, const ChunkedView& keys, BufferPtr codes,
+                                          BufferPtr differences, BufferPtr validity, uint64_t count, uint64_t nulls) {
+    auto key_schema = std::make_shared<Schema>(*keys.schema);
+    key_schema->flags &= ~ARROW_FLAG_NULLABLE;
+    Schema type;
+    type.format = "l";
+    type.layout = {LayoutKind::Fixed, sizeof(int64_t)};
+    return {make_column(context, result_array(context, std::move(key_schema), count, 0, nullptr, std::move(codes))),
+            make_column(context, result_array(context, result_schema(type, ARROW_FLAG_NULLABLE), count, nulls,
+                                              std::move(validity), std::move(differences)))};
+}
+
 namespace {
+GroupOutput cpu_group_max_minus_min(ma_context* context, const ChunkedView& keys, const ChunkedView& max_values,
+                                    const ChunkedView& min_values, uint32_t cardinality) {
+    const auto rows = rows_of(keys), rows_a = rows_of(max_values), rows_b = rows_of(min_values);
+    if (!rows.length()) return finish_group_max_minus_min_i32(context, keys, nullptr, nullptr, nullptr, 0, 0);
+    struct Extrema {
+        int32_t maximum = INT32_MIN, minimum = INT32_MAX;
+        bool seen = false, has_max = false, has_min = false;
+    };
+    Scratch<Extrema> slots(context, cardinality);
+    Cursor key_cursor(context, rows), max_cursor(context, rows_a), min_cursor(context, rows_b);
+    for (uint64_t row = 0; row < rows.length(); ++row) {
+        const auto code = code_at(key_cursor.at(row), sizeof(int32_t), cardinality);
+        if (code < 0) continue;
+        auto& slot = slots[code];
+        slot.seen = true;
+        const auto a = max_cursor.at(row), b = min_cursor.at(row);
+        if (!a.null()) {
+            int32_t value;
+            std::memcpy(&value, a.values + a.row * sizeof(value), sizeof(value));
+            slot.maximum = std::max(slot.maximum, value);
+            slot.has_max = true;
+        }
+        if (!b.null()) {
+            int32_t value;
+            std::memcpy(&value, b.values + b.row * sizeof(value), sizeof(value));
+            slot.minimum = std::min(slot.minimum, value);
+            slot.has_min = true;
+        }
+    }
+    uint64_t count = 0, nulls = 0;
+    for (uint32_t code = 0; code < cardinality; ++code) {
+        const auto& slot = slots[code];
+        if (slot.seen) {
+            ++count;
+            nulls += !slot.has_max || !slot.has_min;
+        }
+    }
+    if (!count) return finish_group_max_minus_min_i32(context, keys, nullptr, nullptr, nullptr, 0, 0);
+    const auto key_bytes = count * sizeof(int32_t), diff_bytes = count * sizeof(int64_t);
+    const auto bitmap_bytes = nulls ? cpu::bitmap_bytes(count) : 0;
+    auto reservation = reserve(context, padded_capacity(key_bytes, context) + padded_capacity(diff_bytes, context) +
+                                        (bitmap_bytes ? padded_capacity(bitmap_bytes, context) : 0));
+    auto codes = allocate_reserved(context, reservation, key_bytes, Fill::unfilled);
+    auto differences = allocate_reserved(context, reservation, diff_bytes, Fill::unfilled);
+    BufferPtr validity;
+    if (bitmap_bytes) validity = allocate_reserved(context, reservation, bitmap_bytes, Fill::zero);
+    auto* out_keys = reinterpret_cast<int32_t*>(mutable_data(codes.get()));
+    auto* out_diffs = reinterpret_cast<int64_t*>(mutable_data(differences.get()));
+    auto* bits = validity ? mutable_data(validity.get()) : nullptr;
+    uint64_t out = 0;
+    for (uint32_t code = 0; code < cardinality; ++code) {
+        const auto& slot = slots[code];
+        if (!slot.seen) continue;
+        out_keys[out] = static_cast<int32_t>(code);
+        const bool valid = slot.has_max && slot.has_min;
+        out_diffs[out] = valid ? int64_t{slot.maximum} - slot.minimum : 0;
+        if (bits && valid) cpu::set_bit(bits, out);
+        ++out;
+    }
+    return finish_group_max_minus_min_i32(context, keys, std::move(codes), std::move(differences),
+                                         std::move(validity), count, nulls);
+}
+
 ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const ChunkedView& values,
                              uint32_t cardinality) {
     const auto key_rows = rows_of(keys), value_rows = rows_of(values);
@@ -208,6 +283,32 @@ GroupOutput cpu_groups(ma_context* context, const ChunkedView& keys, const Chunk
 }
 } // namespace
 } // namespace ma::detail::relational
+
+extern "C" ma_status ma_chunked_group_max_minus_min_i32(ma_context* context, const ma_chunked_column* keys,
+        const ma_chunked_column* max_values, const ma_chunked_column* min_values, uint32_t cardinality,
+        ma_execution execution, ma_column** group_keys, ma_column** differences) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!group_keys || !differences || group_keys == differences)
+            throw Error(MA_EINVAL, "group max minus min requires two distinct output locations");
+        const bool gpu = cpu::gpu_route(execution);
+        const auto k = chunked_data(keys, context), a = chunked_data(max_values, context),
+                   b = chunked_data(min_values, context);
+        for (const auto* schema : {k.schema.get(), a.schema.get(), b.schema.get()})
+            if (schema->format != "i" || schema->dictionary || extension(*schema))
+                throw Error(MA_ENOTSUP, "group max minus min requires plain int32 keys and values");
+        if (k.offsets->back() != a.offsets->back() || k.offsets->back() != b.offsets->back())
+            throw Error(MA_EINVAL, "group max minus min key and value lengths differ");
+        if (!cardinality || cardinality > MA_GROUP_MAX_MINUS_MIN_MAX_GROUPS)
+            throw Error(MA_ENOTSUP, "group max minus min requires cardinality from 1 to 1048576");
+        if (k.offsets->back() > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "group max minus min supports fewer than 2^32 rows");
+        auto result = gpu ? gpu::group_max_minus_min_i32(context, k, a, b, cardinality)
+                          : relational::cpu_group_max_minus_min(context, k, a, b, cardinality);
+        *group_keys = result.first.release();
+        *differences = result.second.release();
+    });
+}
 
 extern "C" ma_status ma_chunked_group_top2_positions_f64(ma_context* context, const ma_chunked_column* keys,
         const ma_chunked_column* values, uint32_t cardinality, ma_execution execution, ma_column** positions) {

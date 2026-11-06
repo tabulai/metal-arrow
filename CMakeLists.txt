@@ -47,7 +47,8 @@ if(MA_ENABLE_METAL)
   set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
     src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal
     src/kernels/select.metal src/kernels/predicate.metal
-    src/kernels/relational_join.metal src/kernels/relational_group.metal src/kernels/group_top2.metal)
+    src/kernels/relational_join.metal src/kernels/relational_group.metal src/kernels/group_top2.metal
+    src/kernels/group_range.metal)
   # Every kernel header: an edit to any of them recompiles every kernel.
   file(GLOB MA_METAL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.h)
   set(_ma_air_files)
@@ -81,7 +82,7 @@ if(MA_ENABLE_METAL)
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
     src/runtime/gpu_filter_count.cpp src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
-    src/runtime/gpu_group_top2.cpp
+    src/runtime/gpu_group_top2.cpp src/runtime/gpu_group_range.cpp
     ${MA_METALLIB_C})
   # Third-party headers: their pedantic warnings are not ours.
   target_include_directories(macore SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")

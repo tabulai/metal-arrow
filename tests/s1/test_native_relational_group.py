@@ -1,4 +1,4 @@
-"""Native grouped sums and top-two positions over independently chunked columns."""
+"""Native grouped reductions over independently chunked columns."""
 import ctypes as c
 import math
 import random
@@ -35,6 +35,9 @@ class GroupSumTests(NativeTableCase):
         cls.lib.ma_chunked_group_sum_codes2_i32.restype = c.c_int
         cls.lib.ma_chunked_group_top2_positions_f64.argtypes = [ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr)]
         cls.lib.ma_chunked_group_top2_positions_f64.restype = c.c_int
+        cls.lib.ma_chunked_group_max_minus_min_i32.argtypes = [
+            ptr, ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
+        cls.lib.ma_chunked_group_max_minus_min_i32.restype = c.c_int
         cls.lib.ma_context_execution_info.argtypes = [ptr, c.POINTER(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
         cls.lib.ma_context_set_cache_limit.argtypes = [ptr, c.c_uint64]
@@ -49,6 +52,127 @@ class GroupSumTests(NativeTableCase):
         self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
         return info.gpu_dispatches
 
+    def group_input(self, data, dtype, cut=None):
+        if cut is None:
+            arrays = [pa.array(data, type=dtype)]
+        else:
+            arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in (data[:cut], [], data[cut:])]
+        return self.native_chunks(pa.chunked_array(arrays))
+
+    def compare_range(self, keys, a, b, cardinality, fragmented=False):
+        groups = {}
+        for key, x, y in zip(keys, a, b, strict=True):
+            if key is not None:
+                maxima, minima = groups.setdefault(key, ([], []))
+                if x is not None:
+                    maxima.append(x)
+                if y is not None:
+                    minima.append(y)
+        codes = sorted(groups)
+        expected = [max(xs) - min(ys) if xs and ys else None for xs, ys in (groups[k] for k in codes)]
+        inputs = [self.group_input(data, pa.int32(), len(keys) // divisor if fragmented else None)
+                  for data, divisor in ((keys, 7), (a, 3), (b, 2))]
+        for route in ([CPU, AUTO, GPU] if self.storage_kind == 2 else [CPU, AUTO]):
+            with self.subTest(route=route, rows=len(keys), fragmented=fragmented):
+                k, v = c.c_void_p(7), c.c_void_p(11)
+                before = self.dispatches()
+                self.ok(self.lib.ma_chunked_group_max_minus_min_i32(
+                    self.context, *inputs, cardinality, route, c.byref(k), c.byref(v)))
+                self.columns.extend((k.value, v.value))
+                self.assertEqual(self.dispatches() > before, route == GPU and bool(keys))
+                out_keys, key_field = self.export_array(k.value)
+                diffs, diff_field = self.export_array(v.value)
+                self.assertEqual((out_keys.type, diffs.type), (pa.int32(), pa.int64()))
+                self.assertFalse(key_field.nullable)
+                self.assertTrue(diff_field.nullable)
+                self.assertIsNone(out_keys.buffers()[0])
+                self.assertEqual(out_keys.to_pylist(), codes)
+                self.assertEqual(diffs.to_pylist(), expected)
+                bitmap, payload = diffs.buffers()
+                if None in expected:
+                    bits = bytearray((len(expected) + 7) // 8)
+                    raw = payload.to_pybytes()
+                    for i, value in enumerate(expected):
+                        if value is None:
+                            self.assertEqual(raw[i * 8:(i + 1) * 8], bytes(8))
+                        else:
+                            bits[i // 8] |= 1 << (i % 8)
+                    self.assertEqual(bitmap.to_pybytes(), bytes(bits))
+                else:
+                    self.assertIsNone(bitmap)
+
+    def test_range_exact_differences_and_independent_nulls(self):
+        low, high = -(1 << 31), (1 << 31) - 1
+        self.compare_range([3, 3, 1, 2, 0, 4, 1, None, 5, 5],
+                           [low, None, high, None, 4, None, None, high, -1, None],
+                           [None, high, None, None, None, 9, low, low, None, 8], 9, fragmented=True)
+        self.compare_range([], [], [], 1)
+        self.compare_range([None, None], [high, None], [None, low], 4)
+        self.compare_range([(1 << 20) - 1, 0], [high, low], [low, high], 1 << 20)
+
+    def test_range_hot_codes_and_mixed_bitmap_across_tiles(self):
+        rng = random.Random(793)
+        n, cardinality = 8189, 519
+        keys = [i % cardinality if i < cardinality or i % 5 else 3 for i in range(n)]
+        a = [rng.randrange(-(1 << 31), 1 << 31) for _ in keys]
+        b = [rng.randrange(-(1 << 31), 1 << 31) for _ in keys]
+        self.compare_range(keys, a, b, cardinality)
+        # Compact a nonuniform validity bitmap over present keys. Keep some groups
+        # with only one populated side, some with neither, and leave holes in the domain.
+        self.compare_range([None if k % 5 == 0 else k for k in keys],
+                           [None if k % 7 < 2 else x for k, x in zip(keys, a)],
+                           [None if k % 3 == 0 else x for k, x in zip(keys, b)], cardinality, fragmented=True)
+
+    def test_range_rejections_leave_outputs_untouched(self):
+        valid = self.group_input([0, 1], pa.int32())
+        missing = self.group_input([None, None], pa.int32())
+        wide = self.group_input([0, 1], pa.int64())
+        short = self.group_input([0], pa.int32())
+        bad = [self.group_input([0, k], pa.int32()) for k in (-1, 2)]
+        call = self.lib.ma_chunked_group_max_minus_min_i32
+        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            keys, diffs = c.c_void_p(7), c.c_void_p(11)
+            outputs = c.byref(keys), c.byref(diffs)
+            cases = [
+                (bad[0], missing, missing, 2, EINVAL), (bad[1], missing, missing, 2, EINVAL),
+                (wide, valid, valid, 2, ENOTSUP), (valid, wide, valid, 2, ENOTSUP),
+                (valid, valid, wide, 2, ENOTSUP), (valid, short, valid, 2, EINVAL),
+                (valid, valid, short, 2, EINVAL), (valid, valid, valid, 0, ENOTSUP),
+                (valid, valid, valid, (1 << 20) + 1, ENOTSUP), (valid, None, valid, 2, EINVAL),
+                (bad[1], valid, valid, 2, EINVAL),
+            ]
+            for k, a, b, domain, status in cases:
+                self.assertEqual(call(self.context, k, a, b, domain, execution, *outputs), status, self.diagnostic())
+                self.assertEqual((keys.value, diffs.value), (7, 11))
+            for out in ((None, outputs[1]), (outputs[0], None), (outputs[0], outputs[0])):
+                self.assertEqual(call(self.context, valid, valid, valid, 2, execution, *out), EINVAL)
+                self.assertEqual((keys.value, diffs.value), (7, 11))
+
+    def test_range_budget_rollback_and_retry(self):
+        self.context = self.new_context(16 << 20)
+        self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
+        source = self.group_input([2, 0, 2], pa.int32())
+        other = self.group_input([None, None, -3], pa.int32())
+        ready = self.memory()
+        for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            keys, diffs = c.c_void_p(7), c.c_void_p(11)
+            args = (self.context, source, source, other, 65536, route, c.byref(keys), c.byref(diffs))
+            blocker = c.c_void_p()
+            self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
+            try:
+                pinned = self.memory()
+                self.assertEqual(self.lib.ma_chunked_group_max_minus_min_i32(*args), EOOM, self.diagnostic())
+                self.assertEqual((keys.value, diffs.value), (7, 11))
+                self.assertEqual(self.memory().total, pinned.total)
+            finally:
+                self.lib.ma_buffer_release(blocker)
+            self.ok(self.lib.ma_chunked_group_max_minus_min_i32(*args))
+            self.columns.extend((keys.value, diffs.value))
+            for handle, expected in ((keys, [0, 2]), (diffs, [None, 5])):
+                self.assertEqual(self.export_array(handle.value)[0].to_pylist(), expected)
+                self.drop_column(handle.value)
+            self.assertEqual(self.memory().total, ready.total)
+
     def compare_top2(self, keys, values, cardinality, fragmented=False):
         eligible = {}
         for i, (key, value) in enumerate(zip(keys, values, strict=True)):
@@ -58,15 +182,8 @@ class GroupSumTests(NativeTableCase):
         expected = [i for key in sorted(eligible)
                     for i in sorted(eligible[key], key=values.__getitem__, reverse=True)[:2]]
 
-        def column(data, dtype, cut):
-            if fragmented:
-                arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in (data[:cut], [], data[cut:])]
-            else:
-                arrays = [pa.array(data, type=dtype)]
-            return self.native_chunks(pa.chunked_array(arrays))
-
-        k = column(keys, pa.int32(), len(keys) // 3)
-        v = column(values, pa.float64(), len(values) // 2)
+        k = self.group_input(keys, pa.int32(), len(keys) // 3 if fragmented else None)
+        v = self.group_input(values, pa.float64(), len(values) // 2 if fragmented else None)
         for execution in ([CPU, AUTO, GPU] if self.storage_kind == 2 else [CPU, AUTO]):
             with self.subTest(n=len(keys), fragmented=fragmented, execution=execution):
                 positions = c.c_void_p(7)
