@@ -33,6 +33,87 @@ class Once:
 
 
 class RelationalApiTest(unittest.TestCase):
+    def test_two_categorical_keys_from_pandas(self):
+        frame = pd.DataFrame({
+            "a": pd.Categorical(["z", "x", "z", None, "x", "z"], categories=["x", "unused", "z"]),
+            "b": pd.Categorical(["L", "R", "L", "R", None, "R"], ordered=True),
+            "v": pd.array([2**31 - 1, None, 2**31 - 1, -5, 1, -(2**31)], dtype="Int32"),
+        })
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            result = rel.group_sum(frame, ["a", "b"], "v", execution=route)
+            self.assertEqual(result.to_pydict(), {"a": ["z", "x", "z"], "b": ["L", "R", "R"],
+                                                 "v": [2**32 - 2, 0, -(2**31)]})
+            self.assertTrue(result["b"].type.ordered)
+            self.assertEqual(result["v"].type, pa.int64())
+
+    def test_two_key_chunk_dictionaries_and_empty_inputs(self):
+        def encoded(indices, labels, width):
+            return pa.DictionaryArray.from_arrays(pa.array(indices, type=width), pa.array(labels, type=pa.string()))
+
+        a = pa.chunked_array([encoded([0, 1], ["a", "b"], pa.int8()), encoded([1, 0], ["b", "a"], pa.int8())])
+        b = pa.chunked_array([encoded([0, 0, 0, 0], ["X"], pa.int16())])
+        values = pa.chunked_array([[2], [None, -3, 9]], type=pa.int32())
+        table = pa.table({"a": a, "b": b, "v": values})
+        all_missing = table.set_column(0, "a", encoded([None] * 4, [], pa.int8()))
+        no_chunks = pa.Table.from_batches([], schema=table.schema)
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            result = rel.group_sum(table, ("a", "b"), "v", execution=route)
+            self.assertEqual(result.to_pydict(), {"a": ["a", "b"], "b": ["X", "X"], "v": [-1, 9]})
+            for empty in [all_missing, no_chunks]:
+                out = rel.group_sum(empty, ["a", "b"], "v", execution=route)
+                self.assertEqual(out.num_rows, 0)
+                self.assertEqual(out["a"].type, a.type)
+
+    def test_two_key_noncanonical_labels(self):
+        values = pa.array([7], type=pa.int32())
+        for labels in [["x", "x"], ["x", None]]:
+            bad = pa.DictionaryArray.from_arrays(pa.array([0], type=pa.int8()), labels)
+            with self.assertRaisesRegex(ValueError, "distinct and non-null"):
+                rel.group_sum(pa.table({"a": bad, "b": bad, "v": values}), ["a", "b"], "v")
+
+    def test_two_key_sparse_groups_order_and_metadata(self):
+        def encoded(indices, labels, ordered):
+            return pa.DictionaryArray.from_arrays(pa.array(indices, type=pa.int16()), labels, ordered=ordered)
+
+        keys = [encoded([256, 0, None, 256, 0, 1, 256, 0], range(257), False),
+                encoded([256, 0, 5, 256, None, 1, 0, 256], range(257), True)]
+        values = pa.array([2**31-1, None, 5, 2**31-1, 4, -9, 3, -3], type=pa.int32())
+        fields = [pa.field(name, array.type, metadata={b"origin": name.encode()})
+                  for name, array in zip(("a", "b", "v"), [*keys, values])]
+        schema = pa.schema(fields, metadata={b"batch": b"42", b"pandas": b"old frame layout"})
+        table = pa.Table.from_arrays([*keys, values], schema=schema)
+        expected = {"a": [256, 0, 1, 256, 0], "b": [256, 0, 1, 0, 256], "v": [2**32-2, 0, -9, 3, -3]}
+        for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
+            for overflow in ("checked", "wrap"):
+                with patch("metal_arrow.relational._dense_category_sum", side_effect=AssertionError("dense route")):
+                    out = rel.group_sum(table, ["a", "b"], "v", execution=route, overflow=overflow)
+                self.assertEqual(out.to_pydict(), expected)
+                self.assertTrue(out["b"].type.ordered)
+                self.assertEqual(out.schema.metadata, {b"batch": b"42"})
+                for old, new in zip(schema, out.schema):
+                    self.assertEqual(new.metadata, old.metadata)
+            empty = table.set_column(0, fields[0], encoded([None] * len(values), range(257), False))
+            self.assertEqual(rel.group_sum(empty, ["a", "b"], "v", execution=route).num_rows, 0)
+
+    def test_two_key_widens_unordered_union_and_preserves_dense_route(self):
+        def chunk(indices, labels, ordered=False):
+            return pa.DictionaryArray.from_arrays(pa.array(indices, type=pa.int8()), labels, ordered=ordered)
+
+        a = pa.chunked_array([chunk([0, 95], range(96)), chunk([94, 95], range(1, 97))])
+        b = pa.chunked_array([chunk([12, 13, 14, 15], range(96))])
+        v = pa.array([5, 2, 3, 4], type=pa.int32())
+        with patch("metal_arrow.relational._sparse_category_sum", side_effect=AssertionError("sparse route")):
+            baseline = rel.group_sum(pa.table({"a": a, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
+            self.assertEqual(baseline["a"].type.index_type, pa.int8())
+            disjoint = pa.chunked_array([chunk([0, 95], range(96)), chunk([0, 95], range(96, 192))])
+            out = rel.group_sum(pa.table({"a": disjoint, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
+            self.assertEqual(out["a"].type.index_type, pa.int16())
+            self.assertEqual(out["a"].chunk(0).dictionary.to_pylist(), list(range(192)))
+            self.assertEqual(out.to_pydict(), {"a": [0, 95, 96, 191], "b": [12, 13, 14, 15], "v": [5, 2, 3, 4]})
+        ordered = pa.chunked_array([chunk([0, 1], [0, 1], True), chunk([0, 1], [1, 0], True)])
+        with self.assertRaisesRegex(ValueError, "ordered categorical chunks"):
+            rel.group_sum(pa.table({"a": ordered, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
+
     def test_predicate_stream_preserves_schema_and_takes_new_snapshot(self):
         route_names = ["cpu", "gpu"] if get_context().metal else ["cpu"]
         key = pa.field("k", pa.int64(), metadata={"unit": "items"})

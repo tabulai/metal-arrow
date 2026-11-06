@@ -274,6 +274,27 @@ typedef struct ma_group_sum_options {
 ma_status ma_chunked_group_sum_i64(ma_context*, const ma_chunked_column* keys,
                                    const ma_chunked_column* values, const ma_group_sum_options*,
                                    ma_execution, ma_column** group_keys, ma_column** sums);
+
+/* Group two categorical code columns and sum signed int32 values without
+ * materializing a composite key. The inputs have equal lengths and independent
+ * chunk boundaries. Each key uses plain int8, int16 or int32 codes. The
+ * payload is plain int32. Each code column must use
+ * one consistent dictionary across its chunks. card0 and card1 are positive
+ * and their product is at most MA_GROUP_CODES2_MAX_PAIRS. Both routes support
+ * fewer than 2^32 rows, so every signed int32 sum fits int64 exactly.
+ * A non-null code outside [0, cardinality) is MA_EINVAL, even if its partner
+ * is null. Rows with a null key are dropped and null values are skipped.
+ * A group with only null values sums to zero. The outputs are the observed
+ * code pairs in their input types and first-occurrence order, and their
+ * non-null int64 sums.
+ * Output locations must be distinct; failure publishes none of them.
+ * Unsupported types, cardinalities or row counts return MA_ENOTSUP. */
+#define MA_GROUP_CODES2_MAX_PAIRS 65536u
+ma_status ma_chunked_group_sum_codes2_i32(ma_context*, const ma_chunked_column* key0,
+                                         const ma_chunked_column* key1, const ma_chunked_column* values,
+                                         uint32_t card0, uint32_t card1, ma_execution,
+                                         ma_column** group_key0, ma_column** group_key1, ma_column** sums);
+
 /* Count valid key rows satisfying the same integer comparison. Only the key
  * column is needed; empty inputs return zero. Output is published on success.
  * The forced GPU route supports fewer than 2^32 rows. */

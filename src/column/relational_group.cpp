@@ -32,6 +32,84 @@ GroupOutput finish_groups(ma_context* context, const ChunkedView& keys, const Ch
 }
 
 namespace {
+// Each result code is an observed input code, so narrowing to that key's
+// original signed width is exact. memcpy also permits unaligned buffer views.
+void store_code(uint8_t* dest, uint64_t width, uint64_t index, uint32_t code) {
+    std::memcpy(dest + index * width, &code, width);
+}
+
+void require_code_type(const ChunkedView& key) {
+    const Schema& type = *key.schema;
+    if ((type.format != "c" && type.format != "s" && type.format != "i") ||
+        type.dictionary || extension(type))
+        throw Error(MA_ENOTSUP, "categorical group keys require plain int8, int16 or int32 codes");
+}
+
+int64_t code_at(const Located& row, uint64_t width, uint32_t cardinality) {
+    if (row.null()) return -1;
+    const auto code = signed_value(row.values + row.row * width, width);
+    if (code < 0 || static_cast<uint64_t>(code) >= cardinality)
+        throw Error(MA_EINVAL, "categorical code outside declared domain");
+    return code;
+}
+} // namespace
+
+CodePairOutput finish_code_pairs(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
+                                 Group* groups, uint64_t count, uint32_t card1) {
+    BufferPtr first, second, sums;
+    if (count) {
+        std::sort(groups, groups + count, [](const Group& a, const Group& b) { return a.first < b.first; });
+        const uint64_t w0 = key0.schema->layout.byte_width, w1 = key1.schema->layout.byte_width;
+        // count <= MA_GROUP_CODES2_MAX_PAIRS, widths <= 8.
+        const uint64_t n0 = count * w0, n1 = count * w1, ns = count * sizeof(int64_t);
+        auto reservation = reserve(context, padded_capacity(n0, context) + padded_capacity(n1, context) +
+                                             padded_capacity(ns, context));
+        first = allocate_reserved(context, reservation, n0, Fill::unfilled);
+        second = allocate_reserved(context, reservation, n1, Fill::unfilled);
+        sums = allocate_reserved(context, reservation, ns, Fill::unfilled);
+        auto* a = mutable_data(first.get());
+        auto* b = mutable_data(second.get());
+        auto* totals = reinterpret_cast<int64_t*>(mutable_data(sums.get()));
+        for (uint64_t i = 0; i < count; ++i) {
+            const auto slot = static_cast<uint32_t>(groups[i].key);
+            store_code(a, w0, i, slot / card1);
+            store_code(b, w1, i, slot % card1);
+            totals[i] = static_cast<int64_t>(groups[i].sum);
+        }
+    }
+    auto sum_schema = std::make_shared<Schema>();
+    sum_schema->format = "l";
+    sum_schema->layout = {LayoutKind::Fixed, sizeof(int64_t)};
+    return {make_column(context, result_array(context, key0.schema, count, 0, nullptr, std::move(first))),
+            make_column(context, result_array(context, key1.schema, count, 0, nullptr, std::move(second))),
+            make_column(context, result_array(context, std::move(sum_schema), count, 0, nullptr, std::move(sums)))};
+}
+
+namespace {
+CodePairOutput cpu_code_pairs(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
+                              const ChunkedView& values, uint32_t card0, uint32_t card1) {
+    const auto rows0 = rows_of(key0), rows1 = rows_of(key1), rowsv = rows_of(values);
+    if (!rows0.length()) return finish_code_pairs(context, key0, key1, nullptr, 0, card1);
+    Cursor cursor0(context, rows0), cursor1(context, rows1), cursorv(context, rowsv);
+    const uint64_t w0 = key0.schema->layout.byte_width, w1 = key1.schema->layout.byte_width;
+    const uint32_t slots = card0 * card1;
+    Scratch<Group> table(context, slots);
+    for (uint64_t row = 0; row < rows0.length(); ++row) {
+        const auto a = code_at(cursor0.at(row), w0, card0);
+        const auto b = code_at(cursor1.at(row), w1, card1);
+        if (a < 0 || b < 0) continue;
+        const auto slot = a * card1 + b;
+        Group& group = table[slot];
+        if (!group.first) group = {row + 1, slot, 0};
+        const auto value = cursorv.at(row);
+        if (!value.null()) group.sum += signed_value(value.values + 4 * value.row, 4);
+    }
+    uint64_t used = 0;
+    for (uint32_t slot = 0; slot < slots; ++slot)
+        if (table[slot].first) table[used++] = table[slot];
+    return finish_code_pairs(context, key0, key1, table.data(), used, card1);
+}
+
 // The host reference uses its own integer hash and exact signed 128-bit sums.
 // The table grows with observed groups and charges both sides of a resize.
 uint64_t slot_for(Group* table, uint64_t capacity, int64_t key) {
@@ -101,5 +179,32 @@ extern "C" ma_status ma_chunked_group_sum_i64(ma_context* context, const ma_chun
                           : relational::cpu_groups(context, key_view, value_view, checked);
         *group_keys = result.first.release();
         *sums = result.second.release();
+    });
+}
+
+extern "C" ma_status ma_chunked_group_sum_codes2_i32(ma_context* context, const ma_chunked_column* key0,
+        const ma_chunked_column* key1, const ma_chunked_column* values, uint32_t card0, uint32_t card1,
+        ma_execution execution, ma_column** group_key0, ma_column** group_key1, ma_column** sums) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!group_key0 || !group_key1 || !sums || group_key0 == group_key1 || group_key0 == sums || group_key1 == sums)
+            throw Error(MA_EINVAL, "categorical group sum requires three distinct output locations");
+        const bool gpu = cpu::gpu_route(execution);
+        const auto a = chunked_data(key0, context), b = chunked_data(key1, context), v = chunked_data(values, context);
+        relational::require_code_type(a);
+        relational::require_code_type(b);
+        if (v.schema->format != "i" || v.schema->dictionary || extension(*v.schema))
+            throw Error(MA_ENOTSUP, "categorical group sum requires plain int32 values");
+        if (a.offsets->back() != b.offsets->back() || a.offsets->back() != v.offsets->back())
+            throw Error(MA_EINVAL, "categorical group key and value lengths differ");
+        if (!card0 || !card1 || uint64_t(card0) * card1 > MA_GROUP_CODES2_MAX_PAIRS)
+            throw Error(MA_ENOTSUP, "categorical group domain requires 1 to 65536 pairs");
+        if (a.offsets->back() > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "categorical group sum supports fewer than 2^32 rows");
+        auto result = gpu ? gpu::group_sum_codes2_i32(context, a, b, v, card0, card1)
+                          : relational::cpu_code_pairs(context, a, b, v, card0, card1);
+        *group_key0 = result.first.release();
+        *group_key1 = result.second.release();
+        *sums = result.sums.release();
     });
 }

@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from numbers import Integral
 
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from . import _ffi as f, _residency
 from ._context import NativeError, execution_route, get_context
@@ -171,19 +172,126 @@ def left_join_unique(left, right, on, *, execution=None):
         return result
 
 
+def _category_codes(column):
+    dtype = column.type
+    widths = (pa.int8(), pa.int16(), pa.int32())
+    if not pa.types.is_dictionary(dtype) or dtype.index_type not in widths:
+        raise TypeError("two-key group_sum requires dictionary keys with signed int8, int16 or int32 indices")
+    chunks = column.chunks
+    dictionaries = [chunk.dictionary for chunk in chunks]
+    first = dictionaries[0] if chunks else pa.array([], type=dtype.value_type)
+    shared = all(d.equals(first) for d in dictionaries[1:])
+    if not shared and dtype.ordered:
+        raise ValueError("ordered categorical chunks must share the same dictionary")
+    for labels in ([first] if shared else dictionaries):
+        if labels.null_count or len(labels.unique()) != len(labels):
+            raise ValueError("category labels must be distinct and non-null")
+    if shared:
+        if len(first) > 1 << 31:
+            raise ValueError("categorical dictionary exceeds the signed int32 index domain")
+        return pa.chunked_array([chunk.indices for chunk in chunks], type=dtype.index_type), first
+
+    # Unify dictionaries, including unused labels, before choosing an index
+    # width. Several int8 chunks can legitimately have >128 labels in union.
+    labels = pc.unique(pa.chunked_array(dictionaries))
+    width = next((w for w in widths if w.bit_width >= dtype.index_type.bit_width
+                  and len(labels) <= 1 << (w.bit_width - 1)), None)
+    if width is None:
+        raise ValueError("unified categorical dictionary exceeds the signed int32 index domain")
+    codes = []
+    for chunk in chunks:
+        mapping = pc.index_in(chunk.dictionary, value_set=labels).cast(width)
+        codes.append(pc.take(mapping, chunk.indices))
+    return pa.chunked_array(codes, type=width), labels
+
+
+def _dense_category_sum(codes, cards, values, execution):
+    context = get_context()
+    route = execution_route(context, execution)
+    native = _native(context, "ma_chunked_group_sum_codes2_i32")
+    with context.lock, ExitStack() as resources:
+        inputs = [_acquire(context, resources, column) for column in (*codes, values)]
+        outputs = [c.c_void_p() for _ in inputs]
+        context.check(native(context.handle, *inputs, *cards, route, *(c.byref(out) for out in outputs)))
+        for out in outputs:
+            resources.callback(context.release, "column", out.value)
+        return [context.export_column(out.value) for out in outputs]
+
+
+def _sparse_category_sum(codes, radix, values, overflow, execution):
+    # Source indices are signed int32 or narrower. The injective mixed-radix
+    # key fits signed int64, and Arrow propagates a null from either operand.
+    a, b = codes
+    packed = pc.add(pc.multiply(a.cast(pa.int64()), radix), b.cast(pa.int64()))
+    work = pa.table({"key": packed, "value": values.cast(pa.int64())})
+    grouped = group_sum(work, "key", "value", overflow=overflow, execution=execution)
+    packed_groups = grouped["key"].chunk(0)
+    first = pc.divide(packed_groups, radix)
+    second = pc.subtract(packed_groups, pc.multiply(first, radix))
+    return [first.cast(a.type), second.cast(b.type), grouped["value"].chunk(0)]
+
+
+def _group_sum_categories(table, by, value, overflow, execution):
+    if len(by) != 2 or not all(isinstance(name, str) for name in by):
+        raise ValueError("by must specify two categorical column names")
+    if len(set([*by, value])) != 3:
+        raise ValueError("group keys and value must have different names")
+    key_columns = [table.column(_index(table, name)) for name in by]
+    values = table.column(_index(table, value))
+    if values.type != pa.int32():
+        raise TypeError("two-key group_sum requires an int32 value column")
+    if table.num_rows >= 1 << 32:
+        raise NativeError(f.ENOTSUP, "categorical group sum supports fewer than 2^32 rows")
+    pairs = [_category_codes(key) for key in key_columns]
+    codes, dictionaries = zip(*pairs)
+    # An empty dictionary has only missing indices. Reserve one code so that
+    # both routes keep their regular validity checks and a positive radix.
+    cards = [max(1, len(dictionary)) for dictionary in dictionaries]
+    if cards[0] * cards[1] <= 65536:
+        a, b, sums = _dense_category_sum(codes, cards, values, execution)
+    else:
+        # A foreign owner can mutate an index buffer after array construction.
+        # Check both domains before packing so an invalid code cannot alias a
+        # valid pair, even in a row dropped because the other index is null.
+        for key in key_columns:
+            key.validate(full=True)
+        a, b, sums = _sparse_category_sum(codes, cards[1], values, overflow, execution)
+
+    arrays = [pa.DictionaryArray.from_arrays(indices, labels, ordered=column.type.ordered)
+              for indices, labels, column in zip((a, b), dictionaries, key_columns)]
+    arrays.append(sums)
+    fields = [table.schema.field(name).with_type(array.type).with_nullable(False)
+              for name, array in zip((*by, value), arrays)]
+    # The original pandas metadata describes the pre-aggregation dtype and index.
+    metadata = dict(table.schema.metadata or {})
+    metadata.pop(b"pandas", None)
+    return pa.Table.from_arrays(arrays, schema=pa.schema(fields, metadata=metadata or None))
+
+
 def group_sum(table, by, value, *, overflow="checked", execution=None):
-    """Sum one int64 value by an int64 key, keeping first-observed group order.
+    """Sum by one int64 key, or by a pair of categorical keys, in first-observed order.
+
+    A single key takes an int64 value. For two keys, pass a list or tuple of
+    two dictionary column names and an int32 value, with fewer than 2**32
+    input rows. Up to 65,536 possible pairs use the dense two-code kernel.
+    Larger domains pack two codes into one int64 key for the existing grouped
+    sum. Only observed pairs are returned, with original labels and exact
+    int64 sums. Unordered chunks with different dictionaries unify their
+    labels and widen their index type when needed. Ordered chunks must share
+    a dictionary. Field metadata and custom schema metadata are retained.
 
     Null keys are dropped. Null values are skipped and an all-null group sums
     to zero. Checked overflow raises NativeError. 'wrap' returns the signed
     int64 two's-complement result. The key and sum keep their input names.
     """
     table = _table(table)
+    if overflow not in ("checked", "wrap"):
+        raise ValueError("overflow must be 'checked' or 'wrap'")
+    if isinstance(by, (list, tuple)):
+        return _group_sum_categories(table, by, value, overflow, execution)
     keys, values = _int64_column(table, by), _int64_column(table, value)
     if by == value:
         raise ValueError("group key and value must have different names")
-    if overflow not in ("checked", "wrap"):
-        raise ValueError("overflow must be 'checked' or 'wrap'")
     context = get_context()
     route = execution_route(context, execution)
     native = _native(context, "ma_chunked_group_sum_i64")

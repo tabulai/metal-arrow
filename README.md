@@ -143,12 +143,29 @@ matches a single null. An unmatched key yields null right-side payloads.
 Repeated right keys raise `NativeError` with status `MA_ENOTSUP`. Payload
 names must be distinct and right-side payloads must support native take.
 
-The grouped sum takes one int64 key and one int64 value. It drops null keys,
+The single-key grouped sum takes one int64 key and one int64 value. It drops null keys,
 emits groups in first-observed order and sums valid values, yielding zero
 for an observed group whose values are all null. Its default `overflow="checked"`
 raises on a final sum outside int64. The example requests pandas-compatible
 wraparound. Each operation returns a PyArrow table and supports forced CPU
 execution with `execution="cpu"`.
+
+For a pandas frame with two categorical columns and an int32 measure, or an
+equivalent Arrow table, pass both key names to the explicit operation:
+
+```python
+totals = ma.group_sum(frame, ["id1", "id2"], "v1", execution="gpu")
+```
+
+For up to 65,536 possible pairs (including unused categories), the kernel
+reads signed int8, int16 or int32 dictionary indices and updates a bounded
+table in one dispatch. Larger domains use the existing int64 grouped sum
+with packed keys. The result carries the category labels, in order of first
+observation, and exact int64 sums. Rows with either key missing are dropped.
+Missing values contribute zero. The GPU supports fewer than 2³² input rows.
+Use distinct, non-null category labels and a common ordering across chunks of
+an ordered categorical. Calling this API on a foreign frame includes the cost
+of importing its inputs. Ordinary pandas `groupby` uses its existing routing.
 
 The M4 Max benchmarks include conversion from ordinary pandas frames through
 the final pandas Series. The [paired speedup measurements](bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)

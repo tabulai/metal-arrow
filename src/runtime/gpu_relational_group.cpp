@@ -70,4 +70,56 @@ std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context* context, const Chunked
     record_gpu(context, 1, 0, 0, 0);
     return result;
 }
+
+relational::CodePairOutput group_sum_codes2_i32(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
+                                                const ChunkedView& values, uint32_t card0, uint32_t card1) {
+    const auto rows = static_cast<uint64_t>(values.offsets->back());
+    require_gpu(context, rows);
+    if (rows == 0) {
+        auto result = relational::finish_code_pairs(context, key0, key1, nullptr, 0, card1);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
+    const auto width0 = static_cast<uint32_t>(key0.schema->layout.byte_width);
+    const auto width1 = static_cast<uint32_t>(key1.schema->layout.byte_width);
+    // The public wrapper has bounded the product and checked the key/value types.
+    const uint32_t slots = card0 * card1;
+    auto table = allocate(context, uint64_t{slots} * sizeof(MACodePairSlot), Fill::zero);
+    {
+        std::vector<MTL::Buffer*> resources;
+        const auto a = make_table(context, arrays_of(*key0.chunks), key0.offsets->data(), width0, resources);
+        const auto b = make_table(context, arrays_of(*key1.chunks), key1.offsets->data(), width1, resources);
+        const auto v = make_table(context, arrays_of(*values.chunks), values.offsets->data(), 4, resources);
+        auto error = allocate(context, sizeof(uint32_t), Fill::zero);
+        const MACodePairParams params{static_cast<uint32_t>(rows), card0, card1, a.count, b.count, v.count,
+                                      width0, width1};
+        const bool contiguous = a.count == 1 && b.count == 1 && v.count == 1 && width0 == width1 &&
+                                !a.validity && !b.validity && !v.validity;
+        const auto name = contiguous ? kernel("ma_code_pair_sum_w", width0) : "ma_code_pair_sum_general";
+        Batch batch(context);
+        batch.use(resources);
+        batch.dispatch(name.c_str(), params, {bind_new(a.entries, context), bind_new(b.entries, context),
+                       bind_new(v.entries, context), bind_new(table, context), bind_new(error, context)},
+                       groups(rows, MA_GPU_THREADS));
+        batch.commit_and_wait();
+        if (word(error, context)) throw Error(MA_EINVAL, "categorical code outside declared domain");
+    }
+
+    const auto* cells = reinterpret_cast<const MACodePairSlot*>(read(table.get(), context).data);
+    uint32_t count = 0;
+    for (uint32_t slot = 0; slot < slots; ++slot) count += cells[slot].first_inv != 0;
+    Scratch<relational::Group> groups_found(context, count);
+    uint32_t output = 0;
+    for (uint32_t slot = 0; slot < slots; ++slot) {
+        const auto& cell = cells[slot];
+        if (!cell.first_inv) continue;
+        const uint64_t bits = (uint64_t{cell.hi} << 32) | cell.lo;
+        groups_found[output++] = {uint64_t{~cell.first_inv} + 1, slot, std::bit_cast<int64_t>(bits)};
+    }
+    table.reset();
+    auto result = relational::finish_code_pairs(context, key0, key1, groups_found.data(), count, card1);
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
 } // namespace ma::detail::gpu

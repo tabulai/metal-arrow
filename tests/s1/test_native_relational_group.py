@@ -29,6 +29,9 @@ class GroupSumTests(NativeTableCase):
         cls.lib.ma_chunked_group_sum_i64.argtypes = [
             ptr, ptr, ptr, c.POINTER(GroupSumOptions), c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
         cls.lib.ma_chunked_group_sum_i64.restype = c.c_int
+        cls.lib.ma_chunked_group_sum_codes2_i32.argtypes = [
+            ptr, ptr, ptr, ptr, c.c_uint32, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr), c.POINTER(ptr)]
+        cls.lib.ma_chunked_group_sum_codes2_i32.restype = c.c_int
         cls.lib.ma_context_execution_info.argtypes = [ptr, c.POINTER(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
         cls.lib.ma_context_set_cache_limit.argtypes = [ptr, c.c_uint64]
@@ -181,3 +184,139 @@ class GroupSumTests(NativeTableCase):
                     self.assertEqual(self.export_array(handle)[0].to_pylist(), source)
                     self.drop_column(handle)
                 self.assertEqual(self.memory().total, ready.total)
+
+    def test_code_pair_rejections_leave_all_outputs_untouched(self):
+        call = self.lib.ma_chunked_group_sum_codes2_i32
+        valid = self.native_chunks(pa.chunked_array([[1]], type=pa.int32()))
+        null = self.native_chunks(pa.chunked_array([[None]], type=pa.int8()))
+        negative = self.native_chunks(pa.chunked_array([[-1]], type=pa.int16()))
+        outside = self.native_chunks(pa.chunked_array([[2]], type=pa.int32()))
+        wide = self.native_chunks(pa.chunked_array([[1]], type=pa.int64()))
+        empty = self.native_chunks(pa.chunked_array([[]], type=pa.int32()))
+        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            one, two, total = (c.c_void_p(x) for x in (7, 11, 13))
+            outputs = c.byref(one), c.byref(two), c.byref(total)
+            for a, b, v, card0, card1, expected in [
+                (null, negative, valid, 2, 2, EINVAL), (outside, null, valid, 2, 2, EINVAL),
+                (valid, valid, valid, 0, 1, ENOTSUP), (valid, valid, valid, 1 << 31, 2, ENOTSUP),
+                (wide, valid, valid, 2, 2, ENOTSUP), (valid, valid, wide, 2, 2, ENOTSUP),
+                (empty, valid, valid, 2, 2, EINVAL),
+            ]:
+                self.assertEqual(call(self.context, a, b, v, card0, card1, execution, *outputs),
+                                 expected, self.diagnostic())
+                self.assertEqual((one.value, two.value, total.value), (7, 11, 13))
+            for bad in [(outputs[0], outputs[0], outputs[2]), (outputs[0], outputs[1], outputs[0]),
+                        (outputs[0], outputs[2], outputs[2]), (None, outputs[1], outputs[2])]:
+                self.assertEqual(call(self.context, valid, valid, valid, 2, 2, execution, *bad), EINVAL)
+                self.assertEqual((one.value, two.value, total.value), (7, 11, 13))
+
+    def test_code_pair_contiguous_rejects_invalid_codes_in_either_key(self):
+        # Null-free, single-chunk, equal-width inputs select each specialized
+        # Metal kernel. Reject after observing a valid row, publishing no result.
+        amounts = self.native_chunks(pa.chunked_array([[10, 20]], type=pa.int32()))
+        for width in (pa.int8(), pa.int16(), pa.int32()):
+            valid = self.native_chunks(pa.chunked_array([[0, 1]], type=width))
+            for value in (-1, 2):
+                invalid = self.native_chunks(pa.chunked_array([[0, value]], type=width))
+                for inputs in ((invalid, valid), (valid, invalid)):
+                    for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+                        with self.subTest(width=width, value=value, invalid_left=inputs[0] == invalid,
+                                          execution=execution):
+                            outputs = [c.c_void_p(x) for x in (7, 11, 13)]
+                            before = self.dispatches()
+                            status = self.lib.ma_chunked_group_sum_codes2_i32(
+                                self.context, *inputs, amounts, 2, 2, execution, *(c.byref(x) for x in outputs))
+                            self.assertEqual(status, EINVAL, self.diagnostic())
+                            self.assertEqual(self.dispatches() > before, execution == GPU)
+                            self.assertEqual([x.value for x in outputs], [7, 11, 13])
+
+    def test_code_pair_last_slot_of_maximum_domain(self):
+        a = self.native_chunks(pa.chunked_array([[255, 0, 255, 255]], type=pa.int16()))
+        b = self.native_chunks(pa.chunked_array([[255, 0, 254, 255]], type=pa.int16()))
+        values = self.native_chunks(pa.chunked_array([[2, 3, 5, 7]], type=pa.int32()))
+        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            with self.subTest(execution=execution):
+                outputs = [c.c_void_p() for _ in range(3)]
+                self.ok(self.lib.ma_chunked_group_sum_codes2_i32(
+                    self.context, a, b, values, 256, 256, execution, *(c.byref(x) for x in outputs)))
+                self.columns.extend(x.value for x in outputs)
+                for handle, expected in zip(outputs, ([255, 0, 255], [255, 0, 254], [9, 3, 5]), strict=True):
+                    self.assertEqual(self.export_array(handle.value)[0].to_pylist(), expected)
+
+    def test_code_pair_budget_rollback_and_retry(self):
+        self.context = self.new_context(8 << 20)
+        self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
+        source = self.native_chunks(pa.chunked_array([[3, 1, 3]], type=pa.int32()))
+        ready = self.memory()
+        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            one, two, total = (c.c_void_p(x) for x in (7, 11, 13))
+            args = (self.context, source, source, source, 256, 256, execution,
+                    c.byref(one), c.byref(two), c.byref(total))
+            blocker = c.c_void_p()
+            self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
+            try:
+                pinned = self.memory()
+                self.assertEqual(self.lib.ma_chunked_group_sum_codes2_i32(*args), EOOM, self.diagnostic())
+                self.assertEqual((one.value, two.value, total.value), (7, 11, 13))
+                self.assertEqual(self.memory().total, pinned.total)
+            finally:
+                self.lib.ma_buffer_release(blocker)
+            self.ok(self.lib.ma_chunked_group_sum_codes2_i32(*args))
+            self.columns.extend((one.value, two.value, total.value))
+            for handle, values in ((one, [3, 1]), (two, [3, 1]), (total, [6, 1])):
+                self.assertEqual(self.export_array(handle.value)[0].to_pylist(), values)
+                self.drop_column(handle.value)
+            self.assertEqual(self.memory().total, ready.total)
+
+    def test_code_pair_contended_signed_carries_and_first_order(self):
+        # Four hot slots share updates from many threadgroups. The first two
+        # totals cross many 32-bit boundaries in opposite directions; the
+        # third mixes both signs. First appearance differs from slot order.
+        pairs = [(3, 2), (0, 5), (3, 1), (1, 3)]
+        n = 16_411
+        high, low = (1 << 31) - 1, -(1 << 31)
+        for width0, width1, fragmented in [
+            (pa.int8(), pa.int8(), False), (pa.int16(), pa.int16(), False),
+            (pa.int32(), pa.int32(), False), (pa.int16(), pa.int8(), True),
+        ]:
+            left, right, amounts = [], [], []
+            expected = {}
+            for i in range(n):
+                a, b = pairs[i % len(pairs)]
+                value = (high, low, high if i % 8 == 2 else low, 0)[i % 4]
+                if fragmented:
+                    if i > 4 and i % 19 == 0:
+                        a = None
+                    if i > 4 and i % 31 == 0:
+                        b = None
+                    if i % 4 == 3 or i % 29 == 0:
+                        value = None
+                left.append(a)
+                right.append(b)
+                amounts.append(value)
+                if a is not None and b is not None:
+                    expected[a, b] = expected.get((a, b), 0) + (value or 0)
+            self.assertGreater(expected[3, 2], 1 << 32)
+            self.assertLess(expected[0, 5], -(1 << 32))
+
+            def column(data, dtype, cut):
+                if not fragmented:
+                    return self.native_chunks(pa.chunked_array([data], type=dtype))
+                # Independently sliced Arrow chunks, including an empty chunk.
+                pieces = [data[:cut], [], data[cut:]]
+                arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in pieces]
+                return self.native_chunks(pa.chunked_array(arrays))
+
+            inputs = (column(left, width0, 103), column(right, width1, n // 2), column(amounts, pa.int32(), n - 1))
+            for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+                with self.subTest(widths=(width0, width1), fragmented=fragmented, execution=execution):
+                    outputs = [c.c_void_p() for _ in range(3)]
+                    before = self.dispatches()
+                    self.ok(self.lib.ma_chunked_group_sum_codes2_i32(
+                        self.context, *inputs, 4, 6, execution, *(c.byref(x) for x in outputs)))
+                    self.columns.extend(x.value for x in outputs)
+                    self.assertEqual(self.dispatches() > before, execution == GPU)
+                    arrays = [self.export_array(x.value)[0] for x in outputs]
+                    self.assertEqual([a.type for a in arrays], [width0, width1, pa.int64()])
+                    self.assertEqual(list(zip(*(a.to_pylist() for a in arrays), strict=True)),
+                                     [(a, b, total) for (a, b), total in expected.items()])
