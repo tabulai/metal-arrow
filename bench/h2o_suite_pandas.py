@@ -32,6 +32,8 @@ from bench.h2o_q8_paired import schedule
 from bench.h2o_run import timed
 
 BASE = "540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89"
+FUSED_BASE = "cca2cc25c9535828c6210bb78ebdf6ca03eae3b0"
+FULL_SUITE = ROOT / "bench/results/h2o-full-pandas-m1-ultra-2026-11-06"
 PRIOR = ROOT / "bench/results/h2o-q2-q8-pandas-m1-ultra-2026-11-06"
 SPECIAL = ("q2", "q7", "q8")
 AGGS = {
@@ -209,6 +211,7 @@ def fused_q1_before(pkg, frame):
 def main():
     from bench.h2o_suite_oracle import SuiteOracle
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--comparison", choices=("full-suite", "fused-q1-q4-q5"), default="full-suite")
     parser.add_argument("--query", choices=AGGS, required=True)
     parser.add_argument("--tier", choices=("10m", "100m"), required=True)
     parser.add_argument("--input", type=Path, help="Alternate location of the canonical H2O Feather file")
@@ -218,28 +221,45 @@ def main():
     parser.add_argument("--baseline-library", type=Path, required=True)
     parser.add_argument("--baseline-sha256", help="Digest of a verified baseline native rebuild")
     parser.add_argument("--library", type=Path, required=True, help="Candidate native dylib")
-    parser.add_argument("--cycles", type=int, default=1, help="Four balanced rounds per cycle")
+    parser.add_argument("--cycles", type=int, help="Four balanced rounds per cycle (full suite default 1, fused default 2)")
     parser.add_argument("--seed", type=int, default=20261106)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    q = args.query
+    fused = args.comparison == "fused-q1-q4-q5"
+    if fused and q not in ("q1", "q4", "q5"):
+        parser.error("The fused comparison covers Q1, Q4 and Q5")
+    if args.cycles is None:
+        args.cycles = 2 if fused else 1
     if args.cycles < 1:
         parser.error("Cycles must be positive")
-    q = args.query
-    receipt_path = PRIOR / f"pandas305-q2-{args.tier}.json"
+    receipt_path = (FULL_SUITE / f"{q}-{args.tier}.json" if fused
+                    else PRIOR / f"pandas305-q2-{args.tier}.json")
     receipt = json.loads(receipt_path.read_text())
+    if fused:
+        for key, actual in (("pyarrow", pa.__version__), ("duckdb", duckdb.__version__),
+                            ("pandas", pd.__version__), ("numpy", np.__version__)):
+            if actual != receipt[key]:
+                raise ValueError(f"{key} version differs from full-suite receipt: {actual} vs {receipt[key]}")
+        if receipt["query"] != q or receipt["tier"] != args.tier or not receipt.get("median_ms"):
+            raise ValueError("Expected the completed matching full-suite result")
     source = Path(receipt["input"])
     path = matched_file(args.input or source, receipt["input_sha256"])
     stem = f"{source.stem}-{q}-polars"
     ref = (args.reference or args.scratch / (stem if q == "q10" else stem + ".feather")).resolve(strict=True)
     ref_digest_file = ref / "manifest.json" if ref.is_dir() else ref
-    baseline_lib = matched_file(args.baseline_library, args.baseline_sha256 or receipt["library_sha256"])
+    if fused:
+        matched_file(ref_digest_file, receipt["reference_sha256"])
+    archived_library = receipt["candidate_library_sha256" if fused else "library_sha256"]
+    baseline_lib = matched_file(args.baseline_library, args.baseline_sha256 or archived_library)
     candidate_lib = args.library.resolve(strict=True)
     baseline = args.baseline_checkout.resolve(strict=True)
     identity = {"before": python_identity(baseline), "candidate": python_identity(ROOT)}
     before_source = identity["before"]
-    if (before_source["commit"] != BASE or before_source["source_status"] or
+    revision = FUSED_BASE if fused else BASE
+    if (before_source["commit"] != revision or before_source["source_status"] or
             before_source["python_sha256"] != receipt["python_sources"]["candidate"]["python_sha256"]):
-        raise ValueError("Baseline Python source differs from the 540fdc2 benchmark checkout")
+        raise ValueError(f"Baseline Python source differs from the {revision[:7]} benchmark checkout")
     if Path(ma.__file__).resolve().parent != ROOT / "python/metal_arrow":
         raise ValueError("Set PYTHONPATH to the candidate checkout's python directory")
     before = load_baseline(baseline)
@@ -257,6 +277,13 @@ def main():
             raise RuntimeError(f"{arm} did not create a context on the selected Metal library")
     if before.get_context().handle == ma.get_context().handle:
         raise RuntimeError("Expected isolated native contexts")
+    if fused:
+        symbol = "ma_chunked_group_sum_codes_i32" if q == "q1" else "ma_group_reduce_i32x2_f64"
+        if hasattr(before.get_context().lib, symbol):
+            raise ValueError(f"Baseline library already provides candidate symbol {symbol}")
+        native = getattr(ma.get_context().lib, symbol)
+        if not native.argtypes or loaded_library(native) != candidate_lib:
+            raise ValueError(f"Candidate binding for {symbol} does not resolve to the selected dylib")
     setup["oracle_ms"], oracle = timed(lambda: SuiteOracle(q, ref))
     names = columns(q)
     setup["read_feather_ms"], table = timed(lambda: feather.read_table(path, columns=names, memory_map=True))
@@ -273,7 +300,7 @@ def main():
         if not valid:
             raise ValueError(f"Unexpected input dtype for {name}: {frame[name].dtype}")
     legacy = None
-    if q in SPECIAL:
+    if fused or q in SPECIAL:
         old, route = public_call(before, q, frame), "previous public pandas API"
     elif q == "q1":
         old, route = lambda: fused_q1_before(before, frame), "previous fused int64 grouped sum plus categorical adapters"
@@ -308,11 +335,25 @@ def main():
                   "memory_limit_setting": os.environ.get("MA_MEMORY_LIMIT"), "seed": args.seed, "cycles": args.cycles,
                   "setup": setup, "warmups": {}, "rounds": []}
 
+        if fused:
+            report.update(comparison=args.comparison, candidate_symbol=symbol, prior_result=str(receipt_path.relative_to(ROOT)),
+                          prior_result_sha256=sha256(receipt_path), baseline_digest_override=args.baseline_sha256 is not None)
+            if oracle.rows != receipt["output_rows"]:
+                raise ValueError("Oracle row count differs from the prior result")
+
         def save():
             stage.write_text(json.dumps(report, indent=2) + "\n")
 
         def measure(arm):
-            return record(calls[arm], q, oracle, pkgs.get(arm), legacy if arm == "before" else None)
+            sample = record(calls[arm], q, oracle, pkgs.get(arm), legacy if arm == "before" else None)
+            if fused and arm == "candidate" and sample["counters"]["gpu_operations"] != 1:
+                raise AssertionError("Expected one fused native GPU operation")
+            if fused and arm in pkgs:
+                nbytes = len(frame) * (5 if q == "q1" else 20)
+                if (sample["input_snapshot_bytes"] != nbytes or
+                        sample["residency"]["unregistered_imports"] != len(names)):
+                    raise AssertionError(f"{arm}: expected fresh snapshots of {len(names)} inputs totaling {nbytes} bytes")
+            return sample
 
         save()
         for arm in calls:

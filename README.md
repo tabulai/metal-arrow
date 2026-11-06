@@ -219,7 +219,11 @@ sizes, and first-row positions together. The CPU adds each group’s float64
 values using the same 64-position blocks and pairwise tree as the segmented
 reducer. The M1 Ultra comparison measures all eight supported H2O
 queries from pandas input through a complete pandas result at both 10M and
-100M rows. [Full suite, timings and replay](bench/results/h2o-full-pandas-m1-ultra-2026-11-06/README.md)
+100M rows. [Full suite before fusion](bench/results/h2o-full-pandas-m1-ultra-2026-11-06/README.md)
+
+On the M1 Ultra, the fused paths took 11.81 ms for Q1, 45.17 ms for Q4 and
+310.64 ms for Q5 at 100M rows. DuckDB took 30.92, 74.92 and 496.33 ms on the
+same pandas inputs. [Fused comparisons, raw timings and replay](bench/results/h2o-fused-q1-q4-q5-m1-ultra-2026-11-06/README.md)
 
 For H2O Q7, compute the maximum of one int32 column minus the minimum of
 another in a single pass over the rows:
