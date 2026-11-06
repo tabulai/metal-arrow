@@ -131,6 +131,23 @@ class DropInTest(unittest.TestCase):
         self.compare(lambda: df.sort_values(["x", "y"]))
         self.assertIn("lexsort: float key with NaN", mp.status()["fallback_reasons"])
 
+    def test_signed_zero_multi_key_raises_like_pandas(self):
+        # Stock pandas raises when a float sort key holds both -0.0 and +0.0
+        # (Categorical categories must be unique); the patch must not sort there.
+        for dtype in ("float64[pyarrow]", "float32[pyarrow]"):
+            df = pd.DataFrame({"x": pd.array([1.0, -0.0, 0.0, 2.0], dtype=dtype),
+                               "y": pd.array([3, 1, 2, 0], dtype="int64[pyarrow]")})
+            with mp.disabled():
+                with self.assertRaises(ValueError) as stock:
+                    df.sort_values(["x", "y"])
+            with self.assertRaises(ValueError) as patched:
+                df.sort_values(["x", "y"])
+            self.assertEqual(str(patched.exception), str(stock.exception))
+            self.assertIn("lexsort: float key with -0.0 and +0.0", mp.status()["fallback_reasons"])
+            # One zero sign alone keeps the native route.
+            single_sign = df.assign(x=pd.array([1.0, -0.0, -0.0, None], dtype=dtype))
+            self.compare(lambda: single_sign.sort_values(["x", "y"]), "lexsort")
+
     def test_threshold_and_disable(self):
         df = frame(200)
         mp.configure(min_rows=10**9)

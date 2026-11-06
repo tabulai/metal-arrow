@@ -1,5 +1,4 @@
-#include "gpu_support.hpp"
-#include "ma/detail/gpu.hpp"
+#include "gpu_internal.hpp"
 #include "ma/detail/views.hpp"
 
 #include <algorithm>
@@ -26,25 +25,10 @@ uint64_t u64(const BufferPtr& buffer, ma_context* context, uint64_t index) {
 uint64_t first(const ma_fixed_width_view& view, ma_context* context) {
     return view.values ? element_offset(view.values, context, view.values_offset, view.byte_width) : 0;
 }
-// Reserves the summed capacities of the present outputs, then allocates each.
-template<size_t N> std::array<BufferPtr, N> outputs(ma_context* context, const std::array<uint64_t, N>& bytes,
-                                                    const std::array<bool, N>& present, Fill fill) {
-    uint64_t capacity = 0;
-    for (size_t index = 0; index < N; ++index)
-        if (present[index])
-            capacity = cpu::add(capacity, padded_capacity(bytes[index], context), "output capacity overflow");
-    auto reservation = reserve(context, capacity);
-    std::array<BufferPtr, N> result;
-    for (size_t index = 0; index < N; ++index)
-        if (present[index]) result[index] = allocate_reserved(context, reservation, bytes[index], fill);
-    return result;
-}
-// An exclusive scan of `count` ulong values with their total (count + 1
-// outputs), encoded into a batch; its tile sums are scratch.
-struct Scan {
-    MAScanParams params;
-    BufferPtr sums;
-};
+} // namespace
+
+// ---- helpers shared through gpu_internal.hpp ------------------------------------
+
 Scan prepare_scan(ma_context* context, uint64_t count) {
     const MAScanParams params{count, 0, groups(count, MA_SCAN_TILE), 1, 0};
     return {params, allocate(context, multiply(params.tiles + 1, sizeof(uint64_t), "scan scratch size overflow"),
@@ -71,20 +55,11 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
     auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
     {
         Batch batch(context);
-        batch.dispatch(kernel("ma_radix_global_k", key_width).c_str(), params,
-                       {keys, bind_new(histogram, context), bind_new(flags, context)},
-                       std::min(tiles, histogram_groups));
+        encode_global_histograms(batch, keys, key_width, params, bind_new(histogram, context), bind_new(flags, context));
         batch.commit_and_wait();
     }
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, "sort key has bits above key_bits");
-    // A digit shared by every key would scatter in place: skip its pass.
-    std::vector<uint32_t> passes;
-    for (uint32_t digit = 0; digit < digits; ++digit) {
-        bool shared = false;
-        for (uint32_t bucket = 0; bucket < MA_RADIX_BUCKETS && !shared; ++bucket)
-            shared = word(histogram, context, digit * MA_RADIX_BUCKETS + bucket) == count;
-        if (!shared) passes.push_back(digit);
-    }
+    const auto passes = radix_pass_digits(histogram, context, count, digits);
     histogram.reset();
     const uint64_t key_bytes = multiply(count, key_width, "sort scratch size overflow");
     const uint64_t position_bytes = multiply(count, position_width, "sort output size overflow");
@@ -96,9 +71,8 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
         batch.commit_and_wait();
         return result;
     }
-    const uint64_t offset_count = MA_RADIX_BUCKETS * tiles;
-    const MAScanParams scan{offset_count, 0, groups(offset_count, MA_SCAN_TILE), 0, 0};
-    auto offsets = allocate(context, multiply(offset_count, sizeof(uint64_t), "sort scratch size overflow"),
+    const MAScanParams scan = radix_offset_scan(tiles);
+    auto offsets = allocate(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
                             Fill::unfilled);
     auto offset_sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
                                 Fill::unfilled);
@@ -111,29 +85,12 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
     auto result = allocate(context, position_bytes, Fill::unfilled);
     {
         Batch batch(context);
-        const std::string tile_kernel = kernel("ma_radix_tile_k", key_width);
-        const std::string scatter = kernel("ma_radix_scatter_k", key_width) + kernel("_v", position_width);
-        const Binding counts = bind_new(offsets, context), sums = bind_new(offset_sums, context);
         const Binding scan_flags = bind_new(flags, context);
-        Binding source_keys = keys, source_positions = scan_flags; // the first pass writes iota: never read
-        MARadixParams step = params;
-        for (size_t pass = 0; pass < passes.size(); ++pass) {
-            // Ping-pong so that the last pass writes the result.
-            const bool last = (passes.size() - 1 - pass) % 2 == 0;
-            const Binding target_keys = bind_new(last ? final_keys : key_scratch, context);
-            const Binding target_positions = bind_new(last ? result : position_scratch, context);
-            step.shift = passes[pass] * 8;
-            batch.dispatch(tile_kernel.c_str(), step, {source_keys, counts}, tiles);
-            batch.dispatch("ma_scan_u64_reduce", scan, {counts, sums, scan_flags}, scan.tiles);
-            batch.dispatch("ma_scan_u64_partials", scan, {sums, scan_flags}, 1);
-            batch.dispatch("ma_scan_u64_apply", scan, {counts, sums, counts}, scan.tiles);
-            batch.dispatch(scatter.c_str(), step,
-                           {source_keys, source_positions, counts, target_keys, target_positions}, tiles);
-            source_keys = target_keys;
-            source_positions = target_positions;
-            step.key_offset = 0;
-            step.iota_values = 0;
-        }
+        // The first pass writes source positions, so its value source is never read.
+        encode_radix_passes(batch, context, params, key_width, position_width, passes,
+                            {keys, scan_flags, final_keys.get(), result.get(), key_scratch.get(),
+                             position_scratch.get(), bind_new(offsets, context), bind_new(offset_sums, context),
+                             scan_flags});
         batch.commit_and_wait();
     }
     return result;
@@ -146,7 +103,6 @@ void encode_gather(Batch& batch, const MAIndexGatherParams& params, uint32_t ind
     const std::string name = kernel("ma_gather_i", index_width) + kernel("_w", value_width);
     batch.dispatch(name.c_str(), params, {indices, values, output}, groups(params.count, MA_GPU_THREADS));
 }
-} // namespace
 
 BufferPtr histogram(ma_context* context, const ma_fixed_width_view& keys, uint64_t bins, uint32_t count_width) {
     const uint64_t count = keys.length, width = keys.byte_width;

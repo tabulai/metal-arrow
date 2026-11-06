@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "description": "X0 seed: one mutant per family of check that the existing differential tests guard (range and first-failure checks, overflow carries, repeat detection, null rules, dictionary identity, key-bit validation), over kernels, GPU host routes and CPU references.",
+  "timeout": 120,
+  "mutants": [
+    {
+      "id": "take-check-upper-bound",
+      "file": "src/kernels/take.metal",
+      "find": "ulong(index) >= p.source_rows",
+      "replace": "ulong(index) > p.source_rows",
+      "tests": ["^gpu_primitives$"],
+      "python": ["python3 -B -m unittest discover -s tests/s1 -p test_native_gpu.py"],
+      "note": "Raw take range check off by one: an index equal to the source length passes ma_take_check and is gathered past the end instead of failing with MA_EINVAL."
+    },
+    {
+      "id": "column-take-outside-bound",
+      "file": "src/kernels/columns.metal",
+      "find": "else if (ulong(index) >= p.total) atomic_fetch_min_explicit(&first[MA_FIRST_OUTSIDE]",
+      "replace": "else if (ulong(index) > p.total) atomic_fetch_min_explicit(&first[MA_FIRST_OUTSIDE]",
+      "tests": ["^gpu_columns$"],
+      "note": "Column take range check off by one: an index equal to the logical row count is never recorded as the first outside row, so the route succeeds where the CPU fails."
+    },
+    {
+      "id": "column-filter-null-rule",
+      "file": "src/kernels/columns.metal",
+      "find": "return null_row ? p.emit_nulls != 0 : ma_bit(chunk.values, local);",
+      "replace": "return null_row ? p.emit_nulls == 0 : ma_bit(chunk.values, local);",
+      "tests": ["^gpu_columns$"],
+      "note": "GPU filter null-selection rule inverted: DROP emits a null row for every null mask slot and EMIT_NULL drops them."
+    },
+    {
+      "id": "scan-tile-overflow-flag",
+      "file": "src/kernels/scan.metal",
+      "find": "if (total.hi) atomic_fetch_or_explicit(flags, MA_GPU_ERROR_OVERFLOW, memory_order_relaxed);",
+      "replace": "if (total.hi > 1u) atomic_fetch_or_explicit(flags, MA_GPU_ERROR_OVERFLOW, memory_order_relaxed);",
+      "tests": ["^gpu_primitives$"],
+      "note": "Checked scan ignores a single carry out of a tile sum, so a total of 2^64 or more reached inside one tile wraps silently instead of raising MA_EOVERFLOW."
+    },
+    {
+      "id": "msl-add-carry",
+      "file": "src/kernels/ma_msl.h",
+      "find": "(lo < left.lo ? 1u : 0u)",
+      "replace": "(lo <= left.lo ? 1u : 0u)",
+      "tests": ["^gpu_primitives$"],
+      "note": "MAWide carry test (kernel header) counts adding zero as a wraparound, so checked scans of ordinary input report MA_EOVERFLOW."
+    },
+    {
+      "id": "invert-repeat-flag",
+      "file": "src/kernels/permute.metal",
+      "find": "atomic_fetch_or_explicit(flags, MA_GPU_ERROR_REPEAT, memory_order_relaxed);",
+      "replace": "atomic_fetch_or_explicit(flags, 0u, memory_order_relaxed);",
+      "tests": ["^gpu_primitives$"],
+      "note": "Permutation inversion never reports a repeated target: duplicates scatter over each other and leave unwritten output rows."
+    },
+    {
+      "id": "segment-min-count-rule",
+      "file": "src/kernels/construction.metal",
+      "find": "|| ulong(valid) < p.min_count;",
+      "replace": "|| ulong(valid) <= p.min_count;",
+      "tests": ["^construction_shared_storage$"],
+      "note": "GPU segment null rule off by one: a segment with exactly min_count valid values becomes null, and with min_count 0 an empty sum becomes null instead of zero."
+    },
+    {
+      "id": "dictionary-identity-check",
+      "file": "src/runtime/gpu_columns.cpp",
+      "find": "dictionary != out.dictionary && !identical_array(context, *out.dictionary, *dictionary)",
+      "replace": "dictionary != out.dictionary && identical_array(context, *out.dictionary, *dictionary)",
+      "tests": ["^gpu_columns$"],
+      "note": "GPU selection's dictionary identity rule inverted: rows drawn from two different dictionaries pass, while identical per-chunk copies raise MA_ENOTSUP."
+    },
+    {
+      "id": "take-first-failure-null",
+      "file": "src/runtime/gpu_columns.cpp",
+      "find": "const uint32_t failed = std::min({null_row, negative, outside});",
+      "replace": "const uint32_t failed = std::min({negative, outside});",
+      "tests": ["^gpu_columns$"],
+      "note": "Column take first-failure precedence forgets null indices into a non-nullable root: a later range failure wins, and a lone null index succeeds."
+    },
+    {
+      "id": "sort-key-bits-flag",
+      "file": "src/runtime/gpu_primitives.cpp",
+      "find": "if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL,",
+      "replace": "if (word(flags, context) & MA_GPU_ERROR_RANGE) throw Error(MA_EINVAL,",
+      "tests": ["^gpu_primitives$"],
+      "note": "sort_pairs reads the wrong flag bit after its histogram pass, so keys with bits above key_bits are sorted instead of rejected."
+    },
+    {
+      "id": "invert-precedence-recheck",
+      "file": "src/runtime/gpu_primitives.cpp",
+      "find": "repeat = (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;",
+      "replace": "repeat = (run_check(count).first & MA_GPU_ERROR_REPEAT) != 0;",
+      "tests": ["^gpu_primitives$"],
+      "note": "Inversion precedence rechecks every row instead of the rows before the first out-of-range entry, so a repeat after that entry is reported first."
+    },
+    {
+      "id": "cpu-segment-sum-check",
+      "file": "src/cpu/construction.cpp",
+      "find": "(values->byte_width == 8 || values->length > UINT32_MAX)",
+      "replace": "(values->byte_width == 4 || values->length > UINT32_MAX)",
+      "tests": ["^construction$", "^construction_shared_storage$"],
+      "note": "CPU segment SUM skips its 128-bit range check for 8-byte values (checking 4-byte values, which cannot overflow), so int64 sums wrap instead of raising MA_EOVERFLOW."
+    },
+    {
+      "id": "cpu-filter-emit-tail",
+      "file": "src/column/selection_internal.hpp",
+      "find": "mode == MA_NULL_SELECTION_EMIT_NULL ? ~valid & all : 0;",
+      "replace": "mode == MA_NULL_SELECTION_EMIT_NULL ? ~valid : 0;",
+      "tests": ["^arrow_selection$", "^gpu_columns$"],
+      "python": ["python3 -B -m unittest discover -s tests/s1 -p test_native_selection.py"],
+      "note": "CPU filter under EMIT_NULL does not mask a partial 64-row window, so lanes past the window end become emitted null rows."
+    },
+    {
+      "id": "cpu-symmetrize-limit",
+      "file": "src/cpu/construction.cpp",
+      "find": "if (entries > max_entries) throw Error(MA_EOVERFLOW,",
+      "replace": "if (entries >= max_entries) throw Error(MA_EOVERFLOW,",
+      "tests": ["^construction$", "^construction_shared_storage$"],
+      "note": "CPU symmetrize limit off by one: a max_entries equal to the symmetrized entry count must be admitted. Found by a boundary probe; X0 added the exact-limit case to construction_test."
+    },
+    {
+      "id": "gpu-symmetrize-limit",
+      "file": "src/runtime/gpu_construction.cpp",
+      "find": "if (entries > max_entries) throw Error(MA_EOVERFLOW,",
+      "replace": "if (entries >= max_entries) throw Error(MA_EOVERFLOW,",
+      "tests": ["^construction_shared_storage$"],
+      "note": "The same exact-limit case through the forced-GPU symmetrize route."
+    },
+    {
+      "id": "gather-check-bound",
+      "file": "src/kernels/construction.metal",
+      "find": "ulong(indices[p.index_offset + index]) >= p.source_rows",
+      "replace": "ulong(indices[p.index_offset + index]) > p.source_rows",
+      "tests": ["^construction_shared_storage$"],
+      "note": "Raw gather range check off by one: an index equal to the source length passes ma_gather_check and is read past the end instead of failing with MA_EINVAL. Found by a boundary probe; X0 added that index to construction_test."
+    }
+  ]
+}

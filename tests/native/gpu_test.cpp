@@ -254,7 +254,11 @@ template<class Run> void gpu_rejects(ma_context* ctx, Run&& run, ma_status statu
         std::fprintf(stderr, "GPU %d '%s', expected %d '%s'\n", gpu.status, gpu.message.c_str(), status, message);
         CHECK(false);
     }
-    CHECK(same_counters(before, counters(ctx)));
+    const auto after = counters(ctx);
+    CHECK(same_counters(before, after));
+    // A cached reuse would leave owned bytes, allocations and peak unchanged.
+    CHECK(after.native_allocations == before.native_allocations && after.cached_reuses == before.cached_reuses &&
+          after.host_fill_bytes == before.host_fill_bytes);
     const auto end = memory(ctx);
     CHECK(end.owned_bytes == baseline.owned_bytes && end.reserved_bytes == 0);
     CHECK(end.allocation_count == baseline.allocation_count && end.peak_bytes == baseline.peak_bytes);
@@ -853,9 +857,68 @@ void fork_guard() {
 }
 } // namespace
 
+// host_wait_ns grows with every committed command buffer and covers its GPU
+// time, since commit precedes GPUStartTime and the wait returns after
+// GPUEndTime on the same host clock.
+// Command buffers per successful forced-GPU route: one per host wait at a
+// data-dependent boundary (ADR 0009). construction_test pins the construction
+// routes; a change here is a regression unless ADR 0009 planned it.
+void command_buffer_counts() {
+    Context ctx;
+    std::mt19937_64 rng(31);
+    const uint64_t count = 100003;
+    const auto keys = sort_keys(rng, count, 64, 0);
+    const std::vector<uint64_t> same_keys(count, 0x1234);
+    std::vector<int64_t> indices(count);
+    for (auto& index : indices) index = static_cast<int64_t>(rng() % count);
+    std::vector<uint64_t> permutation(count);
+    std::iota(permutation.begin(), permutation.end(), uint64_t{0});
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    const auto key_buffer = upload(ctx.handle, keys), same_buffer = upload(ctx.handle, same_keys);
+    const auto index_buffer = upload(ctx.handle, indices), permutation_buffer = upload(ctx.handle, permutation);
+    const auto payload = view(&permutation_buffer, count, 8);
+    const auto committed = [&](const std::function<Outcome()>& run) {
+        const auto before = counters(ctx.handle);
+        CHECK(run().status == MA_OK);
+        const auto after = counters(ctx.handle);
+        CHECK(after.gpu_operations == before.gpu_operations + 1);
+        return after.gpu_command_buffers - before.gpu_command_buffers;
+    };
+    // Index checks and null counts; gather.
+    CHECK(committed([&] { return take(ctx.handle, view(&key_buffer, count, 8), view(&index_buffer, count, 8), MA_EXECUTION_GPU); }) == 2);
+    // Tile sums and their scan with the overflow check; apply.
+    CHECK(committed([&] { return scan(ctx.handle, permutation_buffer, 0, count, 1, MA_EXECUTION_GPU); }) == 2);
+    // Digit histograms and the key-bits check; every radix pass (or the copy
+    // when every digit is shared), with and without values.
+    CHECK(committed([&] { return sort(ctx.handle, view(&key_buffer, count, 8), nullptr, 64, MA_EXECUTION_GPU); }) == 2);
+    CHECK(committed([&] { return sort(ctx.handle, view(&key_buffer, count, 8), &payload, 64, MA_EXECUTION_GPU); }) == 2);
+    CHECK(committed([&] { return sort(ctx.handle, view(&same_buffer, count, 8), &payload, 64, MA_EXECUTION_GPU); }) == 2);
+    // Range and repeat checks; scatter.
+    CHECK(committed([&] { return invert(ctx.handle, view(&permutation_buffer, count, 8), MA_EXECUTION_GPU); }) == 2);
+}
+
+void host_wait_covers_command_buffers() {
+    Context ctx;
+    std::vector<uint64_t> values(1 << 20, 3);
+    const auto input = upload(ctx.handle, values);
+    const auto before = counters(ctx.handle);
+    CHECK(scan(ctx.handle, input, 0, values.size(), 1, MA_EXECUTION_GPU).status == MA_OK);
+    const auto after = counters(ctx.handle);
+    CHECK(after.gpu_command_buffers > before.gpu_command_buffers);
+    const uint64_t waited = after.host_wait_ns - before.host_wait_ns;
+    const uint64_t busy = after.gpu_time_ns - before.gpu_time_ns;
+    CHECK(waited > 0 && waited >= busy);
+    // The CPU route commits nothing.
+    const auto cpu_before = counters(ctx.handle);
+    CHECK(scan(ctx.handle, input, 0, values.size(), 1, MA_EXECUTION_CPU).status == MA_OK);
+    CHECK(counters(ctx.handle).host_wait_ns == cpu_before.host_wait_ns);
+}
+
 int main() {
     concurrent_first_use();
     cpu_storage_and_auto();
+    host_wait_covers_command_buffers();
+    command_buffer_counts();
     scan_routes();
     take_routes();
     sort_routes();

@@ -4,6 +4,8 @@
 
 #include <dispatch/dispatch.h>
 
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -115,6 +117,9 @@ Batch::~Batch() {
 void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,
                      uint64_t threadgroups) {
     if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (count > max_bound_buffers) throw Error(MA_EBACKEND, "GPU dispatch binds more than 30 buffers");
+    if (bytes % 8 || bytes > max_params_bytes)
+        throw Error(MA_EBACKEND, "GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB");
     if (!threadgroups) return;
     if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
     encoder_->setComputePipelineState(pipeline(kernel));
@@ -123,18 +128,24 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
     encoder_->dispatchThreadgroups(MTL::Size(threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
     ++dispatches_;
 }
-void Batch::use(const std::vector<MTL::Buffer*>& buffers) {
+void Batch::use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
     if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
     if (buffers.empty()) return;
+    // Chunks of one column often share a validity or values allocation.
     std::vector<const MTL::Resource*> resources(buffers.begin(), buffers.end());
-    encoder_->useResources(resources.data(), resources.size(), MTL::ResourceUsageRead);
+    std::sort(resources.begin(), resources.end());
+    resources.erase(std::unique(resources.begin(), resources.end()), resources.end());
+    encoder_->useResources(resources.data(), resources.size(), usage);
 }
 void Batch::commit_and_wait() {
     if (committed_) throw Error(MA_ESTATE, "GPU batch committed twice");
     encoder_->endEncoding();
     committed_ = true;
+    const auto submitted = std::chrono::steady_clock::now();
     command_->commit();
     command_->waitUntilCompleted();
+    record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - submitted).count()));
     const double seconds = command_->GPUEndTime() - command_->GPUStartTime();
     record_gpu(context_, 0, 1, dispatches_, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
     if (command_->status() != MTL::CommandBufferStatusCompleted)

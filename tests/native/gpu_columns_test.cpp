@@ -816,6 +816,58 @@ void invert_routes(ma_context* ctx) {
 }
 
 // After one call, repeating a column route allocates nothing new.
+// Command buffers per successful forced-GPU route (ADR 0009 plans combine
+// 2 -> 1, sort_indices to 2 and filter 3 -> 2; any other change is a
+// regression).
+void command_buffer_counts(ma_context* ctx) {
+    current = "command buffers";
+    const int64_t rows = 50000;
+    Source nullable = fixed("l", rows, 0.1), dense = fixed("l", rows, 0.0);
+    Collection values(ctx, nullable, 3), complete(ctx, dense, 3);
+    Source indices = fixed("l", 40000, 0.05);
+    for (int64_t row = 0; row < indices.length; ++row) {
+        const int64_t index = static_cast<int64_t>(draw(static_cast<uint64_t>(rows)));
+        std::memcpy(indices.values.data() + row * 8, &index, 8);
+    }
+    Collection selection(ctx, indices, 2);
+    Source mask = boolean(rows, 0.02);
+    Collection chosen(ctx, mask, 2);
+    std::vector<uint64_t> permutation(static_cast<size_t>(rows));
+    std::iota(permutation.begin(), permutation.end(), uint64_t{0});
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    Source order{"l", rows, 8};
+    order.values.resize(static_cast<size_t>(rows) * 8);
+    std::memcpy(order.values.data(), permutation.data(), order.values.size());
+    Collection inverse(ctx, order, 2);
+    const auto committed = [&](const std::function<ma_status()>& run) {
+        const auto before = counters(ctx);
+        CHECK(run() == MA_OK);
+        const auto after = counters(ctx);
+        CHECK(after.gpu_operations == before.gpu_operations + 1);
+        return after.gpu_command_buffers - before.gpu_command_buffers;
+    };
+    ma_chunked_column* chunked = nullptr;
+    ma_column* column = nullptr;
+    // Index checks and null counts; gathers.
+    CHECK(committed([&] { return ma_chunked_take(ctx, values.handle, selection.handle, MA_EXECUTION_GPU, &chunked); }) == 2);
+    ma_chunked_release(chunked);
+    // Flags and their scan; compaction and null counts; gathers.
+    CHECK(committed([&] { return ma_chunked_filter(ctx, values.handle, chosen.handle, MA_NULL_SELECTION_DROP, MA_EXECUTION_GPU, &chunked); }) == 3);
+    ma_chunked_release(chunked);
+    // Null counts; gathers.
+    CHECK(committed([&] { return ma_chunked_combine(ctx, values.handle, MA_EXECUTION_GPU, &column); }) == 2);
+    ma_column_release(column);
+    // One record encode, then two command buffers per radix key: the 64-bit
+    // value key, and with nulls a class key.
+    CHECK(committed([&] { return ma_chunked_sort_indices(ctx, values.handle, 0, 0, MA_EXECUTION_GPU, &column); }) == 5);
+    ma_column_release(column);
+    CHECK(committed([&] { return ma_chunked_sort_indices(ctx, complete.handle, 0, 0, MA_EXECUTION_GPU, &column); }) == 3);
+    ma_column_release(column);
+    // Range and repeat checks; scatter.
+    CHECK(committed([&] { return ma_chunked_invert_permutation(ctx, inverse.handle, MA_EXECUTION_GPU, &column); }) == 2);
+    ma_column_release(column);
+}
+
 void steady_state(ma_context* ctx) {
     current = "steady state";
     Source values = fixed("g", 50000, 0.1);
@@ -851,6 +903,7 @@ int main() {
     sort_routes(ctx);
     invert_routes(ctx);
     steady_state(ctx);
+    command_buffer_counts(ctx);
     ma_context_release(ctx);
     std::printf("Column GPU routes matched the native CPU routes in %llu comparisons\n",
                 static_cast<unsigned long long>(comparisons));

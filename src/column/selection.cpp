@@ -1,3 +1,4 @@
+#include "selection_internal.hpp"
 #include "ma/detail/column.hpp"
 #include "ma/detail/cpu.hpp"
 #include "ma/detail/gpu.hpp"
@@ -21,16 +22,15 @@
 // row or run, and the fill writes every output byte.
 namespace {
 using namespace ma::detail;
+using namespace ma::detail::selection;
+// The seam's Rows and rows_of, not the sort keys' (ma/detail/keys.hpp).
+using ma::detail::selection::Rows;
+using ma::detail::selection::rows_of;
 using cpu::add;
 using cpu::multiply;
 
 constexpr uint64_t max_rows = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 
-// Consecutive rows of one source array, or null rows when source is NULL.
-struct Run {
-    const ArrayData* source;
-    uint64_t start, length;
-};
 
 // Adjacent rows of one source, and adjacent null rows, coalesce into one run.
 template<class Emit> class Coalescer {
@@ -55,13 +55,6 @@ private:
     Run pending_{nullptr, 0, 0};
 };
 
-// Run lists are host scratch proportional to their runs. Their exact capacity
-// is charged to the context for as long as a plan retains them.
-struct Runs {
-    Reservation charge;
-    std::vector<Run> items;
-};
-using RunsPtr = std::shared_ptr<const Runs>;
 
 // Fills a run list of a known run count in one generator pass.
 template<class Generate> RunsPtr collect_counted(ma_context* context, uint64_t count, Generate&& generate) {
@@ -93,13 +86,9 @@ const uint8_t* buffer_data(ma_context* context, const ArrayData& array, size_t i
     if (index >= array.buffers.size() || !array.buffers[index]) return nullptr;
     return read(array.buffers[index].get(), context).data;
 }
-// Not for the Null layout, whose rows are null without a validity bitmap.
-struct Rows {
-    const uint8_t* validity = nullptr; // NULL when every row is valid
-    const uint8_t* values = nullptr;   // fixed payload, Boolean bits or offsets
-    const uint8_t* data = nullptr;     // variable-width bytes
-    bool valid(uint64_t row) const { return !validity || cpu::bit(validity, row); }
-};
+} // namespace
+
+namespace ma::detail::selection {
 Rows rows_of(ma_context* context, const ArrayData& array) {
     Rows result{buffer_data(context, array, 0), buffer_data(context, array, 1), buffer_data(context, array, 2)};
     const auto kind = array.schema->layout.kind;
@@ -107,6 +96,9 @@ Rows rows_of(ma_context* context, const ArrayData& array) {
         throw Error(MA_EBACKEND, "internal variable-width array has no offsets");
     return result;
 }
+} // namespace ma::detail::selection
+
+namespace {
 uint64_t offset_at(const uint8_t* offsets, uint64_t row, uint32_t width) {
     if (width == 4) {
         int32_t value;
@@ -127,111 +119,9 @@ void write_offset(uint8_t* offsets, uint64_t row, uint32_t width, uint64_t value
     }
 }
 
-// Logical rows split across ordered arrays; a single column is one chunk.
-struct Chunks {
-    const std::shared_ptr<const ArrayData>* data;
-    const int64_t* offsets; // count + 1 cumulative row offsets
-    size_t count;
-    uint64_t rows() const { return static_cast<uint64_t>(offsets[count]); }
-    size_t find(uint64_t row) const { // requires row < rows(); skips empty chunks
-        const auto* next = std::upper_bound(offsets, offsets + count + 1, static_cast<int64_t>(row));
-        return static_cast<size_t>(next - offsets - 1);
-    }
-};
-Chunks chunks_of(const ChunkedView& view) {
-    return {view.chunks->data(), view.offsets->data(), view.chunks->size()};
-}
-struct SingleChunk {
-    std::shared_ptr<const ArrayData> data;
-    int64_t offsets[2];
-    explicit SingleChunk(std::shared_ptr<const ArrayData> value)
-        : data(std::move(value)), offsets{0, data->length} {}
-    Chunks chunks() const { return {&data, offsets, 1}; }
-};
 
-// One source array of a node, its buffers resolved once.
-struct Part {
-    const ArrayData* array;
-    Rows rows;
-};
-// A node's chunks as one contiguous source: fixed-width values or Boolean
-// bits, and validity bits when any chunk has a bitmap. Row r of the copy is
-// logical row r of the chunks.
-struct Flat {
-    Reservation charge;
-    std::unique_ptr<uint8_t[]> values, validity;
-    Part part{};
-};
 
-// The logical rows of chunks with a chunk lookup for rows in any order: a
-// directory of equal row buckets holds the chunk of each bucket's first row,
-// and a lookup steps forward past the chunk starts inside its bucket. Up to
-// 1024 chunks there are at least 64 buckets per chunk, so few buckets hold a
-// start; with more, a lookup may step up to 8 starts, then binary-search.
-class Space {
-public:
-    explicit Space(const Chunks& chunks) : chunks_(chunks) {
-        for (size_t chunk = 0; chunk < chunks.count; ++chunk) nonempty_ += chunks.offsets[chunk + 1] > chunks.offsets[chunk];
-        const uint64_t rows = chunks.rows();
-        if (chunks.count < 2 || !rows) return;
-        const uint64_t buckets = std::clamp<uint64_t>(uint64_t{64} * std::bit_ceil(chunks.count), 4096, uint64_t{1} << 16);
-        while (((rows - 1) >> shift_) >= buckets) ++shift_;
-        directory_.resize(static_cast<size_t>(((rows - 1) >> shift_) + 1));
-        size_t chunk = 0;
-        for (size_t bucket = 0; bucket < directory_.size(); ++bucket) {
-            const uint64_t first = static_cast<uint64_t>(bucket) << shift_;
-            while (static_cast<uint64_t>(chunks.offsets[chunk + 1]) <= first) ++chunk;
-            directory_[bucket] = static_cast<uint32_t>(chunk);
-        }
-    }
-    const Chunks& chunks() const { return chunks_; }
-    size_t nonempty() const { return nonempty_; }
-    // Contiguous copies of node sources by node path, built by dense takes
-    // and shared by every tree over these chunks.
-    mutable std::map<std::vector<size_t>, std::unique_ptr<Flat>> flats;
-    // The same chunk as Chunks::find, for row < rows().
-    [[gnu::always_inline]] size_t find(uint64_t row) const {
-        if (chunks_.count == 1) return 0;
-        size_t chunk = directory_[static_cast<size_t>(row >> shift_)];
-        for (int step = 0; static_cast<uint64_t>(chunks_.offsets[chunk + 1]) <= row; ++step) {
-            if (step == 8) return search(row); // many chunk starts in one bucket
-            ++chunk;
-        }
-        return chunk;
-    }
-private:
-    [[gnu::noinline]] size_t search(uint64_t row) const { return chunks_.find(row); }
-    Chunks chunks_;
-    size_t nonempty_ = 0;
-    unsigned shift_ = 0;
-    std::vector<uint32_t> directory_; // chunk counts are at most MA_ARROW_MAX_CHUNKS
-};
 
-// One pick per output row: a logical row of a space, or a null row. Takes read
-// 64-bit indices in place; narrower indices are widened, and sparse filter
-// rows generated, into charged scratch.
-struct Picks {
-    Reservation charge;
-    std::unique_ptr<uint64_t[]> storage;
-    std::unique_ptr<uint8_t[]> validity_storage;
-    const uint8_t* rows = nullptr;     // count little-endian uint64 rows; unspecified at null picks
-    const uint8_t* validity = nullptr; // NULL when no pick is null
-    uint64_t count = 0;
-    const Space* space = nullptr;
-    mutable std::shared_ptr<const Runs> runs; // as runs, for variable-width nodes; built once
-    // The chunk of each valid pick, located once per tree when a space has up
-    // to 65536 chunks (1 or 2 bytes per pick); nodes then skip their lookups.
-    mutable Reservation chunk_charge;
-    mutable std::unique_ptr<uint8_t[]> chunk_ids;
-    mutable unsigned chunk_width = 0;
-    uint64_t row(uint64_t index) const {
-        uint64_t value;
-        std::memcpy(&value, rows + index * 8, 8);
-        return value;
-    }
-    bool valid(uint64_t index) const { return !validity || cpu::bit(validity, index); }
-};
-using PicksPtr = std::shared_ptr<const Picks>;
 
 // The same rows as runs of root arrays: what variable-width layouts gather.
 RunsPtr runs_of(ma_context* context, const Picks& picks) {
@@ -251,13 +141,6 @@ RunsPtr runs_of(ma_context* context, const Picks& picks) {
     return picks.runs;
 }
 
-// Struct children select exactly their parent's rows. They share its picks or
-// runs and follow child indices rather than copying the selection per field.
-struct Selection {
-    RunsPtr runs;   // ordered runs of root arrays, or
-    PicksPtr picks; // one pick per output row
-    std::vector<size_t> projection;
-};
 const ArrayData* project(const ArrayData* root, const std::vector<size_t>& projection) {
     for (const auto index : projection) root = root->children[index].get();
     return root;
@@ -911,6 +794,9 @@ private:
     Reservation& reservation_;
 };
 
+} // namespace
+
+namespace ma::detail::selection {
 std::shared_ptr<const ArrayData> gather(ma_context* context, std::shared_ptr<const Schema> schema,
                                         Selection selection, const ArrayData* fallback) {
     Planner planner(context);
@@ -920,6 +806,9 @@ std::shared_ptr<const ArrayData> gather(ma_context* context, std::shared_ptr<con
     Materializer materializer(context, reservation);
     return materializer.build(*root);
 }
+} // namespace ma::detail::selection
+
+namespace {
 Selection by_runs(RunsPtr runs) { return {std::move(runs), nullptr, {}}; }
 Selection by_picks(PicksPtr picks) { return {nullptr, std::move(picks), {}}; }
 
@@ -1047,31 +936,6 @@ private:
     bool signed_ = false;
 };
 
-// Visits the selection rows [begin, end) in windows of up to 64 rows: the
-// chosen rows (true and valid) and, under EMIT_NULL, the emitted null rows, as
-// bit masks relative to begin. Fails at the first emitted null for a
-// non-nullable root.
-template<class Visit> void selection_windows(ma_context* context, const Chunks& selection, uint64_t begin,
-                                             uint64_t end, uint32_t mode, bool nullable_root, Visit&& visit) {
-    for (uint64_t row = begin; row < end;) {
-        const size_t chunk = selection.find(row);
-        const auto mask = rows_of(context, *selection.data[chunk]);
-        if (!mask.values) throw Error(MA_EBACKEND, "internal Boolean selection has no values");
-        const auto first = static_cast<uint64_t>(selection.offsets[chunk]);
-        const auto stop = std::min(end, static_cast<uint64_t>(selection.offsets[chunk + 1]));
-        while (row < stop) {
-            const auto count = static_cast<unsigned>(std::min<uint64_t>(64, stop - row));
-            const uint64_t all = cpu::low_bits(count);
-            const uint64_t valid = mask.validity ? cpu::load_bits(mask.validity, row - first, count) : all;
-            const uint64_t chosen = cpu::load_bits(mask.values, row - first, count) & valid;
-            const uint64_t emitted = mode == MA_NULL_SELECTION_EMIT_NULL ? ~valid & all : 0;
-            if (emitted && !nullable_root)
-                throw Error(MA_EINVAL, "emitted null selection would add a null to a non-nullable root field");
-            visit(row - begin, count, chosen, emitted);
-            row += count;
-        }
-    }
-}
 // Runs of the chosen rows of values and of emitted nulls, in row order.
 template<class Sink> void selection_runs(const ArrayData& values, uint64_t base, uint64_t chosen, uint64_t emitted,
                                          Sink& sink) {
@@ -1084,6 +948,9 @@ template<class Sink> void selection_runs(const ArrayData& values, uint64_t base,
         bits &= ~(cpu::low_bits(length) << lane);
     }
 }
+} // namespace
+
+namespace ma::detail::selection {
 // Rows [begin, begin + values.length) of the logical selection choose rows of
 // values: as runs when they coalesce into fewer bytes of scratch than one pick
 // per row (runs are estimated from run starts, counting each stretch of
@@ -1136,6 +1003,9 @@ Selection filter_selection(ma_context* context, const ArrayData& values, const S
     picks->rows = reinterpret_cast<const uint8_t*>(picks->storage.get());
     return by_picks(std::move(picks));
 }
+} // namespace ma::detail::selection
+
+namespace {
 void validate_indices(ma_context* context, const ChunkedView& indices, uint64_t rows, bool nullable_root) {
     check_indices_schema(*indices.schema);
     for (const auto& chunk : *indices.chunks) Indices(context, *chunk).validate(rows, nullable_root);
@@ -1152,6 +1022,9 @@ ChunkedPtr take_chunked(ma_context* context, const ChunkedView& values, const Ch
         outputs.push_back(gather(context, values.schema, by_picks(Indices(context, *chunk).picks(context, space)), fallback));
     return make_chunked(context, values.schema, std::move(outputs));
 }
+} // namespace
+
+namespace ma::detail::selection {
 void validate_selection(const ChunkedView& selection, uint64_t rows, uint32_t mode, bool nullable_root) {
     check_null_selection(mode);
     check_selection_schema(*selection.schema);
@@ -1177,6 +1050,9 @@ ChunkedPtr filter_chunked(ma_context* context, const ChunkedView& values, const 
     }
     return make_chunked(context, values.schema, std::move(outputs));
 }
+} // namespace ma::detail::selection
+
+namespace {
 // Explicit coalescing is a gather of every chunk in order.
 std::shared_ptr<const ArrayData> combine(ma_context* context, const ChunkedView& values) {
     const auto rows = chunks_of(values);
@@ -1207,6 +1083,11 @@ uint64_t selected_rows(ma_context* context, const ArrayData& selection, uint32_t
 } // namespace
 
 namespace ma::detail {
+using selection::chunks_of;
+using selection::gather;
+using selection::Runs;
+using selection::Space;
+
 std::shared_ptr<const ArrayData> take_rows(ma_context* context, const ChunkedView& values, const ArrayData& indices,
                                            std::shared_ptr<const Schema> schema, bool null_indices) {
     const auto rows = chunks_of(values);

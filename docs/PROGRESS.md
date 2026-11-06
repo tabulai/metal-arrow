@@ -1,5 +1,299 @@
 # Implementation progress
 
+## 2026-11-04 — X0: correctness fixes, composition seams and the route test platform
+
+Stage X0 of the relational-operations plan prepares the code that the filtering,
+aggregation, join and reads lanes build on. It changes no kernel: the embedded
+metallib is byte-identical to abbea92's (SHA-256 `119f2594…`).
+
+- **Correctness.**
+  - The drop-in's multi-key sort now falls back when a float key holds both
+    -0.0 and +0.0, so it raises pandas 3.0.5's `ValueError` exactly as the
+    unpatched call does (`python/metal_arrow/pandas/_patch.py`). The new test
+    covers float64 and float32, the recorded fallback reason, and a key with one
+    zero sign, which still sorts natively. This closes the gap noted in the
+    previous entry.
+  - The GPU filter no longer zero-fills its positions scratch on the host. The
+    scan writes every entry, and with no rows the host writes the zero total
+    itself.
+  - GPU column inversion sums its per-tile null counts from one host view, not
+    one read per tile. Its seen bitmap starts zero-filled by storage, and the
+    host clears it only before a re-check.
+  - On a core built without Metal, the Python shared context accepted Metal
+    storage and then failed on the first allocation, which broke the explicit
+    API and the drop-in. It now probes an allocation in a throwaway context and
+    otherwise falls back to CPU storage (`python/metal_arrow/_context.py`).
+- **Seams.** `src/runtime/gpu_internal.hpp` declares the chunk tables, the
+  `Out`/`Segment` planner, the record encoder, the scan helpers, `outputs<N>`
+  and `radix_order`; their definitions left the anonymous namespaces. The LSD
+  radix sort is split into `encode_global_histograms`, `radix_pass_digits` and
+  `encode_radix_passes`, which `sort_pairs`, `sort_positions` and `radix_order`
+  now share instead of three copies of the pass loop.
+  `src/column/selection_internal.hpp` exposes the CPU selection walk, chunk
+  directory and gather planner. Both seams are pure refactors: same bytes,
+  statuses, allocation order and command buffers. abbea92 and X0 commit the same
+  number of command buffers on every route, measured on both libraries.
+- **Batch guards and telemetry.**
+  - Typed dispatches `static_assert` that parameters are trivially copyable, a
+    multiple of 8 bytes and at most 4 KiB; the `batch_params_*` tests build one
+    misuse per rule and require its message. The raw overload checks the same
+    at run time, and more than 30 bound buffers return `MA_EBACKEND` before
+    anything is encoded. `use()` takes a resource usage and declares each
+    resource once.
+  - The two reserved words of `ma_execution_info` become `host_wait_ns` and
+    `host_fill_bytes`, with the layout unchanged; the Python `status()`
+    counters gain both keys. The plan's submission-to-start and end-to-wake
+    split needs more counters than the struct has room for, so it moves to X2's
+    info v2.
+  - The plan put the 16 KiB static threadgroup-memory check at pipeline
+    creation. X0 enforces it in the kernel inventory test instead, because
+    shader validation reports every kernel's static allocation at exactly twice
+    its size: 57 of 57 kernels measured, for example 9,216 bytes plain and
+    18,432 validated for `ma_radix_scatter_*`
+    ([kernel conventions](s1/kernel-conventions.md#threadgroup-memory)).
+- **Build.** metal-cpp is vendored in `third_party/metal-cpp` (upstream
+  27c4382b, Apache-2.0), so a clean checkout builds without `../metal-graph`.
+  Build trees configured before X0 that cached the sibling default move to the
+  vendored copy on their next configure. `CMakePresets.json` adds `metal`,
+  `metal-asan-ubsan`, `metal-tsan`, `cpu-only` and `cpu-asan-ubsan`. Kernel
+  headers are globbed, and `cmake/EmbedMetallib.cmake` takes a symbol name for a
+  second metallib. `ma_add_gpu_test()` registers a test's plain, poisoned,
+  Metal-storage and validated variants; the validated variant sets
+  `MA_ASSERT_INTERNAL=1`, reserved for routes that will skip checks on their
+  own data (ADR 0009).
+- **Python bindings.** `metal_arrow._ffi` binds all 78 exports; 42 were unbound.
+  `metal_arrow.primitives` wraps the raw primitives over NumPy for prototyping.
+  `tests/s1/test_abi_coverage.py` checks that every export is bound with its
+  prototype's types and that every struct mirror matches the C layout; its
+  allowlist is empty. `tests/s1/test_bindings.py` (25 tests) exercises every
+  newly bound export.
+- **Test platform.**
+  - `tests/native/route_harness.hpp` gives every family the same CPU-versus-GPU
+    comparison. `both` covers routes that succeed. `gpu_rejects` covers GPU
+    refusals, which must happen before any GPU work, allocation or cache reuse.
+    It also offers command-buffer scopes, memory budget sweeps and steady-state
+    checks. The jittered check runs under a small cache limit, so the cache
+    reuses, misses and evicts.
+  - `construction_test.cpp` now uses the harness. The native tests pin today's
+    command buffers per route, the counts ADR 0009 plans to lower:
+    - `construction_test`: histogram, sort positions, gather and segment
+      boundaries 2; symmetrize 3; COO-to-CSR and segment reduce 4.
+    - `gpu_test`: raw take, scan, sort pairs and inversion 2 each.
+    - `gpu_columns_test`: take, combine and inversion 2; filter 3;
+      `sort_indices` on int64 3, or 5 with nulls.
+  - Budget sweeps step every 16 KiB page from the inputs alone to 2 MiB above
+    them, with identical outcomes or `MA_EOOM` at every limit.
+  - New native cases cover sort keys above `key_bits`, symmetrize at exactly
+    `max_entries` and a gather index equal to the source length.
+  - `batch_guards` drives `Batch` directly. `abi_layout` pins every public
+    struct field, enumerator and version macro at compile time.
+    `abi_conformance` pins 447 status probes across the options and info
+    structs. `kernel_inventory` checks all 155 kernels; the largest static
+    threadgroup allocation is 9,216 bytes. Its self-tests feed it a fixture
+    with an unprefixed kernel and a 20 KiB threadgroup kernel.
+- **Mutation testing.** `tests/mutation/run.py` builds each mutant in a private
+  copy, rebuilding the metallib from source for kernel mutants, and checks that
+  the listed tests notice it ([mutations](s1/mutations.md)).
+  - `seed.json` holds 16 mutants, all killed.
+  - `x0.json` holds 24 mutants over this stage's changes, compile-time ones
+    included. All are killed except two argued equivalents: the `use()` dedupe,
+    and the write usage, which no route needs before F2b.
+  - Earlier survivors were test gaps, and the tests above now close them.
+- **Review.** A read-only multi-agent review covered the whole diff: five
+  lenses, each with a refute-by-default verifier, plus a completeness critic. It
+  found no correctness defect in the native refactors or the runtime changes.
+  The confirmed findings were in tests, tooling and docs, and they are fixed,
+  with integration results recorded at the end of this entry.
+- **Docs.** [Kernel conventions](s1/kernel-conventions.md),
+  [ABI conventions](s1/abi-conventions.md), the [ownership map](s1/ownership.md),
+  [mutations](s1/mutations.md) and
+  [ADR 0009](adr/0009-route-composition-and-command-buffer-fusion.md)
+  (proposed: one host wait per data-dependent allocation boundary).
+
+GPU routes of `bench/s1/gpu_columns.py`, X0 against abbea92 on the M4 Max:
+medians of 40 warm calls per side, from two interleaved processes per library
+(3 warm-ups and 20 calls each). Before timing, each GPU result was checked equal
+to the native CPU route. The CI is a bootstrap 95% interval of the change in
+medians. `column_filter_i64` at 64M gains 2.85 ms, above the 1.5 ms the plan
+asked for. Filters and inversion lose most of their host time (wall minus busy)
+and run 7-19% faster, outside the plan's ±5% equivalence band in the improving
+direction; every other case is within 1.5%. The table was measured before the
+review fixes, which touched only tests, tooling, docs and the Python context;
+the library code it timed is unchanged.
+
+| Case | Rows | abbea92 ms | X0 ms | Change ms | Change | 95% CI ms | Wall minus busy ms |
+|---|---:|---:|---:|---:|---:|---|---|
+| column_take_i64 | 16M | 5.78 | 5.74 | -0.03 | -0.6% | -0.09 to +0.04 | 0.35 to 0.32 |
+| column_take_i64 | 64M | 28.73 | 28.59 | -0.14 | -0.5% | -0.37 to -0.01 | 0.47 to 0.47 |
+| chunked_take_f64 | 16M | 5.98 | 5.96 | -0.02 | -0.3% | -0.12 to +0.10 | 0.34 to 0.35 |
+| chunked_take_f64 | 64M | 29.41 | 29.08 | -0.33 | -1.1% | -0.45 to -0.20 | 0.56 to 0.46 |
+| column_filter_i64 | 16M | 5.12 | 4.55 | -0.57 | -11.2% | -0.70 to -0.51 | 1.01 to 0.53 |
+| column_filter_i64 | 64M | 19.34 | 16.48 | -2.85 | -14.8% | -3.44 to -2.68 | 1.72 to 0.60 |
+| chunked_filter_bool | 16M | 5.06 | 4.60 | -0.46 | -9.2% | -0.59 to -0.33 | 1.13 to 0.61 |
+| chunked_filter_bool | 64M | 19.39 | 15.72 | -3.67 | -18.9% | -5.01 to -2.99 | 2.32 to 0.64 |
+| chunked_combine_dictionary | 16M | 2.52 | 2.55 | +0.03 | +1.3% | -0.09 to +0.10 | 0.35 to 0.36 |
+| chunked_combine_dictionary | 64M | 8.80 | 8.80 | +0.00 | +0.0% | -0.12 to +0.04 | 0.37 to 0.41 |
+| table_take | 16M | 30.04 | 30.13 | +0.10 | +0.3% | -0.06 to +0.26 | 0.49 to 0.45 |
+| table_take | 64M | 148.23 | 146.88 | -1.36 | -0.9% | -2.06 to -0.69 | 0.88 to 0.77 |
+| table_filter | 16M | 9.34 | 8.38 | -0.96 | -10.3% | -1.32 to -0.54 | 1.65 to 0.72 |
+| table_filter | 64M | 32.84 | 29.77 | -3.07 | -9.4% | -3.58 to -2.66 | 3.62 to 0.75 |
+| table_combine | 16M | 8.02 | 8.06 | +0.04 | +0.5% | -0.02 to +0.14 | 0.42 to 0.46 |
+| table_combine | 64M | 30.62 | 30.45 | -0.17 | -0.6% | -0.29 to +0.01 | 0.52 to 0.54 |
+| column_sort_i64 | 16M | 29.10 | 29.20 | +0.10 | +0.3% | -0.23 to +0.29 | 0.99 to 1.01 |
+| column_sort_i64 | 64M | 119.21 | 117.65 | -1.55 | -1.3% | -1.95 to -0.87 | 1.20 to 1.10 |
+| chunked_sort_f64_desc | 16M | 27.78 | 27.91 | +0.13 | +0.5% | -0.09 to +0.32 | 0.99 to 0.97 |
+| chunked_sort_f64_desc | 64M | 113.41 | 112.75 | -0.66 | -0.6% | -0.97 to +0.47 | 1.43 to 1.35 |
+| chunked_sort_dictionary | 16M | 9.92 | 9.78 | -0.14 | -1.5% | -0.80 to +0.50 | 1.35 to 1.54 |
+| chunked_sort_dictionary | 64M | 33.60 | 33.41 | -0.20 | -0.6% | -0.29 to -0.05 | 1.28 to 1.32 |
+| table_sort_2key | 16M | 37.98 | 37.59 | -0.39 | -1.0% | -0.49 to -0.22 | 1.60 to 1.45 |
+| table_sort_2key | 64M | 157.24 | 156.04 | -1.20 | -0.8% | -1.85 to +0.01 | 2.43 to 2.11 |
+| chunked_invert_i64 | 16M | 5.37 | 4.99 | -0.38 | -7.2% | -0.71 to -0.25 | 0.70 to 0.36 |
+| chunked_invert_i64 | 64M | 21.86 | 20.21 | -1.65 | -7.5% | -1.80 to -1.40 | 1.76 to 0.49 |
+
+Validation on the M4 Max (macOS 26.6.2, Xcode 26.4, Python 3.13.3, PyArrow
+20.0.0, NumPy 2.5.2), after the review fixes:
+
+| Check | Result |
+|---|---|
+| Metal build, every ctest variant (plain, poisoned, Metal storage, validated) | 43/43 |
+| `cpu-only`, `cpu-asan-ubsan` presets | 22/22 each |
+| `metal-asan-ubsan`, `metal-tsan` presets | 43/43 each |
+| `tests/s1`, `tests/pandas` on the Metal library | 175 and 13 passed |
+| `tests/s1`, `tests/pandas` on the CPU-only library | 175 (29 GPU skips) and 13 (1 skip) passed |
+| Clean copy without `../metal-graph` | builds, 43/43, metallib unchanged |
+| Mutation suites | `seed.json` 16/16 killed (95 s); `x0.json` 22 killed, 2 argued equivalents (136 s) |
+
+### November 6 integration checks
+
+Review of [PR #3](https://github.com/tabulai/metal-arrow/pull/3) found two
+additional problems. The Python primitives now reject integer options that
+would wrap at the C boundary. They also check input dimensions before NumPy
+can turn a scalar into a one-element array. The mutation runner resolves each
+target inside its private source copy before reading or editing it. This also
+covers symlinks in parent directories.
+
+The owner accepted the measured 7–19% speedups outside the ±5% band for X0.
+The largest slower median was 1.3%.
+
+Both the M4 Max (macOS 26.6.2) and the M1 Ultra (macOS 26.5.1) passed all
+173 native tests across the five presets. The Metal, Metal ASan/UBSan and
+Metal TSan runs each passed 43 tests. CPU-only and CPU ASan/UBSan each passed 22.
+On the M1, Xcode 16.3 built the regular tests and compiled the Metal kernels.
+Its sanitizers failed during process startup. The three sanitizer presets passed
+with Xcode 26.4's C/C++ compiler and matching runtime on the same M1, using the
+Xcode 16.3 SDK and Metal compiler. The [build instructions](s1/ownership.md#merge-rule)
+record how to select this combination.
+
+With the Python fixes, each host ran 176 S1 and 13 pandas tests on both the
+Metal and CPU-only libraries, including the poisoned-storage runs. All passed
+on Metal. The CPU-only runs skipped 29 S1 and one pandas test requiring a GPU.
+At commit `4217cff`, both hosts caught all 16 seed mutations and 22 of 24 X0
+mutations. The two survivors match the existing equivalence arguments.
+
+On each Mac, all 35,660 upstream pandas 3.0.5 test cases produced the same
+outcome with and without acceleration. The comparison covered Arrow and
+string extension arrays, DataFrame sorting, iloc, loc and frame indexing.
+Each run recorded 32,346 passes, 2,726 skips, 551 expected failures and 37
+unexpected passes, with zero failures or errors.
+
+## 2026-11-04 — Transparent pandas acceleration; zero-copy re-import of own exports
+
+Commit 9254250, merged as PR #2, makes the checkout an installable Python
+package and adds `metal_arrow.pandas`, which routes unchanged pandas code on
+Arrow-backed dtypes through the native core
+([README](../README.md#transparent-pandas-acceleration-experimental)). Importing
+the module changes nothing; `enable()` installs the patches.
+
+- **Package.** `pip install .` builds a wheel through scikit-build-core that
+  bundles `libmetalarrow` with Metal enabled (`pyproject.toml` and the `SKBUILD`
+  install rule in `CMakeLists.txt`). It needs pandas 3.0.x, PyArrow 20 or later,
+  NumPy 2 or later and Python 3.11 or later. `metal_arrow._ffi` declares the
+  ctypes signatures. `_context` holds one process-wide context, on Metal storage
+  when available and CPU storage otherwise, behind one lock. `_residency` keeps
+  imported columns and exported native results resident between calls, keyed by
+  type and buffer addresses and evicted least recently used first, within
+  `MA_RESIDENCY_BYTES` (default half the native memory limit). The explicit API
+  offers `take`, `filter` and `sort_indices` on PyArrow arrays.
+- **Patches.** `enable()` patches `ArrowExtensionArray.take`, `__getitem__` with
+  a NumPy Boolean mask, `argsort` and `pandas.core.sorting.lexsort_indexer`. It
+  also scopes a memo around `BaseBlockManager.take`, so a frame's columns import
+  one indexer once. Each patch checks the operation, row count, type and options
+  and otherwise calls the saved original. Multi-key sorts with a NaN float key, a
+  string key or a `Categorical` key keep pandas' path. Native errors fall back
+  unless `MA_PANDAS_STRICT=1`. On Metal storage the drop-in forces GPU execution
+  (`MA_PANDAS_EXECUTION` overrides it); native AUTO still selects the CPU.
+  `status()` reports native and fallback calls with their reasons, residency
+  hits and GPU counters.
+- **Thresholds.** `bench/pandas_dropin/sweep.py --write` records, per chip, the
+  smallest tested size from which the native route won at every larger tested
+  size, in `python/metal_arrow/pandas/thresholds.json`. For the Apple M4 Max:
+  multi-key sort 262,144 rows, take 2,097,152, single-key argsort 4,194,304, and
+  Series mask filter never (stored as 2^62: the native route did not win at the
+  largest tested size, 4,194,304 rows). The sweep's timings are not checked in.
+  Every other chip, the M1 Ultra included, uses the unmeasured defaults in
+  `python/metal_arrow/pandas/_routing.py`: 262,144 rows for take and filter,
+  32,768 for argsort and multi-key sort.
+- **Own exports re-import without copying**
+  ([ADR 0007](adr/0007-own-export-reimport.md), amending the copy policy of
+  [ADR 0002](adr/0002-arrow-snapshot-ownership.md)). Each live exported buffer
+  is registered by its first byte. After the usual full validation, an imported
+  buffer whose normalized bytes are exactly a registered buffer of the same
+  context and process is retained, not copied, and not reserved again.
+  `copied_bytes` counts only copied bytes. `MA_COPY_NEVER` now succeeds when
+  nothing would be copied and otherwise returns `MA_ENOTSUP` without consuming
+  the roots; stream imports decide chunk by chunk. A PyArrow slice of an export
+  still copies the buffers it moves ([Arrow columns](s1/arrow-columns.md)).
+
+Tests:
+
+- **Native.** Column, stream and table tests re-import exports directly, after a
+  consumer moved the root, and under each copy policy. They check copied bytes,
+  accounting and buffer identity, and that other contexts, consumer slices, set
+  tail bits and substituted buffers are snapshotted
+  (`tests/native/arrow_column_test.cpp`, `arrow_stream_test.cpp`,
+  `arrow_table_test.cpp`).
+- **Python.** Six new tests in `tests/s1/test_native_arrow.py` cover
+  PyArrow-held exports, chained takes, cross-context imports, slices, foreign
+  arrays and record-batch streams. `tests/pandas/test_dropin.py` has 12 tests:
+  results equal to unpatched pandas with native-dispatch counters, exact
+  fallbacks, NaN and signed zeros in single-key sorts, thresholds, residency
+  reuse, four threads and GPU dispatch.
+- **pandas suites.** `tests/pandas/pandas_suite_plugin.py` runs pandas' own
+  suites with threshold 0 and strict mode. The README reports 31,853 passed with
+  no difference from an unpatched run. No log of that run, and no native or
+  Python suite totals, were recorded with the commit.
+
+[Drop-in pipeline measurements](../bench/results/pandas-dropin/m4-max-2026-11-04/README.md),
+with every sample in the JSON companion, time one unmodified pandas pipeline
+(filter, two-key sort, `iloc` sample, timestamp sort, `head(1000)`) on
+Arrow-backed dtypes, with and without `enable()`. They are medians of five calls
+after one warm-up per route, conversions included, with outputs checked equal
+first. "Cold" clears the residency cache before every call and "warm" keeps it;
+the native buffer cache stays warm in both. As recorded:
+
+| Rows | pandas ms | patched cold ms | patched warm ms | cold speedup | warm speedup |
+|---:|---:|---:|---:|---:|---:|
+| 1M | 86.8 | 36.2 | 35.7 | 2.40× | 2.43× |
+| 4M | 366.8 | 184.9 | 141.8 | 1.98× | 2.59× |
+| 16M | 2054.1 | 739.1 | 585.6 | 2.78× | 3.51× |
+| 64M | 13853.6 | 1824.4 | 1105.1 | 7.59× | 12.54× |
+
+Per pipeline call (`calls_per_pipeline` in `pipeline.json`), the two-key sort
+ran natively at every size. At 1M rows it was the only native call: 20 takes,
+one argsort and 10 Boolean-mask `__getitem__` calls fell back. At 4M rows 5 of
+the 20 takes ran natively, at 16M all 20, and at 64M the argsort as well. The
+Boolean-mask calls fell back at every size.
+
+These are single-host, single-run results on the M4 Max, recorded at 4ffc9f1
+with uncommitted changes, before the commit, using pandas 3.0.5, PyArrow 20.0.0,
+NumPy 2.5.2, Python 3.13.3 and macOS 26.6.2. There is no M1 Ultra drop-in
+record. They do not establish general speedups.
+
+Known gap, found while planning X0: the multi-key sort gate checks float keys
+for NaN but not for a key that holds both -0.0 and +0.0. Unpatched pandas 3.0.5
+raises `ValueError` for such a sort, while the patched `lexsort_indexer` returns
+a permutation and the sort succeeds. X0 adds the fallback.
+
 ## 2026-10-23 — Remaining pandas review fixes
 
 The [pandas readiness review](s1/pandas-review-2026-10-23.md) follow-up fixes

@@ -72,7 +72,14 @@ ma_status ma_context_error_copy(ma_context*, char* destination, uint64_t capacit
  * primitive calls; command buffers, dispatches and GPU time (summed
  * GPUStartTime..GPUEndTime) include work that later failed a check.
  * native_allocations counts new CPU or Metal allocations, cached_reuses owned
- * buffers served from the cache. Initialize struct_size and abi_version. */
+ * buffers served from the cache. host_wait_ns sums the host time from each
+ * command buffer's commit until its wait returned (submission, GPU work and
+ * wake-up), so host_wait_ns - gpu_time_ns approximates per-buffer overhead.
+ * host_fill_bytes counts bytes storage zero-filled on the host when it handed
+ * out a new or reused buffer (whole buffers for zeroed storage, padding
+ * otherwise; poisoning excluded). Fills a route makes itself later, such as
+ * clearing scratch between checks, are not counted.
+ * Initialize struct_size and abi_version. */
 typedef struct ma_execution_info {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -82,7 +89,8 @@ typedef struct ma_execution_info {
     uint64_t gpu_time_ns;
     uint64_t native_allocations;
     uint64_t cached_reuses;
-    uint64_t reserved[2];
+    uint64_t host_wait_ns;    /* formerly reserved[0]; the layout is unchanged */
+    uint64_t host_fill_bytes; /* formerly reserved[1] */
 } ma_execution_info;
 ma_status ma_context_execution_info(ma_context*, ma_execution_info* out);
 
