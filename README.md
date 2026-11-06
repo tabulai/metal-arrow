@@ -231,6 +231,8 @@ null group. Missing amounts fail the predicate, so `rows` and `valid` agree.
 Groups follow their first qualifying fact row. Use
 `totals.sort("region_id", nulls_last=True)` for region order.
 [First-use and repeat measurements against PR #9 and stock Polars](bench/results/polars-relational/m4-max-2026-11-06-fused-star.md).
+The [optimized input-import benchmark](bench/results/polars-relational/m4-max-2026-11-06-fused-import.md)
+compares the current implementation with both earlier Metal paths and stock Polars.
 
 ## Polars selection (proof of concept)
 
