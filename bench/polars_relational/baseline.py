@@ -1,4 +1,4 @@
-"""Compare stock Polars relational queries with explicit, materialized native operations."""
+"""Compare stock Polars, materialized native operations and a fused star query."""
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -44,6 +44,15 @@ def native_query(fact, dim, workload, mode, mark=None):
     import polars as pl
     import metal_arrow.polars as adapter
 
+    if mode == "fused":
+        totals = adapter.fused_star_agg(fact, dim)
+        if mark:
+            mark("fused")
+        result = totals.sort("region_id", nulls_last=True)
+        if mark:
+            mark("sort")
+        return result
+
     route = "gpu" if mode == "gpu-stock-group" else mode
     if workload == "star":
         selected = adapter.filter_where(fact, "amount", ">", 0, execution=route)
@@ -84,31 +93,37 @@ def native_replay(fact, dim, workload, mode):
     ctx = get_context()
     original_import = ctx.import_chunked
     copied = 0
+    import_ns = 0
 
     def measured_import(*args, **kwargs):
-        nonlocal copied
+        nonlocal copied, import_ns
+        begin = perf_counter_ns()
         handle, size = original_import(*args, **kwargs)
+        import_ns += perf_counter_ns() - begin
         copied += size
         return handle, size
 
-    times, copies, dispatches = {}, {}, {}
+    times, copies, imports, dispatches = {}, {}, {}, {}
     previous = ctx.counters()["gpu_dispatches"]
 
     def mark(stage):
-        nonlocal copied, previous, start
+        nonlocal copied, import_ns, previous, start
         end = perf_counter_ns()
         current = ctx.counters()["gpu_dispatches"]
         times[stage] = (end - start) / 1e6
         copies[stage] = copied
+        imports[stage] = import_ns / 1e6
         dispatches[stage] = current - previous
         copied = 0
+        import_ns = 0
         previous = current
         start = perf_counter_ns()
 
     with patch.object(ctx, "import_chunked", measured_import):
         start = perf_counter_ns()
         result = native_query(fact, dim, workload, mode, mark)
-    return result, {"eager_replay_ms": times, "stage_input_copy_bytes": copies, "stage_gpu_dispatches": dispatches}
+    return result, {"eager_replay_ms": times, "stage_input_copy_bytes": copies,
+                    "stage_import_ms": imports, "stage_gpu_dispatches": dispatches}
 
 
 def native_counters():
@@ -118,6 +133,24 @@ def native_counters():
     return {**get_context().counters(), "input_copy_bytes": _residency.stats["imported_bytes"]}
 
 
+def fused_first_use_profile(size):
+    from bench.polars_relational import fixture
+
+    fact, dim = fixture.make_frames(size)
+    if "metal_arrow" in sys.modules:
+        raise RuntimeError("first-use profile requires a fresh adapter")
+    start = perf_counter_ns()
+    import metal_arrow.polars
+    from metal_arrow._context import get_context
+    imported = perf_counter_ns()
+    get_context()
+    initialized = perf_counter_ns()
+    result, stages = native_replay(fact, dim, "star", "fused")
+    verification = fixture.build_oracle(size, fact, dim).verify("star", result)
+    return {"adapter_import_ms": (imported - start) / 1e6, "context_ms": (initialized - imported) / 1e6,
+            **stages, "verification": verification}
+
+
 def worker(job):
     from bench.polars_relational import fixture, queries
 
@@ -125,7 +158,7 @@ def worker(job):
     fact, dim = fixture.make_frames(job["size"])
     prepare_ms = (perf_counter_ns() - start) / 1e6
     workload, mode = job["workload"], job["mode"]
-    native = mode in ("cpu", "gpu", "gpu-stock-group")
+    native = mode in ("cpu", "gpu", "gpu-stock-group", "fused")
 
     def query():
         if native:
@@ -133,6 +166,8 @@ def worker(job):
         return queries.run_stock(fact, dim, workload, mode)
 
     counters_before = {}
+    if native and "metal_arrow" in sys.modules:
+        raise RuntimeError("adapter imported before the first query")
     if job["regime"] == "repeated":
         query()  # discard before timing
         if native:
@@ -168,8 +203,11 @@ def worker(job):
         if native:
             replay, diagnostics = native_replay(fact, dim, workload, mode)
             sample.update(diagnostics)
-            if workload == "star" and bool(diagnostics["stage_gpu_dispatches"]["group"]) != (mode == "gpu"):
-                raise AssertionError("group stage used an unexpected execution route")
+            if mode == "fused" and diagnostics["stage_gpu_dispatches"]["fused"] < 1:
+                raise AssertionError("fused query returned without a GPU dispatch")
+            if workload == "star" and mode != "fused":
+                if bool(diagnostics["stage_gpu_dispatches"]["group"]) != (mode == "gpu"):
+                    raise AssertionError("group stage used an unexpected execution route")
         elif mode == "eager":
             replay, stages = queries.eager_phases(fact, dim, workload)
             sample["eager_replay_ms"] = stages
@@ -184,8 +222,8 @@ def worker(job):
     return {"sample": sample, "oracle": oracle.summary()}
 
 
-def child(python, env, action, job=None):
-    proc = subprocess.run([python, "-B", "-m", MODULE, action], cwd=ROOT, env=env,
+def child(python, env, action, job=None, root=ROOT):
+    proc = subprocess.run([python, "-B", "-m", MODULE, action], cwd=root, env=env,
                           input=json.dumps(job), capture_output=True, text=True)
     if proc.returncode:
         raise RuntimeError(f"{python} {action} failed for {job}\n{proc.stderr}")
@@ -223,6 +261,8 @@ def benchmark(args, manifest):
     runtimes = {}
     versions = {}
     for python in args.python or [sys.executable]:
+        # Keep the venv's interpreter path (resolving its symlink would discard the venv).
+        python = os.path.abspath(python) if os.path.dirname(python) else python
         info = child(python, env, "--environment")
         version = info["polars"]
         if version in runtimes:
@@ -241,6 +281,15 @@ def benchmark(args, manifest):
               "source_sha256": source_hashes(manifest), "schedule_seed": args.seed, "samples": []}
     if args.library:
         report["library_sha256"] = hashlib.sha256(args.library.read_bytes()).hexdigest()
+    if args.reference_tree:
+        reference = args.reference_tree.resolve(strict=True)
+        reference_env = {**env, "MA_LIBRARY": str(args.reference_library.resolve(strict=True)),
+                         "PYTHONPATH": str(reference / "python")}
+        report["gpu_reference"] = {
+            "git_head": subprocess.check_output(["git", "-C", reference, "rev-parse", "HEAD"], text=True).strip(),
+            "library_sha256": hashlib.sha256(args.reference_library.read_bytes()).hexdigest(),
+            "runner_sha256": hashlib.sha256((reference / "bench/polars_relational/baseline.py").read_bytes()).hexdigest(),
+        }
     blocks = {q: args.blocks if q == "star" else args.companion_blocks for q in args.workloads}
     for block in range(max(blocks.values())):
         scheduled = [j for j in jobs if block < blocks[j[1]]]
@@ -248,7 +297,10 @@ def benchmark(args, manifest):
         for version, workload, mode, regime in scheduled:
             job = {"size": args.size, "workload": workload, "mode": mode, "regime": regime,
                    "diagnostic": regime == "first" and block < 3}
-            result = child(runtimes[version], env, "--worker", job)
+            if mode == "gpu" and args.reference_tree:
+                result = child(runtimes[version], reference_env, "--worker", job, root=reference)
+            else:
+                result = child(runtimes[version], env, "--worker", job)
             if report.setdefault("oracle", result["oracle"]) != result["oracle"]:
                 raise AssertionError("input or oracle changed between workers")
             report["samples"].append({"block": block + 1, "version": version, "workload": workload,
@@ -256,6 +308,12 @@ def benchmark(args, manifest):
         print(f"Block {block + 1}/{max(blocks.values())} verified ({len(report['samples'])} samples)",
               file=sys.stderr, flush=True)
     report["summary"] = summarize(report["samples"])
+    if "fused" in args.modes:
+        # Keep instrumentation and its extra imports out of all primary measurements.
+        report["fused_first_use_profiles"] = [
+            {"version": version, **child(python, env, "--profile-fused-first", args.size)}
+            for _ in range(min(args.blocks, 3)) for version, python in runtimes.items()
+        ]
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(report, indent=2) + "\n").encode()
@@ -271,14 +329,19 @@ def main():
     if sys.argv[1:] == ["--environment"]:
         print(json.dumps(environment()))
         return
+    if sys.argv[1:] == ["--profile-fused-first"]:
+        print(json.dumps(fused_first_use_profile(json.load(sys.stdin))))
+        return
     manifest = json.loads(MANIFEST.read_text())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", action="append", help="Python with stock Polars installed (repeat for each version)")
     parser.add_argument("--size", choices=manifest["input_cases"], default="smoke")
     parser.add_argument("--workloads", nargs="+", choices=manifest["queries"], default=list(manifest["queries"]))
-    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group"), default=["lazy", "eager"],
-                        help="cpu/gpu use explicit native operators; gpu-stock-group uses native filter/join and stock groups")
+    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group", "fused"),
+                        default=["lazy", "eager"], help="fused runs the filter, join and aggregates in one native call")
     parser.add_argument("--library", type=Path, help="built native library for cpu/gpu comparison")
+    parser.add_argument("--reference-tree", type=Path, help="run the materialized gpu arm from this checkout")
+    parser.add_argument("--reference-library", type=Path, help="native library built from the reference checkout")
     parser.add_argument("--blocks", type=int, default=5, help="independent process blocks for the star query")
     parser.add_argument("--companion-blocks", type=int, help="blocks for the other workloads (default: --blocks)")
     parser.add_argument("--seed", type=int, default=20261106)
@@ -292,11 +355,13 @@ def main():
         parser.error("thread and block counts must be positive and workloads unique")
     if len(set(args.modes)) != len(args.modes):
         parser.error("modes must be unique")
-    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group"}:
+    if bool(args.reference_tree) != bool(args.reference_library) or (args.reference_tree and "gpu" not in args.modes):
+        parser.error("a reference comparison requires --reference-tree, --reference-library and the gpu mode")
+    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group", "fused"}:
         if not args.library or "drop_null" in args.workloads:
             parser.error("native modes require --library and the star or enriched workload")
-        if "gpu-stock-group" in args.modes and args.workloads != ["star"]:
-            parser.error("gpu-stock-group is a star-query comparison")
+        if set(args.modes) & {"fused", "gpu-stock-group"} and args.workloads != ["star"]:
+            parser.error("fused and gpu-stock-group require --workloads star")
     benchmark(args, manifest)
 
 

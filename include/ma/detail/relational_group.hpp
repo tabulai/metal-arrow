@@ -27,6 +27,9 @@ GroupStatsOutput finish_group_stats(ma_context*, const ChunkedView& keys, const 
                                     GroupStats* groups, uint64_t count, uint64_t null_first, bool checked);
 }
 namespace ma::detail::gpu {
+relational::GroupStatsOutput fused_star_i64(ma_context*, const ChunkedView& fact_keys,
+                                            const ChunkedView& amount, const ChunkedView& dim_keys,
+                                            const ChunkedView& region, int64_t threshold);
 relational::GroupStatsOutput group_stats_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool checked);
 std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool checked);
 }

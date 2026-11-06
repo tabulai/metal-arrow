@@ -1,14 +1,6 @@
 #include "ma_msl.h"
 #include "relational_group.h"
 
-inline bool ma_group_read(device const MAChunk* chunks, uint count, uint row, thread ulong& value) {
-    device const MAChunk& chunk = chunks[count == 1 ? 0 : ma_find(chunks, count, row)];
-    const ulong local = ulong(row) - chunk.first;
-    if (chunk.validity && !ma_bit(chunk.validity, local)) return false;
-    value = ((device const ulong*)chunk.values)[local];
-    return true;
-}
-
 // Atomic modular addition by limb. A carry can arise when adding the lower
 // carry to the input limb, or when adding that combined limb to the cell.
 template<typename Ptr>
@@ -27,7 +19,7 @@ inline void ma_group_observe(CellPtr cell, CountsPtr counts, device const MAChun
     atomic_fetch_max_explicit(&cell->first_inv, ~row, memory_order_relaxed);
     if (counts) atomic_fetch_add_explicit(&counts->rows, 1u, memory_order_relaxed);
     ulong value;
-    if (ma_group_read(values, chunks, row, value)) {
+    if (ma_read_i64_bits(values, chunks, row, value)) {
         if (counts) atomic_fetch_add_explicit(&counts->valid, 1u, memory_order_relaxed);
         const uint high = uint(value >> 32);
         ma_group_add(&cell->lo, &cell->mid, &cell->hi, uint(value), high, 0u - (high >> 31));
@@ -58,7 +50,7 @@ inline void ma_group_dense(constant MAGroupSumParams& p, device const MAChunk* k
     bool outside = false;
     for (ulong row = begin + tid; row < end; row += MA_GPU_THREADS) {
         ulong key;
-        if (!ma_group_read(keys, p.key_chunks, uint(row), key)) {
+        if (!ma_read_i64_bits(keys, p.key_chunks, uint(row), key)) {
             if (!counts) continue;
             key = MA_GPU_THREADS;
         } else if (key >= MA_GPU_THREADS) {
@@ -113,13 +105,11 @@ kernel void ma_group_i64_hash(constant MAGroupSumParams& p [[buffer(0)]],
     if (row >= p.rows || atomic_load_explicit(retry, memory_order_relaxed)) return;
     ulong key;
     device MAGroupCounts* counts = p.with_counts ? ma_group_counts(out, p.slots) : nullptr;
-    if (!ma_group_read(keys, p.key_chunks, row, key)) {
+    if (!ma_read_i64_bits(keys, p.key_chunks, row, key)) {
         if (counts) ma_group_observe(&out[p.slots], &counts[p.slots], values, p.value_chunks, row);
         return;
     }
-    ulong hash = (key ^ (key >> 33)) * 0xff51afd7ed558ccdUL;
-    hash = (hash ^ (hash >> 33)) * 0xc4ceb9fe1a85ec53UL;
-    uint slot = uint(hash ^ (hash >> 33)) & (p.slots - 1);
+    uint slot = ma_i64_hash_slot(key, p.slots);
     for (uint examined = 0; examined < p.probe_limit; ++examined) {
         device MAGroupSlot& cell = out[slot];
         uint owner = atomic_load_explicit(&cell.owner, memory_order_relaxed);
@@ -128,7 +118,7 @@ kernel void ma_group_i64_hash(constant MAGroupSumParams& p [[buffer(0)]],
         while (!owner && !atomic_compare_exchange_weak_explicit(&cell.owner, &owner, row + 1,
                                                                memory_order_relaxed, memory_order_relaxed)) {}
         ulong present = key;
-        if (owner) ma_group_read(keys, p.key_chunks, owner - 1, present);
+        if (owner) ma_read_i64_bits(keys, p.key_chunks, owner - 1, present);
         if (key == present) {
             ma_group_observe(&cell, counts ? &counts[slot] : nullptr, values, p.value_chunks, row);
             return;

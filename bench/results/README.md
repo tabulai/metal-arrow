@@ -8,6 +8,9 @@ measures that materialized output with stock Polars, native CPU and Metal.
 The [grouped aggregation comparison](polars-relational/m4-max-2026-11-06-grouped-star.md)
 times the complete query and isolates the cost of row count, non-null count
 and sum over the joined regions, including the null region.
+The [fused query comparison](polars-relational/m4-max-2026-11-06-fused-star.md)
+reruns PR #9 and stock Polars alongside a Metal query that skips both
+intermediate frames. It reports first-use input import, repeated latency and peak memory.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
