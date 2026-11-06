@@ -144,6 +144,70 @@ static void validation_preserves_outputs_and_accounting() {
     ma_context_release(ctx);
 }
 
+static void filter_count_validation_and_width() {
+    auto* ctx = context();
+    auto* other = context();
+    const int32_t number = 3;
+    Fixture wrong_type("i", 1, {nullptr, &number});
+    auto* number_column = import(ctx, wrong_type);
+    auto* invalid = chunked(ctx, number_column, {number_column});
+
+    // Aliased chunks make 2^32 logical true bits using just one payload.
+    constexpr int64_t rows = 1 << 20;
+    std::vector<uint8_t> truth(rows / 8, 0xff);
+    Fixture boolean("b", rows, {nullptr, truth.data()});
+    auto* column = import(ctx, boolean);
+    auto* mask = chunked(ctx, column, std::vector<ma_column*>(4096, column));
+    auto* empty = chunked(ctx, column, {});
+    const auto before = memory(ctx);
+    uint64_t result = UINT64_MAX;
+    CHECK(ma_chunked_filter_count(ctx, mask, static_cast<ma_execution>(0), &result) == MA_EINVAL);
+    CHECK(ma_chunked_filter_count(ctx, mask, MA_EXECUTION_CPU, nullptr) == MA_EINVAL);
+    CHECK(ma_chunked_filter_count(ctx, nullptr, MA_EXECUTION_CPU, &result) == MA_EINVAL);
+    CHECK(ma_chunked_filter_count(other, mask, MA_EXECUTION_CPU, &result) == MA_EINVAL);
+    CHECK(ma_chunked_filter_count(ctx, invalid, MA_EXECUTION_GPU, &result) == MA_EINVAL);
+    CHECK(ma_chunked_filter_count(ctx, mask, MA_EXECUTION_GPU, &result) == MA_ENOTSUP);
+    CHECK(result == UINT64_MAX);
+    CHECK(ma_chunked_filter_count(ctx, mask, MA_EXECUTION_CPU, &result) == MA_OK && result == (uint64_t{1} << 32));
+    CHECK(ma_chunked_filter_count(ctx, empty, MA_EXECUTION_AUTO, &result) == MA_OK && result == 0);
+    CHECK(same_accounting(before, memory(ctx)) && memory(ctx).peak_bytes == before.peak_bytes);
+    for (auto* collection : {invalid, mask, empty}) ma_chunked_release(collection);
+    ma_column_release(column);
+    ma_column_release(number_column);
+    ma_context_release(other);
+    ma_context_release(ctx);
+}
+
+static void integer_count_inputs() {
+    auto* ctx = context();
+    auto* other = context();
+    const ma_predicate_options options{sizeof(options), MA_ARROW_ABI_VERSION, MA_COMPARE_EQ, 0, 7, {0, 0}};
+    const uint8_t values[] = {7, 7, 8, 7};
+    const uint8_t valid[] = {0b1101}; // row 1 holds seven in a null slot
+    Fixture key_fixture("C", 4, {valid, values}, 1), mask_fixture("b", 4, {nullptr, valid});
+    auto* key = import(ctx, key_fixture);
+    auto* mask = import(ctx, mask_fixture);
+    auto* keys = chunked(ctx, key, {key, key});
+    auto* empty = chunked(ctx, key, {});
+    auto* booleans = chunked(ctx, mask, {mask});
+    const auto before = memory(ctx);
+    uint64_t total = UINT64_MAX;
+    CHECK(ma_chunked_count_where(ctx, keys, &options, MA_EXECUTION_CPU, nullptr) == MA_EINVAL);
+    CHECK(ma_chunked_count_where(ctx, keys, &options, static_cast<ma_execution>(0), &total) == MA_EINVAL);
+    CHECK(ma_chunked_count_where(ctx, nullptr, &options, MA_EXECUTION_CPU, &total) == MA_EINVAL);
+    CHECK(ma_chunked_count_where(other, keys, &options, MA_EXECUTION_CPU, &total) == MA_EINVAL);
+    CHECK(ma_chunked_count_where(ctx, booleans, &options, MA_EXECUTION_GPU, &total) == MA_ENOTSUP);
+    CHECK(total == UINT64_MAX);
+    CHECK(ma_chunked_count_where(ctx, keys, &options, MA_EXECUTION_CPU, &total) == MA_OK && total == 4);
+    CHECK(ma_chunked_count_where(ctx, empty, &options, MA_EXECUTION_AUTO, &total) == MA_OK && total == 0);
+    CHECK(same_accounting(before, memory(ctx)) && memory(ctx).peak_bytes == before.peak_bytes);
+    for (auto* collection : {keys, empty, booleans}) ma_chunked_release(collection);
+    ma_column_release(key);
+    ma_column_release(mask);
+    ma_context_release(other);
+    ma_context_release(ctx);
+}
+
 static void scratch_and_offset_limits_are_checked_before_allocation() {
     auto* ctx = context();
     const int64_t numbers[] = {10, 11, 12, 13, 14, 15};
@@ -1007,6 +1071,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage_kind = MA_BUFFER_METAL;
     canonical_payloads_and_shared_dictionaries();
     validation_preserves_outputs_and_accounting();
+    filter_count_validation_and_width();
+    integer_count_inputs();
     scratch_and_offset_limits_are_checked_before_allocation();
     index_failures_keep_row_order_and_null_slots_stay_unread();
     many_chunks_and_wide_tables();

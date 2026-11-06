@@ -34,6 +34,7 @@
 //   ma_table_info              EINVAL  EINVAL   -        -         -
 //   Unknown version, flags and reserved fields -> MA_ENOTSUP:
 //   ma_buffer_view             EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   kind ENOTSUP
+//   ma_predicate_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op ENOTSUP; scalar out of range EINVAL
 //   ma_fixed_width_view        EINVAL  ENOTSUP  -        ENOTSUP   byte_width outside 1,2,4,8,16 ENOTSUP
 //                                                                  (take indices: EINVAL); a supported width
 //                                                                  the argument refuses EINVAL
@@ -688,6 +689,41 @@ void factorize_options(const Fixtures& f) {
     }
 }
 
+template<class Call>
+void predicate_option_probes(const Entry& entry, Call&& call) {
+    using T = ma_predicate_options;
+    const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_COMPARE_GT, 0, 1, {0, 0}};
+    tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+    changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+    changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+    changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+    changed(entry, "op 6", MA_ENOTSUP, valid, [](T& v) { v.op = 6; }, call);
+    changed(entry, "scalar above int32", MA_EINVAL, valid, [](T& v) { v.scalar_bits = uint64_t{1} << 32; }, call);
+}
+
+void predicate_options(const Fixtures& f) {
+    predicate_option_probes({"ma_table_filter_where", f.ctx, true, true}, [&](const ma_predicate_options* options, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) { return ma_table_filter_where(f.ctx, f.table, 0, options, mode, out); });
+    });
+    predicate_option_probes({"ma_chunked_count_where", f.ctx, true, true}, [&](const ma_predicate_options* options, ma_execution mode) {
+        Out<uint64_t> count;
+        const auto status = ma_chunked_count_where(f.ctx, f.chunked, options, mode, &count.value);
+        if (status == MA_OK) CHECK(count.value == 3);
+        else CHECK(count.untouched());
+        return status;
+    });
+    predicate_option_probes({"ma_chunked_count_where_many", f.ctx, true, true}, [&](const ma_predicate_options* options, ma_execution mode) {
+        // An invalid second predicate must leave both output slots untouched.
+        const ma_predicate_options first{sizeof(first), MA_ARROW_ABI_VERSION, MA_COMPARE_EQ, 0, 5, {0, 0}};
+        const ma_predicate_options* predicates[] = {&first, options};
+        uint64_t counts[] = {UINT64_MAX, UINT64_MAX};
+        const auto status = ma_chunked_count_where_many(f.ctx, f.chunked, predicates, 2, mode, counts);
+        if (status == MA_OK) CHECK(counts[0] == 1 && counts[1] == 3);
+        else CHECK(counts[0] == UINT64_MAX && counts[1] == UINT64_MAX);
+        return status;
+    });
+}
+
 void sort_keys(const Fixtures& f) {
     using T = ma_sort_key;
     const Entry entry{"ma_table_sort_indices", f.ctx, true, true};
@@ -758,6 +794,7 @@ int main(int argc, char** argv) {
         segment_options(fixtures);
         import_options(fixtures);
         factorize_options(fixtures);
+        predicate_options(fixtures);
         sort_keys(fixtures);
         scalar_enums(fixtures);
     }

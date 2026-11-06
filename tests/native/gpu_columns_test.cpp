@@ -7,6 +7,7 @@
 #include "arrow_test_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -14,6 +15,7 @@
 #include <numeric>
 #include <random>
 #include <string_view>
+#include <sys/mman.h>
 
 namespace {
 std::mt19937_64 rng(20261022);
@@ -21,13 +23,13 @@ uint64_t draw(uint64_t bound) { return bound ? rng() % bound : 0; }
 uint64_t comparisons = 0;
 std::string current; // the case under test, for failure reports
 
-ma_context* gpu_context(uint32_t kind = MA_BUFFER_METAL) {
+ma_context* gpu_context(uint32_t kind = MA_BUFFER_METAL, uint64_t limit = 4ull << 30) {
     ma_context_options options{};
     options.struct_size = sizeof(options);
     options.abi_version = MA_RUNTIME_ABI_VERSION;
     options.storage_kind = kind;
     options.flags = MA_CONTEXT_POISON_UNWRITTEN;
-    options.memory_limit_bytes = 4ull << 30;
+    options.memory_limit_bytes = limit;
     ma_context* result = nullptr;
     CHECK(ma_context_create(&options, &result) == MA_OK);
     return result;
@@ -476,6 +478,445 @@ void filter_routes(ma_context* ctx) {
     }
 }
 
+// Single-chunk packed masks: both selection modes, dirty tails, every side of
+// 32-row words and of the 1024-word scan tile. Inputs are offset slices so
+// import must normalize their bits before the GPU reads them.
+void packed_filter_boundaries(ma_context* ctx) {
+    for (const int64_t length : {int64_t{1}, int64_t{7}, int64_t{8}, int64_t{9}, int64_t{31}, int64_t{32},
+                                 int64_t{33}, int64_t{63}, int64_t{64}, int64_t{65}, int64_t{1023},
+                                 int64_t{1024}, int64_t{1025}, int64_t{32767}, int64_t{32768}, int64_t{32769}}) {
+        Source source = fixed("l", length + 3, 0.15);
+        ma_column* values = import_view(ctx, source, 3, length);
+        for (int pattern = 0; pattern < 4; ++pattern) {
+            Source mask = boolean(length + 3, 0.0);
+            if (pattern == 0 || pattern == 1)
+                std::fill(mask.values.begin(), mask.values.end(), pattern == 0 ? 0 : 0xff);
+            else {
+                mask.validity = bits(mask.length, pattern == 2 ? 0.3 : 1.0);
+                if (pattern == 3) std::fill(mask.validity.begin(), mask.validity.end(), 0);
+            }
+            ma_column* chosen = import_view(ctx, mask, 3, length);
+            current = "packed filter rows " + std::to_string(length) + " pattern " + std::to_string(pattern);
+            for (const uint32_t mode : {uint32_t{MA_NULL_SELECTION_DROP}, uint32_t{MA_NULL_SELECTION_EMIT_NULL}})
+                both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+                    return ma_column_filter(ctx, values, chosen, mode, run, out);
+                });
+            ma_column_release(chosen);
+        }
+        ma_column_release(values);
+    }
+    // The table route shares one packed mask across differently typed columns.
+    const int64_t length = 32769;
+    Source a = fixed("l", length, 0.1), b = boolean(length, 0.2), mask = boolean(length, 0.25);
+    Collection first(ctx, a, 1), second(ctx, b, 1), chosen(ctx, mask, 1);
+    std::vector<ma_chunked_column*> columns{first.handle, second.handle};
+    RootSchema root(columns);
+    ma_table* table = nullptr;
+    CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), length, &table) == MA_OK);
+    current = "packed single-chunk table";
+    for (const uint32_t mode : {uint32_t{MA_NULL_SELECTION_DROP}, uint32_t{MA_NULL_SELECTION_EMIT_NULL}})
+        both<ma_table>(ctx, [&](ma_execution run, ma_table** out) {
+            return ma_table_filter(ctx, table, chosen.handle, mode, run, out);
+        });
+    ma_table_release(table);
+}
+
+// This budget admits the packed scratch but not two eight-byte-per-row
+// arrays, so it also proves the single-chunk route uses the compact path.
+void packed_filter_bounded_scratch() {
+    auto* ctx = gpu_context(MA_BUFFER_METAL, 6ull << 20);
+    const int64_t length = 262144;
+    Source source = fixed("l", length, 0.0);
+    Source mask = boolean(length, 0.0);
+    ma_column* values = import_view(ctx, source, 0, length);
+    ma_column* chosen = import_view(ctx, mask, 0, length);
+    int64_t selected = 0;
+    for (int64_t row = 0; row < length; ++row)
+        selected += (mask.values[row / 8] >> (row % 8)) & 1;
+    const auto before = memory(ctx);
+    ma_column* result = nullptr;
+    current = "packed filter bounded scratch";
+    CHECK(ma_column_filter(ctx, values, chosen, MA_NULL_SELECTION_DROP, MA_EXECUTION_GPU, &result) == MA_OK);
+    CHECK(info(result).length == selected);
+    ma_column_release(result);
+    const auto after = memory(ctx);
+    CHECK(after.owned_bytes == before.owned_bytes && after.reserved_bytes == 0 &&
+          after.allocation_count == before.allocation_count);
+    ma_column_release(chosen);
+    ma_column_release(values);
+    ma_context_release(ctx);
+}
+
+// With no selected rows this budget fits the old packed route but not both
+// additional fused buffers. The operation must retry the three-batch route.
+void fused_filter_budget_fallback() {
+    const auto page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const int64_t length = 262144;
+    const auto capacity = [page](uint64_t bytes) { return (bytes + 64 + page - 1) / page * page; };
+    const uint64_t words = (static_cast<uint64_t>(length) + 31) / 32;
+    const uint64_t tiles = (words + 1023) / 1024;
+    // Inputs, two chunk tables, counts, words, positions, scan sums/flag,
+    // and the minimum global-index allocation (the mask selects no rows).
+    const uint64_t budget = capacity(length * 8) + capacity((length + 7) / 8) + 2 * capacity(48) +
+        capacity(words * 8) + capacity(words * 4) + capacity((words + 1) * 8) +
+        capacity((tiles + 1) * 8) + capacity(4) + capacity(8);
+    auto* ctx = gpu_context(MA_BUFFER_METAL, budget);
+    Source source = fixed("l", length, 0.0);
+    Source mask = boolean(length, 0.0);
+    std::fill(mask.values.begin(), mask.values.end(), 0);
+    ma_column* values = import_view(ctx, source, 0, length);
+    ma_column* chosen = import_view(ctx, mask, 0, length);
+    const auto before_memory = memory(ctx);
+    const auto before = counters(ctx);
+    ma_column* result = nullptr;
+    current = "fused filter budget fallback";
+    CHECK(ma_column_filter(ctx, values, chosen, MA_NULL_SELECTION_DROP, MA_EXECUTION_GPU, &result) == MA_OK);
+    CHECK(info(result).length == 0);
+    CHECK(counters(ctx).gpu_command_buffers - before.gpu_command_buffers == 3);
+    ma_column_release(result);
+    const auto after_memory = memory(ctx);
+    CHECK(after_memory.owned_bytes == before_memory.owned_bytes && after_memory.reserved_bytes == 0 &&
+          after_memory.allocation_count == before_memory.allocation_count);
+    ma_column_release(chosen);
+    ma_column_release(values);
+    ma_context_release(ctx);
+}
+
+// Sweep admission boundaries for both null-mask policies. A failed output
+// allocation must leave the caller's pointer untouched and release scratch;
+// successful results still match the CPU route byte for byte.
+void fused_filter_budget_sweep() {
+    const int64_t length = 65537;
+    Source source = fixed("l", length, 0.2), mask = boolean(length, 0.2);
+    auto* reference_ctx = gpu_context();
+    ma_column* reference_values = import_view(reference_ctx, source, 0, length);
+    ma_column* reference_mask = import_view(reference_ctx, mask, 0, length);
+    const uint64_t inputs = memory(reference_ctx).total_bytes;
+    const auto page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    for (const uint32_t mode : {uint32_t{MA_NULL_SELECTION_DROP}, uint32_t{MA_NULL_SELECTION_EMIT_NULL}}) {
+        ma_column* expected = nullptr;
+        CHECK(ma_column_filter(reference_ctx, reference_values, reference_mask, mode, MA_EXECUTION_CPU, &expected) == MA_OK);
+        bool saw_oom = false, saw_success = false;
+        for (uint64_t pages = 0; pages <= 64; ++pages) {
+            auto* ctx = gpu_context(MA_BUFFER_METAL, inputs + pages * page);
+            ma_column* values = import_view(ctx, source, 0, length);
+            ma_column* chosen = import_view(ctx, mask, 0, length);
+            const auto before = memory(ctx);
+            auto* const sentinel = reinterpret_cast<ma_column*>(uintptr_t{0x40});
+            ma_column* result = sentinel;
+            const auto status = ma_column_filter(ctx, values, chosen, mode, MA_EXECUTION_GPU, &result);
+            if (status == MA_EOOM) {
+                CHECK(!saw_success && result == sentinel);
+                saw_oom = true;
+            } else {
+                CHECK(status == MA_OK && result != sentinel);
+                same_column(expected, result);
+                ma_column_release(result);
+                saw_success = true;
+            }
+            const auto after = memory(ctx);
+            CHECK(after.owned_bytes == before.owned_bytes && after.reserved_bytes == 0 &&
+                  after.allocation_count == before.allocation_count);
+            ma_column_release(chosen);
+            ma_column_release(values);
+            ma_context_release(ctx);
+        }
+        CHECK(saw_oom && saw_success);
+        ma_column_release(expected);
+    }
+    ma_column_release(reference_mask);
+    ma_column_release(reference_values);
+    ma_context_release(reference_ctx);
+}
+
+// Sparse selections make many input words contribute to a single output
+// validity word. Repeat both null-mask modes with sliced input and mixed
+// nulls, including a two-row output whose bitmap occupies only one byte.
+void direct_filter_validity_contention(ma_context* ctx) {
+    for (const int64_t length : {int64_t{33}, int64_t{1025}, int64_t{32769}}) {
+        Source source = fixed("l", length + 3, 0.0), mask = boolean(length + 3, 0.0);
+        source.validity.assign(static_cast<size_t>((length + 10) / 8), 0xff);
+        mask.validity.assign(source.validity.size(), 0xff);
+        std::fill(mask.values.begin(), mask.values.end(), 0);
+        for (int64_t row = 0; row < length; row += 32) {
+            const auto physical = row + 3;
+            const auto bit = static_cast<uint8_t>(1u << (physical % 8));
+            mask.values[physical / 8] |= bit;
+            if ((row / 32) % 3 == 0) source.validity[physical / 8] &= static_cast<uint8_t>(~bit);
+            if ((row / 32) % 5 == 0) mask.validity[physical / 8] &= static_cast<uint8_t>(~bit);
+        }
+        ma_column* values = import_view(ctx, source, 3, length);
+        ma_column* chosen = import_view(ctx, mask, 3, length);
+        current = "direct scatter sparse validity rows " + std::to_string(length);
+        for (int repetition = 0; repetition < 3; ++repetition)
+            for (const uint32_t mode : {uint32_t{MA_NULL_SELECTION_DROP}, uint32_t{MA_NULL_SELECTION_EMIT_NULL}})
+                CHECK(both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+                    return ma_column_filter(ctx, values, chosen, mode, run, out);
+                }) == MA_OK);
+        ma_column_release(chosen);
+        ma_column_release(values);
+    }
+}
+
+// The direct route fits this budget without a per-selected-row positions
+// buffer; the earlier two-batch compaction route cannot fit the same inputs.
+void direct_filter_bounded_scratch() {
+    auto* ctx = gpu_context(MA_BUFFER_METAL, 7ull << 19);
+    const int64_t length = 262144;
+    Source source = fixed("l", length, 0.0), mask = boolean(length, 0.0);
+    std::fill(mask.values.begin(), mask.values.end(), 0x55);
+    ma_column* values = import_view(ctx, source, 0, length);
+    ma_column* chosen = import_view(ctx, mask, 0, length);
+    const auto before = counters(ctx);
+    const auto before_memory = memory(ctx);
+    ma_column* result = nullptr;
+    current = "direct scatter bounded scratch";
+    CHECK(ma_column_filter(ctx, values, chosen, MA_NULL_SELECTION_DROP, MA_EXECUTION_GPU, &result) == MA_OK);
+    CHECK(info(result).length == length / 2);
+    CHECK(counters(ctx).gpu_command_buffers - before.gpu_command_buffers == 2);
+    Export output;
+    CHECK(ma_column_export(result, &output.array, &output.schema) == MA_OK);
+    CHECK(at<int64_t>(output.array.buffers[1], 0) == at<int64_t>(source.values.data(), 0));
+    CHECK(at<int64_t>(output.array.buffers[1], length / 2 - 1) == at<int64_t>(source.values.data(), length - 2));
+    output.array.release(&output.array);
+    ma_column_release(result);
+    const auto after_memory = memory(ctx);
+    CHECK(after_memory.owned_bytes == before_memory.owned_bytes && after_memory.reserved_bytes == 0 &&
+          after_memory.allocation_count == before_memory.allocation_count);
+    ma_column_release(chosen);
+    ma_column_release(values);
+    ma_context_release(ctx);
+}
+
+void direct_filter_four_widths(ma_context* ctx) {
+    const std::array<std::array<const char*, 4>, 3> layouts{{
+        {{"c", "s", "i", "l"}}, {{"C", "S", "I", "L"}}, {{"w:16", "d:20,4", "f", "g"}}
+    }};
+    for (const int64_t length : {int64_t{33}, int64_t{8193}, int64_t{32769}}) {
+        for (const auto& formats : layouts) {
+            std::vector<std::unique_ptr<Collection>> storage;
+            std::vector<ma_chunked_column*> columns;
+            for (size_t column = 0; column < formats.size(); ++column) {
+                Source source = fixed(formats[column], length, column == 0 ? 0.0 : 0.2 * column);
+                storage.push_back(std::make_unique<Collection>(ctx, source, 1));
+                columns.push_back(storage.back()->handle);
+            }
+            RootSchema root(columns);
+            ma_table* table = nullptr;
+            CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), length, &table) == MA_OK);
+            Source mask = boolean(length, 0.25);
+            Collection chosen(ctx, mask, 1);
+            current = "direct four-column scatter rows " + std::to_string(length) + " first " + formats[0];
+            for (const uint32_t mode : {uint32_t{MA_NULL_SELECTION_DROP}, uint32_t{MA_NULL_SELECTION_EMIT_NULL}})
+                CHECK(both<ma_table>(ctx, [&](ma_execution run, ma_table** out) {
+                    return ma_table_filter(ctx, table, chosen.handle, mode, run, out);
+                }) == MA_OK);
+            ma_table_release(table);
+        }
+    }
+}
+
+// Four output columns fit, but the optional shared-rank descriptor does not.
+// The route must use four independent scatters without adding a command buffer.
+void direct_filter_four_budget_fallback() {
+    const auto page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const auto capacity = [page](uint64_t bytes) { return (bytes + 64 + page - 1) / page * page; };
+    const uint64_t length = 65536, words = (length + 31) / 32, tiles = (words + 1023) / 1024;
+    const uint64_t budget = 4 * capacity(length * 4) + capacity((length + 7) / 8) + 5 * capacity(48) +
+        capacity(words * 8) + capacity(words * 4) + capacity((words + 1) * 8) +
+        capacity((tiles + 1) * 8) + capacity(4) + 4 * capacity((length / 2) * 4);
+    auto* ctx = gpu_context(MA_BUFFER_METAL, budget);
+    {
+        std::vector<std::unique_ptr<Collection>> storage;
+        std::vector<ma_chunked_column*> columns;
+        for (int index = 0; index < 4; ++index) {
+            Source source = fixed("i", length, 0.0);
+            storage.push_back(std::make_unique<Collection>(ctx, source, 1));
+            columns.push_back(storage.back()->handle);
+        }
+        RootSchema root(columns);
+        ma_table* table = nullptr;
+        CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), length, &table) == MA_OK);
+        Source mask = boolean(length, 0.0);
+        std::fill(mask.values.begin(), mask.values.end(), 0x55);
+        Collection chosen(ctx, mask, 1);
+        const auto before_memory = memory(ctx);
+        const auto before = counters(ctx);
+        ma_table* result = nullptr;
+        current = "direct four-column descriptor budget fallback";
+        CHECK(ma_table_filter(ctx, table, chosen.handle, MA_NULL_SELECTION_DROP, MA_EXECUTION_GPU, &result) == MA_OK);
+        const auto after = counters(ctx);
+        CHECK(after.gpu_command_buffers - before.gpu_command_buffers == 2);
+        CHECK(after.gpu_dispatches - before.gpu_dispatches == 8); // four scatters, not one fused scatter
+        ma_table_info details{};
+        details.struct_size = sizeof(details);
+        details.abi_version = MA_ARROW_ABI_VERSION;
+        CHECK(ma_table_get_info(result, &details) == MA_OK && details.num_rows == static_cast<int64_t>(length / 2));
+        ma_table_release(result);
+        const auto after_memory = memory(ctx);
+        CHECK(after_memory.owned_bytes == before_memory.owned_bytes && after_memory.reserved_bytes == 0 &&
+              after_memory.allocation_count == before_memory.allocation_count);
+        ma_table_release(table);
+    }
+    ma_context_release(ctx);
+}
+
+// Fixed-width single-chunk tables use two batches for up to four columns.
+// Five columns and non-fixed layouts keep the established three-batch path.
+void fused_filter_columns(ma_context* ctx) {
+    for (const int64_t length : {int64_t{1}, int64_t{31}, int64_t{32}, int64_t{33},
+                                 int64_t{8191}, int64_t{8192}, int64_t{8193}, int64_t{32769}}) {
+        for (int num_columns = 1; num_columns <= 5; ++num_columns) {
+            const char* formats[] = {"l", "i", "g", "f", "L"};
+            const double null_rates[] = {0.0, 0.15, 0.5, 1.0, 0.2};
+            std::vector<std::unique_ptr<Collection>> storage;
+            std::vector<ma_chunked_column*> columns;
+            for (int column = 0; column < num_columns; ++column) {
+                Source source = fixed(formats[column], length, null_rates[column]);
+                storage.push_back(std::make_unique<Collection>(ctx, source, 1));
+                columns.push_back(storage.back()->handle);
+            }
+            RootSchema root(columns);
+            ma_table* table = nullptr;
+            CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), length, &table) == MA_OK);
+            for (int pattern = 0; pattern < 3; ++pattern) {
+                Source mask = boolean(length, pattern == 0 ? 0.0 : pattern == 1 ? 0.25 : 1.0);
+                Collection chosen(ctx, mask, 1);
+                current = "fused filter rows " + std::to_string(length) + " columns " +
+                          std::to_string(num_columns) + " pattern " + std::to_string(pattern);
+                for (const uint32_t mode : {uint32_t{MA_NULL_SELECTION_DROP}, uint32_t{MA_NULL_SELECTION_EMIT_NULL}}) {
+                    const auto before = counters(ctx);
+                    CHECK(both<ma_table>(ctx, [&](ma_execution run, ma_table** out) {
+                        return ma_table_filter(ctx, table, chosen.handle, mode, run, out);
+                    }) == MA_OK);
+                    const auto after = counters(ctx);
+                    CHECK(after.gpu_command_buffers - before.gpu_command_buffers == (num_columns <= 4 ? 2u : 3u));
+                }
+            }
+            ma_table_release(table);
+        }
+    }
+    Source a = fixed("l", 65, 0.1), b = boolean(65, 0.2), mask = boolean(65, 0.1);
+    Collection first(ctx, a, 1), second(ctx, b, 1), chosen(ctx, mask, 1);
+    std::vector<ma_chunked_column*> columns{first.handle, second.handle};
+    RootSchema root(columns);
+    ma_table* table = nullptr;
+    CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), 65, &table) == MA_OK);
+    const auto before = counters(ctx);
+    CHECK(both<ma_table>(ctx, [&](ma_execution run, ma_table** out) {
+        return ma_table_filter(ctx, table, chosen.handle, MA_NULL_SELECTION_DROP, run, out);
+    }) == MA_OK);
+    CHECK(counters(ctx).gpu_command_buffers - before.gpu_command_buffers == 3);
+    ma_table_release(table);
+}
+
+// Compare the predicate kernel against an independently constructed Boolean
+// mask, including output chunk boundaries, validity bytes and null payloads.
+void predicate_filter_routes(ma_context* ctx) {
+    struct Case { int64_t length; int columns; bool split_key; };
+    for (const Case test : {Case{31, 2, false}, Case{32, 2, false}, Case{33, 2, false},
+                            Case{8193, 4, false}, Case{32768, 4, false}, Case{32769, 4, false},
+                            Case{97, 5, false}, Case{129, 2, true}, Case{0, 2, true}}) {
+        const auto length = test.length;
+        Source key = fixed("i", length + 3, 0.24);
+        Source mask = boolean(length, 0);
+        std::fill(mask.values.begin(), mask.values.end(), 0);
+        for (int64_t row = 0; row < length; ++row) {
+            const auto at = row + 3;
+            const int32_t value = static_cast<int32_t>(row % 7) - 3;
+            std::memcpy(key.values.data() + at * sizeof(value), &value, sizeof(value));
+            if ((key.validity[at / 8] & (1u << (at % 8))) && value >= -1)
+                mask.values[row / 8] |= static_cast<uint8_t>(1u << (row % 8));
+        }
+        // Slice from bit 3. Force an empty interior chunk and boundaries at
+        // logical rows 1, 9, 31 and 32, spanning words and bitmap bytes.
+        std::vector<int64_t> cuts = {3, 3 + length};
+        if (test.split_key)
+            cuts = length ? std::vector<int64_t>{3, 4, 12, 12, 34, 35, 3 + length}
+                          : std::vector<int64_t>{3, 3, 3};
+        std::vector<ma_column*> chunks;
+        for (size_t i = 1; i < cuts.size(); ++i)
+            chunks.push_back(import_view(ctx, key, cuts[i - 1], cuts[i] - cuts[i - 1]));
+        auto* key_column = chunked(ctx, chunks.front(), chunks);
+        for (auto* part : chunks) ma_column_release(part);
+
+        std::vector<std::unique_ptr<Collection>> payloads;
+        std::vector<ma_chunked_column*> columns;
+        const char* formats[] = {"g", "i", "s", "I", "C"};
+        for (int col = 0; col < test.columns; ++col) {
+            if (col == 1) columns.push_back(key_column);
+            else {
+                auto source = fixed(formats[col], length, 0.3);
+                payloads.push_back(std::make_unique<Collection>(ctx, source, test.split_key ? 3 : 1));
+                columns.push_back(payloads.back()->handle);
+            }
+        }
+        Collection chosen(ctx, mask, 1);
+        RootSchema root(columns);
+        ma_table* table = nullptr;
+        CHECK(ma_table_create(ctx, &root.root, columns.data(), columns.size(), length, &table) == MA_OK);
+        current = "predicate filter rows " + std::to_string(length) + " cols " + std::to_string(test.columns);
+        const ma_predicate_options predicate{sizeof(ma_predicate_options), MA_ARROW_ABI_VERSION,
+                                            MA_COMPARE_GE, 0, static_cast<uint64_t>(-1), {0, 0}};
+        const auto before = counters(ctx);
+        CHECK(both<ma_table>(ctx, [&](ma_execution route, ma_table** out) {
+            if (route == MA_EXECUTION_CPU)
+                return ma_table_filter(ctx, table, chosen.handle, MA_NULL_SELECTION_DROP, route, out);
+            return ma_table_filter_where(ctx, table, 1, &predicate, route, out);
+        }) == MA_OK);
+        if (length) {
+            const uint64_t expected = !test.split_key && test.columns <= 4 ? 2 : 3;
+            CHECK(counters(ctx).gpu_command_buffers - before.gpu_command_buffers == expected);
+        }
+        ma_table_release(table);
+        ma_chunked_release(key_column);
+    }
+}
+
+void predicate_filter_admission() {
+    const int64_t length = 32769;
+    const Source source = fixed("i", length, 0.1);
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    uint64_t input_bytes;
+    auto* reference = gpu_context();
+    {
+        Collection column(reference, source, 1);
+        input_bytes = memory(reference).owned_bytes;
+    }
+    ma_context_release(reference);
+    bool failed = false, succeeded = false;
+    for (uint64_t extra : {0u, 4u, 8u, 12u, 16u, 32u}) {
+        auto* ctx = gpu_context(MA_BUFFER_METAL, input_bytes + extra * page);
+        {
+            Collection key(ctx, source, 1);
+            std::vector<ma_chunked_column*> columns{key.handle};
+            RootSchema root(columns);
+            ma_table* table = nullptr;
+            CHECK(ma_table_create(ctx, &root.root, columns.data(), 1, length, &table) == MA_OK);
+            const auto before = memory(ctx);
+            auto* const sentinel = reinterpret_cast<ma_table*>(uintptr_t{0x40});
+            ma_table* result = sentinel;
+            const ma_predicate_options predicate{sizeof(ma_predicate_options), MA_ARROW_ABI_VERSION,
+                                                MA_COMPARE_GE, 0, 0, {0, 0}};
+            const auto status = ma_table_filter_where(ctx, table, 0, &predicate, MA_EXECUTION_GPU, &result);
+            if (status == MA_EOOM) {
+                CHECK(result == sentinel);
+                failed = true;
+            } else {
+                CHECK(status == MA_OK && result != sentinel);
+                ma_table_release(result);
+                succeeded = true;
+            }
+            const auto after = memory(ctx);
+            CHECK(after.owned_bytes == before.owned_bytes && after.reserved_bytes == 0 &&
+                  after.allocation_count == before.allocation_count);
+            ma_table_release(table);
+        }
+        ma_context_release(ctx);
+    }
+    CHECK(failed && succeeded);
+}
+
 // Tables of independently chunked columns, sharing one selection.
 void table_routes(ma_context* ctx) {
     for (const int64_t length : {int64_t{0}, int64_t{50}, int64_t{4000}}) {
@@ -868,6 +1309,147 @@ void command_buffer_counts(ma_context* ctx) {
     ma_column_release(column);
 }
 
+void scalar_filter_count(ma_context* ctx) {
+    // Concatenating many small masks can produce more partial words than
+    // packing the same number of logical rows. Empty chunks contribute zero.
+    std::vector<uint8_t> truth(8193, 0xff), valid(8193, 0x55);
+    Fixture odd("b", 7, {valid.data(), truth.data()}, -1);
+    odd.array.offset = 1; // three valid true bits
+    Fixture full("b", 65537, {nullptr, truth.data()}), empty("b", 0, {nullptr, nullptr});
+    auto* tiny = import(ctx, odd);
+    auto* block = import(ctx, full);
+    auto* blank = import(ctx, empty);
+    std::vector<ma_column*> parts(515, tiny);
+    parts.insert(parts.end(), {blank, block, blank});
+    auto* fragmented = chunked(ctx, tiny, parts);
+    auto* all_empty = chunked(ctx, tiny, {blank, blank});
+    for (auto* mask : {fragmented, all_empty}) {
+        const uint64_t expected = mask == fragmented ? 515 * 3 + 65537 : 0;
+        const auto before = counters(ctx);
+        for (auto execution : {MA_EXECUTION_AUTO, MA_EXECUTION_GPU}) {
+            uint64_t result = UINT64_MAX;
+            CHECK(ma_chunked_filter_count(ctx, mask, execution, &result) == MA_OK && result == expected);
+        }
+        const auto after = counters(ctx);
+        CHECK(after.gpu_operations == before.gpu_operations + 1);
+        CHECK(after.gpu_command_buffers == before.gpu_command_buffers + (expected != 0));
+        CHECK(after.gpu_dispatches == before.gpu_dispatches + (expected != 0));
+    }
+    ma_chunked_release(fragmented);
+    ma_chunked_release(all_empty);
+    for (auto* column : {tiny, block, blank}) ma_column_release(column);
+}
+
+void filter_count_budget() {
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    // One page of mask, then room for up to two more pages of scratch. A
+    // per-row position array for an all-true mask would be much larger.
+    std::vector<uint8_t> truth(page / 2, 0xff); // payload plus Arrow padding fits one page
+    const auto rows = truth.size() * 8;
+    for (uint64_t extra = 0; extra <= 2; ++extra) {
+        auto* ctx = gpu_context(MA_BUFFER_METAL, page * (1 + extra));
+        Fixture input("b", static_cast<int64_t>(rows), {nullptr, truth.data()});
+        auto* column = import(ctx, input);
+        auto* mask = chunked(ctx, column, {column});
+        const auto before = memory(ctx);
+        uint64_t count = UINT64_MAX;
+        const auto status = ma_chunked_filter_count(ctx, mask, MA_EXECUTION_GPU, &count);
+        if (extra == 0) CHECK(status == MA_EOOM);
+        if (extra == 2) CHECK(status == MA_OK);
+        CHECK((status == MA_EOOM && count == UINT64_MAX) || (status == MA_OK && count == rows));
+        CHECK(same_accounting(before, memory(ctx)));
+        ma_chunked_release(mask);
+        ma_column_release(column);
+        ma_context_release(ctx);
+    }
+}
+
+void scalar_predicate_count(ma_context* ctx) {
+    const int16_t slice_values[]{-99, -3, -2, -1, 0, 1};
+    const uint8_t valid[]{0x2e}; // physical slots 1, 2, 3, 5
+    const std::array<int16_t, 33> zeros{};
+    const std::array<uint8_t, 5> no_valid{};
+    Fixture slice("s", 5, {valid, slice_values}, -1);
+    slice.array.offset = 1; // selected values are -1 and 1; 0 is null
+    Fixture full("s", 33, {nullptr, zeros.data()});
+    Fixture none("s", 33, {no_valid.data(), nullptr}, 33);
+    Fixture empty("s", 0, {nullptr, nullptr});
+    auto* tiny = import(ctx, slice);
+    auto* block = import(ctx, full);
+    auto* nulls = import(ctx, none);
+    auto* blank = import(ctx, empty);
+    const ma_predicate_options options{sizeof(options), MA_ARROW_ABI_VERSION, MA_COMPARE_GE, 0, UINT64_MAX, {0, 0}};
+    std::array<ma_predicate_options, 12> options_batch;
+    std::array<const ma_predicate_options*, options_batch.size()> pointers;
+    for (size_t i = 0; i < pointers.size(); ++i) {
+        options_batch[i] = options;
+        options_batch[i].scalar_bits = static_cast<uint64_t>(static_cast<int64_t>(i) - 1);
+        pointers[i] = &options_batch[i];
+    }
+    const auto check = [&](const std::vector<ma_column*>& chunks, uint64_t expected, bool nonempty) {
+        auto* key = chunked(ctx, tiny, chunks);
+        uint64_t count = UINT64_MAX;
+        const auto before = counters(ctx);
+        CHECK(ma_chunked_count_where(ctx, key, &options, MA_EXECUTION_GPU, &count) == MA_OK && count == expected);
+        const auto after = counters(ctx);
+        CHECK(after.gpu_operations == before.gpu_operations + 1);
+        CHECK(after.gpu_dispatches == before.gpu_dispatches + nonempty);
+        CHECK(after.gpu_command_buffers == before.gpu_command_buffers + nonempty);
+        // The shader-validation run covers both omitted all-null values and a
+        // directory with hundreds of empty chunks and sub-word tails.
+        std::array<uint64_t, options_batch.size()> cpu, gpu;
+        cpu.fill(UINT64_MAX);
+        gpu.fill(UINT64_MAX);
+        CHECK(ma_chunked_count_where_many(ctx, key, pointers.data(), pointers.size(), MA_EXECUTION_CPU, cpu.data()) == MA_OK);
+        CHECK(ma_chunked_count_where_many(ctx, key, pointers.data(), pointers.size(), MA_EXECUTION_GPU, gpu.data()) == MA_OK);
+        CHECK(cpu == gpu && gpu.front() == expected && gpu.back() == 0);
+        const auto batched = counters(ctx);
+        CHECK(batched.gpu_dispatches == after.gpu_dispatches + nonempty);
+        CHECK(batched.gpu_command_buffers == after.gpu_command_buffers + nonempty);
+        ma_chunked_release(key);
+    };
+    std::vector<ma_column*> fragmented;
+    for (int i = 0; i < 257; ++i) fragmented.insert(fragmented.end(), {blank, tiny, nulls, block});
+    check(fragmented, 257 * (2 + 33), true);
+    check({block}, 33, true);
+    check({blank, nulls, blank}, 0, true);
+    check({blank, blank}, 0, false);
+    check({}, 0, false);
+    for (auto* column : {tiny, block, nulls, blank}) ma_column_release(column);
+}
+
+void predicate_count_budget() {
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    // The int8 key plus its padding occupies 32 pages. A single Boolean
+    // mask for these rows would require four more. Only two are available.
+    const uint64_t input_bytes = 32 * page;
+    std::vector<int8_t> values(input_bytes - 65, -3);
+    const ma_predicate_options options{sizeof(options), MA_ARROW_ABI_VERSION, MA_COMPARE_LT, 0, 0, {0, 0}};
+    for (uint64_t extra = 0; extra <= 2; ++extra) {
+        auto* ctx = gpu_context(MA_BUFFER_METAL, input_bytes + extra * page);
+        Fixture input("c", static_cast<int64_t>(values.size()), {nullptr, values.data()});
+        auto* column = import(ctx, input);
+        auto* key = chunked(ctx, column, {column});
+        const auto before = memory(ctx);
+        uint64_t count = UINT64_MAX;
+        const auto status = ma_chunked_count_where(ctx, key, &options, MA_EXECUTION_GPU, &count);
+        if (!extra) CHECK(status == MA_EOOM);
+        if (extra == 2) CHECK(status == MA_OK);
+        CHECK((status == MA_EOOM && count == UINT64_MAX) || (status == MA_OK && count == values.size()));
+        CHECK(same_accounting(before, memory(ctx)));
+        if (!extra) {
+            const ma_predicate_options* batch[]{&options, &options};
+            uint64_t counts[]{111, 222};
+            CHECK(ma_chunked_count_where_many(ctx, key, batch, 2, MA_EXECUTION_GPU, counts) == MA_EOOM);
+            CHECK(counts[0] == 111 && counts[1] == 222);
+            CHECK(same_accounting(before, memory(ctx)));
+        }
+        ma_chunked_release(key);
+        ma_column_release(column);
+        ma_context_release(ctx);
+    }
+}
+
 void steady_state(ma_context* ctx) {
     current = "steady state";
     Source values = fixed("g", 50000, 0.1);
@@ -892,18 +1474,104 @@ void steady_state(ma_context* ctx) {
         CHECK(after.native_allocations == warm.native_allocations && after.cached_reuses > warm.cached_reuses);
     }
 }
+
+void immutable_integer_import() {
+    auto* ctx = gpu_context();
+    const size_t page = static_cast<size_t>(getpagesize());
+    auto* mapping = static_cast<uint8_t*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE,
+                                              MAP_PRIVATE | MAP_ANON, -1, 0));
+    CHECK(mapping != MAP_FAILED);
+    auto* values = mapping + 64;
+    auto* valid = mapping + page + 16;
+    for (uint8_t i = 0; i < 8; ++i) values[i] = i;
+    *valid = 0x7f;
+    Fixture input("C", 8, {valid, values}, 1);
+    int releases = 0;
+    input.array.private_data = &releases;
+    input.array.release = [](ArrowArray* array) {
+        ++*static_cast<int*>(array->private_data);
+        array->release = nullptr;
+    };
+    const auto before = memory(ctx);
+    auto* const sentinel = reinterpret_cast<ma_column*>(uintptr_t{1});
+    ma_column* column = sentinel;
+    // The values wrap first, then the short bitmap witness fails. The caller
+    // still owns both roots, no MTLBuffer or admission survives the rollback.
+    CHECK(ma_column_import_integer_nocopy(ctx, &input.array, &input.schema,
+          mapping, page, valid, 1, &column) == MA_ENOTSUP);
+    CHECK(column == sentinel && input.array.release && input.schema.release && !releases);
+    CHECK(same_accounting(before, memory(ctx)) && memory(ctx).borrowed_bytes == before.borrowed_bytes);
+    CHECK(ma_column_import_integer_nocopy(ctx, &input.array, &input.schema,
+          mapping, page, mapping + page, page, &column) == MA_OK);
+    CHECK(column && column != sentinel && !input.array.release && !input.schema.release && !releases);
+    const auto live = memory(ctx);
+    CHECK(live.borrowed_bytes == before.borrowed_bytes + 2 * page && live.owned_bytes == before.owned_bytes);
+    const auto stats = info(column);
+    CHECK(stats.copied_bytes == 0 && stats.owned_capacity_bytes == 0);
+    ArrowArray exported{};
+    ArrowSchema type{};
+    CHECK(ma_column_export(column, &exported, &type) == MA_OK);
+    ma_column_release(column);
+    CHECK(exported.buffers[1] == values && exported.buffers[0] == valid && !releases);
+    // Reimporting our own export still holds the original borrowed pages.
+    CHECK(ma_column_import(ctx, &exported, &type, nullptr, &column) == MA_OK);
+    CHECK(info(column).copied_bytes == 0 && info(column).owned_capacity_bytes == 0 && !releases);
+    CHECK(memory(ctx).borrowed_bytes == live.borrowed_bytes);
+    ma_column_release(column);
+    CHECK(releases == 1 && same_accounting(before, memory(ctx)) && memory(ctx).borrowed_bytes == before.borrowed_bytes);
+    // Values fit, but admission of the separate bitmap registration fails.
+    auto* tight = gpu_context(MA_BUFFER_METAL, page);
+    Fixture limited("C", 8, {valid, values}, 1);
+    column = sentinel;
+    CHECK(ma_column_import_integer_nocopy(tight, &limited.array, &limited.schema, mapping, page,
+          mapping + page, page, &column) == MA_EOOM);
+    CHECK(column == sentinel && limited.array.release && limited.schema.release);
+    CHECK(memory(tight).borrowed_bytes == 0 && memory(tight).allocation_count == 0);
+    ma_context_release(tight);
+    // Both logical pages belong to the witness but their VM protections differ.
+    CHECK(mprotect(mapping + page, page, PROT_READ) == 0);
+    Fixture split("C", 2 * page, {nullptr, mapping});
+    CHECK(ma_column_import_integer_nocopy(ctx, &split.array, &split.schema,
+          mapping, 2 * page, nullptr, 0, &column) == MA_ENOTSUP);
+    CHECK(column == sentinel && split.array.release && split.schema.release);
+    // Nine bits need two bytes. Only the first is witnessed and readable;
+    // the validator must reject the span before trying to count its bits.
+    CHECK(mprotect(mapping + page, page, PROT_NONE) == 0);
+    Fixture guard("C", 9, {mapping + page - 1, values}, -1);
+    CHECK(ma_column_import_integer_nocopy(ctx, &guard.array, &guard.schema,
+          mapping, page, mapping + page - 1, 1, &column) == MA_ENOTSUP);
+    CHECK(column == sentinel && guard.array.release && guard.schema.release);
+    CHECK(munmap(mapping, 2 * page) == 0);
+    ma_context_release(ctx);
+}
 } // namespace
 
 int main() {
     ma_context* ctx = gpu_context();
     take_routes(ctx);
     filter_routes(ctx);
+    packed_filter_boundaries(ctx);
+    packed_filter_bounded_scratch();
+    fused_filter_columns(ctx);
+    fused_filter_budget_fallback();
+    fused_filter_budget_sweep();
+    direct_filter_validity_contention(ctx);
+    direct_filter_bounded_scratch();
+    direct_filter_four_widths(ctx);
+    direct_filter_four_budget_fallback();
     table_routes(ctx);
     selection_failures(ctx);
     sort_routes(ctx);
     invert_routes(ctx);
     steady_state(ctx);
     command_buffer_counts(ctx);
+    predicate_filter_routes(ctx);
+    predicate_filter_admission();
+    scalar_filter_count(ctx);
+    filter_count_budget();
+    scalar_predicate_count(ctx);
+    predicate_count_budget();
+    immutable_integer_import();
     ma_context_release(ctx);
     std::printf("Column GPU routes matched the native CPU routes in %llu comparisons\n",
                 static_cast<unsigned long long>(comparisons));

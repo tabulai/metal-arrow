@@ -106,6 +106,9 @@ struct Allocation {
     void* host = nullptr;
     void* metal = nullptr;
     Identity identity{};
+    // Foreign Arrow releases can re-enter the context. Destroy this hold after
+    // the MTLBuffer, and outside the state lock held by the destructor body.
+    std::shared_ptr<void> producer;
     RawAllocation raw;
     std::unique_ptr<ForeignHold> foreign;
     bool owned = false, charged = false;
@@ -393,6 +396,19 @@ uint64_t initialize(uint8_t* host, uint64_t logical, uint64_t capacity, Fill fil
     std::memset(host + logical, 0, static_cast<size_t>(capacity - logical));
     return capacity - logical;
 }
+
+// Caller holds state.mutex. Foreign IDs come from producers, so skip any
+// live conflicting IDs before publishing this allocation.
+void register_native(State& state, const std::shared_ptr<Allocation>& allocation) {
+    for (;;) {
+        const uint64_t id = next_id.fetch_add(1, std::memory_order_relaxed);
+        if (!id) throw Error(MA_EOVERFLOW, "allocation ID space exhausted");
+        allocation->key = {state.kind, allocation->raw.device_id, id};
+        auto entry = state.allocations.find(allocation->key);
+        if (entry == state.allocations.end() || entry->second.allocation.expired()) break;
+    }
+    state.allocations.insert_or_assign(allocation->key, Entry{allocation, allocation->generation});
+}
 } // namespace
 
 BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint64_t logical, Fill fill) {
@@ -439,16 +455,7 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     BufferPtr buffer(new ma_buffer(allocation, 0, logical));
     {
         std::lock_guard lock(state.mutex);
-        // Foreign identities are supplied by producers. Skip a live conflicting
-        // ID instead of overwriting its registry entry.
-        for (;;) {
-            const uint64_t id = next_id.fetch_add(1, std::memory_order_relaxed);
-            if (!id) throw Error(MA_EOVERFLOW, "allocation ID space exhausted");
-            allocation->key = {state.kind, allocation->raw.device_id, id};
-            auto entry = state.allocations.find(allocation->key);
-            if (entry == state.allocations.end() || entry->second.allocation.expired()) break;
-        }
-        state.allocations.insert_or_assign(allocation->key, Entry{allocation, allocation->generation});
+        register_native(state, allocation);
         // A reused buffer consumes the reservation without new storage.
         state.pending -= capacity + held.bytes;
         held.bytes = 0;
@@ -460,6 +467,45 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     (reused ? state.cached_reuses : state.native_allocations).fetch_add(1, std::memory_order_relaxed);
     return buffer;
 }
+
+BufferPtr wrap_immutable(ma_context* context, const void* bytes, uint64_t length, const void* owner_base,
+                         uint64_t owner_size, std::shared_ptr<void> producer) {
+    if (storage_kind(context) != MA_BUFFER_METAL || !bytes || !length || !owner_base || !producer)
+        throw Error(MA_ENOTSUP, "no-copy import requires Metal and an immutable buffer owner");
+    const auto page_size = sysconf(_SC_PAGESIZE);
+    if (page_size < 64 || (page_size & (page_size - 1)))
+        throw Error(MA_EBACKEND, "unsupported host page size for Metal import");
+    const auto mask = static_cast<uint64_t>(page_size - 1);
+    const auto first = reinterpret_cast<uintptr_t>(bytes);
+    const auto base = first & ~mask;
+    const auto end = checked_add(checked_add(first, length), mask) & ~mask;
+    const auto capacity = end - base;
+    const auto witness = reinterpret_cast<uintptr_t>(owner_base);
+    if (base < witness || end > checked_add(witness, owner_size))
+        throw Error(MA_ENOTSUP, "page-rounded buffer lies outside its immutable owner");
+
+    auto reservation = reserve(context, capacity);
+    auto allocation = std::make_shared<Allocation>();
+    allocation->state = context->state;
+    allocation->producer = std::move(producer);
+    allocation->capacity = capacity;
+    allocation->raw = wrap_metal_pages(reinterpret_cast<const void*>(base), capacity, allocation->producer);
+    allocation->host = allocation->raw.host;
+    allocation->metal = allocation->raw.metal;
+    allocation->identity = {allocation.get(), export_retain, export_release};
+    BufferPtr buffer(new ma_buffer(allocation, first - base, length));
+    auto& state = *context->state;
+    {
+        std::lock_guard lock(state.mutex);
+        register_native(state, allocation);
+        state.pending -= capacity;
+        reservation.impl_->remaining -= capacity;
+        state.borrowed += capacity;
+        ++state.count;
+        allocation->charged = true;
+    }
+    return buffer;
+}
 ReadView read(const ma_buffer* buffer, ma_context* expected) {
     check_buffer(buffer);
     if (expected) {
@@ -469,6 +515,10 @@ ReadView read(const ma_buffer* buffer, ma_context* expected) {
     }
     const auto* base = static_cast<const uint8_t*>(buffer->allocation->host);
     return {base ? base + buffer->offset : nullptr, buffer->size};
+}
+uint64_t owned_capacity(const ma_buffer* buffer) {
+    check_buffer(buffer);
+    return buffer->allocation->owned ? buffer->allocation->capacity : 0;
 }
 DeviceView device_view(const ma_buffer* buffer, ma_context* expected) {
     const auto view = read(buffer, expected);

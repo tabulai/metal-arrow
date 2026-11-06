@@ -1,0 +1,9 @@
+#ifndef MA_POLICY_H
+#define MA_POLICY_H
+
+typedef enum ma_compare_op {
+    MA_COMPARE_EQ = 0, MA_COMPARE_NE = 1, MA_COMPARE_LT = 2,
+    MA_COMPARE_LE = 3, MA_COMPARE_GT = 4, MA_COMPARE_GE = 5
+} ma_compare_op;
+
+#endif

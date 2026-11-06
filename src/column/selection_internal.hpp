@@ -13,7 +13,10 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <vector>
+
+namespace ma::detail::gpu { struct IntegerPredicate; }
 
 namespace ma::detail::selection {
 
@@ -61,6 +64,30 @@ struct SingleChunk {
         : data(std::move(value)), offsets{0, data->length} {}
     Chunks chunks() const { return {&data, offsets, 1}; }
 };
+
+// A single array as a one-chunk collection, for routes over chunked views.
+class OneChunk {
+public:
+    explicit OneChunk(std::shared_ptr<const ArrayData> data) : chunks_{std::move(data)}, offsets_{0, chunks_[0]->length} {}
+    OneChunk(const OneChunk&) = delete;
+    OneChunk& operator=(const OneChunk&) = delete;
+    ChunkedView view() const { return {chunks_[0]->schema, &chunks_, &offsets_}; }
+private:
+    std::vector<std::shared_ptr<const ArrayData>> chunks_;
+    std::vector<int64_t> offsets_;
+};
+inline bool integer_storage(const Schema& schema) {
+    return schema.layout.kind == LayoutKind::Fixed && !schema.dictionary && schema.format.size() == 1 &&
+           std::string_view("cCsSiIlL").find(schema.format[0]) != std::string_view::npos;
+}
+template<class Visit> void visit_integer_type(uint64_t width, bool is_signed, Visit&& visit) {
+    switch (width) {
+    case 1: is_signed ? visit(int8_t{}) : visit(uint8_t{}); break;
+    case 2: is_signed ? visit(int16_t{}) : visit(uint16_t{}); break;
+    case 4: is_signed ? visit(int32_t{}) : visit(uint32_t{}); break;
+    default: is_signed ? visit(int64_t{}) : visit(uint64_t{}); break;
+    }
+}
 
 // One source array of a node, its buffers resolved once.
 struct Part {
@@ -190,6 +217,8 @@ Selection filter_selection(ma_context* context, const ArrayData& values, const S
 void validate_selection(const ChunkedView& selection, uint64_t rows, uint32_t mode, bool nullable_root);
 // The CPU filter of one chunked column: one output chunk per values chunk.
 ChunkedPtr filter_chunked(ma_context* context, const ChunkedView& values, const ChunkedView& selection, uint32_t mode);
+TablePtr filter_table(ma_context* context, const TableView& source, const ChunkedView& selector,
+                      uint32_t mode, bool on_gpu, const gpu::IntegerPredicate* predicate = nullptr);
 // Plans every output buffer of a selection, reserves the whole tree, then
 // fills it; fallback supplies a dictionary when no row is selected.
 std::shared_ptr<const ArrayData> gather(ma_context* context, std::shared_ptr<const Schema> schema,

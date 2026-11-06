@@ -1,6 +1,8 @@
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION
 #include "metal_device.hpp"
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 
 #include <limits>
 #include <memory>
@@ -69,5 +71,37 @@ RawAllocation allocate_metal(uint64_t capacity) {
         throw Error(MA_EBACKEND, "Metal allocatedSize exceeds the reserved capacity");
 
     return {owner, host, owner->buffer, owner->device->registry_id, capacity};
+}
+
+RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer) {
+    require_original_process();
+    const auto first = reinterpret_cast<mach_vm_address_t>(base);
+    mach_vm_address_t region = first;
+    mach_vm_size_t size = 0;
+    natural_t depth = UINT32_MAX;
+    vm_region_submap_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    const auto status = mach_vm_region_recurse(mach_task_self(), &region, &size, &depth,
+        reinterpret_cast<vm_region_recurse_info_t>(&info), &count);
+    if (status != KERN_SUCCESS || info.is_submap || !(info.protection & VM_PROT_READ) ||
+        region > first || first - region > size || capacity > size - (first - region))
+        throw Error(MA_ENOTSUP, "no-copy pages must be in one readable VM region");
+
+    AutoreleasePool pool;
+    auto owner = std::make_shared<BufferOwner>();
+    owner->device = shared_device();
+    if (capacity > owner->device->max_buffer_length)
+        throw Error(MA_ENOTSUP, "no-copy span exceeds Metal maxBufferLength");
+    constexpr auto options = MTL::ResourceStorageModeShared | MTL::ResourceHazardTrackingModeTracked;
+    // Metal may retain this resource past the last column or descriptor.
+    // Its deallocator block keeps the source alive until Metal is actually
+    // done. The allocation also pins the producer while it releases the
+    // buffer, keeping any synchronous foreign callback outside the state lock.
+    owner->buffer = owner->device->device->newBuffer(base, capacity, options,
+        ^(void*, NS::UInteger) { (void)producer; });
+    if (!owner->buffer || owner->buffer->contents() != base || owner->buffer->length() != capacity ||
+        owner->buffer->storageMode() != MTL::StorageModeShared || owner->buffer->allocatedSize() > capacity)
+        throw Error(MA_ENOTSUP, "Metal could not wrap these immutable pages without copying");
+    return {owner, owner->buffer->contents(), owner->buffer, owner->device->registry_id, capacity};
 }
 } // namespace ma::detail

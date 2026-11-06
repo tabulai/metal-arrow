@@ -1,5 +1,76 @@
 # Recorded evidence
 
+The [zero-copy integer-key benchmark](polars-poc/m4-max-2026-11-06-zero-copy-count.md)
+compares a fresh guarded Metal registration, a copying Metal import, and a single
+Polars query on the same immutable IPC-backed frame. The
+[confirmation run](polars-poc/m4-max-2026-11-06-zero-copy-count-confirmation.md)
+repeats the crossover with a second seed. Separate controls cover
+[first use of fresh IPC owners](polars-poc/m4-max-2026-11-06-zero-copy-count-fresh.md),
+[freezing an ordinary key inside the timer](polars-poc/m4-max-2026-11-06-zero-copy-count-ordinary.md),
+and [skewed keys](polars-poc/m4-max-2026-11-06-zero-copy-count-skewed.md).
+
+The [fused predicate-count benchmark](polars-poc/m4-max-2026-11-06-fused-count-many.md)
+compares one GPU scan with one Polars query and repeated prepared Metal calls.
+Each Metal measurement includes a fresh key import and release. A
+[second sweep](polars-poc/m4-max-2026-11-06-fused-count-many-confirmation.md)
+measures each batch size from one through 20, plus larger batches. The
+[skewed-key run](polars-poc/m4-max-2026-11-06-fused-count-many-skewed.md) sets
+about 95% of valid keys to zero and tests batches up to 1,024 predicates.
+
+The [prepared integer-key benchmark](polars-poc/m4-max-2026-11-06-prepared-count-where.md)
+measures a fresh key import, repeated scalar counts and release as one Metal
+batch. It compares the batch against successive Polars Series sums and a
+single Polars query evaluating the same predicates. A [second run](polars-poc/m4-max-2026-11-06-prepared-count-where-confirmation.md)
+uses another data and scheduling seed with 31 repetitions near the crossover.
+The [larger batches](polars-poc/m4-max-2026-11-06-prepared-count-where-large-batches.md)
+extend the comparison to 128 and 256 predicates.
+
+The [direct integer predicate count](polars-poc/m4-max-2026-11-06-count-where.md)
+times the full path from a Polars frame to a scalar at 1M, 4M and 16M rows.
+It includes two native Polars sums, both filter-and-height routes, and a
+fresh Polars mask passed to Metal. The 4M-row [sparse](polars-poc/m4-max-2026-11-06-count-where-sparse.md)
+and [dense](polars-poc/m4-max-2026-11-06-count-where-dense.md) runs vary the
+match rate.
+
+The [row-count benchmark](polars-poc/m4-max-2026-11-06-filter-count.md)
+times native Polars and adapter routes at 1M, 4M and 16M rows with a shared
+Boolean mask. A [fresh-mask comparison](polars-poc/m4-max-2026-11-06-filter-count-fresh.md)
+wraps the same packed buffers in a new mask object before each call.
+Separate 4M-row runs cover [1%](polars-poc/m4-max-2026-11-06-filter-count-sparse.md)
+and [99%](polars-poc/m4-max-2026-11-06-filter-count-dense.md) mask density.
+
+The [16M-row integer predicate benchmark](polars-poc/m4-max-2026-11-06-predicate.md)
+compares native Polars, a fresh Polars mask passed to Metal, and the fused
+Metal predicate. All routes return a materialized Polars result. Additional
+4M-row runs cover [sparse](polars-poc/m4-max-2026-11-06-predicate-sparse.md)
+and [dense](polars-poc/m4-max-2026-11-06-predicate-dense.md) predicates.
+
+The [interleaved direct-scatter prototype](polars-poc/m4-max-2026-11-05-scatter-four-interleaved.md)
+compares the previous fused filter with direct scatter at 16M rows. Separate
+4M-row runs cover [no nulls](polars-poc/m4-max-2026-11-05-scatter-nonnullable.md),
+[1% selection](polars-poc/m4-max-2026-11-05-scatter-sparse.md) and
+[99% selection](polars-poc/m4-max-2026-11-05-scatter-dense.md); raw samples
+and timing boundaries accompany every run.
+
+The [interleaved fused-filter prototype](polars-poc/m4-max-2026-11-05-fused-interleaved.md)
+alternates the packed and two-command-buffer libraries at 16M rows. Its paired
+[sequential matrix](polars-poc/m4-max-2026-11-05-fused-comparison.md) reports
+1M, 4M and 16M workloads and preserves individual samples and source hashes.
+
+The [interleaved packed-filter comparison](polars-poc/m4-max-2026-11-05-filter-interleaved.md)
+alternates before and after libraries on 16M-row Polars workloads. A separate
+[sequential matrix](polars-poc/m4-max-2026-11-05-filter-comparison.md) reports
+1M, 4M and 16M cases; the two runs have different absolute timings, so both are
+retained with their raw samples and timing boundaries.
+
+The [2026-11-05 Polars import comparison](polars-poc/m4-max-2026-11-05-import-comparison.md)
+compares eager numeric Series and DataFrame take/filter end to end on the M4 Max
+before and after faster bitmap import. Afterward Metal was faster on the measured
+4M- and 16M-row takes, while Polars remained faster on filters. The linked
+records include raw samples, GPU dispatch checks, source hashes and timing
+boundaries. The [original proof-of-concept run](polars-poc/m4-max-2026-11-05/README.md)
+is retained separately.
+
 The [2026-11-03 M1 Ultra benchmark run](m1-ultra-2026-11-03/README.md) adds
 all S1 suites, pandas examples and S0 workloads/profiles alongside the M4 Max
 records below. Its forced GPU route beats PyArrow 23 in 34 of 36 matched

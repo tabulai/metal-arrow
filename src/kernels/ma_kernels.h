@@ -191,7 +191,7 @@ struct MAPermuteParams {
 struct MAChunk {
     ma_address values;
     ma_address validity;
-    ma_u64 first; // first logical row
+    ma_u64 first; // first logical row (filter_count: first packed word)
     ma_u64 rows;
     ma_u64 base;  // dictionary sort keys: rank of this chunk's dictionary entry 0
     ma_u64 reserved;
@@ -231,10 +231,27 @@ struct MAGatherParams {
 
 // Filter selection over logical rows. Bindings: flags: 1 selection chunk
 // table, 2 ulong flags; compact: 1 selection chunk table, 2 scanned flags,
-// 3 int64 global indices out (-1: emitted null).
+// 3 int64 global indices out (-1: emitted null). For one selection chunk,
+// word_counts: 1 selection table, 2 uint selected words, 3 ulong word counts;
+// word_compact: 1 selection table, 2 selected words, 3 scanned word counts,
+// 4 int64 global indices out; direct scatter and validity fragments:
+// 1 selection table, 2 value table, 3 selected words, 4 scanned word counts,
+// 5 output values or zero-initialized atomic uint validity words.
+// The host bounds every mask read by rows.
 struct MAFilterParams {
     ma_u64 rows;
     ma_u32 chunks;
+    ma_u32 emit_nulls;
+};
+
+// Single-chunk fixed-width filter: 1 mask table, 2 selected words,
+// 3 word counts, 4 one MAChunk per output column, 5 per-threadgroup null
+// counts in tile-major order. At most four output columns. Four-column direct
+// scatter: 1 mask table, 2 four value chunks (base is the byte width),
+// 3 selected words, 4 scanned word counts, 5-8 fixed-width output buffers.
+struct MAFilterFusedParams {
+    ma_u64 rows;
+    ma_u32 columns;
     ma_u32 emit_nulls;
 };
 
@@ -267,6 +284,62 @@ struct MAInvertParams {
     ma_u64 limit; // rows checked: rows, or a prefix
     ma_u32 chunks;
     ma_u32 reserved;
+};
+
+// Integer predicate: same bindings as ma_filter_word_counts_nulls. When
+// columns == 0 only the selection words and their counts are written.
+#define MA_PRED_EQ 0u
+#define MA_PRED_NE 1u
+#define MA_PRED_LT 2u
+#define MA_PRED_LE 3u
+#define MA_PRED_GT 4u
+#define MA_PRED_GE 5u
+struct MAPredicateParams {
+    ma_u64 rows;
+    ma_u64 scalar;
+    ma_u32 chunks;
+    ma_u32 columns;
+    ma_u32 op;
+    ma_u32 reserved;
+};
+
+// Count true, valid Boolean mask bits. Bindings: 1 mask chunk table ordered
+// by each chunk's first packed word, 2 zero-initialized atomic uint result.
+struct MAFilterCountParams {
+    ma_u64 words;    // sum of ceil(rows / 32) over chunks
+    ma_u32 chunks;   // nonempty chunks
+    ma_u32 groups;   // threadgroups in the grid-stride reduction
+};
+
+// Bindings as for filter_count. Each SIMD group compares one 32-row word
+// of integer keys at a time, accumulating its count directly.
+struct MAPredicateCountParams {
+    MAFilterCountParams work;
+    ma_u64 scalar;
+    ma_u32 op;
+    ma_u32 reserved;
+};
+
+// Fused small-batch comparison. Bindings: 1 chunk table, 2 zeroed counts.
+// Each thread holds one subtotal per predicate and loads each valid key once.
+#define MA_INLINE_PREDICATES 8u
+struct MAInlinePredicateParams {
+    MAFilterCountParams work;
+    ma_u64 scalars[MA_INLINE_PREDICATES];
+    ma_u32 ops[MA_INLINE_PREDICATES];
+    ma_u32 count;
+    ma_u32 reserved;
+};
+
+// Larger batches partition valid keys into 2 * distinct + 1 disjoint bins:
+// the gaps between sorted thresholds and the equalities at those thresholds.
+// Bindings: 1 chunk table, 2 sorted normalized ulong thresholds, 3 zeroed bins.
+#define MA_PREDICATE_MAX_THRESHOLDS 1024u
+struct MAPredicateBinsParams {
+    MAFilterCountParams work;
+    ma_u64 flip; // flip the high bit after widening signed keys
+    ma_u32 distinct;
+    ma_u32 first_step; // largest power of two <= distinct
 };
 
 #endif

@@ -18,6 +18,7 @@ ASCENDING, DESCENDING = 0, 1                  # ma_sort_order
 AT_END, AT_START = 0, 1                       # ma_null_placement
 OK, EINVAL, ENOTSUP, EOVERFLOW, EOOM, ETIMEOUT, EBACKEND, ESTATE = range(8)  # ma_status
 BUFFER_ABI_VERSION = RUNTIME_ABI_VERSION = ARROW_ABI_VERSION = 1
+COUNT_WHERE_MAX_PREDICATES = 1024              # MA_COUNT_WHERE_MAX_PREDICATES
 POISON_UNWRITTEN = 1                          # MA_CONTEXT_POISON_UNWRITTEN
 BUFFER_HOST_READABLE, BUFFER_IMMUTABLE, BUFFER_PRODUCER_COMPLETE = 1, 2, 4  # ma_buffer_view.flags
 COPY_AUTO, COPY_NEVER, COPY_ALWAYS = 0, 1, 2  # ma_copy_policy
@@ -59,6 +60,11 @@ class TableInfo(c.Structure):
 
 class SortKey(c.Structure):
     _fields_ = [("column", c.c_int64), ("order", c.c_uint32), ("reserved", c.c_uint32)]
+
+
+class PredicateOptions(c.Structure):  # ma_predicate_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("op", c.c_uint32),
+                ("flags", c.c_uint32), ("scalar_bits", c.c_uint64), ("reserved", c.c_uint64 * 2)]
 
 
 class ArrowSchema(c.Structure):
@@ -164,7 +170,7 @@ class TableFactorizeResult(c.Structure):  # ma_table_factorize_result, ma_arrow.
 # Sizes of the C layouts (LP64: 8-byte pointers, natural alignment), so a field
 # added, dropped or retyped here without the header changing fails at import.
 for _struct, _size in ((Options, 48), (ExecutionInfo, 72), (ColumnInfo, 56), (ChunkedInfo, 24), (TableInfo, 32),
-                       (SortKey, 16), (ArrowSchema, 72), (ArrowArray, 80), (ArrowArrayStream, 40),
+                       (SortKey, 16), (PredicateOptions, 40), (ArrowSchema, 72), (ArrowArray, 80), (ArrowArrayStream, 40),
                        (BufferView, 128), (MemoryInfo, 96), (ImportResult, 24), (FixedWidthView, 56),
                        (FixedWidthResult, 32), (SortPairsResult, 24), (CooResult, 40), (CooToCsrOptions, 56),
                        (CsrResult, 40), (SegmentReduceOptions, 48), (ArrowImportOptions, 48),
@@ -282,6 +288,18 @@ def load(path=None):
         "ma_chunked_dictionary_decode": [v, v, c.c_int, p(v)],
         "ma_table_dictionary_decode": [v, v, p(c.c_int64), c.c_int64, c.c_int, p(v)],
     }
+    # Selection benchmarks also load archived libraries from earlier prototypes.
+    if hasattr(lib, "ma_column_import_integer_nocopy"):
+        signatures["ma_column_import_integer_nocopy"] = [v, p(ArrowArray), p(ArrowSchema),
+                                                         v, c.c_uint64, v, c.c_uint64, p(v)]
+    if hasattr(lib, "ma_table_filter_where"):
+        signatures["ma_table_filter_where"] = [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_filter_count"):
+        signatures["ma_chunked_filter_count"] = [v, v, c.c_int, p(c.c_uint64)]
+    if hasattr(lib, "ma_chunked_count_where"):
+        signatures["ma_chunked_count_where"] = [v, v, p(PredicateOptions), c.c_int, p(c.c_uint64)]
+    if hasattr(lib, "ma_chunked_count_where_many"):
+        signatures["ma_chunked_count_where_many"] = [v, v, p(p(PredicateOptions)), c.c_int64, c.c_int, p(c.c_uint64)]
     for name, arguments in signatures.items():
         function = getattr(lib, name)
         function.argtypes, function.restype = arguments, c.c_int

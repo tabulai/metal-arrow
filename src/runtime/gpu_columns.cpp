@@ -18,6 +18,10 @@ namespace ma::detail::gpu {
 using cpu::add;
 using cpu::multiply;
 
+static_assert(MA_COMPARE_EQ == MA_PRED_EQ && MA_COMPARE_NE == MA_PRED_NE && MA_COMPARE_LT == MA_PRED_LT &&
+              MA_COMPARE_LE == MA_PRED_LE && MA_COMPARE_GT == MA_PRED_GT && MA_COMPARE_GE == MA_PRED_GE,
+              "Metal predicate operators must match the public ABI");
+
 // ---- chunk tables -----------------------------------------------------------
 
 Table make_table(ma_context* context, const std::vector<const ArrayData*>& arrays, const int64_t* first,
@@ -212,6 +216,19 @@ void reserve_and_allocate(Out& out, ma_context* context) {
     allocate_outputs(out, reservation, context);
 }
 
+namespace {
+// Direct-filter validity fragments atomically OR into a zero bitmap. The
+// remaining fixed-width output is completely overwritten by scatter.
+void reserve_filter_scatter(Out& out, ma_context* context) {
+    auto reservation = reserve(context, out.allocated);
+    out.buffers.resize(out.bytes.size());
+    for (size_t slot = 0; slot < out.bytes.size(); ++slot)
+        if (out.bytes[slot])
+            out.buffers[slot] = allocate_reserved(context, reservation, out.bytes[slot],
+                                                  slot == 0 ? Fill::zero : Fill::unfilled);
+}
+} // namespace
+
 void fill(const Out& out, const Segment& segment, Batch& batch, ma_context* context) {
     const Node& node = *out.node;
     if (!out.length || node.schema->layout.kind == LayoutKind::Null) return; // null rows have no buffers
@@ -402,39 +419,95 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
 }
 
 Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, const ChunkedView& selection,
-                uint32_t mode) {
+                uint32_t mode, const IntegerPredicate* predicate) {
     const uint64_t rows = static_cast<uint64_t>(selection.offsets->back());
     require_gpu(context, rows);
     require_selectable(columns);
     std::vector<MTL::Buffer*> resources;
-    const Table chosen = make_table(context, arrays_of(*selection.chunks), selection.offsets->data(), 1, resources);
+    const Table chosen = make_table(context, arrays_of(*selection.chunks), selection.offsets->data(),
+                                    predicate ? alignment(*selection.schema) : 1, resources);
     std::vector<Node> nodes;
     nodes.reserve(columns.size());
     for (const auto& column : columns) nodes.push_back(column_node(context, column, resources));
     const bool emit = mode == MA_NULL_SELECTION_EMIT_NULL;
     const MAFilterParams params{rows, chosen.count, emit ? 1u : 0u};
 
-    // Flags, then their exclusive scan: each selected row's output position.
-    const uint64_t flag_bytes = multiply(std::max<uint64_t>(rows, 1), sizeof(uint64_t), "filter scratch size overflow");
+    // A single chunk per column has boundaries only at 0 and rows. For that
+    // common case, scan popcounts of 32-bit mask words rather than expanding
+    // the mask to one 64-bit flag and position per input row.
+    const bool single_outputs = !columns.empty() &&
+        std::all_of(columns.begin(), columns.end(), [](const auto& col) { return col.chunks->size() == 1; });
+    const bool packed = rows && (predicate || (single_outputs && selection.chunks->size() == 1));
+    const uint64_t scan_count = packed ? groups(rows, 32) : rows;
+    const uint64_t flag_bytes = multiply(std::max<uint64_t>(scan_count, 1), sizeof(uint64_t), "filter scratch size overflow");
     auto flags = allocate(context, flag_bytes, Fill::unfilled);
-    // The scan writes all rows + 1 entries (the total last), so positions need
-    // no zero fill; with no rows it dispatches nothing, so the host writes the
-    // zero total itself.
+    BufferPtr selected_words;
+    if (packed) selected_words = allocate(context, multiply(scan_count, sizeof(uint32_t), "filter scratch size overflow"),
+                                         Fill::unfilled);
+    // The scan writes every entry plus the total, including in the packed case.
+    // With no rows it dispatches nothing, so the host writes the zero total.
     auto positions = allocate(context, add(flag_bytes, sizeof(uint64_t), "filter scratch size overflow"),
                               Fill::unfilled);
     if (rows == 0) {
         const uint64_t zero = 0;
         std::memcpy(mutable_data(positions.get()), &zero, sizeof(zero));
     }
-    const MAScanParams scan{rows, 0, groups(rows, MA_SCAN_TILE), 1, 0};
+    const MAScanParams scan{scan_count, 0, groups(scan_count, MA_SCAN_TILE), 1, 0};
     auto sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "filter scratch size overflow"),
                          Fill::unfilled);
     auto scan_flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    // Prototype the two-batch route for up to four single-chunk fixed-width
+    // columns without dictionaries. Other layouts retain the existing path.
+    bool fused = packed && single_outputs && columns.size() <= 4 &&
+        std::all_of(columns.begin(), columns.end(), [](const auto& col) {
+            return col.schema->layout.kind == LayoutKind::Fixed && !col.schema->dictionary;
+        });
+    const uint64_t null_tiles = groups(scan_count, MA_GPU_THREADS);
+    BufferPtr fused_columns, fused_null_counts;
+    if (fused) {
+        try {
+            fused_columns = allocate(context, multiply(columns.size(), sizeof(MAChunk), "filter scratch size overflow"),
+                                     Fill::unfilled);
+            fused_null_counts = allocate(context, multiply(multiply(null_tiles, columns.size(), "filter scratch size overflow"),
+                                                           sizeof(uint32_t), "filter scratch size overflow"),
+                                         Fill::unfilled);
+            auto* entries = mutable_data(fused_columns.get());
+            for (size_t column = 0; column < columns.size(); ++column)
+                std::memcpy(entries + column * sizeof(MAChunk), read(nodes[column].table.entries.get(), context).data,
+                            sizeof(MAChunk));
+        } catch (const Error& error) {
+            if (error.status != MA_EOOM) throw;
+            // The extra count scratch is optional: try the established route
+            // rather than rejecting an input it may admit under a tight budget.
+            fused_columns.reset();
+            fused_null_counts.reset();
+            fused = false;
+        }
+    }
     {
         Batch batch(context);
         batch.use(resources);
         const Binding table = bind_new(chosen.entries, context), flag_values = bind_new(flags, context);
-        batch.dispatch("ma_filter_flags", params, {table, flag_values}, groups(rows, MA_GPU_THREADS));
+        if (predicate && rows) {
+            const MAPredicateParams step{rows, predicate->scalar, chosen.count,
+                                         fused ? static_cast<uint32_t>(columns.size()) : 0u, predicate->op, 0};
+            const std::string name = "ma_predicate_words_" + selection.schema->format;
+            // The same shader with columns=0 only writes words and counts.
+            batch.dispatch(name.c_str(), step,
+                           {table, bind_new(selected_words, context), flag_values,
+                            fused ? bind_new(fused_columns, context) : table,
+                            fused ? bind_new(fused_null_counts, context) : flag_values},
+                           null_tiles);
+        } else if (fused) {
+            const MAFilterFusedParams fused_params{rows, static_cast<uint32_t>(columns.size()), emit ? 1u : 0u};
+            batch.dispatch("ma_filter_word_counts_nulls", fused_params,
+                           {table, bind_new(selected_words, context), flag_values, bind_new(fused_columns, context),
+                            bind_new(fused_null_counts, context)}, groups(scan_count, MA_GPU_THREADS));
+        } else if (packed)
+            batch.dispatch("ma_filter_word_counts", params, {table, bind_new(selected_words, context), flag_values},
+                           groups(scan_count, MA_GPU_THREADS));
+        else
+            batch.dispatch("ma_filter_flags", params, {table, flag_values}, groups(rows, MA_GPU_THREADS));
         batch.dispatch("ma_scan_u64_reduce", scan, {flag_values, bind_new(sums, context), bind_new(scan_flags, context)},
                        scan.tiles);
         if (rows) batch.dispatch("ma_scan_u64_partials", scan, {bind_new(sums, context), bind_new(scan_flags, context)}, 1);
@@ -442,32 +515,149 @@ Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, co
                        scan.tiles);
         batch.commit_and_wait();
     }
-    const uint64_t selected = position_at(positions, context, rows);
-    auto global = allocate(context, multiply(std::max<uint64_t>(selected, 1), sizeof(int64_t), "filter scratch size overflow"),
-                           Fill::unfilled);
+    const uint64_t selected = position_at(positions, context, scan_count);
+    // Direct scatter writes fixed-width outputs straight from the selected
+    // input rows, so it needs no per-selected-row global-position buffer.
+    const bool scatter = fused && std::all_of(columns.begin(), columns.end(), [](const auto& col) {
+        const auto width = col.schema->layout.byte_width;
+        return width == 1 || width == 2 || width == 4 || width == 8 || width == 16;
+    });
+    BufferPtr global;
+    if (!scatter)
+        global = allocate(context, multiply(std::max<uint64_t>(selected, 1), sizeof(int64_t), "filter scratch size overflow"),
+                          Fill::unfilled);
     // One output array per values chunk, from that chunk's selected rows.
     std::vector<std::vector<Segment>> segments(columns.size());
     std::vector<std::vector<Out>> outs(columns.size());
+    if (fused) {
+        const auto* null_counts = read(fused_null_counts.get(), context).data;
+        for (size_t column = 0; column < columns.size(); ++column) {
+            segments[column].resize(1);
+            outs[column].resize(1);
+            auto& segment = segments[column][0];
+            segment.indices = global.get();
+            segment.rows = selected;
+            segment.nulls = emit && chosen.validity;
+            segment.fallback = 0;
+            auto& out = outs[column][0];
+            out.node = &nodes[column];
+            out.length = selected;
+            for (uint64_t tile = 0; tile < null_tiles; ++tile) {
+                uint32_t value;
+                std::memcpy(&value, null_counts + (tile * columns.size() + column) * sizeof(value), sizeof(value));
+                out.nulls += value;
+            }
+            if (out.nulls > selected) throw Error(MA_EBACKEND, "filter null count exceeds selected rows");
+        }
+        fused_null_counts.reset();
+        fused_columns.reset();
+        // Exact selected and null counts are now known; reserve every output in
+        // the same column order as the existing host planner.
+        for (size_t column = 0; column < columns.size(); ++column) {
+            plan(outs[column][0], segments[column][0], context);
+            if (scatter) reserve_filter_scatter(outs[column][0], context);
+            else reserve_and_allocate(outs[column][0], context);
+        }
+        // Four output columns can share each row's rank calculation. This
+        // descriptor is optional: on a tight budget use independent scatters.
+        BufferPtr scatter_columns;
+        if (scatter && columns.size() == 4 && selected) {
+            try {
+                scatter_columns = allocate(context, 4 * sizeof(MAChunk), Fill::unfilled);
+                auto* entries = mutable_data(scatter_columns.get());
+                for (size_t column = 0; column < columns.size(); ++column) {
+                    MAChunk entry{};
+                    std::memcpy(&entry, read(nodes[column].table.entries.get(), context).data, sizeof(entry));
+                    entry.base = nodes[column].schema->layout.byte_width;
+                    std::memcpy(entries + column * sizeof(entry), &entry, sizeof(entry));
+                }
+            } catch (const Error& error) {
+                if (error.status != MA_EOOM) throw;
+                scatter_columns.reset();
+            }
+        }
+        {
+            Batch batch(context);
+            batch.use(resources);
+            if (scatter) {
+                for (size_t column = 0; column < columns.size(); ++column) {
+                    auto& out = outs[column][0];
+                    if (!out.length) continue;
+                    const auto table = bind_new(nodes[column].table.entries, context);
+                    if (out.buffers[0])
+                        batch.dispatch("ma_filter_validity_fragments", params,
+                                       {bind_new(chosen.entries, context), table, bind_new(selected_words, context),
+                                        bind_new(positions, context), bind_new(out.buffers[0], context)},
+                                       groups(scan_count, MA_GPU_THREADS));
+                    if (!scatter_columns)
+                        batch.dispatch(kernel("ma_filter_scatter_w", nodes[column].schema->layout.byte_width).c_str(), params,
+                                       {bind_new(chosen.entries, context), table, bind_new(selected_words, context),
+                                        bind_new(positions, context), bind_new(out.buffers[1], context)},
+                                       groups(rows, MA_GPU_THREADS));
+                }
+                if (scatter_columns) {
+                    const MAFilterFusedParams fused_params{rows, 4, emit ? 1u : 0u};
+                    batch.dispatch("ma_filter_scatter_four", fused_params,
+                                   {bind_new(chosen.entries, context), bind_new(scatter_columns, context),
+                                    bind_new(selected_words, context), bind_new(positions, context),
+                                    bind_new(outs[0][0].buffers[1], context), bind_new(outs[1][0].buffers[1], context),
+                                    bind_new(outs[2][0].buffers[1], context), bind_new(outs[3][0].buffers[1], context)},
+                                   groups(rows, MA_GPU_THREADS));
+                }
+            } else {
+                batch.dispatch("ma_filter_word_compact", params,
+                               {bind_new(chosen.entries, context), bind_new(selected_words, context),
+                                bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
+                for (size_t column = 0; column < columns.size(); ++column)
+                    fill(outs[column][0], segments[column][0], batch, context);
+            }
+            batch.commit_and_wait();
+        }
+        Filtered result;
+        result.rows = selected;
+        result.columns.resize(columns.size());
+        for (size_t column = 0; column < columns.size(); ++column)
+            result.columns[column].push_back(build(outs[column][0], context));
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
     {
         Batch batch(context);
         batch.use(resources);
-        batch.dispatch("ma_filter_compact", params,
-                       {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
-                       groups(rows, MA_GPU_THREADS));
+        if (packed)
+            batch.dispatch("ma_filter_word_compact", params,
+                           {bind_new(chosen.entries, context), bind_new(selected_words, context),
+                            bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
+        else
+            batch.dispatch("ma_filter_compact", params,
+                           {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
+                           groups(rows, MA_GPU_THREADS));
+        // Prefix at any values-chunk boundary, including one inside a packed
+        // predicate word. Empty chunks repeat the preceding boundary.
+        const auto prefix = [&](uint64_t row) -> uint64_t {
+            if (!row) return 0;
+            if (row == rows) return selected;
+            if (!packed) return position_at(positions, context, row);
+            const uint32_t bits = static_cast<uint32_t>(row % 32);
+            const uint32_t prior = bits ? word(selected_words, context, row / 32) & ((1u << bits) - 1u) : 0u;
+            return position_at(positions, context, row / 32) + std::popcount(prior);
+        };
         for (size_t column = 0; column < columns.size(); ++column) {
             const auto& offsets = *columns[column].offsets;
             const size_t chunks = columns[column].chunks->size();
             segments[column].resize(chunks);
             outs[column].resize(chunks);
+            uint64_t begin = 0;
             for (size_t chunk = 0; chunk < chunks; ++chunk) {
                 auto& segment = segments[column][chunk];
-                const uint64_t begin = position_at(positions, context, static_cast<uint64_t>(offsets[chunk]));
+                const uint64_t end = prefix(static_cast<uint64_t>(offsets[chunk + 1]));
                 segment.indices = global.get();
                 segment.offset = begin;
-                segment.rows = position_at(positions, context, static_cast<uint64_t>(offsets[chunk + 1])) - begin;
+                segment.rows = end - begin;
                 segment.nulls = emit && chosen.validity;
                 segment.fallback = chunk;
                 count(outs[column][chunk], nodes[column], segment, batch, context);
+                begin = end;
             }
         }
         batch.commit_and_wait();

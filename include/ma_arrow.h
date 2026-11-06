@@ -1,6 +1,7 @@
 #ifndef MA_ARROW_H
 #define MA_ARROW_H
 #include "ma_runtime.h"
+#include "ma_policy.h"
 #include "ma/arrow_c_abi.h"
 #ifdef __cplusplus
 extern "C" {
@@ -34,7 +35,8 @@ typedef struct ma_column_info {
     uint64_t copied_bytes; /* initialized logical output buffer bytes, including rebased
                             * offsets/bitmaps; retained own-export buffers count zero */
     uint64_t owned_capacity_bytes; /* padded payload capacity across the complete array tree,
-                                    * retained buffers included */
+                                    * retained native-owned buffers included, foreign no-copy
+                                    * registrations excluded (tracked as borrowed bytes) */
     uint64_t normalized_empty_arrays;
 } ma_column_info;
 typedef struct ma_chunked_info {
@@ -64,6 +66,18 @@ typedef struct ma_chunked_info {
  */
 ma_status ma_column_import(ma_context*, struct ArrowArray*, struct ArrowSchema*,
                            const ma_arrow_import_options*, ma_column** out);
+/* Strict Metal no-copy import for plain integer keys. The producer guarantees
+ * both witnessed allocations are host-readable, immutable, and live through
+ * release of the supplied ArrowArray. A read-only view of mutable storage
+ * does not satisfy this contract. Each complete Metal page span must lie
+ * within its respective allocation and one VM region. Validity is optional.
+ * Successful import moves both roots. The array release callback must be
+ * thread-safe: Metal may finish retaining its backing after a handle release.
+ * Failure leaves roots and
+ * out untouched; MA_ENOTSUP means the layout cannot be wrapped safely. */
+ma_status ma_column_import_integer_nocopy(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                        const void* values_base, uint64_t values_capacity,
+                                        const void* validity_base, uint64_t validity_capacity, ma_column** out);
 void ma_column_retain(ma_column*);
 void ma_column_release(ma_column*);
 ma_status ma_column_get_info(const ma_column*, ma_column_info* out);
@@ -149,6 +163,11 @@ ma_status ma_chunked_take(ma_context*, const ma_chunked_column* values,
 ma_status ma_chunked_filter(ma_context*, const ma_chunked_column* values,
                             const ma_chunked_column* selection, uint32_t null_selection,
                             ma_execution, ma_chunked_column** out);
+/* Cardinality of a DROP-null filter. Count true, valid bits in a Boolean
+ * selection and return zero for an empty collection. Only the mask is needed.
+ * On failure the caller's scalar is untouched. */
+ma_status ma_chunked_filter_count(ma_context*, const ma_chunked_column* selection,
+                                  ma_execution, uint64_t* out);
 /* Explicit coalescing: one owned chunk holding every row, in order. The copy
  * is reported through ma_column_info.copied_bytes; dictionaries follow the
  * ma_chunked_take rule. A zero-chunk collection yields one empty chunk. */
@@ -205,6 +224,35 @@ ma_status ma_table_take(ma_context*, const ma_table*, const ma_chunked_column* i
                         ma_execution, ma_table** out);
 ma_status ma_table_filter(ma_context*, const ma_table*, const ma_chunked_column* selection,
                           uint32_t null_selection, ma_execution, ma_table** out);
+/* Compare a plain 8/16/32/64-bit integer field with a scalar, dropping null
+ * predicate rows. Output order, schema and per-column chunking follow filter.
+ * scalar_bits is the in-range scalar widened to uint64_t (signed negatives
+ * are sign-extended). An invalid index or scalar returns MA_EINVAL; unknown
+ * options or an unsupported predicate type return MA_ENOTSUP. Forced GPU uses the same
+ * payload layouts and row limits as ma_table_filter. */
+typedef struct ma_predicate_options {
+    uint32_t struct_size;
+    uint32_t abi_version;   /* MA_ARROW_ABI_VERSION */
+    uint32_t op;            /* ma_compare_op */
+    uint32_t flags;         /* zero */
+    uint64_t scalar_bits;
+    uint64_t reserved[2];   /* zero */
+} ma_predicate_options;
+ma_status ma_table_filter_where(ma_context*, const ma_table*, int64_t column,
+                                const ma_predicate_options*, ma_execution, ma_table** out);
+/* Count valid key rows satisfying the same integer comparison. Only the key
+ * column is needed; empty inputs return zero. Output is published on success.
+ * The forced GPU route supports fewer than 2^32 rows. */
+ma_status ma_chunked_count_where(ma_context*, const ma_chunked_column* key,
+                                 const ma_predicate_options*, ma_execution, uint64_t* out);
+/* Count multiple predicates on the same key in one pass. predicates points
+ * to num_predicates individually versioned options, and out to that many
+ * uint64_t slots in the same order. Both arrays may be NULL when the count
+ * is zero. Larger batches return MA_ENOTSUP. No counts are written on error. */
+#define MA_COUNT_WHERE_MAX_PREDICATES 1024u
+ma_status ma_chunked_count_where_many(ma_context*, const ma_chunked_column* key,
+                                      const ma_predicate_options* const* predicates, int64_t num_predicates,
+                                      ma_execution, uint64_t* out);
 /* Explicitly coalesce every column into one chunk, reporting each copy. */
 ma_status ma_table_combine(ma_context*, const ma_table*, ma_execution, ma_table** out);
 

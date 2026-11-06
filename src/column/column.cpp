@@ -1,5 +1,7 @@
 #include "ma/detail/column.hpp"
 #include "ma/detail/cpu.hpp"
+#include "ma/detail/keys.hpp"
+#include "selection_internal.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -180,7 +182,9 @@ struct Planner {
             if (!validity && input->null_count>0) throw Error(MA_EINVAL,"nulls require an Arrow validity bitmap");
             if (length && validity) {
                 address(validity,0,bits_size(add(physical,length)));
-                for (uint64_t i=0;i<length;++i) nulls += !valid_bit(validity,physical+i);
+                // The entire bitmap range is checked above; count complete
+                // words rather than validating its address again for each bit.
+                nulls=length-cpu::count_set(static_cast<const uint8_t*>(validity),physical,length);
             }
         }
         if (input->null_count >= 0 && ((start==0 && length==static_cast<uint64_t>(input->length)) || input->null_count==0) &&
@@ -261,9 +265,12 @@ struct Planner {
         }
         for (auto& buffer:result->buffers) if (buffer.bytes) {
             adopt(buffer);
+            if (buffer.kind==BufferPlan::Kind::Retain) {
+                result->capacity=add(result->capacity,owned_capacity(buffer.retained.get()));
+                continue;
+            }
             const auto padded=padded_capacity(buffer.bytes,context);
             result->capacity=add(result->capacity,padded);
-            if (buffer.kind==BufferPlan::Kind::Retain) continue; // already charged to ctx
             result->copied=add(result->copied,buffer.bytes);
             result->reserve=add(result->reserve,padded);
         }
@@ -285,11 +292,23 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
     for (const auto& buffer:plan.buffers) {
         if (!buffer.bytes) {result->buffers.emplace_back();continue;}
         if (buffer.kind==BufferPlan::Kind::Retain) {result->buffers.push_back(buffer.retained);continue;}
-        auto output=allocate_reserved(ctx,reservation,buffer.bytes);
+        // Copy and Bitmap overwrite every logical byte, including the last
+        // partial bitmap byte. Keep zero fill for Zero and Offsets buffers.
+        const auto fill=buffer.kind==BufferPlan::Kind::Copy || buffer.kind==BufferPlan::Kind::Bitmap
+            ? Fill::unfilled : Fill::zero;
+        auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill);
         auto* data=mutable_data(output.get());
         if (buffer.kind==BufferPlan::Kind::Copy) std::memcpy(data,buffer.source,static_cast<size_t>(buffer.bytes));
         else if (buffer.kind==BufferPlan::Kind::Bitmap) {
-            for (uint64_t i=0;i<buffer.count;++i) if (valid_bit(buffer.source,buffer.start+i)) data[i/8]|=static_cast<uint8_t>(1u<<(i%8));
+            const auto* source=static_cast<const uint8_t*>(buffer.source);
+            if (buffer.start%8==0) {
+                std::memcpy(data,source+buffer.start/8,static_cast<size_t>(buffer.bytes));
+                if (buffer.count%8) data[buffer.bytes-1]&=static_cast<uint8_t>((1u<<(buffer.count%8))-1);
+            } else {
+                cpu::BitWriter writer(data);
+                writer.copy(source,buffer.start,buffer.count);
+                writer.finish();
+            }
         } else if (buffer.kind==BufferPlan::Kind::Offsets) {
             for (uint64_t i=0;i<buffer.count;++i) {
                 const auto value=offset_at(buffer.source,buffer.start+i,buffer.width)-buffer.base;
@@ -304,6 +323,19 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
     return result;
 }
 void release_array(ArrowArray& array) noexcept { if (array.release) {try {array.release(&array);}catch(...){} array.release=nullptr;} }
+struct BorrowedArray {
+    ArrowArray array{};
+    ~BorrowedArray() { release_array(array); }
+};
+
+void require_witness(const void* allocation, uint64_t capacity, const void* buffer,
+                     uint64_t offset, uint64_t length) {
+    const auto start = reinterpret_cast<uintptr_t>(address(buffer, offset, length));
+    const auto base = reinterpret_cast<uintptr_t>(allocation);
+    const auto end = add(base, capacity);
+    if (!allocation || start < base || start > end || length > end - start)
+        throw Error(MA_ENOTSUP, "integer key bytes lie outside their immutable owner");
+}
 void release_schema(ArrowSchema& schema) noexcept { if (schema.release) {try {schema.release(&schema);}catch(...){} schema.release=nullptr;} }
 struct ArrayOwner {
     pid_t pid=getpid();
@@ -454,6 +486,86 @@ ma_status ma_column_import(ma_context* ctx,ArrowArray* array,ArrowSchema* schema
         array->release=nullptr;schema->release=nullptr;
         release_array(moved_array);release_schema(moved_schema);
         *out=column.release();
+    });
+}
+ma_status ma_column_import_integer_nocopy(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_column** out) {
+    using namespace ma::detail;
+    return api(ctx, [&] {
+        if (!out || !array || !schema || array->length < 0) throw Error(MA_EINVAL, "invalid integer import arguments");
+        if (storage_kind(ctx) != MA_BUFFER_METAL) throw Error(MA_ENOTSUP, "no-copy import requires Metal storage");
+        const auto type = clone_schema(schema);
+        if (!selection::integer_storage(*type) || extension(*type))
+            throw Error(MA_ENOTSUP, "no-copy import requires a plain integer key");
+        if (!array->release || array->offset < 0 || array->n_buffers != 2 || !array->buffers)
+            throw Error(MA_EINVAL, "invalid Arrow integer array descriptor");
+        check_native_array_process(array);
+        const auto length = static_cast<uint64_t>(array->length);
+        const auto offset = static_cast<uint64_t>(array->offset);
+        const auto end_row = add(offset, length);
+        if (end_row > INT64_MAX) throw Error(MA_EOVERFLOW, "Arrow offset plus length exceeds int64");
+        // Planner counts nulls by reading the bitmap. Verify the exact sliced
+        // byte spans first, including a possibly partial first/last bitmap byte.
+        if (length && array->buffers[0])
+            require_witness(validity_base, validity_capacity, array->buffers[0], offset / 8, bits_size(end_row) - offset / 8);
+        if (length && array->buffers[1])
+            require_witness(values_base, values_capacity, array->buffers[1], mul(offset, type->layout.byte_width),
+                            mul(length, type->layout.byte_width));
+        Planner planner{ctx, 0, {}, false};
+        const auto plan = planner.build(array, type, 0, length);
+
+        auto data = std::make_shared<ArrayData>();
+        data->schema = type;
+        data->length = plan->length;
+        data->null_count = plan->null_count;
+        data->normalized_empty_arrays = plan->empty_arrays;
+        data->buffers.resize(2);
+        auto owner = std::make_shared<BorrowedArray>();
+        const auto& values = plan->buffers[1];
+        if (values.bytes && (!values.source || reinterpret_cast<uintptr_t>(values.source) % type->layout.byte_width))
+            throw Error(MA_ENOTSUP, "no-copy import requires element-aligned integer values");
+        const auto& valid = plan->buffers[0];
+        const uint8_t* bitmap = nullptr;
+        if (valid.bytes) {
+            if (valid.start % 8) throw Error(MA_ENOTSUP, "no-copy validity must start on a byte boundary");
+            bitmap = address(valid.source, valid.start / 8, valid.bytes);
+            if (valid.count % 8 && (bitmap[valid.bytes - 1] >> (valid.count % 8)))
+                throw Error(MA_ENOTSUP, "no-copy validity requires zero unused tail bits");
+        }
+        // IPC commonly places the bitmap immediately before the values. A
+        // first Metal registration can split the VM region of their shared
+        // boundary page. Register adjoining spans of the same owner together.
+        const uint64_t v = reinterpret_cast<uintptr_t>(values.source);
+        const uint64_t b = reinterpret_cast<uintptr_t>(bitmap);
+        const auto v_end = add(v, values.bytes), b_end = add(b, valid.bytes);
+        const auto page = static_cast<uint64_t>(getpagesize());
+        if (bitmap && values.bytes && values_base == validity_base && values_capacity == validity_capacity &&
+            v / page <= (b_end - 1) / page && b / page <= (v_end - 1) / page) {
+            const auto first = std::min(v, b), end = std::max(v_end, b_end);
+            auto pages = wrap_immutable(ctx, reinterpret_cast<const void*>(first), end - first,
+                                        values_base, values_capacity, owner);
+            const auto slice = [&](uint64_t addr, uint64_t size) {
+                ma_buffer* part = nullptr;
+                const auto rc = ma_buffer_slice(pages.get(), addr - first, size, &part);
+                if (rc != MA_OK) throw Error(rc, "failed to slice no-copy key registration");
+                return SharedBuffer(BufferPtr(part));
+            };
+            data->buffers[0] = slice(b, valid.bytes);
+            data->buffers[1] = slice(v, values.bytes);
+        } else {
+            if (values.bytes)
+                data->buffers[1] = wrap_immutable(ctx, values.source, values.bytes, values_base, values_capacity, owner);
+            if (bitmap)
+                data->buffers[0] = wrap_immutable(ctx, bitmap, valid.bytes, validity_base, validity_capacity, owner);
+        }
+        auto column = make_column(ctx, std::move(data));
+        owner->array = *array;
+        array->release = nullptr;
+        ArrowSchema moved_schema = *schema;
+        schema->release = nullptr;
+        release_schema(moved_schema);
+        *out = column.release();
     });
 }
 void ma_column_retain(ma_column* value){if(value && value->pid==getpid())value->refs.fetch_add(1,std::memory_order_relaxed);}
