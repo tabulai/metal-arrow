@@ -199,6 +199,13 @@ class PolarsSelectionTest(unittest.TestCase):
             else:
                 low, mid, high = 0, 1 << (width - 1), (1 << width) - 1
             s = pl.Series("amount", [mid, low, None, high, mid, low + 1, high - 1], dtype=dtype)
+            # Cover padded predicate slots and the extreme thresholds for which
+            # no larger or smaller key can be represented. Preserve duplicates.
+            small = [(">", high), ("<", low), (">=", high), ("<=", low),
+                     ("!=", mid), ("==", high - 1), (">=", high), (">=", low)]
+            exprs = [comparisons[op](pl.col("amount"), pl.lit(value, dtype=dtype))
+                     .sum().alias(f"p{i}") for i, (op, value) in enumerate(small)]
+            oracle = s.to_frame().select(exprs).row(0)
             for route in self.routes:
                 for op, compare in comparisons.items():
                     for scalar in (low, mid, high):
@@ -213,6 +220,9 @@ class PolarsSelectionTest(unittest.TestCase):
                 expected = tuple(comparisons[op](s, value).sum() for op, value in specs)
                 with mp.prepare_count_where(s, None, execution=route) as key:
                     self.assertEqual(key.count_where_many(iter(specs)), expected)
+                    for count in range(2, 9):
+                        with self.subTest(dtype=dtype, route=route, predicates=count):
+                            self.assertEqual(key.count_where_many(small[:count]), oracle[:count])
 
     def test_filter_where_nulls_empty_and_independent_chunks(self):
         key = pl.concat([pl.Series("key", [4, 0, None, -1]), pl.Series("key", [5, 1, None])], rechunk=False)
@@ -560,7 +570,7 @@ class PolarsSelectionTest(unittest.TestCase):
             expected = tuple(operators[op](s, value).sum() for op, value in specs)
             for route in self.routes:
                 with mp.prepare_count_where(s, None, execution=route) as prepared:
-                    for count in (0, 1, 2, 8, 9, 513, len(specs)):
+                    for count in (*range(10), 513, len(specs)):
                         with self.subTest(route=route, rows=len(s), predicates=count):
                             before = self.context.counters()
                             actual = prepared.count_where_many(specs[:count])
@@ -588,6 +598,34 @@ class PolarsSelectionTest(unittest.TestCase):
                 self.assertEqual(prepared.count_where_many([("==", 1)]), (1,))
             with self.assertRaises(RuntimeError):
                 prepared.count_where_many([])
+
+    def test_prepared_small_counts_tile_and_chunk_tails(self):
+        # Mix chunks on either side of SIMD-group and threadgroup boundaries.
+        lengths = (255, 256, 257, 2047, 2048, 2049)
+        data = np.arange(sum(lengths), dtype=np.int64) - 1024
+        full = pl.Series("k", data)
+        parts = []
+        start = 0
+        for i, length in enumerate(lengths):
+            values = data[start:start + length]
+            mask = None if i % 2 else values % 7 == 0
+            parts.append(pl.from_arrow(pa.array(values, mask=mask)).rename("k"))
+            start += length
+        ragged = pl.concat(parts, rechunk=False)
+        self.assertEqual([len(chunk) for chunk in ragged.get_chunks()], list(lengths))
+        comparisons = [(">=", operator.ge, -1), ("!=", operator.ne, 3999), ("==", operator.eq, -512),
+                       ("<=", operator.le, -2), (">", operator.gt, 100), ("<", operator.lt, -500),
+                       ("==", operator.eq, -512), ("<", operator.lt, -513)]
+        specs = [(op, value) for op, _, value in comparisons]
+        exprs = [compare(pl.col("k"), value).sum().alias(f"p{i}")
+                 for i, (_, compare, value) in enumerate(comparisons)]
+        for key in (full, ragged):
+            expected = key.to_frame().select(exprs).row(0)
+            for route in self.routes:
+                with mp.prepare_count_where(key, None, execution=route) as prepared:
+                    for count in range(2, 9):
+                        with self.subTest(chunks=key.n_chunks(), route=route, predicates=count):
+                            self.assertEqual(prepared.count_where_many(specs[:count]), expected[:count])
 
     def test_prepared_count_handle_ownership(self):
         values = np.arange(6, 10, dtype=np.int32)

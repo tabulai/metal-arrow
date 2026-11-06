@@ -1395,17 +1395,19 @@ void scalar_predicate_count(ma_context* ctx) {
         CHECK(after.gpu_operations == before.gpu_operations + 1);
         CHECK(after.gpu_dispatches == before.gpu_dispatches + nonempty);
         CHECK(after.gpu_command_buffers == before.gpu_command_buffers + nonempty);
-        // The shader-validation run covers both omitted all-null values and a
-        // directory with hundreds of empty chunks and sub-word tails.
-        std::array<uint64_t, options_batch.size()> cpu, gpu;
-        cpu.fill(UINT64_MAX);
-        gpu.fill(UINT64_MAX);
-        CHECK(ma_chunked_count_where_many(ctx, key, pointers.data(), pointers.size(), MA_EXECUTION_CPU, cpu.data()) == MA_OK);
-        CHECK(ma_chunked_count_where_many(ctx, key, pointers.data(), pointers.size(), MA_EXECUTION_GPU, gpu.data()) == MA_OK);
-        CHECK(cpu == gpu && gpu.front() == expected && gpu.back() == 0);
-        const auto batched = counters(ctx);
-        CHECK(batched.gpu_dispatches == after.gpu_dispatches + nonempty);
-        CHECK(batched.gpu_command_buffers == after.gpu_command_buffers + nonempty);
+        // Run both small-batch and histogram paths under shader validation,
+        // including omitted all-null values and hundreds of sub-word tails.
+        for (const size_t n : {size_t{2}, size_t{8}, pointers.size()}) {
+            std::vector<uint64_t> cpu(n, UINT64_MAX), gpu(n, UINT64_MAX);
+            CHECK(ma_chunked_count_where_many(ctx, key, pointers.data(), n, MA_EXECUTION_CPU, cpu.data()) == MA_OK);
+            const auto start = counters(ctx);
+            CHECK(ma_chunked_count_where_many(ctx, key, pointers.data(), n, MA_EXECUTION_GPU, gpu.data()) == MA_OK);
+            CHECK(cpu == gpu && gpu.front() == expected);
+            if (n > 2) CHECK(gpu.back() == 0);
+            const auto end = counters(ctx);
+            CHECK(end.gpu_dispatches == start.gpu_dispatches + nonempty);
+            CHECK(end.gpu_command_buffers == start.gpu_command_buffers + nonempty);
+        }
         ma_chunked_release(key);
     };
     std::vector<ma_column*> fragmented;
