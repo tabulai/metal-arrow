@@ -178,22 +178,54 @@ inline bool ma_read_count_key(constant MAFilterCountParams& p, device const MACh
     return true;
 }
 
-template <typename T, typename U>
+// A lane owns one Arrow validity byte and its eight keys. Keep those keys in
+// registers while each predicate votes an eight-bit mask against the same byte.
+template <bool Equality, typename T>
+inline uint ma_match_byte(thread const T* keys, T scalar) {
+    uint mask = 0;
+    #pragma unroll
+    for (uint j = 0; j < MA_COUNT_LANE_ROWS; ++j)
+        mask |= uint(Equality ? keys[j] == scalar : keys[j] <= scalar) << j;
+    return mask;
+}
+
+template <uint Capacity, typename T, typename U>
 inline void ma_count_many_small(constant MAInlinePredicateParams& p, device const MAChunk* chunks,
                                 device atomic_uint* result, threadgroup uint* partials,
                                 uint index, uint tid, ushort lane, ushort group) {
-    uint selected[MA_INLINE_PREDICATES] = {};
-    const ulong stride = ulong(p.work.groups) * MA_GPU_SIMD_GROUPS;
-    for (ulong word = index / MA_GPU_SIMD_WIDTH; word < p.work.words; word += stride) {
-        T value;
-        if (!ma_read_count_key(p.work, chunks, word, lane, value)) continue;
+    uint selected[Capacity] = {};
+    const uint stride = p.work.groups * MA_GPU_SIMD_GROUPS;
+    for (ulong tile = index / MA_GPU_SIMD_WIDTH; tile < p.work.words; tile += stride) {
+        // Chunk starts are measured in SIMD tiles, so every lane shares this
+        // lookup even at a boundary between short, independently padded chunks.
+        const uint c = p.work.chunks == 1 ? 0 : ma_find(chunks, p.work.chunks, tile);
+        device const MAChunk& chunk = chunks[c];
+        const uint tile_row = uint(tile - chunk.first) * MA_COUNT_SIMD_ROWS;
+        const uint first = tile_row + lane * MA_COUNT_LANE_ROWS;
+        const uint rows = uint(chunk.rows);
+        if (first >= rows) continue;
+        const uint available = min(rows - first, MA_COUNT_LANE_ROWS);
+        const uint validity = chunk.validity ? chunk.validity[first / 8] : 0xffu;
+        const uint valid = validity & ((1u << available) - 1u);
+        if (!valid) continue;
+        device const T* values = (device const T*)chunk.values + first;
+        T keys[MA_COUNT_LANE_ROWS] = {};
+        if (available == MA_COUNT_LANE_ROWS) {
+            #pragma unroll
+            for (uint j = 0; j < MA_COUNT_LANE_ROWS; ++j) keys[j] = values[j];
+        } else {
+            for (uint j = 0; j < available; ++j) keys[j] = values[j];
+        }
         #pragma unroll
-        for (uint i = 0; i < MA_INLINE_PREDICATES; ++i) {
-            if (i < p.count)
-                selected[i] += uint(ma_compare_integer(value, as_type<T>(U(p.scalars[i])), p.ops[i]));
+        for (uint i = 0; i < Capacity; ++i) {
+            const T scalar = as_type<T>(U(p.scalars[i]));
+            const uint mask = (p.equality & (1u << i)) ? ma_match_byte<true>(keys, scalar)
+                                                      : ma_match_byte<false>(keys, scalar);
+            selected[i] += popcount(mask & valid);
         }
     }
-    for (uint i = 0; i < p.count; ++i) {
+    #pragma unroll
+    for (uint i = 0; i < Capacity; ++i) {
         const uint subtotal = simd_sum(selected[i]);
         if (lane == 0) partials[i * MA_GPU_SIMD_GROUPS + group] = subtotal;
     }
@@ -241,7 +273,9 @@ inline void ma_count_many_bins(constant MAPredicateBinsParams& p, device const M
                 uint index [[thread_position_in_grid]], uint tid [[thread_index_in_threadgroup]],           \
                 ushort lane [[thread_index_in_simdgroup]], ushort group [[simdgroup_index_in_threadgroup]]) { \
         threadgroup uint partials[MA_INLINE_PREDICATES * MA_GPU_SIMD_GROUPS];                               \
-        ma_count_many_small<T, U>(p, chunks, result, partials, index, tid, lane, group);                    \
+        if (p.count <= 2) ma_count_many_small<2, T, U>(p, chunks, result, partials, index, tid, lane, group); \
+        else if (p.count <= 4) ma_count_many_small<4, T, U>(p, chunks, result, partials, index, tid, lane, group); \
+        else ma_count_many_small<8, T, U>(p, chunks, result, partials, index, tid, lane, group);             \
     }                                                                                                      \
     kernel void ma_count_many_bins_##SUFFIX(constant MAPredicateBinsParams& p [[buffer(0)]],               \
                 device const MAChunk* chunks [[buffer(1)]], constant ulong* thresholds [[buffer(2)]],      \

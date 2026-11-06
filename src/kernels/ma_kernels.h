@@ -306,7 +306,7 @@ struct MAPredicateParams {
 // Count true, valid Boolean mask bits. Bindings: 1 mask chunk table ordered
 // by each chunk's first packed word, 2 zero-initialized atomic uint result.
 struct MAFilterCountParams {
-    ma_u64 words;    // sum of ceil(rows / 32) over chunks
+    ma_u64 words;    // sum of ceil(rows / unit) over chunks (usually 32 rows per unit)
     ma_u32 chunks;   // nonempty chunks
     ma_u32 groups;   // threadgroups in the grid-stride reduction
 };
@@ -321,14 +321,15 @@ struct MAPredicateCountParams {
 };
 
 // Fused small-batch comparison. Bindings: 1 chunk table, 2 zeroed counts.
-// Each thread holds one subtotal per predicate and loads each valid key once.
+// Chunk table offsets and work.words are measured in MA_COUNT_SIMD_ROWS tiles.
 #define MA_INLINE_PREDICATES 8u
+#define MA_COUNT_LANE_ROWS 8u
+#define MA_COUNT_SIMD_ROWS (MA_GPU_SIMD_WIDTH * MA_COUNT_LANE_ROWS)
 struct MAInlinePredicateParams {
     MAFilterCountParams work;
     ma_u64 scalars[MA_INLINE_PREDICATES];
-    ma_u32 ops[MA_INLINE_PREDICATES];
+    ma_u32 equality; // bit i selects ==, otherwise <=; the host handles complements
     ma_u32 count;
-    ma_u32 reserved;
 };
 
 // Larger batches partition valid keys into 2 * distinct + 1 disjoint bins:

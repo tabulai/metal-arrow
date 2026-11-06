@@ -13,15 +13,15 @@ struct CountInput {
     std::vector<MTL::Buffer*> resources;
 };
 
-CountInput count_input(ma_context* context, const ChunkedView& input, bool integers) {
-    // Index the chunk table by local 32-row words. Each word belongs to one
+CountInput count_input(ma_context* context, const ChunkedView& input, bool integers, uint32_t unit_rows = 32) {
+    // Index the chunk table by local work units. Each unit belongs to one
     // physical bitmap, including when a chunk ends in the middle of a byte.
     uint64_t words = 0;
     std::vector<int64_t> first_word;
     first_word.reserve(input.chunks->size());
     for (const auto& chunk : *input.chunks) {
         first_word.push_back(static_cast<int64_t>(words));
-        words += groups(static_cast<uint64_t>(chunk->length), 32);
+        words += groups(static_cast<uint64_t>(chunk->length), unit_rows);
     }
     CountInput source;
     source.table = make_table(context, arrays_of(*input.chunks), first_word.data(),
@@ -81,23 +81,43 @@ void count_where_many(ma_context* context, const ChunkedView& key, const std::ve
         record_gpu(context, 1, 0, 0, 0);
         return;
     }
-    const auto source = count_input(context, key, true);
+    const bool small = predicates.size() <= MA_INLINE_PREDICATES;
+    const auto source = count_input(context, key, true, small ? MA_COUNT_SIMD_ROWS : 32u);
     Batch batch(context);
     batch.use(source.resources);
-    if (predicates.size() <= MA_INLINE_PREDICATES) {
+    if (small) {
         MAInlinePredicateParams params{};
         params.work = source.work;
         params.count = static_cast<uint32_t>(predicates.size());
+        // Canonicalize six operators to equality or an inclusive upper bound.
+        // The prepared column has an exact null count for every physical chunk.
+        uint64_t valid = rows;
+        for (const auto& chunk : *key.chunks) valid -= static_cast<uint64_t>(chunk->null_count);
+        const auto bits = key.schema->layout.byte_width * 8;
+        const uint64_t minimum = key.schema->format[0] >= 'a' ? UINT64_MAX << (bits - 1) : 0;
+        uint32_t complement = 0;
         for (size_t i = 0; i < predicates.size(); ++i) {
-            params.scalars[i] = predicates[i].scalar;
-            params.ops[i] = predicates[i].op;
+            const auto [op, scalar] = predicates[i];
+            const bool strict = op == MA_COMPARE_LT || op == MA_COMPARE_GE;
+            params.scalars[i] = scalar - uint64_t(strict);
+            if (op == MA_COMPARE_EQ || op == MA_COMPARE_NE) params.equality |= 1u << i;
+            bool invert = op == MA_COMPARE_NE || op == MA_COMPARE_GT || op == MA_COMPARE_GE;
+            // At the type minimum, subtracting one wraps to its maximum. The
+            // inclusive comparison then matches every valid row, so reverse it.
+            if (strict && scalar == minimum) invert = !invert;
+            if (invert) complement |= 1u << i;
         }
         auto result = allocate(context, predicates.size() * sizeof(uint32_t), Fill::zero);
         const std::string name = "ma_count_many_small_" + key.schema->format;
         batch.dispatch(name.c_str(), params, {bind_new(source.table.entries, context), bind_new(result, context)},
                        source.work.groups);
         batch.commit_and_wait();
-        for (size_t i = 0; i < predicates.size(); ++i) out[i] = word(result, context, i);
+        const auto* counts = read(result.get(), context).data;
+        for (size_t i = 0; i < predicates.size(); ++i) {
+            uint32_t count;
+            std::memcpy(&count, counts + i * sizeof(count), sizeof(count));
+            out[i] = (complement & (1u << i)) ? valid - count : count;
+        }
     } else {
         const PredicateBins bins(predicates, key.schema->format[0] >= 'a');
         const auto distinct = static_cast<uint32_t>(bins.thresholds.size());

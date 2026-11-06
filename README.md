@@ -218,9 +218,18 @@ PYTHONPATH=python python3 -B -m bench.polars_poc.count_where --rows 1M,4M,16M --
 PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --rows 1M,4M,16M --predicates 1,2,3,4,5,6,7,8,10,12,16,24,32,48,64 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --fused --rows 1M,4M,16M --predicates 1,2,4,8,16,32,64,128,256 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --predicates 2,3,4,5,6,7,8 --warmup 3 --repeat 31
 ```
 
-On a 16.8M-row IPC-backed frame, guarded zero-copy Metal first beat a single
+For batches of two through eight predicates, Metal now compares eight keys per
+lane using one validity byte. At 16.8M rows and eight predicates on the M4 Max,
+this cut zero-copy GPU time from 3.25 to 0.36 ms in a matched sweep. Including
+fresh import and readback, the call took 3.22 ms versus 2.88 ms for one Polars
+query. Polars led throughout the 2–8 range at 4.2M and 16.8M rows in both
+seeded sweeps. The winner at 1.05M rows varied between runs.
+[Measurements and input controls](docs/PROGRESS.md#2026-11-06--small-batches-of-fused-integer-predicates)
+
+In the earlier full-range sweep on a 16.8M-row IPC-backed frame, guarded zero-copy Metal first beat a single
 Polars query at 12 and 14 predicates in two runs. Registering fresh IPC owners
 for the first time put the crossover at 15 for both zero-copy and copying
 Metal imports. All three routes used the same four-chunk key. With ordinary
