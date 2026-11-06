@@ -58,15 +58,22 @@ def _physical_key(context, column, capture=None):
     # dictionary tree would validate and copy every code through the generic
     # dictionary importer before copying that same key's physical leaf.
     encoded = column if dictionary else pc.dictionary_encode(_snapshot(context, column))
+    detached = []
     for chunk in encoded.chunks:
+        # Validate the detached labels that will actually be returned. Their
+        # source buffers can change during the much larger row-code snapshot.
         chunk.dictionary.validate(full=True)
-    codes, labels = _category_codes(encoded)
+        labels = pa.concat_arrays([chunk.dictionary])
+        labels.validate(full=True)
+        detached.append(pa.DictionaryArray.from_arrays(chunk.indices, labels,
+                                                       ordered=encoded.type.ordered, safe=False))
+    codes, labels = _category_codes(pa.chunked_array(detached, type=encoded.type))
     physical = _one(_snapshot(context, codes, capture))
     limits = pc.min_max(physical).as_py()
     low, high = limits["min"], limits["max"]
     if low is not None and (low < 0 or high >= len(labels)):
         raise NativeError(f.EINVAL, "categorical code outside declared domain")
-    return physical, pa.concat_arrays([labels])
+    return physical, labels
 
 
 def _numpy_data(array):

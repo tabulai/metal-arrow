@@ -78,6 +78,26 @@ class GroupAggregateTest(unittest.TestCase):
         with self.assertRaises((ValueError, ma.NativeError)):
             ma.group_aggregate(frame, "key", plan)
 
+    def test_label_mutation_during_code_snapshot(self):
+        from metal_arrow import _aggregate
+        backing = bytearray(b"ab")
+        labels = pa.Array.from_buffers(pa.string(), 2, [None, pa.py_buffer(np.array([0, 1, 2], np.int32)),
+                                                       pa.py_buffer(backing)])
+        codes = pa.array([1, 0, 1], type=pa.int8())
+        table = pa.table({"key": pa.DictionaryArray.from_arrays(codes, labels),
+                          "v": pa.array([2, 7, 4], type=pa.int32())})
+        original = _aggregate._snapshot
+
+        def mutate_then_copy(context, column, capture=None):
+            backing[1] = ord("a")
+            return original(context, column, capture)
+
+        with patch.object(_aggregate, "_snapshot", side_effect=mutate_then_copy):
+            answer = ma.group_aggregate(table, "key", {"sum": ("v", "sum")}, output="pandas")
+        self.assertEqual(answer.to_dict("list"), {"key": ["b", "a"], "sum": [6, 7]})
+        with self.assertRaises(ValueError):
+            ma.group_aggregate(table, "key", {"sum": ("v", "sum")})
+
     def test_unmasked_single_key_reuses_captured_buffers(self):
         from metal_arrow import primitives
         if not hasattr(ma.get_context().lib, "ma_column_get_values_buffer"):
