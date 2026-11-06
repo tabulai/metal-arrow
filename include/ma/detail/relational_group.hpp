@@ -25,6 +25,7 @@ GroupOutput finish_group_max_minus_min_i32(ma_context*, const ChunkedView& keys,
                                           BufferPtr differences, BufferPtr validity, uint64_t count, uint64_t nulls);
 }
 namespace ma::detail::gpu {
+relational::GroupOutput group_sum_codes_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t);
 std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool checked);
 relational::CodePairOutput group_sum_codes2_i32(ma_context*, const ChunkedView& key0, const ChunkedView& key1,
                                                const ChunkedView& values, uint32_t card0, uint32_t card1);

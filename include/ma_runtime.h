@@ -340,6 +340,27 @@ ma_status ma_cpu_segment_reduce(ma_context*, const ma_fixed_width_view* offsets,
                                 const ma_segment_reduce_options*, ma_execution,
                                 ma_fixed_width_result* out);
 
+/* One slot per nonnegative group code. For an observed group, first is its
+ * zero-based first source row. Vacant slots have zero in every field. */
+typedef struct ma_group_reduce_slot {
+    uint32_t first, count;
+    int64_t sum_a, sum_b;
+    double sum_v;
+} ma_group_reduce_slot;
+/* Fused grouped reductions over contiguous all-valid int32 keys, two int32
+ * measures and one float64 measure. All four views have equal length < 2^32.
+ * cardinality is in [1, 2^20]. A key outside the domain returns MA_EINVAL.
+ * NaN input or a validity bitmap returns MA_ENOTSUP. Binary64 sums follow
+ * the same 64-position tree as ma_cpu_segment_reduce, in original row order
+ * within each group. Infinities and signed zeros retain IEEE semantics.
+ * The forced GPU route uses a stable partition and native CPU binary64
+ * reduction. Other execution modes return MA_ENOTSUP. The returned buffer
+ * contains cardinality slots and belongs to the caller. */
+ma_status ma_group_reduce_i32x2_f64(ma_context*, const ma_fixed_width_view* keys,
+                                    const ma_fixed_width_view* a, const ma_fixed_width_view* b,
+                                    const ma_fixed_width_view* v, uint32_t cardinality,
+                                    ma_execution, ma_buffer** slots);
+
 #ifdef __cplusplus
 }
 #endif

@@ -296,6 +296,9 @@ def load(path=None):
         "ma_table_dictionary_decode": [v, v, p(c.c_int64), c.c_int64, c.c_int, p(v)],
     }
     # Selection benchmarks also load archived libraries from earlier prototypes.
+    if hasattr(lib, "ma_group_reduce_i32x2_f64"):
+        signatures["ma_group_reduce_i32x2_f64"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
+                                                    p(FixedWidthView), c.c_uint32, c.c_int, p(v)]
     if hasattr(lib, "ma_column_get_values_buffer"):
         signatures["ma_column_get_values_buffer"] = [v, p(v)]
     if hasattr(lib, "ma_column_import_integer_nocopy"):
@@ -313,6 +316,8 @@ def load(path=None):
         signatures["ma_chunked_group_sum_codes2_i32"] = [
             v, v, v, v, c.c_uint32, c.c_uint32, c.c_int, p(v), p(v), p(v),
         ]
+    if hasattr(lib, "ma_chunked_group_sum_codes_i32"):
+        signatures["ma_chunked_group_sum_codes_i32"] = [v, v, v, c.c_uint32, c.c_int, p(v), p(v)]
     if hasattr(lib, "ma_chunked_group_top2_positions_f64"):
         signatures["ma_chunked_group_top2_positions_f64"] = [v, v, v, c.c_uint32, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_group_max_minus_min_i32"):

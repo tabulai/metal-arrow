@@ -16,20 +16,31 @@ GroupOutput finish_groups(ma_context* context, const ChunkedView& keys, const Ch
     BufferPtr key_buffer, sum_buffer;
     if (count) {
         std::sort(groups, groups + count, [](const Group& a, const Group& b) { return a.first < b.first; });
-        const auto bytes = cpu::multiply(count, sizeof(int64_t), "group output size overflow");
-        const auto capacity = cpu::multiply(padded_capacity(bytes, context), 2, "group output capacity overflow");
+        const auto width = keys.schema->layout.byte_width;
+        const auto key_bytes = cpu::multiply(count, width, "group key output size overflow");
+        const auto sum_bytes = cpu::multiply(count, sizeof(int64_t), "group sum output size overflow");
+        const auto capacity = cpu::add(padded_capacity(key_bytes, context), padded_capacity(sum_bytes, context),
+                                       "group output capacity overflow");
         auto reservation = reserve(context, capacity);
-        key_buffer = allocate_reserved(context, reservation, bytes, Fill::unfilled);
-        sum_buffer = allocate_reserved(context, reservation, bytes, Fill::unfilled);
-        auto* out_keys = reinterpret_cast<int64_t*>(mutable_data(key_buffer.get()));
+        key_buffer = allocate_reserved(context, reservation, key_bytes, Fill::unfilled);
+        sum_buffer = allocate_reserved(context, reservation, sum_bytes, Fill::unfilled);
+        auto* out_keys = mutable_data(key_buffer.get());
         auto* out_sums = reinterpret_cast<uint64_t*>(mutable_data(sum_buffer.get()));
         for (uint64_t i = 0; i < count; ++i) {
-            out_keys[i] = groups[i].key;
+            // Observed keys always fit their source width; Arrow is little-endian.
+            std::memcpy(out_keys + i * width, &groups[i].key, width);
             out_sums[i] = static_cast<uint64_t>(groups[i].sum);
         }
     }
+    auto sum_type = values.schema;
+    if (sum_type->format != "l") {
+        auto widened = std::make_shared<Schema>(*sum_type);
+        widened->format = "l";
+        widened->layout = {LayoutKind::Fixed, sizeof(int64_t)};
+        sum_type = std::move(widened);
+    }
     return {make_column(context, result_array(context, keys.schema, count, 0, nullptr, std::move(key_buffer))),
-            make_column(context, result_array(context, values.schema, count, 0, nullptr, std::move(sum_buffer)))};
+            make_column(context, result_array(context, std::move(sum_type), count, 0, nullptr, std::move(sum_buffer)))};
 }
 
 namespace {
@@ -212,6 +223,26 @@ ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const
     return finish_top2_positions(context, std::move(output), count);
 }
 
+GroupOutput cpu_single_code(ma_context* context, const ChunkedView& keys, const ChunkedView& values,
+                            uint32_t cardinality) {
+    const auto key_rows = rows_of(keys), value_rows = rows_of(values);
+    if (!key_rows.length()) return finish_groups(context, keys, values, nullptr, 0, false);
+    Cursor key_cursor(context, key_rows), value_cursor(context, value_rows);
+    Scratch<Group> table(context, cardinality);
+    for (uint64_t row = 0; row < key_rows.length(); ++row) {
+        const auto code = code_at(key_cursor.at(row), keys.schema->layout.byte_width, cardinality);
+        if (code < 0) continue;
+        Group& group = table[code];
+        if (!group.first) group = {row + 1, code, 0};
+        const auto value = value_cursor.at(row);
+        if (!value.null()) group.sum += signed_value(value.values + 4 * value.row, 4);
+    }
+    uint32_t used = 0;
+    for (uint32_t code = 0; code < cardinality; ++code)
+        if (table[code].first) table[used++] = table[code];
+    return finish_groups(context, keys, values, table.data(), used, false);
+}
+
 CodePairOutput cpu_code_pairs(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
                               const ChunkedView& values, uint32_t card0, uint32_t card1) {
     const auto rows0 = rows_of(key0), rows1 = rows_of(key1), rowsv = rows_of(values);
@@ -380,5 +411,28 @@ extern "C" ma_status ma_chunked_group_sum_codes2_i32(ma_context* context, const 
         *group_key0 = result.first.release();
         *group_key1 = result.second.release();
         *sums = result.sums.release();
+    });
+}
+
+extern "C" ma_status ma_chunked_group_sum_codes_i32(ma_context* context, const ma_chunked_column* keys,
+        const ma_chunked_column* values, uint32_t cardinality, ma_execution execution,
+        ma_column** group_keys, ma_column** sums) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!group_keys || !sums || group_keys == sums)
+            throw Error(MA_EINVAL, "single-code group sum requires two distinct output locations");
+        const bool gpu = cpu::gpu_route(execution);
+        const auto k = chunked_data(keys, context), v = chunked_data(values, context);
+        relational::require_code_type(k);
+        if (v.schema->format != "i" || v.schema->dictionary || extension(*v.schema))
+            throw Error(MA_ENOTSUP, "single-code group sum requires plain int32 values");
+        if (k.offsets->back() != v.offsets->back())
+            throw Error(MA_EINVAL, "single-code group sum key and value lengths differ");
+        if (!cardinality || cardinality > MA_GROUP_CODE_MAX_GROUPS || k.offsets->back() > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "single-code group sum supports 1 to 256 categories and fewer than 2^32 rows");
+        auto result = gpu ? gpu::group_sum_codes_i32(context, k, v, cardinality)
+                          : relational::cpu_single_code(context, k, v, cardinality);
+        *group_keys = result.first.release();
+        *sums = result.second.release();
     });
 }

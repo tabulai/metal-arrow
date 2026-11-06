@@ -212,8 +212,12 @@ For multiple keys, pass their names as a list. Each call snapshots the selected
 pandas columns and returns observed groups in order of first appearance.
 Rows with missing keys are dropped. Sums and means skip missing measures
 independently, while `size` counts every row in the group. Integer sums widen
-to int64. Floating-point sums and means use the native CPU reducer after Metal
-groups the rows. The M1 Ultra comparison measures all eight supported H2O
+to int64. For a small categorical domain, a Metal threadgroup now sums a tile
+of rows before merging each observed key. When a dense int32 key groups two
+int32 measures and a float64 measure, Metal computes both integer sums, group
+sizes, and first-row positions together. The CPU adds each group’s float64
+values using the same 64-position blocks and pairwise tree as the segmented
+reducer. The M1 Ultra comparison measures all eight supported H2O
 queries from pandas input through a complete pandas result at both 10M and
 100M rows. [Full suite, timings and replay](bench/results/h2o-full-pandas-m1-ultra-2026-11-06/README.md)
 

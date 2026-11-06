@@ -71,6 +71,48 @@ std::pair<ColumnPtr, ColumnPtr> group_sum_i64(ma_context* context, const Chunked
     return result;
 }
 
+relational::GroupOutput group_sum_codes_i32(ma_context* context, const ChunkedView& keys, const ChunkedView& values,
+                                            uint32_t cardinality) {
+    static_assert(MA_GROUP_CODE_MAX_GROUPS <= MA_GPU_THREADS);
+    const uint64_t rows = static_cast<uint64_t>(keys.offsets->back());
+    require_gpu(context, rows);
+    if (!rows) {
+        auto result = relational::finish_groups(context, keys, values, nullptr, 0, false);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    const auto width = static_cast<uint32_t>(keys.schema->layout.byte_width);
+    auto slots = allocate(context, uint64_t{cardinality} * sizeof(MACodePairSlot), Fill::zero);
+    {
+        std::vector<MTL::Buffer*> resources;
+        const auto k = make_table(context, arrays_of(*keys.chunks), keys.offsets->data(), width, resources);
+        const auto v = make_table(context, arrays_of(*values.chunks), values.offsets->data(), 4, resources);
+        const auto error = allocate(context, sizeof(uint32_t), Fill::zero);
+        const MACodeSumParams params{static_cast<uint32_t>(rows), cardinality, k.count, v.count, width, 0};
+        const bool contiguous = k.count == 1 && v.count == 1 && !k.validity && !v.validity;
+        const auto name = contiguous ? kernel("ma_single_code_sum_w", width) : "ma_single_code_sum_chunked";
+        Batch batch(context);
+        batch.use(resources);
+        batch.dispatch(name.c_str(), params, {bind_new(k.entries, context), bind_new(v.entries, context),
+                       bind_new(slots, context), bind_new(error, context)}, groups(rows, MA_GROUP_TILE));
+        batch.commit_and_wait();
+        if (word(error, context)) throw Error(MA_EINVAL, "categorical code outside declared domain");
+    }
+    const auto* cells = reinterpret_cast<const MACodePairSlot*>(read(slots.get(), context).data);
+    Scratch<relational::Group> found(context, cardinality);
+    uint32_t used = 0;
+    for (uint32_t code = 0; code < cardinality; ++code) {
+        const auto& cell = cells[code];
+        if (!cell.first_inv) continue;
+        const uint64_t bits = (uint64_t{cell.hi} << 32) | cell.lo;
+        found[used++] = {uint64_t{~cell.first_inv} + 1, code, std::bit_cast<int64_t>(bits)};
+    }
+    slots.reset();
+    auto result = relational::finish_groups(context, keys, values, found.data(), used, false);
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
 relational::CodePairOutput group_sum_codes2_i32(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
                                                 const ChunkedView& values, uint32_t card0, uint32_t card1) {
     const auto rows = static_cast<uint64_t>(values.offsets->back());

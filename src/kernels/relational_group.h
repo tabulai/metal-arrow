@@ -15,6 +15,9 @@ struct MACodePairParams {
     ma_u32 rows, card0, card1, key0_chunks;
     ma_u32 key1_chunks, value_chunks, key0_width, key1_width;
 };
+struct MACodeSumParams {
+    ma_u32 rows, cardinality, key_chunks, value_chunks, key_width, reserved;
+};
 #ifdef __METAL_VERSION__
 using ma_group_word = metal::atomic_uint;
 #else
@@ -34,5 +37,6 @@ static_assert(sizeof(MAGroupSumParams) == 24);
 static_assert(sizeof(MAGroupSlot) == 20);
 static_assert(sizeof(MACodePairParams) == 32);
 static_assert(sizeof(MACodePairSlot) == 12);
+static_assert(sizeof(MACodeSumParams) == 24);
 #endif
 #endif

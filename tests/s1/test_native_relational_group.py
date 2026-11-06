@@ -33,6 +33,9 @@ class GroupSumTests(NativeTableCase):
         cls.lib.ma_chunked_group_sum_codes2_i32.argtypes = [
             ptr, ptr, ptr, ptr, c.c_uint32, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr), c.POINTER(ptr)]
         cls.lib.ma_chunked_group_sum_codes2_i32.restype = c.c_int
+        cls.lib.ma_chunked_group_sum_codes_i32.argtypes = [
+            ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
+        cls.lib.ma_chunked_group_sum_codes_i32.restype = c.c_int
         cls.lib.ma_chunked_group_top2_positions_f64.argtypes = [ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr)]
         cls.lib.ma_chunked_group_top2_positions_f64.restype = c.c_int
         cls.lib.ma_chunked_group_max_minus_min_i32.argtypes = [
@@ -58,6 +61,49 @@ class GroupSumTests(NativeTableCase):
         else:
             arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in (data[:cut], [], data[cut:])]
         return self.native_chunks(pa.chunked_array(arrays))
+
+    def test_single_code_tiles_signed_carries_first_seen_and_nulls(self):
+        # Cross both a 4096-row tile boundary and an incomplete final tile.
+        # The repeated positive/negative groups require multiple limb carries.
+        n = 12197
+        for dtype, last in [(pa.int8(), 119), (pa.int16(), 255), (pa.int32(), 255)]:
+            for fragmented in (False, True):
+                keys = ([last, 0, 3, 1] * (n // 4 + 1))[:n]
+                values = [2**31-1 if k in (last, 1) else -2**31 for k in keys]
+                if fragmented:
+                    keys[::9] = [None] * len(keys[::9])
+                    values = [None if k == 1 or i % 7 == 0 else v for i, (k, v) in enumerate(zip(keys, values))]
+                expected = {}
+                for k, v in zip(keys, values):
+                    if k is not None:
+                        expected[k] = expected.get(k, 0) + (v or 0)
+                key = self.group_input(keys, dtype, 137 if fragmented else None)
+                val = self.group_input(values, pa.int32(), 4095 if fragmented else None)
+                for mode in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+                    out, sums = c.c_void_p(), c.c_void_p()
+                    before = self.dispatches()
+                    self.ok(self.lib.ma_chunked_group_sum_codes_i32(
+                        self.context, key, val, last+1, mode, c.byref(out), c.byref(sums)))
+                    self.columns.extend([out.value, sums.value])
+                    self.assertEqual(self.dispatches() - before, int(mode == GPU))
+                    a, b = self.export_array(out.value)[0], self.export_array(sums.value)[0]
+                    self.assertEqual((a.type, b.type), (dtype, pa.int64()))
+                    self.assertEqual(list(zip(a.to_pylist(), b.to_pylist())), list(expected.items()))
+
+    def test_single_code_rejections_publish_neither_result(self):
+        for mode in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+            for raw, values, cardinality, status in [
+                    ([-1, 0], [5, 8], 256, EINVAL), ([0, 255], [3, None], 255, EINVAL),
+                    ([0], [8, 3], 1, EINVAL), ([1], [7], 0, ENOTSUP), ([1], [7], 257, ENOTSUP)]:
+                key = self.group_input(raw, pa.int16())
+                val = self.group_input(values, pa.int32())
+                out, sums = c.c_void_p(7), c.c_void_p(11)
+                self.assertEqual(self.lib.ma_chunked_group_sum_codes_i32(
+                    self.context, key, val, cardinality, mode, c.byref(out), c.byref(sums)), status)
+                self.assertEqual((out.value, sums.value), (7, 11))
+            self.assertEqual(self.lib.ma_chunked_group_sum_codes_i32(
+                self.context, key, val, 2, mode, c.byref(out), c.byref(out)), EINVAL)
+            self.assertEqual(out.value, 7)
 
     def compare_range(self, keys, a, b, cardinality, fragmented=False):
         groups = {}

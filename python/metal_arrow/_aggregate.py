@@ -10,6 +10,7 @@ import pyarrow.compute as pc
 from . import _ffi as f, _residency, primitives
 from ._context import NativeError, execution_route, get_context
 from ._pandas_segment import project_pandas
+from ._fused_group import fused_reductions
 from ._segment_native import retain_values, single_reductions
 from .relational import _category_codes, _index, _table
 
@@ -229,8 +230,10 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
     missing key; skip nulls and NaNs independently in sums and means. Size
     counts rows. An all-missing sum is zero and an all-missing mean is null.
     Integer sums widen to int64 and means return float64. Both routes support
-    fewer than 2**32 rows. Metal sorts the keys and reduces integer sums.
-    Float64 sums use the native CPU reducer. Choose output="pandas" for a
+    fewer than 2**32 rows. For dense nonnegative int32 keys, Metal can fuse
+    the counts and two int32 sums when a float64 sum or mean is also needed.
+    The CPU combines float64 values in their original positional reduction
+    tree. Other layouts use the segmented path. Choose output="pandas" for a
     DataFrame or keep the default Arrow Table.
     """
     if output not in ("arrow", "pandas"):
@@ -262,8 +265,12 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
         snapshots = {name: pa.chunked_array([key_lookup[name][0]]) if name in key_lookup
                      else _snapshot(context, selected[name], capture(name)) for name in measures}
         physical = [column for column, _ in key_data]
-        direct = (single_reductions(context, execution, physical[0], keys[0], snapshots, specs, buffers)
-                  if len(keys) == 1 else None)
+        direct = None
+        if len(keys) == 1:
+            args = (context, execution, physical[0], keys[0], snapshots, specs, buffers)
+            direct = fused_reductions(*args)
+            if direct is None:
+                direct = single_reductions(*args)
         if direct is not None:
             representatives, aggregates = direct
             name = keys[0]

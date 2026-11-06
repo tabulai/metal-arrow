@@ -373,19 +373,23 @@ def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_min
 def _dense_category_sum(codes, cards, values, execution):
     context = get_context()
     route = execution_route(context, execution)
-    native = _native(context, "ma_chunked_group_sum_codes2_i32")
     with context.lock, ExitStack() as resources:
         keys = [_acquire(context, resources, column) for column in codes]
         measure = _acquire(context, resources, values)
-        first, last = keys[0], keys[-1]
-        outputs = [c.c_void_p() for _ in range(3)]
-        # One key uses the diagonal of the two-code table. Both arguments
-        # point to the same snapshot and each observed code appears once.
-        context.check(native(context.handle, first, last, measure, cards[0], cards[-1], route,
-                             *(c.byref(out) for out in outputs)))
+        single = getattr(context.lib, "ma_chunked_group_sum_codes_i32", None) if len(keys) == 1 else None
+        if single is not None:
+            outputs = [c.c_void_p(), c.c_void_p()]
+            context.check(single(context.handle, keys[0], measure, cards[0], route,
+                                 c.byref(outputs[0]), c.byref(outputs[1])))
+        else:
+            native = _native(context, "ma_chunked_group_sum_codes2_i32")
+            # Older libraries use the diagonal of the two-code table for one key.
+            outputs = [c.c_void_p() for _ in range(3)]
+            context.check(native(context.handle, keys[0], keys[-1], measure, cards[0], cards[-1], route,
+                                 *(c.byref(out) for out in outputs)))
         for out in outputs:
             resources.callback(context.release, "column", out.value)
-        selected = (outputs[0], outputs[2]) if len(keys) == 1 else outputs
+        selected = [*outputs[:len(keys)], outputs[-1]]
         return [context.export_column(out.value) for out in selected]
 
 
@@ -468,8 +472,8 @@ def group_sum(table, by, value, *, overflow="checked", execution=None, output="a
     """Sum by an int64 key or one or two categorical keys, in first-observed order.
 
     An int64 key takes an int64 value. A single categorical key takes an
-    int32 value. Up to 256 categories use the dense two-code kernel with
-    one shared key snapshot. Larger domains widen codes and values to int64.
+    int32 value. Up to 256 categories use a dense grouped sum over the
+    original code width. Larger domains widen codes and values to int64.
     For two categorical keys, pass a list or tuple of
     two dictionary column names and an int32 value, with fewer than 2**32
     input rows. Up to 65,536 possible pairs use the dense two-code kernel.

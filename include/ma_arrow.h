@@ -302,6 +302,17 @@ ma_status ma_chunked_group_sum_codes2_i32(ma_context*, const ma_chunked_column* 
                                          uint32_t card0, uint32_t card1, ma_execution,
                                          ma_column** group_key0, ma_column** group_key1, ma_column** sums);
 
+/* Sum int32 values by a single bounded signed int8/int16/int32 code. Emit
+ * observed non-null keys in first-appearance order, in the input key width,
+ * and their exact int64 sums. Null values contribute zero. Every non-null
+ * code must be in [0, cardinality), even beside a null value (MA_EINVAL).
+ * Chunks may be independent. Supports 1..256 categories and fewer than 2^32
+ * rows. Publish both distinct output locations only on success. */
+#define MA_GROUP_CODE_MAX_GROUPS 256u
+ma_status ma_chunked_group_sum_codes_i32(ma_context*, const ma_chunked_column* keys,
+                                        const ma_chunked_column* values, uint32_t cardinality, ma_execution,
+                                        ma_column** group_keys, ma_column** sums);
+
 /* Return the zero-based uint64 positions of up to two rows per observed key.
  * Groups appear in ascending key order. Within a group, larger values win
  * and ties keep earlier rows. Signed zeros tie, and infinities participate.

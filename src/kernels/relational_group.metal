@@ -160,3 +160,58 @@ kernel void ma_code_pair_sum_general(constant MACodePairParams& p [[buffer(0)]],
     ma_code_pair_read(values, p.value_chunks, 4, row, value);
     ma_code_pair_add(slots[uint(a) * p.card1 + uint(b)], row, value);
 }
+
+// Modular addition across two atomic limbs. Carries from concurrent updates
+// commute; the signed int64 result is exact for fewer than 2^32 int32 values.
+template<typename Ptr>
+inline void ma_code_sum_add(Ptr low, Ptr high, uint a, uint b) {
+    if (a && atomic_fetch_add_explicit(low, a, memory_order_relaxed) > ~a) ++b;
+    if (b) atomic_fetch_add_explicit(high, b, memory_order_relaxed);
+}
+
+template<typename Code, bool contiguous>
+inline void ma_code_sum_tile(constant MACodeSumParams& p, device const MAChunk* keys, device const MAChunk* values,
+                             device MACodePairSlot* totals, device atomic_uint* error,
+                             threadgroup MACodePairSlot* local, uint tid, uint tile) {
+    threadgroup MACodePairSlot& my = local[tid];
+    atomic_store_explicit(&my.first_inv, 0u, memory_order_relaxed);
+    atomic_store_explicit(&my.lo, 0u, memory_order_relaxed);
+    atomic_store_explicit(&my.hi, 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const ulong end = min((ulong(tile) + 1) * MA_GROUP_TILE, ulong(p.rows));
+    for (ulong at = ulong(tile) * MA_GROUP_TILE + tid; at < end; at += MA_GPU_THREADS) {
+        int code = 0, value = 0;
+        if (contiguous) code = ((device const Code*)keys[0].values)[at];
+        else if (!ma_code_pair_read(keys, p.key_chunks, p.key_width, uint(at), code)) continue;
+        if (uint(code) >= p.cardinality) {
+            atomic_store_explicit(error, 1u, memory_order_relaxed);
+            continue;
+        }
+        threadgroup MACodePairSlot& dst = local[code];
+        atomic_fetch_max_explicit(&dst.first_inv, ~uint(at), memory_order_relaxed);
+        if (contiguous) value = ((device const int*)values[0].values)[at];
+        else if (!ma_code_pair_read(values, p.value_chunks, 4u, uint(at), value)) continue;
+        ma_code_sum_add(&dst.lo, &dst.hi, uint(value), 0u - uint(value < 0));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint first = atomic_load_explicit(&my.first_inv, memory_order_relaxed);
+    if (first) {
+        device MACodePairSlot& dst = totals[tid];
+        atomic_fetch_max_explicit(&dst.first_inv, first, memory_order_relaxed);
+        ma_code_sum_add(&dst.lo, &dst.hi, atomic_load_explicit(&my.lo, memory_order_relaxed),
+                        atomic_load_explicit(&my.hi, memory_order_relaxed));
+    }
+}
+
+#define MA_SINGLE_CODE_SUM(NAME, TYPE, CONTIGUOUS)                                                       \
+kernel void NAME(constant MACodeSumParams& p [[buffer(0)]], device const MAChunk* keys [[buffer(1)]],     \
+                 device const MAChunk* values [[buffer(2)]], device MACodePairSlot* totals [[buffer(3)]], \
+                 device atomic_uint* error [[buffer(4)]], uint tid [[thread_index_in_threadgroup]],      \
+                 uint tile [[threadgroup_position_in_grid]]) {                                          \
+    threadgroup MACodePairSlot local[MA_GPU_THREADS];                                                    \
+    ma_code_sum_tile<TYPE, CONTIGUOUS>(p, keys, values, totals, error, local, tid, tile);                  \
+}
+MA_SINGLE_CODE_SUM(ma_single_code_sum_w1, char, true)
+MA_SINGLE_CODE_SUM(ma_single_code_sum_w2, short, true)
+MA_SINGLE_CODE_SUM(ma_single_code_sum_w4, int, true)
+MA_SINGLE_CODE_SUM(ma_single_code_sum_chunked, int, false)
