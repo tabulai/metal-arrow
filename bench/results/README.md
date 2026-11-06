@@ -1,5 +1,11 @@
 # Recorded evidence
 
+Starting from a categorical pandas 3.0.5 frame, the optimized H2O Q7 path
+on the M1 Ultra took 13.30 ms at 10M rows and 150.43 ms at 100M rows,
+including pandas output. At 100M the previous Metal path took 603.93 ms,
+DuckDB 1,315.59 ms and PyArrow 1,818.71 ms.
+[Paired timings on both pandas versions, import profiles and replay](h2o-q7-import-m1-ultra-2026-11-06/README.md)
+
 At 100M prepared rows on the M1 Ultra, H2O Q7 grouped maximum minus minimum
 took 43.81 ms with fused Metal, 565.82 ms with the previous Metal sort,
 483.22 ms with DuckDB and 1,449.88 ms with PyArrow. From the same prepared

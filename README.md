@@ -213,6 +213,8 @@ The adapter reads the categorical codes and the requested measure columns
 directly. It takes fresh native snapshots on every call, so subsequent calls
 see edits to the frame. The default `output="arrow"` retains the Arrow-table
 return type and also benefits from the direct input path.
+The [M1 Ultra Q7 measurements](bench/results/h2o-q7-import-m1-ultra-2026-11-06/README.md)
+include pandas input conversion and result construction for Metal, DuckDB and PyArrow.
 
 The M4 Max benchmarks include conversion from ordinary pandas frames through
 the final pandas Series. The [paired speedup measurements](bench/results/pandas-dropin/r2-speedup-m4-max-2026-11-06/README.md)
