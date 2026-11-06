@@ -1,0 +1,196 @@
+"""Ordinary Polars frames with frozen P2 inputs and independent NumPy result oracles."""
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pyarrow as pa
+
+
+_WORKLOADS = Path(__file__).resolve().parents[1] / "workloads"
+_MANIFEST = json.loads((_WORKLOADS / "polars-relational-star.json").read_text())
+_P2 = json.loads((_WORKLOADS / _MANIFEST["input_manifest"]).read_text())
+SIZES = tuple(_MANIFEST["input_cases"])
+_BLOCK = 1 << 18
+_MISSING = int(np.iinfo(np.int64).min)
+_SCHEMAS = {
+    "star": [("region_id", pl.Int64), ("rows", pl.UInt32), ("valid", pl.UInt32), ("revenue", pl.Int64)],
+    "enriched": [("customer_id", pl.Int64), ("amount", pl.Int64), ("region_id", pl.Int64)],
+    "drop_null": [("region_id", pl.Int64), ("revenue", pl.Int64)],
+}
+
+
+def _series(name, values, bounds, missing=None):
+    chunks = []
+    for start, stop in zip(bounds, bounds[1:]):
+        mask = None if missing is None else missing[start:stop]
+        chunks.append(pa.array(values[start:stop], mask=mask))
+    # Construct columns separately. An Arrow table aligns record batches across columns.
+    return pl.from_arrow(pa.chunked_array(chunks), rechunk=False).rename(name)
+
+
+def make_frames(size):
+    """Construct ordinary, independently chunked Int64 columns, without scanning an oracle."""
+    case = _P2["cases"][size]
+    n, d = case["fact_rows"], case["dimension_rows"]
+    rng = np.random.Generator(np.random.PCG64(_P2["generator"]["seed"]))
+    dim_keys = np.arange(d, dtype=np.int64)
+    rng.shuffle(dim_keys)
+    regions = rng.integers(0, min(d, 128), d, dtype=np.int64)
+    customers = rng.integers(0, d + d // 8, n, dtype=np.int64)
+    amounts = rng.integers(-4096, 4097, n, dtype=np.int64)
+    missing = np.zeros(n, dtype=np.bool_)
+    missing[::31] = True
+    bounds = case["arrow_chunk_boundaries"]
+    fact = pl.DataFrame([
+        _series("customer_id", customers, bounds["fact"]["customer_id"]),
+        _series("amount", amounts, bounds["fact"]["amount"], missing),
+    ])
+    dim = pl.DataFrame([
+        _series("customer_id", dim_keys, bounds["dimension"]["customer_id"]),
+        _series("region_id", regions, bounds["dimension"]["region_id"]),
+    ])
+    return fact, dim
+
+
+def _check(actual, expected, description):
+    if actual != expected:
+        raise AssertionError(f"{description}: expected {expected!r}, got {actual!r}")
+
+
+def _words(series):
+    """Canonical little-endian words. INT64_MIN is outside every fixture domain."""
+    arrow = series.to_arrow()
+    if arrow.null_count:
+        arrow = arrow.fill_null(_MISSING)
+    return np.asarray(arrow.to_numpy(), dtype="<i8")
+
+
+def _input_hashes(case, label, frame):
+    bounds = case["arrow_chunk_boundaries"][label]
+    names = ["customer_id", "amount" if label == "fact" else "region_id"]
+    _check(list(frame.schema.items()), [(name, pl.Int64) for name in names], f"{label} schema")
+    hashes = {}
+    for name in names:
+        column = frame[name]
+        chunks = column.get_chunks()
+        _check([len(chunk) for chunk in chunks], np.diff(bounds[name]).tolist(), f"{label}.{name} chunks")
+        expected_nulls = case["null_amounts"] if name == "amount" else 0
+        _check(column.null_count(), expected_nulls, f"{label}.{name} nulls")
+        digest = hashlib.sha256()
+        for chunk in chunks:
+            for start in range(0, len(chunk), _BLOCK):
+                digest.update(_words(chunk.slice(start, _BLOCK)))
+        hashes[name] = digest.hexdigest()
+    _check(hashes, case["expected"]["input_sha256"][label], f"{label} input hashes")
+    return hashes
+
+
+def _json_digest(rows):
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+def _update_enriched(digest, columns):
+    # Interleaved triples make the digest independent of physical chunking and block size.
+    digest.update(np.column_stack(columns).astype("<i8", copy=False))
+
+
+@dataclass
+class Oracle:
+    metadata: dict
+    star_rows: list
+    drop_null_rows: list
+    enriched_sha256: str
+
+    def summary(self):
+        return {
+            **self.metadata,
+            "groups": len(self.star_rows),
+            "null_region_row": next((row for row in self.star_rows if row[0] is None), None),
+            "output_sha256": {"star": _json_digest(self.star_rows),
+                              "enriched": self.enriched_sha256,
+                              "drop_null": _json_digest(self.drop_null_rows)},
+        }
+
+    def verify(self, query, frame):
+        """Check the complete ordered output and exact schema, using bounded memory."""
+        if not isinstance(frame, pl.DataFrame):
+            raise AssertionError("expected a materialized Polars DataFrame")
+        schema = _SCHEMAS[query]
+        _check(list(frame.schema.items()), schema, f"{query} schema")
+        if query == "enriched":
+            _check(frame.height, self.metadata["selected_rows"], "enriched rows")
+            _check([frame[name].null_count() for name, _ in schema],
+                   [0, 0, self.metadata["unmatched_rows"]], "enriched null counts")
+            digest = hashlib.sha256()
+            for block in frame.iter_slices(_BLOCK):
+                _update_enriched(digest, [_words(block[name]) for name, _ in schema])
+            output_sha256 = digest.hexdigest()
+            _check(output_sha256, self.enriched_sha256, "enriched source-ordered rows")
+        else:
+            expected = self.star_rows if query == "star" else self.drop_null_rows
+            _check(frame.height, len(expected), f"{query} rows")
+            rows = frame.rows()
+            _check(rows, expected, f"{query} ordered rows")
+            output_sha256 = _json_digest(rows)
+        return {"rows": frame.height, "schema": [{"name": name, "dtype": str(t)} for name, t in schema],
+                "output_sha256": output_sha256}
+
+
+def build_oracle(size, fact, dim):
+    """Verify actual inputs, then compute all outputs without a Polars query or float sum."""
+    case = _P2["cases"][size]
+    hashes = {"fact": _input_hashes(case, "fact", fact), "dimension": _input_hashes(case, "dimension", dim)}
+    d = dim.height
+    keys = _words(dim["customer_id"])
+    if (keys < 0).any() or (keys >= d).any():
+        raise AssertionError("dimension key is out of range")
+    lookup = np.full(d, _MISSING, dtype=np.int64)
+    lookup[keys] = _words(dim["region_id"])
+    null_group = min(128, d)
+    if (lookup < 0).any() or (lookup >= null_group).any():
+        raise AssertionError("dimension keys must form a permutation with valid region values")
+
+    counts = np.zeros(null_group + 1, dtype=np.int64)
+    totals = np.zeros_like(counts)
+    first = np.full_like(counts, fact.height)
+    digest = hashlib.sha256()
+    for start in range(0, fact.height, _BLOCK):
+        block = fact.slice(start, _BLOCK)
+        amounts = _words(block["amount"])
+        positive = np.flatnonzero(amounts > 0)  # null amounts map to a negative sentinel
+        customers = _words(block["customer_id"])[positive]
+        amounts = amounts[positive]
+        matched = (customers >= 0) & (customers < d)
+        group_ids = np.full(len(positive), null_group, dtype=np.int64)
+        group_ids[matched] = lookup[customers[matched]]
+        _update_enriched(digest, [customers, amounts, np.where(matched, group_ids, _MISSING)])
+        counts += np.bincount(group_ids, minlength=len(counts))
+        np.add.at(totals, group_ids, amounts)
+        np.minimum.at(first, group_ids, start + positive)
+
+    observed = np.flatnonzero(counts)
+    star = [(None if g == null_group else int(g), int(counts[g]), int(counts[g]), int(totals[g]))
+            for g in observed]
+    matched_groups = observed[observed != null_group]
+    drop_null = [(int(g), int(totals[g])) for g in matched_groups[np.argsort(first[matched_groups])]]
+    golden = case["expected"]
+    _check(drop_null, list(zip(golden["ordered_region_ids"], golden["ordered_amount_sums"], strict=True)),
+           "P2 first-seen grouped sums")
+    selected, unmatched = int(counts.sum()), int(counts[null_group])
+    _check((selected, unmatched), (golden["selected_rows"], golden["unmatched_rows"]), "selected/unmatched rows")
+    metadata = {"size": size, "fact_rows": fact.height, "dimension_rows": d, "input_sha256": hashes,
+                "selected_rows": selected, "matched_rows": selected - unmatched, "unmatched_rows": unmatched}
+    oracle = Oracle(metadata, star, drop_null, digest.hexdigest())
+    if size == "16M":
+        summary = oracle.summary()
+        observed = {name: metadata[name] for name in ("size", "fact_rows", "dimension_rows", "selected_rows",
+                                                      "matched_rows", "unmatched_rows")}
+        observed.update(star_groups=summary["groups"], star_null_region_row=list(summary["null_region_row"]),
+                        star_schema=[[name, str(dtype)] for name, dtype in _SCHEMAS["star"]],
+                        star_rows_sha256=summary["output_sha256"]["star"])
+        for name, value in observed.items():
+            _check(value, _MANIFEST["binding"][name], f"binding {name}")
+    return oracle
