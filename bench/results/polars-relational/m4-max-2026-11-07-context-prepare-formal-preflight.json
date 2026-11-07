@@ -1,0 +1,492 @@
+{
+  "candidate_commit": "351603b472f477e0feada72ed8df54f10764d078",
+  "reference_commit": "deb30b111d1927b39df8f537d92e1d566cc46b88",
+  "utc": "2026-11-07T19:12:07.664353+00:00",
+  "records": [
+    {
+      "wheel": "polars-min-venv",
+      "build": "pr22",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "none",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "receipt": null
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-min-venv",
+      "build": "candidate",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "parallel",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "receipt": {
+          "strategy": "parallel",
+          "core_library": "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib",
+          "creator_pid": 7930,
+          "worker_pid": 7930,
+          "joined": true,
+          "raw_success": true,
+          "probe_context_status": 0,
+          "probe_buffer_status": 0,
+          "probe_context_released": true,
+          "probe_buffer_released": true,
+          "caller_native_id": 207621823,
+          "worker_native_id": 207621827,
+          "caller_mask_restored": true,
+          "worker_mask_restored": true,
+          "worker_start_completed": true,
+          "worker_start_ambiguous": false,
+          "calls": [
+            {
+              "name": "worker_start",
+              "start_ns": 1630564803925041,
+              "end_ns": 1630564803978083,
+              "ms": 0.053042
+            },
+            {
+              "name": "core_load",
+              "start_ns": 1630564803993208,
+              "end_ns": 1630564804742083,
+              "ms": 0.748875
+            },
+            {
+              "name": "core_bind",
+              "start_ns": 1630564804742958,
+              "end_ns": 1630564804771375,
+              "ms": 0.028417
+            },
+            {
+              "name": "probe_create",
+              "start_ns": 1630564804771791,
+              "end_ns": 1630564804776875,
+              "ms": 0.005084
+            },
+            {
+              "name": "import_go",
+              "start_ns": 1630564804777458,
+              "end_ns": 1630564804780833,
+              "ms": 0.003375
+            },
+            {
+              "name": "adapter_import",
+              "start_ns": 1630564804793833,
+              "end_ns": 1630564806087416,
+              "ms": 1.293583
+            },
+            {
+              "name": "probe_allocate",
+              "start_ns": 1630564804781875,
+              "end_ns": 1630564810402291,
+              "ms": 5.620416
+            },
+            {
+              "name": "join",
+              "start_ns": 1630564810406333,
+              "end_ns": 1630564810411208,
+              "ms": 0.004875
+            },
+            {
+              "name": "probe_buffer_release",
+              "start_ns": 1630564810411750,
+              "end_ns": 1630564810415250,
+              "ms": 0.0035
+            },
+            {
+              "name": "probe_context_release",
+              "start_ns": 1630564810415583,
+              "end_ns": 1630564810425500,
+              "ms": 0.009917
+            },
+            {
+              "name": "ordinary_context",
+              "start_ns": 1630564810430375,
+              "end_ns": 1630564810643791,
+              "ms": 0.213416
+            }
+          ],
+          "caller_signal_mask": [],
+          "startup_ready_ns": 1630564810668541
+        }
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-min-venv",
+      "build": "pr22_trace",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "none",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-trace-pr22-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "receipt": null
+      },
+      "stderr": "PI_TRACE {\"label\":\"device_startup_launch\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565181804958,\"elapsed_ns\":86583}\nPI_TRACE {\"label\":\"warm_cache_directory\",\"kernel\":\"\",\"thread_id\":207621853,\"start_ns\":1630565181871083,\"elapsed_ns\":1538500}\nPI_TRACE {\"label\":\"warm_preferences\",\"kernel\":\"\",\"thread_id\":207621852,\"start_ns\":1630565181859791,\"elapsed_ns\":1889292}\nPI_TRACE {\"label\":\"warm_bundle\",\"kernel\":\"\",\"thread_id\":207621851,\"start_ns\":1630565181846708,\"elapsed_ns\":2344583}\nPI_TRACE {\"label\":\"operating_system_version_string\",\"kernel\":\"\",\"thread_id\":207621855,\"start_ns\":1630565182095416,\"elapsed_ns\":2505709}\nPI_TRACE {\"label\":\"prereq_system_version\",\"kernel\":\"\",\"thread_id\":207621855,\"start_ns\":1630565182087333,\"elapsed_ns\":2518875}\nPI_TRACE {\"label\":\"prereq_application\",\"kernel\":\"\",\"thread_id\":207621854,\"start_ns\":1630565181933958,\"elapsed_ns\":4044792}\nPI_TRACE {\"label\":\"copy_all_devices\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565181907416,\"elapsed_ns\":10955167}\nPI_TRACE {\"label\":\"registry_id\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565192868625,\"elapsed_ns\":250}\nPI_TRACE {\"label\":\"max_buffer_length\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565192869666,\"elapsed_ns\":500}\nPI_TRACE {\"label\":\"device_startup_join\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565192870833,\"elapsed_ns\":9792}\nPI_TRACE {\"label\":\"device_init\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565181804875,\"elapsed_ns\":11076916}\nPI_TRACE {\"label\":\"shared_device\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565181804583,\"elapsed_ns\":11079042}\nPI_TRACE {\"label\":\"new_buffer\",\"kernel\":\"\",\"thread_id\":207621835,\"start_ns\":1630565192884416,\"elapsed_ns\":23584}\n"
+    },
+    {
+      "wheel": "polars-min-venv",
+      "build": "candidate_trace",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "parallel",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-trace-pr22-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "receipt": {
+          "strategy": "parallel",
+          "core_library": "/Users/tunguz/Programming/metal-arrow/.build/cp-trace-pr22-metal/libmetalarrow.dylib",
+          "creator_pid": 7932,
+          "worker_pid": 7932,
+          "joined": true,
+          "raw_success": true,
+          "probe_context_status": 0,
+          "probe_buffer_status": 0,
+          "probe_context_released": true,
+          "probe_buffer_released": true,
+          "caller_native_id": 207621858,
+          "worker_native_id": 207621861,
+          "caller_mask_restored": true,
+          "worker_mask_restored": true,
+          "worker_start_completed": true,
+          "worker_start_ambiguous": false,
+          "calls": [
+            {
+              "name": "worker_start",
+              "start_ns": 1630565328242291,
+              "end_ns": 1630565328309583,
+              "ms": 0.067292
+            },
+            {
+              "name": "core_load",
+              "start_ns": 1630565328324916,
+              "end_ns": 1630565329086625,
+              "ms": 0.761709
+            },
+            {
+              "name": "core_bind",
+              "start_ns": 1630565329087416,
+              "end_ns": 1630565329112041,
+              "ms": 0.024625
+            },
+            {
+              "name": "probe_create",
+              "start_ns": 1630565329112333,
+              "end_ns": 1630565329117708,
+              "ms": 0.005375
+            },
+            {
+              "name": "import_go",
+              "start_ns": 1630565329118166,
+              "end_ns": 1630565329122416,
+              "ms": 0.00425
+            },
+            {
+              "name": "adapter_import",
+              "start_ns": 1630565329138875,
+              "end_ns": 1630565330475083,
+              "ms": 1.336208
+            },
+            {
+              "name": "probe_allocate",
+              "start_ns": 1630565329123458,
+              "end_ns": 1630565334747125,
+              "ms": 5.623667
+            },
+            {
+              "name": "join",
+              "start_ns": 1630565334751708,
+              "end_ns": 1630565334762500,
+              "ms": 0.010792
+            },
+            {
+              "name": "probe_buffer_release",
+              "start_ns": 1630565334763291,
+              "end_ns": 1630565334768125,
+              "ms": 0.004834
+            },
+            {
+              "name": "probe_context_release",
+              "start_ns": 1630565334768541,
+              "end_ns": 1630565334779083,
+              "ms": 0.010542
+            },
+            {
+              "name": "ordinary_context",
+              "start_ns": 1630565334784125,
+              "end_ns": 1630565335004916,
+              "ms": 0.220791
+            }
+          ],
+          "caller_signal_mask": [],
+          "startup_ready_ns": 1630565335032541
+        }
+      },
+      "stderr": "PI_TRACE {\"label\":\"device_startup_launch\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565329135000,\"elapsed_ns\":27875}\nPI_TRACE {\"label\":\"warm_preferences\",\"kernel\":\"\",\"thread_id\":207621863,\"start_ns\":1630565329153750,\"elapsed_ns\":330958}\nPI_TRACE {\"label\":\"warm_bundle\",\"kernel\":\"\",\"thread_id\":207621862,\"start_ns\":1630565329148583,\"elapsed_ns\":473417}\nPI_TRACE {\"label\":\"warm_cache_directory\",\"kernel\":\"\",\"thread_id\":207621864,\"start_ns\":1630565329159083,\"elapsed_ns\":633333}\nPI_TRACE {\"label\":\"operating_system_version_string\",\"kernel\":\"\",\"thread_id\":207621866,\"start_ns\":1630565329211958,\"elapsed_ns\":603500}\nPI_TRACE {\"label\":\"prereq_system_version\",\"kernel\":\"\",\"thread_id\":207621866,\"start_ns\":1630565329183666,\"elapsed_ns\":635000}\nPI_TRACE {\"label\":\"prereq_application\",\"kernel\":\"\",\"thread_id\":207621865,\"start_ns\":1630565329163791,\"elapsed_ns\":1492625}\nPI_TRACE {\"label\":\"copy_all_devices\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565329169750,\"elapsed_ns\":5523458}\nPI_TRACE {\"label\":\"registry_id\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565334698333,\"elapsed_ns\":167}\nPI_TRACE {\"label\":\"max_buffer_length\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565334699208,\"elapsed_ns\":500}\nPI_TRACE {\"label\":\"device_startup_join\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565334700250,\"elapsed_ns\":9458}\nPI_TRACE {\"label\":\"device_init\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565329135000,\"elapsed_ns\":5575750}\nPI_TRACE {\"label\":\"shared_device\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565329134875,\"elapsed_ns\":5576750}\nPI_TRACE {\"label\":\"new_buffer\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565334712416,\"elapsed_ns\":23000}\nPI_TRACE {\"label\":\"shared_device\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565334970958,\"elapsed_ns\":42}\nPI_TRACE {\"label\":\"new_buffer\",\"kernel\":\"\",\"thread_id\":207621858,\"start_ns\":1630565334972416,\"elapsed_ns\":11042}\n"
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "pr22",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "none",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "receipt": null
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "candidate",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "parallel",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "receipt": {
+          "strategy": "parallel",
+          "core_library": "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib",
+          "creator_pid": 7934,
+          "worker_pid": 7934,
+          "joined": true,
+          "raw_success": true,
+          "probe_context_status": 0,
+          "probe_buffer_status": 0,
+          "probe_context_released": true,
+          "probe_buffer_released": true,
+          "caller_native_id": 207621881,
+          "worker_native_id": 207621885,
+          "caller_mask_restored": true,
+          "worker_mask_restored": true,
+          "worker_start_completed": true,
+          "worker_start_ambiguous": false,
+          "calls": [
+            {
+              "name": "worker_start",
+              "start_ns": 1630565581001375,
+              "end_ns": 1630565581067166,
+              "ms": 0.065791
+            },
+            {
+              "name": "core_load",
+              "start_ns": 1630565581083958,
+              "end_ns": 1630565581845166,
+              "ms": 0.761208
+            },
+            {
+              "name": "core_bind",
+              "start_ns": 1630565581845916,
+              "end_ns": 1630565581872583,
+              "ms": 0.026667
+            },
+            {
+              "name": "probe_create",
+              "start_ns": 1630565581872958,
+              "end_ns": 1630565581878208,
+              "ms": 0.00525
+            },
+            {
+              "name": "import_go",
+              "start_ns": 1630565581878750,
+              "end_ns": 1630565581882208,
+              "ms": 0.003458
+            },
+            {
+              "name": "adapter_import",
+              "start_ns": 1630565581898958,
+              "end_ns": 1630565583199208,
+              "ms": 1.30025
+            },
+            {
+              "name": "probe_allocate",
+              "start_ns": 1630565581883125,
+              "end_ns": 1630565587403166,
+              "ms": 5.520041
+            },
+            {
+              "name": "join",
+              "start_ns": 1630565587408541,
+              "end_ns": 1630565587416791,
+              "ms": 0.00825
+            },
+            {
+              "name": "probe_buffer_release",
+              "start_ns": 1630565587417625,
+              "end_ns": 1630565587421958,
+              "ms": 0.004333
+            },
+            {
+              "name": "probe_context_release",
+              "start_ns": 1630565587422291,
+              "end_ns": 1630565587432708,
+              "ms": 0.010417
+            },
+            {
+              "name": "ordinary_context",
+              "start_ns": 1630565587438041,
+              "end_ns": 1630565587665833,
+              "ms": 0.227792
+            }
+          ],
+          "caller_signal_mask": [],
+          "startup_ready_ns": 1630565587698833
+        }
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "pr22_trace",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "none",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-trace-pr22-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "receipt": null
+      },
+      "stderr": "PI_TRACE {\"label\":\"device_startup_launch\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565700960333,\"elapsed_ns\":37375}\nPI_TRACE {\"label\":\"warm_preferences\",\"kernel\":\"\",\"thread_id\":207621900,\"start_ns\":1630565700984416,\"elapsed_ns\":359209}\nPI_TRACE {\"label\":\"warm_bundle\",\"kernel\":\"\",\"thread_id\":207621899,\"start_ns\":1630565700981833,\"elapsed_ns\":496042}\nPI_TRACE {\"label\":\"warm_cache_directory\",\"kernel\":\"\",\"thread_id\":207621901,\"start_ns\":1630565700989875,\"elapsed_ns\":652166}\nPI_TRACE {\"label\":\"operating_system_version_string\",\"kernel\":\"\",\"thread_id\":207621903,\"start_ns\":1630565701012375,\"elapsed_ns\":647250}\nPI_TRACE {\"label\":\"prereq_system_version\",\"kernel\":\"\",\"thread_id\":207621903,\"start_ns\":1630565701005833,\"elapsed_ns\":655875}\nPI_TRACE {\"label\":\"prereq_application\",\"kernel\":\"\",\"thread_id\":207621902,\"start_ns\":1630565700996708,\"elapsed_ns\":1474500}\nPI_TRACE {\"label\":\"copy_all_devices\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565701007625,\"elapsed_ns\":5286333}\nPI_TRACE {\"label\":\"registry_id\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565706300833,\"elapsed_ns\":167}\nPI_TRACE {\"label\":\"max_buffer_length\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565706301625,\"elapsed_ns\":375}\nPI_TRACE {\"label\":\"device_startup_join\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565706302625,\"elapsed_ns\":8750}\nPI_TRACE {\"label\":\"device_init\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565700960333,\"elapsed_ns\":5352125}\nPI_TRACE {\"label\":\"shared_device\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565700960125,\"elapsed_ns\":5353291}\nPI_TRACE {\"label\":\"new_buffer\",\"kernel\":\"\",\"thread_id\":207621893,\"start_ns\":1630565706314083,\"elapsed_ns\":19458}\n"
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "candidate_trace",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='none':\n from metal_arrow._context import get_context\n assert get_context().metal\n receipt=None\nelse:\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n assert context.metal\n check_context_prepare_receipt(receipt)\nprint(json.dumps({'polars':polars.__version__,'receipt':receipt}))\n",
+        "parallel",
+        "/Users/tunguz/Programming/metal-arrow/.build/cp-trace-pr22-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "receipt": {
+          "strategy": "parallel",
+          "core_library": "/Users/tunguz/Programming/metal-arrow/.build/cp-trace-pr22-metal/libmetalarrow.dylib",
+          "creator_pid": 7936,
+          "worker_pid": 7936,
+          "joined": true,
+          "raw_success": true,
+          "probe_context_status": 0,
+          "probe_buffer_status": 0,
+          "probe_context_released": true,
+          "probe_buffer_released": true,
+          "caller_native_id": 207621906,
+          "worker_native_id": 207621911,
+          "caller_mask_restored": true,
+          "worker_mask_restored": true,
+          "worker_start_completed": true,
+          "worker_start_ambiguous": false,
+          "calls": [
+            {
+              "name": "worker_start",
+              "start_ns": 1630565835638208,
+              "end_ns": 1630565835695500,
+              "ms": 0.057292
+            },
+            {
+              "name": "core_load",
+              "start_ns": 1630565835713583,
+              "end_ns": 1630565836509666,
+              "ms": 0.796083
+            },
+            {
+              "name": "core_bind",
+              "start_ns": 1630565836510416,
+              "end_ns": 1630565836537458,
+              "ms": 0.027042
+            },
+            {
+              "name": "probe_create",
+              "start_ns": 1630565836537750,
+              "end_ns": 1630565836542583,
+              "ms": 0.004833
+            },
+            {
+              "name": "import_go",
+              "start_ns": 1630565836543125,
+              "end_ns": 1630565836546916,
+              "ms": 0.003791
+            },
+            {
+              "name": "adapter_import",
+              "start_ns": 1630565836562750,
+              "end_ns": 1630565837883833,
+              "ms": 1.321083
+            },
+            {
+              "name": "probe_allocate",
+              "start_ns": 1630565836547833,
+              "end_ns": 1630565842170833,
+              "ms": 5.623
+            },
+            {
+              "name": "join",
+              "start_ns": 1630565842175375,
+              "end_ns": 1630565842180958,
+              "ms": 0.005583
+            },
+            {
+              "name": "probe_buffer_release",
+              "start_ns": 1630565842181750,
+              "end_ns": 1630565842186541,
+              "ms": 0.004791
+            },
+            {
+              "name": "probe_context_release",
+              "start_ns": 1630565842186958,
+              "end_ns": 1630565842197750,
+              "ms": 0.010792
+            },
+            {
+              "name": "ordinary_context",
+              "start_ns": 1630565842202208,
+              "end_ns": 1630565842426750,
+              "ms": 0.224542
+            }
+          ],
+          "caller_signal_mask": [],
+          "startup_ready_ns": 1630565842451166
+        }
+      },
+      "stderr": "PI_TRACE {\"label\":\"device_startup_launch\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565836559375,\"elapsed_ns\":35125}\nPI_TRACE {\"label\":\"warm_preferences\",\"kernel\":\"\",\"thread_id\":207621913,\"start_ns\":1630565836578458,\"elapsed_ns\":316250}\nPI_TRACE {\"label\":\"warm_bundle\",\"kernel\":\"\",\"thread_id\":207621912,\"start_ns\":1630565836573041,\"elapsed_ns\":468042}\nPI_TRACE {\"label\":\"warm_cache_directory\",\"kernel\":\"\",\"thread_id\":207621914,\"start_ns\":1630565836585166,\"elapsed_ns\":541667}\nPI_TRACE {\"label\":\"operating_system_version_string\",\"kernel\":\"\",\"thread_id\":207621916,\"start_ns\":1630565836622583,\"elapsed_ns\":605292}\nPI_TRACE {\"label\":\"prereq_system_version\",\"kernel\":\"\",\"thread_id\":207621916,\"start_ns\":1630565836614625,\"elapsed_ns\":616333}\nPI_TRACE {\"label\":\"prereq_application\",\"kernel\":\"\",\"thread_id\":207621915,\"start_ns\":1630565836592583,\"elapsed_ns\":1484333}\nPI_TRACE {\"label\":\"copy_all_devices\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565836600750,\"elapsed_ns\":5520458}\nPI_TRACE {\"label\":\"registry_id\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565842125166,\"elapsed_ns\":250}\nPI_TRACE {\"label\":\"max_buffer_length\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565842126125,\"elapsed_ns\":416}\nPI_TRACE {\"label\":\"device_startup_join\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565842127166,\"elapsed_ns\":9500}\nPI_TRACE {\"label\":\"device_init\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565836559333,\"elapsed_ns\":5578000}\nPI_TRACE {\"label\":\"shared_device\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565836559208,\"elapsed_ns\":5579042}\nPI_TRACE {\"label\":\"new_buffer\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565842138958,\"elapsed_ns\":18500}\nPI_TRACE {\"label\":\"shared_device\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565842397125,\"elapsed_ns\":83}\nPI_TRACE {\"label\":\"new_buffer\",\"kernel\":\"\",\"thread_id\":207621906,\"start_ns\":1630565842398541,\"elapsed_ns\":9250}\n"
+    }
+  ],
+  "note": "Eight symmetric fresh-process cases; shared normal/trace core with explicit preparation only for candidate. First-ever OS validation excluded symmetrically."
+}

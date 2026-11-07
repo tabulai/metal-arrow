@@ -271,6 +271,8 @@ retaining their original public objects and signatures.
 [Worker QoS qualification against PR #20: rejected prototype, four-frame reliable crossover](bench/results/polars-relational/m4-max-2026-11-07-context-critical.md).
 [Companion bootstrap against PR #21: unsuccessful benchmark-only prototype;
 unchanged baseline reaches three frames in this round](bench/results/polars-relational/m4-max-2026-11-07-context-bootstrap.md).
+[Caller-probe/import overlap against PR #22: qualified benchmark-only prototype,
+three-frame crossover on both versions](bench/results/polars-relational/m4-max-2026-11-07-context-prepare.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python

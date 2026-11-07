@@ -1,0 +1,29 @@
+{
+  "declared_before_screening_and_formal_measurements": true,
+  "declared_utc": "2026-11-07T18:57:02.131688+00:00",
+  "reference_commit": "deb30b111d1927b39df8f537d92e1d566cc46b88",
+  "scope": "Explicit benchmark-only minimal caller probe plus concurrent full adapter import. Production source/defaults remain exact PR22; qualification does not automatically promote a production implementation.",
+  "mechanism": "Caller performs a minimal ordinary-core allocation probe while an owned Python worker imports the full Polars adapter; join worker, then perform ordinary get_context. No additional native helper library.",
+  "metric_change_reason": "Before any screen or formal results, replace the prior two isolated-context median requirements with the two primary 1M uninstrumented end-to-end startup_ms median requirements. The intended benefit is overlapping caller probe and adapter import, so isolated context is not equivalent work. A preliminary draft proposed diagnostic startup-ready wall, but profiling-hook/setup gaps can move work between intervals; authoritative 20-block end-to-end startup_ms avoids that artifact. The four first-result checks and six total strict comparisons remain unchanged.",
+  "qualifies_only_if": {
+    "candidate_first_result_median_below_reference": [
+      "1m/1.3.0",
+      "1m/1.44.2",
+      "1m-confirmation/1.3.0",
+      "1m-confirmation/1.44.2"
+    ],
+    "candidate_primary_startup_ms_median_below_reference": [
+      "1m/1.3.0",
+      "1m/1.44.2"
+    ]
+  },
+  "startup_ready_metric": "startup_ms from primary end-to-end samples, 20 matched blocks per wheel",
+  "startup_ready_definition": "Elapsed monotonic wall time from before every helper/root/adapter import and worker launch through minimal caller-probe main-library load, required symbol binding, context creation, buffer probe/release, adapter ready, mandatory worker join, ordinary get_context, and cleanup, immediately before dimension preparation. All profiling walls and isolated context timings are diagnostic only.",
+  "reliable_three_frame_requirement": "Sustained matched-block wins versus stock at least 90 percent from frame 3 through every later measured prefix in all four 1M cells; evaluate exact PR22 by the identical rule.",
+  "numeric_evaluation": "All six strict full-precision median comparisons must pass. No selecting winning versions/schedules and no changing criteria after data. The 90 percent rule is an empirical win rate, not a confidence bound.",
+  "timing_scope": "All module imports, main-core load/bind/create/buffer/release, worker start, adapter worker work, ordinary get_context, scheduling, joins, failure cleanup and helper restoration inside startup/cold wall; dimension preparation, fresh fact snapshots and complete ordered query results remain inside cumulative timing. No candidate-specific warmup outside timers.",
+  "report_without_exclusion": "Every 16M cell, all 96 cumulative prefix rows, all paired losses and both baseline/prototype stock thresholds. Full profiler walls, isolated context and gaps remain diagnostic only.",
+  "on_failure": "Keep production defaults at exact PR22; preserve the measured benchmark-only prototype and all evidence.",
+  "review_status": "Root approved final numeric rule and benchmark-only scope before any screening or formal results.",
+  "production_defaults_changed": false
+}

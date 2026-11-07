@@ -1,0 +1,96 @@
+{
+  "completed_utc": "2026-11-07T19:10:57.655001+00:00",
+  "base_commit": "deb30b111d1927b39df8f537d92e1d566cc46b88",
+  "scope": "Benchmark-only gated full-adapter import plus caller raw probe. All production runtime/package files unchanged.",
+  "source_and_artifact_sha256": {
+    "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare/bench/polars_relational/context_prepare.py": "30d02b3bb7dd80a117033ffb1c1405421f66f4a0497e8c4dc61695aa23670ac1",
+    "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare/tests/bench/test_context_prepare.py": "ad4871e96f46aea0393b6164f62a9368807695b97e51f6923d3761ce4b617bb8",
+    "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare/bench/polars_relational/prepared_dimension.py": "eae896e69029d018e748fb9eb0b6c50211505f67b4f3c194b3b6a5302ad22a6d",
+    "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare/bench/polars_relational/startup_profile.py": "8bbf254fb404fb3678d1c2efb7640eb89fd79e9ce4d8f8d277e6e470cdd6117c",
+    "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib": "65fe95001fdb95e4f546f82e53653bde57e3a8e401ae442acbb80a74d0fcf3ba",
+    "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/metal_arrow_pipelines.metalarc": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+    "/Users/tunguz/Programming/metal-arrow/.build/cc-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl": "3fa9c5989632e95fb0568a326e344ba9fba8aeb44decd26e7fd76326296aaffe"
+  },
+  "focused_python_lifecycle": {
+    "tests": 12,
+    "skips": 0,
+    "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-context-prepare-tests.log"
+  },
+  "actual_core_smokes": [
+    {
+      "version": "polars-min-venv",
+      "case": "parallel",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-min-venv-parallel.log"
+    },
+    {
+      "version": "polars-min-venv",
+      "case": "sequential",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-min-venv-sequential.log"
+    },
+    {
+      "version": "polars-min-venv",
+      "case": "load",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-min-venv-load.log"
+    },
+    {
+      "version": "polars-min-venv",
+      "case": "interrupt",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-min-venv-interrupt.log"
+    },
+    {
+      "version": "polars-venv",
+      "case": "parallel",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-venv-parallel.log"
+    },
+    {
+      "version": "polars-venv",
+      "case": "sequential",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-venv-sequential.log"
+    },
+    {
+      "version": "polars-venv",
+      "case": "load",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-venv-load.log"
+    },
+    {
+      "version": "polars-venv",
+      "case": "interrupt",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/cp-real-polars-venv-interrupt.log"
+    }
+  ],
+  "harness_smokes": {
+    "prepared": {
+      "samples": 6,
+      "outputs": 12,
+      "artifact": "/Users/tunguz/Programming/metal-arrow/.build/cp-prepared-validation-smoke.json",
+      "purpose": "Correctness/receipt integration only; no performance claim"
+    },
+    "profile": {
+      "samples": 6,
+      "outputs": 12,
+      "artifact": "/Users/tunguz/Programming/metal-arrow/.build/cp-profile-validation-smoke.json",
+      "purpose": "Correctness/receipt integration only; no performance claim"
+    }
+  },
+  "production_polars_validation": "/Users/tunguz/Programming/metal-arrow/.build/cp-production-validation.json",
+  "production_polars_tests": {
+    "1.3.0": 83,
+    "1.44.2": 83
+  },
+  "production_runtime_matches_pr22": true,
+  "core_and_wheel_validation": "Reused exact cp-ref PR22 runtime and retained cc-wheel. No new wheel build, native core CTest, CPU or pandas matrix claimed.",
+  "primary_21_tracked_35_untracked_unchanged": true,
+  "primary_checks_wheel": "/Users/tunguz/Programming/metal-arrow/.build/cc-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl",
+  "limitations": "Thread-start SIGINT masking protects the documented caller-directed interval, not arbitrary asynchronous exceptions. Invalid or ambiguous starts never qualify as measured success.",
+  "prototype_commit": "351603b472f477e0feada72ed8df54f10764d078",
+  "committed_sources_match_tested_sha256": true,
+  "prototype_tree_clean_at_pin": true
+}

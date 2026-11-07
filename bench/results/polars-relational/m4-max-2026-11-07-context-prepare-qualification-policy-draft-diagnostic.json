@@ -1,0 +1,28 @@
+{
+  "declared_before_screening_and_formal_measurements": true,
+  "declared_utc": "2026-11-07T18:55:20.307099+00:00",
+  "reference_commit": "deb30b111d1927b39df8f537d92e1d566cc46b88",
+  "scope": "Qualification of explicit concurrent adapter-import/context-startup implementation; promotion/retention scope awaits root review before formal data.",
+  "mechanism": "Owned Python worker imports Polars adapter while caller initializes the ordinary Metal context; mandatory join before startup-ready return. No separate native bootstrap companion.",
+  "metric_change_reason": "The intended improvement is overlap between adapter import and context creation. Isolated context latency need not decrease, so requiring it to improve would reject the intended overlap and invite moving boundaries. Before any screen or formal results, replace the two isolated-context comparisons with complete startup-ready wall time from before all helper/root/adapter imports through context ready, adapter ready, mandatory join and cleanup. Retain isolated context as a diagnostic.",
+  "qualifies_only_if": {
+    "candidate_first_result_median_below_reference": [
+      "1m/1.3.0",
+      "1m/1.44.2",
+      "1m-confirmation/1.3.0",
+      "1m-confirmation/1.44.2"
+    ],
+    "candidate_formal_startup_ready_wall_median_below_reference": [
+      "1M/1.3.0",
+      "1M/1.44.2"
+    ]
+  },
+  "startup_ready_metric": "startup_ready_wall_ms",
+  "startup_ready_definition": "Elapsed monotonic wall time from before any candidate-specific helper/root-package/_context/adapter import or worker launch until both ordinary context and adapter are ready, owned worker is joined, constructor/helper state cleanup is complete, immediately before dimension preparation. Include profiling-hook setup in diagnostic complete wall and separately report its gaps; end-to-end startup_ms remains authoritative.",
+  "reliable_three_frame_requirement": "Sustained matched-block wins versus stock at least90percent from frame3 through all later measured prefixes in allfour1M cells; evaluate exact PR22 with identical rule.",
+  "numeric_evaluation": "All six strict full-precision median comparisons must pass; no selecting winning version/schedule and no changing criteria after data.90percent is an empirical win rate, not a confidence bound.",
+  "timing_scope": "All module imports, thread start, caller context initialization, adapter worker work, scheduling, joins, failure cleanup and any helper restoration inside startup/cold wall; dimension preparation, fresh fact snapshots and complete ordered query results remain inside cumulative timing. No candidate-specific warmup outside timers.",
+  "report_without_exclusion": "Every16M cell, all96 cumulative prefix rows, all paired losses and both baseline/prototype stock thresholds; isolated context and profiler gaps diagnostic only.",
+  "on_failure": "Preserve measured prototype and evidence; do not promote a failed production startup change. Exact PR22 baseline remains available.",
+  "review_status": "Draft numeric policy for root review before any screen; implementation/promotion scope still pending."
+}
