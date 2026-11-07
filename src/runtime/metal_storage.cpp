@@ -11,7 +11,6 @@
 #include <memory>
 #include <semaphore>
 #include <thread>
-#include <pthread/qos.h>
 #include <utility>
 #include <unistd.h>
 
@@ -28,27 +27,10 @@ class DeviceStartupTasks {
 
 public:
     DeviceStartupTasks() noexcept {
-        // These short-lived threads can start at default QoS even when the
-        // caller has higher QoS. Bound their promotion by the caller's policy.
-        qos_class_t caller_qos = QOS_CLASS_UNSPECIFIED;
-        int caller_relative = 0;
-        const bool promote = pthread_get_qos_class_np(pthread_self(), &caller_qos, &caller_relative) == 0 &&
-            (caller_qos == QOS_CLASS_USER_INTERACTIVE || caller_qos == QOS_CLASS_USER_INITIATED);
         for (size_t index = 0; index < workers_.size(); ++index) {
             try {
-                workers_[index] = std::thread([index, caller_qos, caller_relative, promote] {
+                workers_[index] = std::thread([index] {
                     try {
-                        if (promote) {
-                            qos_class_t worker_qos = QOS_CLASS_UNSPECIFIED;
-                            int worker_relative = 0;
-                            if (pthread_get_qos_class_np(pthread_self(), &worker_qos, &worker_relative) == 0 &&
-                                worker_qos == QOS_CLASS_DEFAULT) {
-                                const int relative = caller_qos == QOS_CLASS_USER_INITIATED
-                                    ? std::min(worker_relative, caller_relative) : worker_relative;
-                                // Scheduling is best effort; failure keeps ordinary startup.
-                                (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, relative);
-                            }
-                        }
                         AutoreleasePool pool;
                         if (index == 0) {
                             if (auto bundle = CFBundleGetMainBundle())
