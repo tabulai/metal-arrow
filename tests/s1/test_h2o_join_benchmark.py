@@ -18,11 +18,12 @@ class JoinBenchmarkTests(unittest.TestCase):
         import pandas as pd
         import pyarrow as pa
         from bench.h2o_join_oracle import JoinOracle, polars_index_reference
-        from bench.h2o_join_pandas import arrow_query, duck_sql
+        from bench.h2o_join_pandas import arrow_query, duck_sql, duck_code_query
         cls.np, cls.pd, cls.pa = np, pd, pa
         cls.JoinOracle = JoinOracle
         cls.polars_reference = staticmethod(polars_index_reference)
         cls.arrow_query, cls.duck_sql = staticmethod(arrow_query), staticmethod(duck_sql)
+        cls.duck_code_query = staticmethod(duck_code_query)
         def frame(ids, measures):
             d = {name: np.asarray(values, dtype=np.int32) for name, values in ids.items()}
             d.update({"id" + str(int(name[2:]) + 3): pd.Categorical([f"id{v:03d}" for v in values])
@@ -57,13 +58,55 @@ class JoinBenchmarkTests(unittest.TestCase):
                 self.connection.register("h2o_join_left", self.left)
                 self.connection.register("h2o_join_right", right)
                 results = [self.left.merge(right, on=key, how=how), self.arrow_query(self.left, right, key, how),
-                           self.connection.execute(self.duck_sql(self.left, right, key, how)).df()]
+                           self.connection.execute(self.duck_sql(self.left, right, key, how)).df(),
+                           self.duck_code_query(self.connection, self.left, right, key, how)]
                 for result in results:
                     self.assertTrue(oracle.verify(result)["exact"])
                     self.assertTrue(oracle.verify(result.iloc[::-1].reset_index(drop=True))["exact"])
                 if query == "j3":
                     self.assertEqual(str(results[0].id1_y.dtype), "float64")
                     self.assertEqual(str(results[2].id1_y.dtype), "Int32")
+                    self.assertEqual(str(results[3].id1_y.dtype), "float64")
+
+    def test_optimized_peer_outputs_are_writable_and_independent(self):
+        from bench.h2o_join_pandas import QUERIES
+        for query, (name, key, how) in QUERIES.items():
+            right = self.right[name]
+            left_before, right_before = self.left.copy(deep=True), right.copy(deep=True)
+            for call in (lambda: self.arrow_query(self.left, right, key, how),
+                         lambda: self.duck_code_query(self.connection, self.left, right, key, how)):
+                with self.subTest(query=query, call=call):
+                    result = call()
+                    self.oracle(name, key, how).verify(result)
+                    for column in result:
+                        if isinstance(result[column].dtype, self.pd.CategoricalDtype):
+                            categories = result[column].cat.categories
+                            result.loc[0, column] = categories[1 if result[column].iloc[0] == categories[0] else 0]
+                        else:
+                            result.loc[0, column] = -111
+                    self.pd.testing.assert_frame_equal(self.left, left_before)
+                    self.pd.testing.assert_frame_equal(right, right_before)
+
+    def test_code_alignment_uses_labels_and_rejects_bad_key_domains(self):
+        from bench.h2o_join_materialize import code_frames
+        pd, np = self.pd, self.np
+        left = pd.DataFrame({"key": pd.Categorical(["b", "a", "b"], categories=["b", "a"]), "x": [1, 2, 3]})
+        right = pd.DataFrame({"key": pd.Categorical(["a", "c", "b"], categories=["c", "b", "a"]), "y": [4, 5, 6]})
+        a, b = code_frames(left, right, "key")
+        self.assertEqual(a.key.tolist(), [0, 1, 0])
+        self.assertEqual(b.key.tolist(), [1, 2, 0])
+        self.assertEqual(len(set(b.key)), 3)
+        missing = pd.DataFrame({"key": pd.Categorical(["a", None])})
+        with self.assertRaises(ValueError):
+            code_frames(left, missing, "key")
+        invalid = pd.Categorical.from_codes(np.array([0, 1], dtype=np.int8), categories=["a", "b"])
+        invalid._codes[1] = 9  # deliberate foreign mutation of the producer's codes
+        with self.assertRaises(ValueError):
+            code_frames(left, pd.DataFrame({"key": invalid}), "key")
+        repeated = pd.Categorical(["a", "b"])
+        repeated.categories.values[1] = "a"  # bypass the Index's immutable API
+        with self.assertRaises(ValueError):
+            code_frames(left, pd.DataFrame({"key": repeated}), "key")
 
     def test_rejects_changed_payload_fraction_null_duplicate_and_key(self):
         oracle = self.oracle("medium", "id2", "left")

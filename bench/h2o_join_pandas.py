@@ -2,8 +2,9 @@
 
 Each query/tier is a separate process. Timed calls include input conversion or
 native snapshots, join execution, suffix projection and eager pandas output.
-File reads, common input frames, registration, native context, independent
-Polars reference, garbage collection and full validation are outside timing.
+DuckDB code projection, key alignment and registration repeat inside timing.
+File reads, common input frames, connection/native context, independent Polars
+reference, garbage collection and full validation are outside timing.
 """
 import argparse
 from datetime import datetime, timezone
@@ -24,6 +25,7 @@ import pyarrow.feather as feather
 
 from bench.h2o_group_sum_replay import loaded_library, memory
 from bench.h2o_input import sha256
+from bench.h2o_join_materialize import arrow_to_pandas, code_frames, codes_to_pandas
 from bench.h2o_join_oracle import JoinOracle, output_fields, polars_index_reference, write_reference
 from bench.h2o_q2_paired import orders
 from bench.h2o_q6_pandas import THREADS, build_info
@@ -63,20 +65,41 @@ def duck_sql(left, right, key, how):
             f'ON l.{identifier(key)} = r.{identifier(key)}')
 
 
-def arrow_query(left, right, key, how):
+def result_sources(left, right, key):
+    return {out: (left if side == "left" else right)[name]
+            for out, side, name in output_fields(left, right, key, SUFFIXES)}
+
+
+def arrow_query(left, right, key, how, sources=None, diagnostics=None):
     probe = pa.Table.from_pandas(left, preserve_index=False)
     build = pa.Table.from_pandas(right, preserve_index=False)
-    return probe.join(build, keys=key, join_type="inner" if how == "inner" else "left outer",
-                      left_suffix=SUFFIXES[0], right_suffix=SUFFIXES[1],
-                      coalesce_keys=True, use_threads=True).to_pandas()
+    result = probe.join(build, keys=key, join_type="inner" if how == "inner" else "left outer",
+                        left_suffix=SUFFIXES[0], right_suffix=SUFFIXES[1], coalesce_keys=True, use_threads=True)
+    return arrow_to_pandas(result, sources or result_sources(left, right, key), diagnostics)
 
 
-def sample(name, call, context, oracle):
+def duck_code_query(connection, left, right, key, how, sources=None, diagnostics=None, sql=None):
+    prepare_ms, (probe, build) = timed(lambda: code_frames(left, right, key))
+    def register():
+        connection.register("h2o_join_left", probe)
+        connection.register("h2o_join_right", build)
+    register_ms, _ = timed(register)
+    query_ms, result = timed(lambda: connection.execute(sql or duck_sql(left, right, key, how)).df())
+    output_ms, result = timed(lambda: codes_to_pandas(result, sources or result_sources(left, right, key), diagnostics))
+    if diagnostics is not None:
+        diagnostics.update(input_preparation_ms=prepare_ms, registration_ms=register_ms,
+                           query_and_fetch_ms=query_ms, pandas_assembly_ms=output_ms)
+    return result
+
+
+def sample(name, call, context, oracle, diagnostics=None):
     gc.collect()
     if name == "metal":
         before, imports = context.counters(), dict(ma._residency.stats)
     elapsed, answer = timed(call)
     result = {"ms": elapsed}
+    if diagnostics is not None:
+        result["materialization"] = dict(diagnostics)
     if name == "metal":
         counters = {k: v - before[k] for k, v in context.counters().items()}
         residency = {k: v - imports[k] for k, v in ma._residency.stats.items()}
@@ -185,14 +208,15 @@ def main():
               "duckdb": duckdb.__version__, "python": platform.python_version(), "platform": platform.platform(),
               "python_source": python_identity(ROOT), "harness_sha256": sha256(Path(__file__)),
               "oracle_source_sha256": sha256(Path(__file__).with_name("h2o_join_oracle.py")),
+              "materializer_source_sha256": sha256(Path(__file__).with_name("h2o_join_materialize.py")),
               "library": str(library), "library_sha256": sha256(library), "build": build_info(library),
               "native_symbols": list(SYMBOLS), "memory_limit_setting": os.environ.get("MA_MEMORY_LIMIT"),
               "pyarrow_threads": pa.cpu_count(), "duckdb_threads": THREADS, "seed": args.seed,
               "cycles": args.cycles, "setup": setup, "duckdb_sql": sql,
               "timing": {"metal": "Public join_unique on both full pandas frames; fresh int32 key snapshots, one GPU lookup, then pandas CPU payload gathering and eager pandas result (left join may share unchanged left blocks through pandas copy-on-write)",
-                         "duckdb": "Registered PANDAS_SCAN inputs, join and full suffix projection, then .df()",
-                         "pyarrow": "Table.from_pandas on both frames, native Table.join with full payloads and .to_pandas()"},
-              "dtype_policy": "Keep natural eager pandas outputs; categorical label values are exact. Missing right integers may be float64 (Metal/Arrow) or nullable Int32 (DuckDB). The explicit categorical join retains the left dictionary, unlike stock pandas with mismatched category domains.",
+                         "duckdb": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, registration of both numeric pandas frames, SQL join/full suffix projection, numeric .df(), and writable pandas categorical reconstruction from original dictionaries",
+                         "pyarrow": "Table.from_pandas on both frames, native Table.join with full payloads, then writable pandas construction; reuse source CategoricalDtype only after exact Arrow output-dictionary equality"},
+              "dtype_policy": "All engines return ordinary eager pandas results with categorical string columns, int32 numeric columns and float64 measures; missing right integers promote to float64/NaN. The explicit categorical join retains the left dictionary, unlike stock pandas with mismatched category domains.",
               "validation": "Independent Polars key join to original left id3 and right row positions; verify every output payload and null mask against source rows and require complete unique left-id coverage. Order is not compared.",
               "warmups": {}, "rounds": []}
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -200,26 +224,34 @@ def main():
         stage.write_text(json.dumps(report, indent=2) + "\n")
     setup["duckdb_connect_ms"], connection = timed(lambda: duckdb.connect(":memory:", config={"threads": str(THREADS)}))
     try:
-        for side, frame in frames.items():
-            setup[f"duckdb_register_{side}_ms"], _ = timed(lambda side=side, frame=frame: connection.register("h2o_join_" + side, frame))
+        # A dry conversion is only for EXPLAIN. Every actual call repeats the
+        # conversion and registration inside its timer; no prepared code frame
+        # is reused by the measured callable.
+        setup["duckdb_plan_input_preparation_ms"], plan_frames = timed(lambda: code_frames(left, right, key))
+        report["duckdb_scan_dtypes"] = {side: {name: str(dtype) for name, dtype in frame.dtypes.items()}
+                                       for side, frame in zip(("left", "right"), plan_frames)}
+        for side, frame in zip(("left", "right"), plan_frames):
+            setup[f"duckdb_plan_register_{side}_ms"], _ = timed(lambda side=side, frame=frame: connection.register("h2o_join_" + side, frame))
         plan = "\n".join(row[1] for row in connection.execute("EXPLAIN " + sql).fetchall())
-        if connection.execute("SELECT current_setting('threads')").fetchone()[0] != THREADS or plan.count("PANDAS_SCAN") < 2:
+        if connection.execute("SELECT current_setting('threads')").fetchall()[0][0] != THREADS or plan.count("PANDAS_SCAN") < 2:
             raise RuntimeError("Expected two registered pandas scans and 20 DuckDB threads")
         report["duckdb_plan"] = plan
+        sources = result_sources(left, right, key)
+        diagnostics = {"duckdb": {}, "pyarrow": {}}
         calls = {"metal": lambda: ma.join_unique(left, right, on=key, how=how, suffixes=SUFFIXES,
                                                  execution="gpu", output="pandas"),
-                 "duckdb": lambda: connection.execute(sql).df(),
-                 "pyarrow": lambda: arrow_query(left, right, key, how)}
+                 "duckdb": lambda: duck_code_query(connection, left, right, key, how, sources, diagnostics["duckdb"], sql),
+                 "pyarrow": lambda: arrow_query(left, right, key, how, sources, diagnostics["pyarrow"])}
         save()
         for name in ARMS:
-            report["warmups"][name] = sample(name, calls[name], context, oracle)
+            report["warmups"][name] = sample(name, calls[name], context, oracle, diagnostics.get(name))
             print(f"warm-up {name}: {report['warmups'][name]['ms']:.2f} ms", flush=True)
             save()
         for order in orders(args.cycles, args.seed, ARMS):
             row = {"order": list(order), "arms": {}}
             report["rounds"].append(row)
             for name in order:
-                row["arms"][name] = sample(name, calls[name], context, oracle)
+                row["arms"][name] = sample(name, calls[name], context, oracle, diagnostics.get(name))
                 if name == "metal":
                     for key_name in ("gpu_operations", "gpu_dispatches", "gpu_command_buffers"):
                         if row["arms"][name]["counters"][key_name] != report["warmups"][name]["counters"][key_name]:
