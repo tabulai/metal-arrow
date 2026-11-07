@@ -302,6 +302,13 @@ def load(path=None):
     if hasattr(lib, "ma_group_layout_codes2"):
         signatures["ma_group_layout_codes2"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
                                                c.c_uint32, c.c_uint32, c.c_int, p(v), p(v), p(v)]
+    if hasattr(lib, "ma_group_corr_squared_i32"):
+        signatures["ma_group_corr_squared_i32"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
+                                                  p(FixedWidthView), c.c_uint32, c.c_uint32, c.c_int,
+                                                  p(v), p(FixedWidthResult)]
+    if hasattr(lib, "ma_cpu_segment_corr_squared_i32"):
+        signatures["ma_cpu_segment_corr_squared_i32"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
+                                                        p(FixedWidthView), c.c_int, p(FixedWidthResult)]
     if hasattr(lib, "ma_group_reduce_i32x2_f64"):
         signatures["ma_group_reduce_i32x2_f64"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
                                                     p(FixedWidthView), c.c_uint32, c.c_int, p(v)]

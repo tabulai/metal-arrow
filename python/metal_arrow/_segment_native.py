@@ -39,16 +39,20 @@ def _gather(call, values, order):
     return _out(call, call.lib.ma_cpu_gather, c.byref(values), c.byref(order))
 
 
-def segment_statistics(call, column, buffer, bounds, positions, restore, requested):
-    """Compute both statistics over the same groups and detached measure."""
+def measure_view(call, column, buffer):
+    """Use the retained snapshot directly, or copy the logical slice and validity."""
     width = column.type.bit_width // 8
     if buffer:
-        view = _view(buffer, len(column), width)
-    else:
-        dtype = np.dtype(column.type.to_pandas_dtype())
-        values = np.frombuffer(column.buffers()[1], dtype, count=len(column), offset=column.offset * width)
-        valid = column.is_valid().to_numpy(zero_copy_only=False) if column.null_count else None
-        view = call.view(values, valid)
+        return _view(buffer, len(column), width)
+    dtype = np.dtype(column.type.to_pandas_dtype())
+    values = np.frombuffer(column.buffers()[1], dtype, count=len(column), offset=column.offset * width)
+    valid = column.is_valid().to_numpy(zero_copy_only=False) if column.null_count else None
+    return call.view(values, valid)
+
+
+def segment_statistics(call, column, buffer, bounds, positions, restore, requested):
+    """Compute both statistics over the same groups and detached measure."""
+    view = measure_view(call, column, buffer)
     results = {op: f.FixedWidthResult() for op in requested}
     outputs = [c.byref(results[op]) if op in results else None for op in ("median", "std")]
     order = c.byref(positions) if positions is not None else None

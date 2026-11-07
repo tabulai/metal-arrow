@@ -15,10 +15,15 @@ from ._segment_native import retain_values, segment_statistics, single_reduction
 from .relational import _category_codes, _index, _table
 
 
-def _spec(by, aggregates):
+def _group_keys(by):
     keys = [by] if isinstance(by, str) else list(by) if isinstance(by, (list, tuple)) else []
     if not keys or not all(isinstance(k, str) for k in keys) or len(set(keys)) != len(keys):
         raise ValueError("by must contain one or more distinct column names")
+    return keys
+
+
+def _spec(by, aggregates):
+    keys = _group_keys(by)
     if not isinstance(aggregates, Mapping) or not aggregates:
         raise ValueError("aggregates must map output names to (column, operation) pairs")
     specs = {}
@@ -75,6 +80,35 @@ def _physical_key(context, column, capture=None):
     if low is not None and (low < 0 or high >= len(labels)):
         raise NativeError(f.EINVAL, "categorical code outside declared domain")
     return physical, labels
+
+
+def _group_source(table, keys, measures):
+    projected = project_pandas(table, keys, measures)
+    source = projected if projected is not None else _table(table)
+    if len(source) >= 1 << 32:
+        raise NativeError(f.ENOTSUP, "grouped reductions support fewer than 2**32 rows")
+    selected = {name: source.column(_index(source, name)) for name in dict.fromkeys(keys + measures)}
+    for name in measures:
+        if selected[name].type not in (pa.int32(), pa.float64()):
+            raise TypeError("measures must be int32 or float64")
+    return source, selected
+
+
+def _group_snapshots(context, selected, keys, measures, retain, lifetime):
+    buffers = {}
+
+    def capture(name):
+        if name in retain and hasattr(context.lib, "ma_column_get_values_buffer"):
+            def save(chunked):
+                buffers[name] = retain_values(context, chunked, lifetime)
+            return save
+        return None
+
+    key_data = [_physical_key(context, selected[name], capture(name)) for name in keys]
+    key_lookup = dict(zip(keys, key_data))
+    snapshots = {name: pa.chunked_array([key_lookup[name][0]]) if name in key_lookup
+                 else _snapshot(context, selected[name], capture(name)) for name in measures}
+    return key_data, snapshots, buffers
 
 
 def _numpy_data(array):
@@ -184,6 +218,22 @@ def _take(array, positions):
     return array if positions is None else pc.take(array, pa.array(positions))
 
 
+def _observed_groups(physical, context, execution):
+    valid = None
+    for column in physical:
+        if column.null_count:
+            mask = column.is_valid().to_numpy(zero_copy_only=False)
+            valid = mask if valid is None else valid & mask
+    keep = None if valid is None else np.flatnonzero(valid).astype(np.uint32)
+    rows = len(physical[0]) if keep is None else len(keep)
+    order, offsets = _group_order(physical, keep, rows, context, execution)
+    if order is None:
+        return keep, None, None, None
+    first = order[offsets[:-1]]
+    restore = np.argsort(first, kind="stable")
+    return first[restore], order, offsets, restore
+
+
 def _result_key(source_type, physical, labels, representatives):
     selected = _take(physical, representatives)
     if labels is None:
@@ -260,32 +310,14 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
             stats.setdefault(name, set()).add(op)
     paired_stats = len(keys) == 2 and len(stats) == 1 and all(op in ("median", "std") for _, op in specs.values())
     measures = list(dict.fromkeys(name for name, _ in specs.values()))
-    projected = project_pandas(table, keys, measures)
-    source = projected if projected is not None else _table(table)
-    if len(source) >= 1 << 32:
-        raise NativeError(f.ENOTSUP, "group_aggregate supports fewer than 2**32 rows")
-    selected = {name: source.column(_index(source, name)) for name in dict.fromkeys(keys + measures)}
-    for name in measures:
-        if selected[name].type not in (pa.int32(), pa.float64()):
-            raise TypeError("measures must be int32 or float64")
+    source, selected = _group_source(table, keys, measures)
     context = get_context()
     execution_route(context, execution)
     if stats and not hasattr(context.lib, "ma_cpu_segment_median_stddev"):
         raise NativeError(f.ENOTSUP, "grouped median and std require a native library with segment statistics")
     with context.lock, ExitStack() as lifetime:
-        buffers = {}
-
-        def capture(name):
-            if (len(keys) == 1 or paired_stats or name in stats) and hasattr(context.lib, "ma_column_get_values_buffer"):
-                def retain(chunked):
-                    buffers[name] = retain_values(context, chunked, lifetime)
-                return retain
-            return None
-
-        key_data = [_physical_key(context, selected[name], capture(name)) for name in keys]
-        key_lookup = dict(zip(keys, key_data))
-        snapshots = {name: pa.chunked_array([key_lookup[name][0]]) if name in key_lookup
-                     else _snapshot(context, selected[name], capture(name)) for name in measures}
+        retain = selected if len(keys) == 1 or paired_stats else stats
+        key_data, snapshots, buffers = _group_snapshots(context, selected, keys, measures, retain, lifetime)
         physical = [column for column, _ in key_data]
         direct = None
         if len(keys) == 1 and not stats:
@@ -303,22 +335,11 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
             fields.extend(pa.field(out, array.type, nullable=op in ("mean", "median", "std"))
                           for (out, (_, op)), array in zip(specs.items(), aggregates))
             return _finish(source, fields, [*groups, *aggregates], output)
-        valid = None
-        for column in physical:
-            if column.null_count:
-                mask = column.is_valid().to_numpy(zero_copy_only=False)
-                valid = mask if valid is None else valid & mask
-        keep = None if valid is None else np.flatnonzero(valid).astype(np.uint32)
-        del valid
-        rows = len(source) if keep is None else len(keep)
-        order, offsets = _group_order(physical, keep, rows, context, execution)
+        representatives, order, offsets, restore = _observed_groups(physical, context, execution)
         if order is None:
-            representatives = keep
+            rows = len(source) if representatives is None else len(representatives)
             counts = np.ones(rows, dtype=np.int64) if any(op == "size" for _, op in specs.values()) else None
         else:
-            first = order[offsets[:-1]]
-            restore = np.argsort(first, kind="stable")
-            representatives = first[restore]
             counts = np.diff(offsets).astype(np.int64)[restore]
         arrays, fields = _result_keys(source, keys, key_data, representatives)
         statistics = {}

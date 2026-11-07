@@ -234,6 +234,22 @@ and return float64. A group with
 no observations has a null median, and `std` requires at least two
 observations because it uses the sample denominator (`n - 1`).
 
+Use `group_corr_squared` for H2O Q9. It returns one float64 squared Pearson
+correlation per observed key pair, in order of first appearance.
+
+```python
+q9 = ma.group_corr_squared(frame, ["id2", "id4"], "v1", "v2",
+                           result_name="r2", execution="gpu", output="pandas")
+```
+
+Rows with a missing key drop out. A row contributes only when both measures
+are present and neither is NaN. Fewer than two complete pairs or either
+finite measure being constant yields a null result. With at least two
+complete pairs, an infinity in either measure yields NaN. For Q9's
+categorical and integer keys and two int32 measures, one Metal dispatch
+accumulates the group counts, sums, squares and cross-products. The CPU
+centers these exact integer totals before computing the float64 result.
+
 For H2O Q7, compute the maximum of one int32 column minus the minimum of
 another in a single pass over the rows:
 

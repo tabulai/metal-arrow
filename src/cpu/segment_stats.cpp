@@ -1,6 +1,7 @@
 // Independent groups can be reduced in parallel once their row order is known.
 #include "ma/detail/sort.hpp"
 #include "ma/detail/views.hpp"
+#include "ma/detail/correlation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -80,6 +81,11 @@ struct Lane {
     bool bad_position = false;
 };
 
+unsigned lane_count(uint64_t rows, uint64_t groups) {
+    return static_cast<unsigned>(std::max<uint64_t>(1, std::min({rows / 8192 + 1, groups,
+            uint64_t(max_lanes), uint64_t(std::thread::hardware_concurrency())})));
+}
+
 template<class F> void parallel_lanes(unsigned lanes, F& run) {
     if (lanes == 1) {
         run(0);
@@ -148,9 +154,7 @@ extern "C" ma_status ma_cpu_segment_median_stddev(ma_context* ctx, const ma_fixe
             throw Error(MA_EINVAL, "segment offsets exceed the row order or decrease");
 
         std::array<Lane, max_lanes> plan{};
-        const uint64_t jobs = (stop - first) / 8192 + 1;
-        const auto lanes = static_cast<unsigned>(std::max<uint64_t>(1, std::min({
-            jobs, groups, uint64_t(max_lanes), uint64_t(std::thread::hardware_concurrency())})));
+        const auto lanes = lane_count(stop - first, groups);
         uint64_t next_group = 0, scratch_size = 0;
         for (unsigned i = 0; i < lanes; ++i) {
             auto& lane = plan[i];
@@ -221,5 +225,70 @@ extern "C" ma_status ma_cpu_segment_median_stddev(ma_context* ctx, const ma_fixe
         sd.mask(ctx, groups, observations.data(), 2);
         med.publish(groups);
         sd.publish(groups);
+    });
+}
+
+extern "C" ma_status ma_cpu_segment_corr_squared_i32(ma_context* ctx, const ma_fixed_width_view* offsets,
+                                                      const ma_fixed_width_view* positions, const ma_fixed_width_view* x,
+                                                      const ma_fixed_width_view* y, ma_execution mode,
+                                                      ma_fixed_width_result* out) {
+    using namespace ma::detail;
+    return api(ctx, [&] {
+        if (!out) throw Error(MA_EINVAL, "missing segment correlation output");
+        const bool gpu = cpu::gpu_route(mode);
+        const auto bounds = index_view(ctx, offsets);
+        const auto order = positions ? index_view(ctx, positions) : ValidatedView{};
+        const auto xs = cpu::validate(ctx, x, false), ys = cpu::validate(ctx, y, false);
+        if (x->byte_width != 4 || y->byte_width != 4 || x->length != y->length)
+            throw Error(MA_EINVAL, "segment correlation requires two equally long int32 views");
+        if (!offsets->length) throw Error(MA_EINVAL, "segment offsets need at least one entry");
+        if (gpu) throw Error(MA_ENOTSUP, "segment correlation requires CPU execution");
+
+        const auto offset = [&](uint64_t i) { return cpu::unsigned_at(bounds.value(i), offsets->byte_width); };
+        const uint64_t groups = offsets->length - 1, first = offset(0), stop = offset(groups);
+        if (stop < first || stop > (positions ? positions->length : x->length))
+            throw Error(MA_EINVAL, "segment offsets exceed the row order or decrease");
+        if (x->length > UINT32_MAX || stop - first > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "segment correlation supports fewer than 2^32 rows");
+        uint64_t previous = first;
+        for (uint64_t g = 1; g <= groups; ++g) {
+            const uint64_t end = offset(g);
+            if (end < previous || end > stop) throw Error(MA_EINVAL, "segment offsets decrease");
+            previous = end;
+        }
+
+        Output result(ctx, out, groups);
+        double* scores = result.data();
+        Scratch<uint8_t> valid(ctx, groups);
+        const auto lanes = lane_count(stop - first, groups);
+        std::array<bool, max_lanes> invalid_positions{};
+        const auto reduce = [&](auto position) {
+            auto run = [&](size_t lane) {
+                for (uint64_t g = lane; g < groups; g += lanes) {
+                    IntegerMoments moments;
+                    const uint64_t end = offset(g + 1);
+                    for (uint64_t i = offset(g); i < end; ++i) {
+                        const uint64_t row = position(i);
+                        if (row >= x->length) {
+                            invalid_positions[lane] = true;
+                            return;
+                        }
+                        if (xs.valid(row) && ys.valid(row))
+                            moments.add(at<int32_t>(xs.base(), row), at<int32_t>(ys.base(), row));
+                    }
+                    const double r2 = moments.squared_correlation();
+                    valid[g] = r2 >= 0;
+                    scores[g] = valid[g] ? r2 : 0.;
+                }
+            };
+            parallel_lanes(lanes, run);
+        };
+        if (!positions) reduce([](uint64_t i) { return i; });
+        else if (positions->byte_width == 4) reduce([&](uint64_t i) { return at<uint32_t>(order.base(), i); });
+        else reduce([&](uint64_t i) { return at<uint64_t>(order.base(), i); });
+        if (std::any_of(invalid_positions.begin(), invalid_positions.end(), [](bool bad) { return bad; }))
+            throw Error(MA_EINVAL, "segment position exceeds input rows");
+        result.mask(ctx, groups, valid.data(), 1);
+        result.publish(groups);
     });
 }

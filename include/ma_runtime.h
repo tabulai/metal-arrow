@@ -356,6 +356,17 @@ ma_status ma_cpu_segment_median_stddev(ma_context*, const ma_fixed_width_view* o
                                       const ma_fixed_width_view* positions, const ma_fixed_width_view* values,
                                       ma_execution, ma_fixed_width_result* median, ma_fixed_width_result* stddev);
 
+/* Squared Pearson correlation by segment. Offsets and optional positions
+ * have the same unsigned widths, interval and repetition semantics as
+ * ma_cpu_segment_median_stddev. The two signed int32 views must have
+ * equal lengths. Source and selected row counts must each be < 2^32.
+ * Skip a pair if either value is null. Return float64, null for fewer
+ * than two complete pairs or a constant coordinate. Moments and centered
+ * covariance/variance numerators are exact. CPU/AUTO execution only. */
+ma_status ma_cpu_segment_corr_squared_i32(ma_context*, const ma_fixed_width_view* offsets,
+                                         const ma_fixed_width_view* positions, const ma_fixed_width_view* x,
+                                         const ma_fixed_width_view* y, ma_execution, ma_fixed_width_result* out);
+
 /* Stable GPU grouping of 4/8-byte payloads by two nonnegative int32 codes.
  * Inputs have equal lengths < 2^32, no validity, and element-aligned offsets.
  * Both domains are positive, with product <= 2^20. Every key must be in its
@@ -368,6 +379,21 @@ ma_status ma_group_layout_codes2(ma_context*, const ma_fixed_width_view* key0, c
                                 const ma_fixed_width_view* values, uint32_t cardinality0, uint32_t cardinality1,
                                 ma_execution, ma_buffer** ordered_values, ma_buffer** offsets,
                                 ma_buffer** representatives);
+
+/* Squared Pearson correlation of two int32 measures grouped by two bounded
+ * integer codes. key0 uses signed 1/2/4-byte storage; key1, x and y use
+ * signed 4-byte storage. All inputs are aligned, non-null and equally long,
+ * with fewer than 2^32 rows. Both domains must be positive, product <= 2^20.
+ * A key outside its declared domain returns MA_EINVAL. In ascending tuple
+ * order, return one uint32 first source row and one float64 result for each
+ * observed group. Results are null for n < 2 or either constant measure.
+ * All int32 inputs are supported: integer moments and their centered
+ * numerators are exact, with rounding only in the final binary64 ratio.
+ * Requires forced GPU execution on Metal. Outputs must be disjoint. */
+ma_status ma_group_corr_squared_i32(ma_context*, const ma_fixed_width_view* key0, const ma_fixed_width_view* key1,
+                                   const ma_fixed_width_view* x, const ma_fixed_width_view* y,
+                                   uint32_t cardinality0, uint32_t cardinality1, ma_execution,
+                                   ma_buffer** first_rows, ma_fixed_width_result* r2);
 
 /* One slot per nonnegative group code. For an observed group, first is its
  * zero-based first source row. Vacant slots have zero in every field. */
