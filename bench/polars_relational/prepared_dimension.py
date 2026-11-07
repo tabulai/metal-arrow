@@ -53,7 +53,7 @@ def check_fact_receipts(mode, facts, dim, sample, counters):
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
-    elif mode in ("direct_snapshot", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20", "pr21"):
+    elif mode in ("direct_snapshot", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20", "pr21", "pr22"):
         counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
@@ -93,8 +93,17 @@ def worker(job):
     results, marks, freeze_ms, frozen_sizes = [], [], [], []
     handle = None
     bootstrap_receipt = None
+    context_prepare_receipt = None
     start = perf_counter_ns()
-    if job.get("bootstrap_library"):
+    if job.get("context_prepare"):
+        if mode != "direct_snapshot" or job.get("bootstrap_library"):
+            raise AssertionError("context preparation requires an explicit direct-snapshot candidate")
+        from bench.polars_relational.context_prepare import initialize_polars
+        adapter, context, context_prepare_receipt = initialize_polars(
+            os.environ["MA_LIBRARY"], strategy=job["context_prepare"])
+        if not context.metal:
+            raise AssertionError("expected a Metal context")
+    elif job.get("bootstrap_library"):
         if mode != "direct_snapshot":
             raise AssertionError("bootstrap is restricted to the explicit direct-snapshot candidate")
         from bench.polars_relational.bootstrap import bootstrap_context
@@ -133,6 +142,10 @@ def worker(job):
     sample = {"startup_ms": (initialized - start) / 1e6, "prepare_ms": (ready - initialized) / 1e6,
               "cumulative_ms": [(end - start) / 1e6 for end in marks],
               "query_ms": [(end - begin) / 1e6 for begin, end in zip([ready, *marks[:-1]], marks)]}
+    if context_prepare_receipt is not None:
+        check_context_prepare_receipt(context_prepare_receipt, start, initialized)
+        sample["context_prepare_receipt"] = context_prepare_receipt
+        sample["startup_boundaries_ns"] = {"start": start, "initialized": initialized}
     if bootstrap_receipt is not None:
         check_bootstrap_receipt(bootstrap_receipt)
         sample["bootstrap_receipt"] = bootstrap_receipt
@@ -248,6 +261,38 @@ def check_bootstrap_receipt(receipt):
         raise AssertionError("bootstrap worker policy differs from the caller")
 
 
+def check_context_prepare_receipt(receipt, start=None, end=None):
+    if receipt["strategy"] not in ("parallel", "sequential"):
+        raise AssertionError("unknown context preparation strategy")
+    if not (receipt["joined"] and receipt["raw_success"] and
+            receipt["worker_start_completed"] and not receipt["worker_start_ambiguous"] and
+            receipt["probe_context_released"] and receipt["probe_buffer_released"] and
+            receipt["probe_context_status"] == receipt["probe_buffer_status"] == 0 and
+            receipt["creator_pid"] == receipt["worker_pid"] > 0 and
+            receipt["caller_native_id"] > 0 and receipt["worker_native_id"] > 0 and
+            receipt["caller_native_id"] != receipt["worker_native_id"] and
+            receipt["caller_mask_restored"] and receipt["worker_mask_restored"]):
+        raise AssertionError("caller probe or adapter worker did not complete successfully")
+    if os.path.realpath(receipt["core_library"]) != os.path.realpath(os.environ["MA_LIBRARY"]):
+        raise AssertionError("context preparation loaded a different core")
+    names = [call["name"] for call in receipt["calls"]]
+    for name in ("adapter_import", "core_load", "core_bind", "probe_create", "probe_allocate",
+                 "probe_buffer_release", "probe_context_release", "worker_start", "import_go", "join", "ordinary_context"):
+        if names.count(name) != 1:
+            raise AssertionError(f"expected exactly one {name} interval")
+    for call in receipt["calls"]:
+        if not (call["start_ns"] <= call["end_ns"] and call["ms"] >= 0 and
+                abs(call["ms"] - (call["end_ns"] - call["start_ns"]) / 1e6) < 1e-9):
+            raise AssertionError("invalid context preparation interval")
+        if start is not None and not start <= call["start_ns"] <= call["end_ns"] <= end:
+            raise AssertionError("context preparation work escaped the startup timer")
+
+
+def context_prepare_sources():
+    path = ROOT / "bench/polars_relational/context_prepare.py"
+    return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 def bootstrap_sources():
     paths = [ROOT / "bench/polars_relational/bootstrap.py"]
     directory = ROOT / "bench/polars_relational/bootstrap_native"
@@ -287,6 +332,8 @@ def run(args):
         raise ValueError("blocks, batches and threads must be positive")
     if args.bootstrap_library and args.fact_import != "direct":
         raise ValueError("bootstrap requires the direct-snapshot comparison")
+    if args.context_prepare and (args.fact_import != "direct" or args.bootstrap_library):
+        raise ValueError("context preparation requires direct snapshots and excludes bootstrap")
     bootstrap_library = args.bootstrap_library.resolve(strict=True) if args.bootstrap_library else None
     env = {k: v for k, v in os.environ.items() if not k.startswith(("POLARS_", "MA_"))}
     env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
@@ -306,6 +353,8 @@ def run(args):
     sources[str(Path(__file__).relative_to(ROOT))] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if bootstrap_library:
         sources.update(bootstrap_sources())
+    if args.context_prepare:
+        sources.update(context_prepare_sources())
     if args.fact_import:
         base["fact_import"] = args.fact_import
     if args.fact_import in ("immutable", "freeze"):
@@ -317,6 +366,8 @@ def run(args):
               "versions": {}, "samples": []}
     if bootstrap_library:
         report["bootstrap_builds"] = {candidate: bootstrap_provenance(bootstrap_library)}
+    if args.context_prepare:
+        report["context_prepare_builds"] = {candidate: args.context_prepare}
     pythons = {}
     for exe in args.python:
         python = os.path.abspath(exe)
@@ -332,6 +383,9 @@ def run(args):
         if bootstrap_library:
             subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
                             str(Path(__file__).with_name("bootstrap.py"))], env=env, check=True)
+        if args.context_prepare:
+            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                            str(Path(__file__).with_name("context_prepare.py"))], env=env, check=True)
         bank = child(python, env, "--oracle", base)
         if report.setdefault("oracle", bank) != bank:
             raise AssertionError("oracle or inputs differ between wheels")
@@ -345,6 +399,8 @@ def run(args):
             job = {**base, "mode": mode, "expected_rows": rows}
             if mode == candidate and bootstrap_library:
                 job["bootstrap_library"] = str(bootstrap_library)
+            if mode == candidate and args.context_prepare:
+                job["context_prepare"] = args.context_prepare
             sample = child(pythons[version], envs[mode], "--worker", job)
             report["samples"].append({"block": block, "version": version, "mode": mode, **sample})
         print(f"Verified block {block}/{args.blocks}", file=sys.stderr, flush=True)
@@ -377,12 +433,14 @@ def main():
     parser.add_argument("--reference-library", type=Path, required=True)
     parser.add_argument("--bootstrap-library", type=Path,
                         help="explicit benchmark-only companion for the direct-snapshot candidate")
+    parser.add_argument("--context-prepare", choices=("parallel", "sequential"),
+                        help="explicit benchmark-only caller probe and adapter import candidate")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--size", choices=("smoke", "1M", "16M", "64M"), default="16M")
     parser.add_argument("--fact-import", choices=("immutable", "freeze", "direct"),
                         help="direct compares ordinary mutable snapshots with the labeled reference and stock. "
                              "immutable and freeze compare strict fact zero-copy with PR #12 and stock.")
-    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20", "pr21"), default="pr13",
+    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20", "pr21", "pr22"), default="pr13",
                         help="reference build for the direct-snapshot comparison")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)

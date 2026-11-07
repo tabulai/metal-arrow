@@ -49,6 +49,11 @@ fails four of six qualification checks and leaves production unchanged. In this 
 the unchanged baseline reaches sustained 90% stock wins at three 1M frames in all four
 version/schedule cells; the prototype needs four in three cells. Prior-round variability
 prevents attributing the baseline's result to a new optimization.
+The [caller-probe/import overlap qualification against PR #22](polars-relational/m4-max-2026-11-07-context-prepare.md)
+passes all six predeclared end-to-end checks. The explicit benchmark prototype
+reaches sustained 90% stock wins from three 1M frames in all four version/schedule
+cells, with all import/probe/join costs included. Production remains unchanged;
+the report retains mixed 16M comparisons and later-prefix losses.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
