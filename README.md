@@ -262,6 +262,10 @@ and its optional residency/timing integrations.
 Python resolves native functions with their declared signatures on first
 access. Standalone Polars join and group APIs load when requested, while
 retaining their original public objects and signatures.
+For explicit startup before importing the adapter, use
+`from metal_arrow import prepare_polars; mapl, context = prepare_polars()`.
+The [startup API guide](docs/polars-startup.md) describes native ownership,
+completion, interruption and compatibility.
 [Startup and preparation break-even against PR #14](bench/results/polars-relational/m4-max-2026-11-07-startup-preparation.md).
 [Pipeline startup break-even against PR #15, including archive loading](bench/results/polars-relational/m4-max-2026-11-07-pipeline-startup.md).
 [Context startup and preparation comparison against PR #16 and stock Polars](bench/results/polars-relational/m4-max-2026-11-07-context-startup.md).
@@ -273,6 +277,8 @@ retaining their original public objects and signatures.
 unchanged baseline reaches three frames in this round](bench/results/polars-relational/m4-max-2026-11-07-context-bootstrap.md).
 [Caller-probe/import overlap against PR #22: qualified benchmark-only prototype,
 three-frame crossover on both versions](bench/results/polars-relational/m4-max-2026-11-07-context-prepare.md).
+[Production opt-in startup API against the PR #23 parallel prototype: three-frame
+1M crossover retained, with measured startup overhead](bench/results/polars-relational/m4-max-2026-11-07-startup-api.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python

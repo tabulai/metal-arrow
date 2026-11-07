@@ -1,0 +1,54 @@
+{
+  "declared_utc": "2026-11-07T19:35:35.768535+00:00",
+  "declared_before_formal_measurements": true,
+  "reference_commit": "e82da18d96c0d8903cfa302dea8c7499112886ea",
+  "reference_mode": "Exact PR23 context_prepare.py initialize_polars(shared reference core, strategy=parallel), imported from reference tree inside startup timer; not ordinary default.",
+  "candidate_mode": "Public from metal_arrow import prepare_polars; adapter, context = prepare_polars(), inside startup timer.",
+  "scope": "Production-ready explicit opt-in API. Default ordinary imports remain available. Safety and ownership hardening are retained independently of a small runtime overhead versus the benchmark prototype.",
+  "performance_policy": "Descriptive complete comparison; no numerical noninferiority margin or hidden retention threshold. Report all first-result, startup, preparation, later-query and cumulative-prefix medians; paired differences and wins; regressions and uncertainty. Do not retune after held-out results.",
+  "reliable_three_frame_requirement": "At least 90 percent matched-block wins versus stock from frame three through every later measured prefix, separately in all four 1M cells (both versions times primary/confirmation). Apply identical rule to PR23. This is an empirical win rate, not a confidence bound.",
+  "timing_scope": "Before every root/API/helper import, through native async begin, caller adapter imports, join/wait/release and normal shared context. Dimension indexing, fresh fact snapshots, submission/wait and sorted materialized results included in cumulative timings. All startup-owned work completes before startup timer ends. Inputs generated beforehand for all arms; independent oracle and result checking excluded.",
+  "authoritative_measurements": "Uninstrumented prepared_dimension workers. Phase/root/API/native subspans are diagnostics and cannot replace full startup or cumulative wall.",
+  "schedules": {
+    "1m": {
+      "size": "1M",
+      "frames": 16,
+      "blocks": 20,
+      "schedule_seed": 20270112,
+      "fact_seed": 20270110
+    },
+    "16m": {
+      "size": "16M",
+      "frames": 8,
+      "blocks": 20,
+      "schedule_seed": 20270113,
+      "fact_seed": 20270110
+    },
+    "1m-confirmation": {
+      "size": "1M",
+      "frames": 16,
+      "blocks": 10,
+      "schedule_seed": 20270114,
+      "fact_seed": 20270111
+    },
+    "16m-confirmation": {
+      "size": "16M",
+      "frames": 8,
+      "blocks": 10,
+      "schedule_seed": 20270115,
+      "fact_seed": 20270111
+    }
+  },
+  "phase": {
+    "blocks": 3,
+    "frames": 2,
+    "schedule_seed": 20270116,
+    "fact_seed": 20270110
+  },
+  "versions": [
+    "1.3.0",
+    "1.44.2"
+  ],
+  "threads": 16,
+  "no_numeric_retention_gate": true
+}

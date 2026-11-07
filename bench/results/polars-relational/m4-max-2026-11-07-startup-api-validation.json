@@ -1,0 +1,241 @@
+{
+  "completed_utc": "2026-11-07T19:48:36.257163+00:00",
+  "prototype_commit": "2870bef410ae12d817709b0a74af71918cf1c057",
+  "base_commit": "e82da18d96c0d8903cfa302dea8c7499112886ea",
+  "scope": "Opt-in production prepare_polars API with native-owned startup and slot-based interruption cleanup; default operations stay synchronous.",
+  "source_sha256": {
+    "CMakeLists.txt": "929e73b55d12ce9d39c2b52ea5ad7ec89b75554a63f7ccb69d95f946c17682cd",
+    "bench/polars_relational/prepared_dimension.py": "f934bab350872d4a072020b38d0d54ea775a8da786cea059625ca4db05d94ccf",
+    "bench/polars_relational/startup_profile.py": "18f3fccd07b329e5815d84c4dbeab659a3e144017163734b019267cc2f8fdcf7",
+    "docs/polars-startup.md": "b5d6e2eefb34af6841eaf2c11ffde67b8f6eeb24612c713348622ea58438fbef",
+    "include/ma_runtime.h": "a15a95f5cf2b5dc71bcb157f3a83dd0aa7ad2723089634a3a45a75e339b1ca67",
+    "python/metal_arrow/__init__.py": "f66ebba2bef0285cb047264d8b595111910b9a6f659ee7f139434a0aff1ff7b8",
+    "python/metal_arrow/_context.py": "7bdb5e36329f4bf6aa2de5a451aee63a2b75dbe16011094ef94cc3caed4b990f",
+    "python/metal_arrow/_ffi.py": "3407db31bb29ce5b7f54a261063bea83748ce9b0f6b813d272f6c5beca876bb2",
+    "python/metal_arrow/_runtime.py": "a3b2c62ae71e2411e0d8a7046fa07cea12bc8e9522ff7a3778d015a6454fda71",
+    "python/metal_arrow/_startup.py": "d67152aa4c5e062764cc6b18f8af77dae54e0e79145bbaed43b87bf2c22ab080",
+    "src/runtime/startup_probe.cpp": "0a0f995c1922b72935f998379488d920b375073728e63d7ea07c0dda275a5c3b",
+    "src/runtime/storage.cpp": "3f6c5f2f8e3fcae9d3343ddd37404626d8e1ede3f58db67d1ae21308be95f2c7",
+    "tests/native/runtime_c_test.c": "236cc5273464126467b48cf2fe989d5c75e2c82556b4c27dad48de53ee1a6602",
+    "tests/native/startup_probe_fault_test.cpp": "56fb13daca54c7ad77e5b8770f7463e753f5a7c948abde80b1f27533097598d2",
+    "tests/native/startup_probe_test.cpp": "f288f14c00925de23cd2700e702b713e3f2fe8b1568fbbae2fbea464d7637026",
+    "tests/polars/test_startup.py": "a54327bb4056a4c1c231bf9aea3dd04f241d90c190235e2045c703784cd0ad85"
+  },
+  "committed_sources_match_validated": true,
+  "final_test_source_note": "Only trailing whitespace changed after the final full Polars matrix; Every source line is identical after trailing-whitespace removal. Legacy focused tests and harness smokes used final source.",
+  "focused_startup_test_methods": 15,
+  "polars_matrix": [
+    {
+      "backend": "metal",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-polars-metal-polars-min-venv.log",
+      "tests_run": 98,
+      "passed": 98,
+      "skipped": 0,
+      "log_sha256": "0a43332f1965f2307898f44395525713c594517f82b8082926edb6fb94b74fed"
+    },
+    {
+      "backend": "metal",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-polars-metal-polars-venv.log",
+      "tests_run": 98,
+      "passed": 98,
+      "skipped": 0,
+      "log_sha256": "4518b2d75561264e31e2471a974ba8f3727ec146844d5de53fed1a91c16c6927"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-polars-cpu-polars-min-venv.log",
+      "tests_run": 83,
+      "passed": 66,
+      "skipped": 17,
+      "log_sha256": "6657937f1856726421d176b380b5d96f01182a12fbc8a03421d9b303c2beeedf"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-polars-cpu-polars-venv.log",
+      "tests_run": 83,
+      "passed": 66,
+      "skipped": 17,
+      "log_sha256": "6a3bfdef12f8d11a7b1173ef6ba79c83e1910f650433e4d71fae38ed6ddcdcb2"
+    }
+  ],
+  "legacy_startup": [
+    {
+      "tests_run": 15,
+      "passed": 15,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-legacy-startup-polars-min-venv.log",
+      "log_sha256": "666dbc6de83227e86fa53d15187d66a5b4fc7d7157dd41fc63c10efd87c726c3",
+      "version": "polars-min-venv"
+    },
+    {
+      "tests_run": 15,
+      "passed": 15,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-legacy-startup-polars-venv.log",
+      "log_sha256": "75eb921aa23f51adfe1dfa5312e13ee559a41692dc7c4a0cce5d3a2b9be563ad",
+      "version": "polars-venv"
+    }
+  ],
+  "broad_regressions": [
+    {
+      "storage": "cpu",
+      "suite": "s1",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-regressions-cpu-s1.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib",
+      "library_sha256": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+      "tests_run": 210,
+      "passed": 168,
+      "skipped": 42,
+      "log_sha256": "b451889205b52d7c7f8f6b59480e8447b8a2037e0cb30222998bc9ba0e1e2e4e"
+    },
+    {
+      "storage": "cpu",
+      "suite": "pandas",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/pandas"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-regressions-cpu-pandas.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib",
+      "library_sha256": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+      "tests_run": 65,
+      "passed": 64,
+      "skipped": 1,
+      "log_sha256": "79c158b54bc1fac1465b6f5866efaf703692b6b61407c8da68d657db494514de"
+    },
+    {
+      "storage": "metal",
+      "suite": "s1",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-regressions-metal-s1.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib",
+      "library_sha256": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+      "tests_run": 210,
+      "passed": 208,
+      "skipped": 2,
+      "log_sha256": "50d38c8daf07fbab3159d07cb598d69d7bbea78521d23c95c6015d8cd77e32d5"
+    },
+    {
+      "storage": "metal",
+      "suite": "pandas",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/pandas"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-regressions-metal-pandas.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib",
+      "library_sha256": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+      "tests_run": 65,
+      "passed": 65,
+      "skipped": 0,
+      "log_sha256": "c42ca6b536c6f218fdd3214d7d3a8ab93ed6c48115ce6ec19146b11cd91ff47b"
+    }
+  ],
+  "native_tests": {
+    "sa-metal": {
+      "passed": 45,
+      "failed": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-metal-final-ctest.log"
+    },
+    "sa-cpu": {
+      "passed": 24,
+      "failed": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu-ctest.log"
+    }
+  },
+  "native_receipts": {
+    "sa-metal": "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/build-receipt.json",
+    "sa-cpu": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/build-receipt.json"
+  },
+  "actual_new_wheel": {
+    "completed_utc": "2026-11-07T19:46:14.323462+00:00",
+    "wheel": "/Users/tunguz/Programming/metal-arrow/.build/sa-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl",
+    "sha256": "f6fc36323f8d9a2fa180c6ba87824733d6e9aded440c0d6d94ba85eac33cd2b0",
+    "package_python_matches_source": true,
+    "records": [
+      {
+        "version": "polars-min-venv",
+        "returncode": 0,
+        "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-full-wheel-polars-min-venv.log"
+      },
+      {
+        "version": "polars-venv",
+        "returncode": 0,
+        "log": "/Users/tunguz/Programming/metal-arrow/.build/sa-full-wheel-polars-venv.log"
+      }
+    ],
+    "packaged_library_sha256": "87379f7386b6cb58793a46aa8db9330f4682a859af7f242ea5255f77a980dac1"
+  },
+  "harness_smokes": [
+    {
+      "kind": "prepared",
+      "samples": 6,
+      "artifact": "/Users/tunguz/Programming/metal-arrow/.build/sa-prepared-validation-smoke.json",
+      "sha256": "d185eb5b47bfec74bcb45ad62b7e0c7a7a6b04650277c821f9308d7bbef03f43",
+      "purpose": "Correctness/receipt integration only; no performance claim"
+    },
+    {
+      "kind": "profile",
+      "samples": 4,
+      "artifact": "/Users/tunguz/Programming/metal-arrow/.build/sa-profile-validation-smoke.json",
+      "sha256": "5aa9ef78cb16c7eb9707ec7ef2ded57636b51ba3f66e831fa844dd49dbf60700",
+      "purpose": "Correctness/receipt integration only; no performance claim"
+    }
+  ],
+  "artifacts_sha256": {
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/metal_arrow_pipelines.metalarc": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib": "65fe95001fdb95e4f546f82e53653bde57e3a8e401ae442acbb80a74d0fcf3ba",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/metal_arrow_pipelines.metalarc": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl": "f6fc36323f8d9a2fa180c6ba87824733d6e9aded440c0d6d94ba85eac33cd2b0",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-native-build-summary.json": "a524311c321de7ea091a8aac07e79c77b94ba20131cfc17b1428a7f439fb7a64",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/build-receipt.json": "fd32afa962e1783ef65f210dcaed7bcbac7636529c7a76bd4878e415e420cbb6",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/build-receipt.json": "29902c082ccb160334d34af3a3ad25100db7862b8e61e97f9920d8efea2b2d22",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-regressions.json": "65ac5c572d903b6b7ddf15f6c1d91b639114f39b82f3057457aa25ae1ca8d385",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-full-wheel-smoke.json": "e949c5cc39498b8ba3e966412d674e62c5c58fd5667676c2779bc0a078179ede",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-polars-checks.json": "8f9117fcf704339b5149f461196b359ed443b4a102e417a624751409e3b98788",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-validation-smokes.json": "52f80581508be6f675b94474489fc5e16ee221a7572b28f3469b9087b7297f22"
+  },
+  "primary_21_tracked_35_untracked_unchanged": true,
+  "limitations": "Real SIGINT cleanup boundaries and repeated signals are tested. The scheduled-wait test does not claim proof of signal arrival inside a native call. Arbitrary asynchronous exception injection and process termination are not guaranteed recoverable; legacy void-release fallback retains its old ownership limitations."
+}
