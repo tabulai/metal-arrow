@@ -27,6 +27,12 @@ GroupStatsOutput finish_group_stats(ma_context*, const ChunkedView& keys, const 
                                     GroupStats* groups, uint64_t count, uint64_t null_first, bool checked);
 }
 namespace ma::detail::gpu {
+struct StarDimension;
+std::shared_ptr<const StarDimension> prepare_star_dimension(ma_context*, const ChunkedView& dim_keys,
+                                                            const ChunkedView& region);
+relational::GroupStatsOutput fused_star_prepared_i64(ma_context*, const ChunkedView& fact_keys,
+                                                     const ChunkedView& amount, const ChunkedView& region,
+                                                     const StarDimension&, int64_t threshold);
 relational::GroupStatsOutput fused_star_i64(ma_context*, const ChunkedView& fact_keys,
                                             const ChunkedView& amount, const ChunkedView& dim_keys,
                                             const ChunkedView& region, int64_t threshold);

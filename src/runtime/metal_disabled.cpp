@@ -20,6 +20,11 @@ namespace {
 [[noreturn]] void disabled() { throw Error(MA_ENOTSUP, "GPU execution is disabled in this build"); }
 } // namespace
 LookupBuffers left_lookup_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool, const ChunkedView*) { disabled(); }
+std::shared_ptr<const StarDimension> prepare_star_dimension(ma_context*, const ChunkedView&, const ChunkedView&) {
+    disabled();
+}
+relational::GroupStatsOutput fused_star_prepared_i64(ma_context*, const ChunkedView&, const ChunkedView&,
+                                                     const ChunkedView&, const StarDimension&, int64_t) { disabled(); }
 relational::GroupStatsOutput fused_star_i64(ma_context*, const ChunkedView&, const ChunkedView&,
                                            const ChunkedView&, const ChunkedView&, int64_t) { disabled(); }
 relational::GroupStatsOutput group_stats_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool) {

@@ -234,6 +234,20 @@ Groups follow their first qualifying fact row. Use
 The [optimized input-import benchmark](bench/results/polars-relational/m4-max-2026-11-06-fused-import.md)
 compares the current implementation with both earlier Metal paths and stock Polars.
 
+For a sequence of fresh fact frames that share a dimension, prepare its two
+Int64 columns once. Preparation copies the keys, regions and validity into a
+private snapshot, checks uniqueness and builds the Metal lookup. Each query
+then imports its own fact key and amount. Reprepare when you want changes to
+the dimension to take effect. The context manager releases the snapshot and
+index after the last query.
+
+```python
+with mapl.prepare_dimension(locations, on="customer_id", region="region_id") as dimension:
+    for sales in daily_sales_frames:
+        totals = dimension.fused_star_agg(sales, amount="amount", threshold=10)
+        consume(totals.sort("region_id", nulls_last=True))
+```
+
 ## Polars selection (proof of concept)
 
 Install the optional dependency with `pip install '.[polars]'`. The explicit

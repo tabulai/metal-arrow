@@ -107,72 +107,109 @@ LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, con
     return result;
 }
 
-relational::GroupStatsOutput fused_star_i64(ma_context* context, const ChunkedView& fact_keys,
-                                             const ChunkedView& amount, const ChunkedView& dim_keys,
-                                             const ChunkedView& region, int64_t threshold) {
-    const uint64_t facts = fact_keys.offsets->back(), dims = dim_keys.offsets->back();
-    require_gpu(context, std::max(facts, dims));
-    // Validate the complete dimension even if no facts survive the predicate.
+namespace {
+Table star_chunks(ma_context* context, const ChunkedView& view, std::vector<MTL::Buffer*>& resources) {
+    return make_table(context, arrays_of(*view.chunks), view.offsets->data(), 8, resources);
+}
+} // namespace
+
+struct StarDimension {
+    // These indirect resources belong to the input chunks retained by the
+    // prepared handle (or held by the caller for the one-shot path).
     std::vector<MTL::Buffer*> resources;
-    auto chunks = [&](const ChunkedView& v) {
-        return make_table(context, arrays_of(*v.chunks), v.offsets->data(), 8, resources);
-    };
-    auto dim_table = chunks(dim_keys);
-    MALeftLookupParams lookup{facts, dims, 0, dim_table.count, 0, 0, 0, 0};
-    auto index = build_index(context, dim_keys, dim_table, resources, lookup);
-    if (!facts) {
+    Table keys;
+    MALeftLookupParams lookup;
+    BufferPtr index;
+    Table regions;
+
+    StarDimension(ma_context* context, const ChunkedView& dim_keys)
+        : keys(star_chunks(context, dim_keys, resources)),
+          lookup{0, static_cast<uint64_t>(dim_keys.offsets->back()), 0, keys.count, 0, 0, 0, 0},
+          index(build_index(context, dim_keys, keys, resources, lookup)) {}
+};
+
+std::shared_ptr<const StarDimension> prepare_star_dimension(ma_context* context, const ChunkedView& dim_keys,
+                                                            const ChunkedView& region) {
+    require_gpu(context, dim_keys.offsets->back());
+    auto dimension = std::make_shared<StarDimension>(context, dim_keys);
+    dimension->regions = star_chunks(context, region, dimension->resources);
+    record_gpu(context, 1, 0, 0, 0);
+    return dimension;
+}
+
+namespace {
+struct StarGroups {
+    BufferPtr table;
+    uint32_t slots = MA_GPU_THREADS;
+    bool dense = true;
+};
+
+StarGroups scan_star(ma_context* context, const ChunkedView& fact_keys, const ChunkedView& amount,
+                     const ChunkedView& region, const StarDimension& dimension, int64_t threshold) {
+    const uint64_t facts = fact_keys.offsets->back(), dims = dimension.lookup.build_rows;
+    if (!facts) return {};
+
+    // Fact bindings and retry state never modify a reusable dimension.
+    auto resources = dimension.resources;
+    const auto key_table = star_chunks(context, fact_keys, resources);
+    const auto amount_table = star_chunks(context, amount, resources);
+    // One-shot calls create the region table only for nonempty facts, after
+    // the fact tables, preserving the original validation and budget order.
+    Table temporary_regions;
+    if (!dimension.regions.entries) temporary_regions = star_chunks(context, region, resources);
+    const auto& region_table = dimension.regions.entries ? dimension.regions : temporary_regions;
+    auto lookup = dimension.lookup;
+    lookup.probe_rows = facts;
+    lookup.probe_chunks = key_table.count;
+    StarGroups result;
+    // Only matched dimension rows can introduce a non-null region.
+    const uint64_t maximum = std::bit_ceil(std::min<uint64_t>(2 * std::min(facts, dims), uint64_t{1} << 31));
+    for (;;) {
+        result.table = allocate(context, (uint64_t(result.slots) + 1) * sizeof(MAStarSlot), Fill::zero);
+        auto retry = allocate(context, sizeof(uint32_t), Fill::zero);
+        const auto probe_limit = result.slots >= maximum ? result.slots : std::min(result.slots, 64u);
+        const MAFusedStarParams params{lookup, std::bit_cast<uint64_t>(threshold), amount_table.count,
+                                       region_table.count, result.slots, probe_limit};
+        Batch batch(context);
+        batch.use(resources);
+        batch.dispatch(result.dense ? "ma_star_i64_dense" : "ma_star_i64_sparse", params,
+                       {bind_new(key_table.entries, context), bind_new(amount_table.entries, context),
+                        bind_new(dimension.keys.entries, context), bind_new(region_table.entries, context),
+                        bind_new(dimension.index, context), bind_new(result.table, context), bind_new(retry, context)},
+                       groups(facts, result.dense ? MA_STAR_TILE : MA_GPU_THREADS));
+        batch.commit_and_wait();
+        if (!word(retry, context)) break;
+        result.table.reset(); // never keep partial sums across a retry
+        if (!result.dense && result.slots == maximum) throw Error(MA_ENOTSUP, "fused star hash exceeds Metal slot limit");
+        result.slots = static_cast<uint32_t>(std::min(maximum, result.dense ? uint64_t{512} : uint64_t(result.slots) * 4));
+        result.dense = false;
+    }
+    return result;
+}
+
+relational::GroupStatsOutput finish_star(ma_context* context, const ChunkedView& region, const ChunkedView& amount,
+                                         StarGroups groups) {
+    if (!groups.table) {
         auto result = relational::finish_group_stats(context, region, amount, nullptr, 0, 0, false);
         record_gpu(context, 1, 0, 0, 0);
         return result;
     }
-
-    uint32_t slots = MA_GPU_THREADS;
-    bool dense = true;
-    BufferPtr groups_table;
-    {
-        const auto key_table = chunks(fact_keys), amount_table = chunks(amount), region_table = chunks(region);
-        lookup.probe_chunks = key_table.count;
-        // Only matched dimension rows can introduce a non-null region.
-        const uint64_t maximum = std::bit_ceil(std::min<uint64_t>(2 * std::min(facts, dims), uint64_t{1} << 31));
-        for (;;) {
-            groups_table = allocate(context, (uint64_t(slots) + 1) * sizeof(MAStarSlot), Fill::zero);
-            auto retry = allocate(context, sizeof(uint32_t), Fill::zero);
-            const MAFusedStarParams params{lookup, std::bit_cast<uint64_t>(threshold), amount_table.count,
-                                           region_table.count, slots, slots >= maximum ? slots : std::min(slots, 64u)};
-            Batch batch(context);
-            batch.use(resources);
-            batch.dispatch(dense ? "ma_star_i64_dense" : "ma_star_i64_sparse", params,
-                           {bind_new(key_table.entries, context), bind_new(amount_table.entries, context),
-                            bind_new(dim_table.entries, context), bind_new(region_table.entries, context),
-                            bind_new(index, context), bind_new(groups_table, context), bind_new(retry, context)},
-                           groups(facts, dense ? MA_STAR_TILE : MA_GPU_THREADS));
-            batch.commit_and_wait();
-            if (!word(retry, context)) break;
-            groups_table.reset(); // never keep partial sums across a retry
-            if (!dense && slots == maximum) throw Error(MA_ENOTSUP, "fused star hash exceeds Metal slot limit");
-            slots = static_cast<uint32_t>(std::min(maximum, dense ? uint64_t{512} : uint64_t(slots) * 4));
-            dense = false;
-        }
-    }
-    dim_table.entries.reset();
-    index.reset();
-
-    const auto* cells = reinterpret_cast<const MAStarSlot*>(read(groups_table.get(), context).data);
+    const auto* cells = reinterpret_cast<const MAStarSlot*>(read(groups.table.get(), context).data);
     uint64_t count = 0;
-    for (uint32_t slot = 0; slot <= slots; ++slot) count += cells[slot].first_inv != 0;
+    for (uint32_t slot = 0; slot <= groups.slots; ++slot) count += cells[slot].first_inv != 0;
     Scratch<relational::GroupStats> packed(context, count);
     const auto region_rows = rows_of(region);
     Cursor cursor(context, region_rows);
     uint64_t written = 0, null_first = 0;
-    for (uint32_t slot = 0; slot <= slots; ++slot) {
+    for (uint32_t slot = 0; slot <= groups.slots; ++slot) {
         const auto& cell = cells[slot];
         if (!cell.first_inv) continue;
         const uint64_t first = uint64_t(~cell.first_inv) + 1;
         int64_t key = slot;
-        if (slot == slots) {
+        if (slot == groups.slots) {
             key = 0;
             null_first = first;
-        } else if (!dense) {
+        } else if (!groups.dense) {
             const auto witness = cursor.at(cell.owner - 1);
             key = signed_value(witness.values + 8 * witness.row, 8);
         }
@@ -180,9 +217,31 @@ relational::GroupStatsOutput fused_star_i64(ma_context* context, const ChunkedVi
         // Every counted row passed a signed comparison against its non-null amount.
         packed[written++] = {first, key, std::bit_cast<int64_t>(sum), cell.rows, cell.rows};
     }
-    groups_table.reset();
+    groups.table.reset();
     auto result = relational::finish_group_stats(context, region, amount, packed.data(), count, null_first, false);
     record_gpu(context, 1, 0, 0, 0);
     return result;
+}
+} // namespace
+
+relational::GroupStatsOutput fused_star_i64(ma_context* context, const ChunkedView& fact_keys,
+                                            const ChunkedView& amount, const ChunkedView& dim_keys,
+                                            const ChunkedView& region, int64_t threshold) {
+    require_gpu(context, std::max(fact_keys.offsets->back(), dim_keys.offsets->back()));
+    StarGroups groups;
+    {
+        // Validate the complete dimension even for an empty fact input.
+        StarDimension dimension(context, dim_keys);
+        groups = scan_star(context, fact_keys, amount, region, dimension, threshold);
+        dimension.keys.entries.reset(); // match the one-shot buffer cache release order
+    } // release the index before allocating grouped outputs
+    return finish_star(context, region, amount, std::move(groups));
+}
+
+relational::GroupStatsOutput fused_star_prepared_i64(ma_context* context, const ChunkedView& fact_keys,
+                                                     const ChunkedView& amount, const ChunkedView& region,
+                                                     const StarDimension& dimension, int64_t threshold) {
+    require_gpu(context, fact_keys.offsets->back());
+    return finish_star(context, region, amount, scan_star(context, fact_keys, amount, region, dimension, threshold));
 }
 } // namespace ma::detail::gpu

@@ -843,6 +843,31 @@ void fused_star(const Fixtures& f) {
         inputs[i] = f.chunked;
         check("int32 input", MA_ENOTSUP, inputs, &sums.value, "fused star requires plain int64 inputs");
     }
+    const Entry prep{"ma_prepare_dimension_i64", f.ctx, false, false};
+    Out<ma_prepared_dimension*> dimension;
+    auto reject = [&](const char* label, ma_status expected, ma_chunked_column* k, ma_chunked_column* r) {
+        probe(prep, label, expected, [&](ma_execution) {
+            auto status = ma_prepare_dimension_i64(f.ctx, k, r, &dimension.value);
+            CHECK(dimension.untouched());
+            return status;
+        });
+    };
+    reject("CPU storage", MA_ENOTSUP, chunked, chunked);
+    reject("missing dimension key", MA_EINVAL, nullptr, chunked);
+    reject("foreign region", MA_EINVAL, chunked, foreign);
+    reject("mismatched lengths", MA_EINVAL, chunked, empty);
+    reject("int32 key", MA_ENOTSUP, f.chunked, chunked);
+    probe(prep, "missing output", MA_EINVAL, [&](ma_execution) {
+        return ma_prepare_dimension_i64(f.ctx, chunked, chunked, nullptr);
+    });
+    const Entry prepared{"ma_chunked_fused_star_prepared_i64", f.ctx, false, false};
+    probe(prepared, "missing dimension", MA_EINVAL, [&](ma_execution) {
+        auto status = ma_chunked_fused_star_prepared_i64(f.ctx, chunked, chunked, nullptr, 1,
+                                                         &keys.value, &rows.value, &valid.value, &sums.value);
+        CHECK(keys.untouched() && rows.untouched() && valid.untouched() && sums.untouched());
+        return status;
+    });
+    ma_prepared_dimension_release(nullptr);
     ma_chunked_release(foreign);
     ma_context_release(other);
     ma_chunked_release(empty);

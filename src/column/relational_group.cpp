@@ -4,6 +4,7 @@
 
 #include <bit>
 #include <type_traits>
+#include <unistd.h>
 
 namespace ma::detail::relational {
 namespace {
@@ -161,6 +162,17 @@ bool plain_i64(const ChunkedView& view) {
     return schema.format == "l" && !schema.dictionary && !extension(schema);
 }
 
+void require_star_i64(std::initializer_list<const ChunkedView*> inputs) {
+    for (const auto* input : inputs)
+        if (!plain_i64(*input)) throw Error(MA_ENOTSUP, "fused star requires plain int64 inputs");
+}
+void require_fact_length(const ChunkedView& keys, const ChunkedView& amount) {
+    if (keys.offsets->back() != amount.offsets->back()) throw Error(MA_EINVAL, "fact key and amount lengths differ");
+}
+void require_dim_length(const ChunkedView& keys, const ChunkedView& region) {
+    if (keys.offsets->back() != region.offsets->back()) throw Error(MA_EINVAL, "dimension key and region lengths differ");
+}
+
 void validate_stats_outputs(ma_column** keys, ma_column** rows, ma_column** valid, ma_column** sums) {
     ma_column** outputs[] = {keys, rows, valid, sums};
     for (auto out : outputs)
@@ -229,13 +241,63 @@ extern "C" ma_status ma_chunked_fused_star_i64(ma_context* context, const ma_chu
         relational::validate_stats_outputs(group_keys, row_counts, valid_counts, sums);
         const auto facts = chunked_data(fact_keys, context), amounts = chunked_data(amount, context);
         const auto dims = chunked_data(dim_keys, context), regions = chunked_data(region, context);
-        for (const auto* input : {&facts, &amounts, &dims, &regions})
-            if (!relational::plain_i64(*input)) throw Error(MA_ENOTSUP, "fused star requires plain int64 inputs");
-        if (facts.offsets->back() != amounts.offsets->back())
-            throw Error(MA_EINVAL, "fact key and amount lengths differ");
-        if (dims.offsets->back() != regions.offsets->back())
-            throw Error(MA_EINVAL, "dimension key and region lengths differ");
+        relational::require_star_i64({&facts, &amounts, &dims, &regions});
+        relational::require_fact_length(facts, amounts);
+        relational::require_dim_length(dims, regions);
         auto result = gpu::fused_star_i64(context, facts, amounts, dims, regions, threshold);
+        relational::publish_stats(std::move(result), group_keys, row_counts, valid_counts, sums);
+    });
+}
+
+struct ma_prepared_dimension {
+    pid_t pid = getpid();
+    ma_context* context; // kept alive by the retained columns
+    ma::detail::ChunkedPtr keys, region;
+    // Destroy GPU state before the column handles backing its resource references.
+    std::shared_ptr<const ma::detail::gpu::StarDimension> index;
+
+    ma_prepared_dimension(ma_context* ctx, const ma_chunked_column* dim_keys, const ma_chunked_column* regions,
+                          std::shared_ptr<const ma::detail::gpu::StarDimension> prepared)
+        : context(ctx), keys(const_cast<ma_chunked_column*>(dim_keys)), region(const_cast<ma_chunked_column*>(regions)),
+          index(std::move(prepared)) {
+        ma_chunked_retain(keys.get());
+        ma_chunked_retain(region.get());
+    }
+};
+
+extern "C" ma_status ma_prepare_dimension_i64(ma_context* context, const ma_chunked_column* dim_keys,
+                                              const ma_chunked_column* region, ma_prepared_dimension** out) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "missing prepared dimension output");
+        const auto dims = chunked_data(dim_keys, context), regions = chunked_data(region, context);
+        relational::require_star_i64({&dims, &regions});
+        relational::require_dim_length(dims, regions);
+        auto index = gpu::prepare_star_dimension(context, dims, regions);
+        *out = new ma_prepared_dimension(context, dim_keys, region, std::move(index));
+    });
+}
+
+extern "C" void ma_prepared_dimension_release(ma_prepared_dimension* dimension) {
+    if (dimension && dimension->pid == getpid()) delete dimension;
+}
+
+extern "C" ma_status ma_chunked_fused_star_prepared_i64(ma_context* context, const ma_chunked_column* fact_keys,
+                                                        const ma_chunked_column* amount,
+                                                        const ma_prepared_dimension* dimension, int64_t threshold,
+                                                        ma_column** group_keys, ma_column** row_counts,
+                                                        ma_column** valid_counts, ma_column** sums) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        relational::validate_stats_outputs(group_keys, row_counts, valid_counts, sums);
+        if (!dimension) throw Error(MA_EINVAL, "missing prepared dimension");
+        if (dimension->pid != getpid()) throw Error(MA_ESTATE, "inherited prepared dimension is unusable after fork");
+        if (dimension->context != context) throw Error(MA_EINVAL, "prepared dimension belongs to another context");
+        const auto facts = chunked_data(fact_keys, context), amounts = chunked_data(amount, context);
+        relational::require_star_i64({&facts, &amounts});
+        relational::require_fact_length(facts, amounts);
+        const auto regions = chunked_data(dimension->region.get(), context);
+        auto result = gpu::fused_star_prepared_i64(context, facts, amounts, regions, *dimension->index, threshold);
         relational::publish_stats(std::move(result), group_keys, row_counts, valid_counts, sums);
     });
 }

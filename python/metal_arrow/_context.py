@@ -103,12 +103,20 @@ class Context:
             self.handle = None
 
     # -- PyArrow -> native ------------------------------------------------
-    def import_array(self, array, field, *, immutable_bounds=None, execution=None):
+    def import_array(self, array, field, *, immutable_bounds=None, execution=None, copy_always=False):
         """Import one pa.Array and return (column handle, copied bytes).
 
         For the strict integer import the Arrow owner must pin both immutable
         allocations. Bounds are (values base, size, validity base, size).
         """
+        options = None
+        if copy_always:
+            if immutable_bounds is not None:
+                raise ValueError("a private snapshot cannot borrow immutable buffers")
+            # This call imports one array. Force independent values and validity
+            # even if the input points into a recognized native export.
+            options = c.byref(f.ArrowImportOptions(c.sizeof(f.ArrowImportOptions), f.ARROW_ABI_VERSION,
+                                                   f.COPY_ALWAYS, 0, 1, len(array)))
         exported, schema = f.ArrowArray(), f.ArrowSchema()
         handle = c.c_void_p()
         try:
@@ -116,10 +124,10 @@ class Context:
             field._export_to_c(c.addressof(schema))
             if immutable_bounds is None and execution == f.GPU and hasattr(self.lib, "ma_column_import_for_execution"):
                 self.check(self.lib.ma_column_import_for_execution(self.handle, c.byref(exported), c.byref(schema),
-                                                                   None, execution, c.byref(handle)))
+                                                                   options, execution, c.byref(handle)))
             elif immutable_bounds is None:
                 self.check(self.lib.ma_column_import(self.handle, c.byref(exported), c.byref(schema),
-                                                     None, c.byref(handle)))
+                                                     options, c.byref(handle)))
             else:
                 self.check(self.lib.ma_column_import_integer_nocopy(self.handle, c.byref(exported), c.byref(schema),
                                                                     *immutable_bounds, c.byref(handle)))

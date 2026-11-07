@@ -31,28 +31,71 @@ def _series(name, values, bounds, missing=None):
     return pl.from_arrow(pa.chunked_array(chunks), rechunk=False).rename(name)
 
 
-def make_frames(size):
-    """Construct ordinary, independently chunked Int64 columns, without scanning an oracle."""
-    case = _P2["cases"][size]
+def _make_fact(case, rng):
     n, d = case["fact_rows"], case["dimension_rows"]
-    rng = np.random.Generator(np.random.PCG64(_P2["generator"]["seed"]))
-    dim_keys = np.arange(d, dtype=np.int64)
-    rng.shuffle(dim_keys)
-    regions = rng.integers(0, min(d, 128), d, dtype=np.int64)
     customers = rng.integers(0, d + d // 8, n, dtype=np.int64)
     amounts = rng.integers(-4096, 4097, n, dtype=np.int64)
     missing = np.zeros(n, dtype=np.bool_)
     missing[::31] = True
-    bounds = case["arrow_chunk_boundaries"]
-    fact = pl.DataFrame([
-        _series("customer_id", customers, bounds["fact"]["customer_id"]),
-        _series("amount", amounts, bounds["fact"]["amount"], missing),
+    bounds = case["arrow_chunk_boundaries"]["fact"]
+    return pl.DataFrame([
+        _series("customer_id", customers, bounds["customer_id"]),
+        _series("amount", amounts, bounds["amount"], missing),
     ])
+
+
+def make_frames(size):
+    """Construct ordinary, independently chunked Int64 columns, without scanning an oracle."""
+    case = _P2["cases"][size]
+    d = case["dimension_rows"]
+    rng = np.random.Generator(np.random.PCG64(_P2["generator"]["seed"]))
+    dim_keys = np.arange(d, dtype=np.int64)
+    rng.shuffle(dim_keys)
+    regions = rng.integers(0, min(d, 128), d, dtype=np.int64)
+    fact = _make_fact(case, rng)
+    bounds = case["arrow_chunk_boundaries"]["dimension"]
     dim = pl.DataFrame([
-        _series("customer_id", dim_keys, bounds["dimension"]["customer_id"]),
-        _series("region_id", regions, bounds["dimension"]["region_id"]),
+        _series("customer_id", dim_keys, bounds["customer_id"]),
+        _series("region_id", regions, bounds["region_id"]),
     ])
     return fact, dim
+
+
+def make_fact_sequence(size, batches, seed):
+    """One frozen P2 fact/dimension pair followed by independent facts from PCG64(seed)."""
+    if batches < 1:
+        raise ValueError("a fact sequence requires at least one batch")
+    first, dim = make_frames(size)
+    rng = np.random.Generator(np.random.PCG64(seed))
+    facts = [first]
+    for _ in range(1, batches):
+        facts.append(_make_fact(_P2["cases"][size], rng))
+    return facts, dim
+
+
+def assert_disjoint_facts(facts):
+    """Check that logical value and validity byte ranges never overlap across batches."""
+    arrays = []  # Keep all Arrow exports alive until the address comparison is complete.
+    ranges = []
+    for batch, fact in enumerate(facts):
+        for name in ("customer_id", "amount"):
+            for series in fact[name].get_chunks():
+                chunk = series.to_arrow()
+                if not len(chunk):
+                    continue
+                _check(chunk.type, pa.int64(), f"batch {batch} {name} type")
+                arrays.append(chunk)
+                validity, values = chunk.buffers()
+                begin, end = chunk.offset, chunk.offset + len(chunk)
+                ranges.append((values.address + 8 * begin, values.address + 8 * end, batch))
+                if validity is not None:
+                    ranges.append((validity.address + begin // 8, validity.address + (end + 7) // 8, batch))
+    furthest_end, owner = 0, None
+    for start, end, batch in sorted(ranges):
+        if start < furthest_end and batch != owner:
+            raise AssertionError(f"fact batches {owner} and {batch} share input bytes")
+        if end > furthest_end:
+            furthest_end, owner = end, batch
 
 
 def _check(actual, expected, description):
@@ -68,7 +111,7 @@ def _words(series):
     return np.asarray(arrow.to_numpy(), dtype="<i8")
 
 
-def _input_hashes(case, label, frame):
+def _input_hashes(case, label, frame, *, frozen=True):
     bounds = case["arrow_chunk_boundaries"][label]
     names = ["customer_id", "amount" if label == "fact" else "region_id"]
     _check(list(frame.schema.items()), [(name, pl.Int64) for name in names], f"{label} schema")
@@ -84,7 +127,8 @@ def _input_hashes(case, label, frame):
             for start in range(0, len(chunk), _BLOCK):
                 digest.update(_words(chunk.slice(start, _BLOCK)))
         hashes[name] = digest.hexdigest()
-    _check(hashes, case["expected"]["input_sha256"][label], f"{label} input hashes")
+    if frozen:
+        _check(hashes, case["expected"]["input_sha256"][label], f"{label} input hashes")
     return hashes
 
 
@@ -139,10 +183,11 @@ class Oracle:
                 "output_sha256": output_sha256}
 
 
-def build_oracle(size, fact, dim):
-    """Verify actual inputs, then compute all outputs without a Polars query or float sum."""
+def build_oracle(size, fact, dim, *, frozen=True):
+    """Verify input structure and compute all outputs. Frozen facts also match the P2 goldens."""
     case = _P2["cases"][size]
-    hashes = {"fact": _input_hashes(case, "fact", fact), "dimension": _input_hashes(case, "dimension", dim)}
+    hashes = {"fact": _input_hashes(case, "fact", fact, frozen=frozen),
+              "dimension": _input_hashes(case, "dimension", dim)}
     d = dim.height
     keys = _words(dim["customer_id"])
     if (keys < 0).any() or (keys >= d).any():
@@ -176,15 +221,16 @@ def build_oracle(size, fact, dim):
             for g in observed]
     matched_groups = observed[observed != null_group]
     drop_null = [(int(g), int(totals[g])) for g in matched_groups[np.argsort(first[matched_groups])]]
-    golden = case["expected"]
-    _check(drop_null, list(zip(golden["ordered_region_ids"], golden["ordered_amount_sums"], strict=True)),
-           "P2 first-seen grouped sums")
     selected, unmatched = int(counts.sum()), int(counts[null_group])
-    _check((selected, unmatched), (golden["selected_rows"], golden["unmatched_rows"]), "selected/unmatched rows")
+    if frozen:
+        golden = case["expected"]
+        _check(drop_null, list(zip(golden["ordered_region_ids"], golden["ordered_amount_sums"], strict=True)),
+               "P2 first-seen grouped sums")
+        _check((selected, unmatched), (golden["selected_rows"], golden["unmatched_rows"]), "selected/unmatched rows")
     metadata = {"size": size, "fact_rows": fact.height, "dimension_rows": d, "input_sha256": hashes,
                 "selected_rows": selected, "matched_rows": selected - unmatched, "unmatched_rows": unmatched}
     oracle = Oracle(metadata, star, drop_null, digest.hexdigest())
-    if size == "16M":
+    if frozen and size == "16M":
         summary = oracle.summary()
         observed = {name: metadata[name] for name in ("size", "fact_rows", "dimension_rows", "selected_rows",
                                                       "matched_rows", "unmatched_rows")}
