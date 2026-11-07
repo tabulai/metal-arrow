@@ -68,12 +68,15 @@ MA_SELECTOR(supportsFamily_, "supportsFamily:");
 namespace NS::Private::Class {
 MA_CLASS(NSArray);
 MA_CLASS(NSAutoreleasePool);
+MA_CLASS(NSProcessInfo);
 MA_CLASS(NSString);
 MA_CLASS(NSURL);
 } // namespace NS::Private::Class
 
 namespace NS::Private::Selector {
 MA_SELECTOR(UTF8String, "UTF8String");
+MA_SELECTOR(processInfo, "processInfo");
+MA_SELECTOR(operatingSystemVersionString, "operatingSystemVersionString");
 MA_SELECTOR(alloc, "alloc");
 MA_SELECTOR(arrayWithObject_, "arrayWithObject:");
 MA_SELECTOR(count, "count");

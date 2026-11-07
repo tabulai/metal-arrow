@@ -23,7 +23,7 @@ std::binary_semaphore parallel_copy_slot{1};
 // call; none of their values is used to select or configure the Metal device.
 // This is optional work: a failed worker allocation leaves enumeration intact.
 class DeviceStartupTasks {
-    std::array<std::thread, 4> workers_;
+    std::array<std::thread, 5> workers_;
 
 public:
     DeviceStartupTasks() noexcept {
@@ -42,7 +42,7 @@ public:
                         } else if (index == 2) {
                             char path[4096];
                             (void)::confstr(_CS_DARWIN_USER_CACHE_DIR, path, sizeof(path));
-                        } else {
+                        } else if (index == 3) {
                             // IOSurface also queries application properties on
                             // the main bundle URL. Initialize LaunchServices'
                             // read-only metadata on a private URL object, so its
@@ -67,6 +67,11 @@ public:
                                     }
                                 }
                             }
+                        } else {
+                            // The sampled driver path reads localized system-version metadata.
+                            // This public query may initialize the same caches; its value is unused.
+                            if (auto info = NS::ProcessInfo::processInfo())
+                                (void)info->operatingSystemVersionString();
                         }
                     } catch (...) {
                         // Warmup is best effort; the actual device operation
