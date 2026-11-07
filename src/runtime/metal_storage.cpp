@@ -27,7 +27,11 @@ class DeviceStartupTasks {
 
 public:
     DeviceStartupTasks() noexcept {
-        for (size_t index = 0; index < workers_.size(); ++index) {
+        // Starting application metadata first may give its shared caches more
+        // time to initialize before enumeration reaches them. Actual overlap
+        // still depends on scheduling; every worker is joined below.
+        constexpr size_t order[] = {3, 0, 1, 2};
+        for (const size_t index : order) {
             try {
                 workers_[index] = std::thread([index] {
                     try {
