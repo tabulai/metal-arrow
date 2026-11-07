@@ -287,8 +287,19 @@ def _star_outputs(region):
     return {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
 
 
-def _star_handles(context, resources, columns):
-    return [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
+def _star_handles(context, resources, columns, *, import_mode="snapshot", immutable_owner=None):
+    allocations = _integer_witnesses(context, import_mode, immutable_owner)
+    if not allocations:
+        return [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
+
+    handles = []
+    for column in columns:
+        handle, copied, borrowed = _import_integer_chunks(context, pa.chunked_array(column), import_mode,
+                                                          allocations, execution=_ffi.GPU)
+        resources.callback(context.release, "chunked", handle)
+        _residency.record_import(copied, borrowed)
+        handles.append(handle)
+    return handles
 
 
 def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="region_id", threshold=0):
@@ -364,15 +375,25 @@ class PreparedDimension:
         if get_context() is not self._context:
             raise RuntimeError("prepared dimension belongs to another context")
 
-    def fused_star_agg(self, fact, *, amount="amount", threshold=0):
-        """Run the fused star query on new fact rows using this dimension's key and region names."""
+    def fused_star_agg(self, fact, *, amount="amount", threshold=0, import_mode="snapshot", immutable_owner=None):
+        """Filter, join and group fresh facts using the prepared dimension.
+
+        The default uses the validating snapshot importer. With
+        ``import_mode="zero_copy"``, supply the original built-in bytes or tuple
+        of bytes backing the fact key, amount and any validity bitmaps as
+        ``immutable_owner``. Only witnessed, Metal-wrappable chunks qualify.
+        Page-rounded spans must fit inside their owners, and nullable chunks
+        need byte-aligned validity with zero unused tail bits. Strict import
+        raises NativeError for unsupported chunks. With ``"auto"``, eligible
+        chunks are borrowed and other chunks use the normal importer.
+        """
         self._check_open()
         columns = _star_columns(fact, self._on, amount)
         threshold = _integer_scalar(pl.Int64, threshold)
         context = self._context
         with context.lock, ExitStack() as resources:
             self._check_open()
-            handles = _star_handles(context, resources, columns)
+            handles = _star_handles(context, resources, columns, import_mode=import_mode, immutable_owner=immutable_owner)
             return _run_group_stats(context, resources, self._query, (*handles, self._handle, threshold), self._outputs)
 
     def close(self):
@@ -454,7 +475,8 @@ def _witnessed_buffer(buffer, offset, length, owners):
     raise ma.NativeError(_ffi.ENOTSUP, "key buffer is outside the supplied immutable owners")
 
 
-def _import_prepared_key(context, key, mode, owner):
+def _integer_witnesses(context, mode, owner):
+    """Only exact Python bytes can witness a Metal borrow, including its rounded pages."""
     if mode not in ("snapshot", "auto", "zero_copy"):
         raise ValueError("import_mode must be 'snapshot', 'auto', or 'zero_copy'")
     owners = () if owner is None else (owner,)
@@ -464,22 +486,29 @@ def _import_prepared_key(context, key, mode, owner):
         raise TypeError("immutable_owner must be bytes or a tuple of bytes")
     if mode == "zero_copy" and not owners:
         raise ValueError("zero-copy import requires an immutable_owner")
-    supported = context.metal and hasattr(context.lib, "ma_column_import_integer_nocopy")
-    if mode == "zero_copy" and not supported:
-        raise ma.NativeError(_ffi.ENOTSUP, "zero-copy integer import requires a supported Metal library")
-    if mode == "snapshot" or not supported or not owners:
+    if mode == "snapshot" or not owners:
+        return ()
+    if not context.metal or not hasattr(context.lib, "ma_column_import_integer_nocopy"):
+        if mode == "zero_copy":
+            raise ma.NativeError(_ffi.ENOTSUP, "zero-copy integer import requires a supported Metal library")
+        return ()
+    return tuple((item, pa.py_buffer(item).address) for item in owners)
+
+
+def _import_integer_chunks(context, key, mode, allocations, *, execution=None):
+    def snapshot(array, field):
+        return context.import_array(array, field, execution=execution)
+
+    if not allocations:
         handle, copied = context.import_chunked(key)
         return handle, copied, 0
 
-    # Polars and Arrow may expose a mutable NumPy allocation as a read-only
-    # view. Only exact built-in bytes with matching addresses prove ownership.
-    allocations = [(item, pa.py_buffer(item).address) for item in owners]
     borrowed = 0
 
     def import_chunk(array, field):
         nonlocal borrowed
         if not len(array):
-            return context.import_array(array, field)
+            return snapshot(array, field)
         width = array.type.bit_width // 8
         valid, values = array.buffers()
         try:
@@ -493,10 +522,11 @@ def _import_prepared_key(context, key, mode, owner):
             # The consumed Arrow root now owns the witnesses, including when a
             # producer supplied a foreign pointer without retaining its owner.
             alias = pa.Array.from_buffers(array.type, len(array), [bitmap, data], null_count=array.null_count)
-            handle, copied = context.import_array(alias, field, immutable_bounds=(*data_bounds, *bitmap_bounds))
+            handle, copied = context.import_array(alias, field, immutable_bounds=(*data_bounds, *bitmap_bounds),
+                                                  execution=execution)
         except ma.NativeError as error:
             if mode == "auto" and error.status == _ffi.ENOTSUP:
-                return context.import_array(array, field)
+                return snapshot(array, field)
             raise
         borrowed += len(array) * width + ((len(array) + 7) // 8 if array.null_count else 0)
         return handle, copied
@@ -525,8 +555,9 @@ class PreparedCountWhere:
         with context.lock:
             if context.handle is None:
                 raise RuntimeError("cannot prepare a count in a closed context")
-            self._handle, self._copied_bytes, self._zero_copy_bytes = _import_prepared_key(
-                context, arrow_key, import_mode, immutable_owner)
+            witnesses = _integer_witnesses(context, import_mode, immutable_owner)
+            self._handle, self._copied_bytes, self._zero_copy_bytes = _import_integer_chunks(
+                context, arrow_key, import_mode, witnesses)
             try:
                 self._finalizer = finalize(self, _release_prepared, context, "chunked", self._handle)
             except BaseException:

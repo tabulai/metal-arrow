@@ -17,13 +17,49 @@ from time import perf_counter_ns
 from bench.polars_relational.baseline import MANIFEST, ROOT, environment, native_counters, source_hashes
 
 MODULE = "bench.polars_relational.prepared_dimension"
-MODES = ("stock", "pr11", "prepared")
+
+
+def fact_bank(job):
+    from bench.polars_relational import fixture
+
+    facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
+    owners = [None] * len(facts)
+    if job.get("fact_import") == "immutable":
+        from bench.polars_relational.fact_inputs import freeze_fact
+
+        for i, fact in enumerate(facts):
+            facts[i], owners[i] = freeze_fact(fact)
+    return facts, dim, owners
+
+
+def fact_bytes(frame):
+    """Logical Int64 values and nullable bitmaps, including each chunk's tail byte."""
+    return sum(len(chunk) * 8 + ((len(chunk) + 7) // 8 if chunk.null_count() else 0)
+               for name in ("customer_id", "amount") for chunk in frame[name].get_chunks())
+
+
+def check_fact_receipts(mode, facts, dim, sample, counters):
+    dimension_bytes = dim.height * 16  # the fixture's two non-null Int64 columns
+    payload_bytes = sum(map(fact_bytes, facts))
+    if "eligible_fact_bytes" in sample and sum(sample["eligible_fact_bytes"]) != payload_bytes:
+        raise AssertionError("immutable witnesses do not cover the complete fact inputs")
+    expected_copy = dimension_bytes
+    if mode == "zero_copy":
+        from metal_arrow import _residency
+
+        counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
+        if counters["fact_zero_copy_bytes"] != payload_bytes:
+            raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
+    else:
+        expected_copy += payload_bytes
+    if sample["dimension_copy_bytes"] != dimension_bytes or counters["input_copy_bytes"] != expected_copy:
+        raise AssertionError(f"unexpected copy receipt: {counters}")
 
 
 def oracle_bank(job):
     from bench.polars_relational import fixture
 
-    facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
+    facts, dim, _ = fact_bank(job)
     fixture.assert_disjoint_facts(facts)
     bank = []
     for i, fact in enumerate(facts):
@@ -37,11 +73,14 @@ def oracle_bank(job):
 def worker(job):
     from bench.polars_relational import fixture, queries
 
-    facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
+    facts, dim, owners = fact_bank(job)
     mode = job["mode"]
+    fact_import = job.get("fact_import")
+    if fact_import:
+        from bench.polars_relational.fact_inputs import freeze_fact, immutable_fact_bytes
     if "metal_arrow" in sys.modules:
         raise RuntimeError("adapter imported before timed interval")
-    results, marks = [], []
+    results, marks, freeze_ms, frozen_sizes = [], [], [], []
     handle = None
     start = perf_counter_ns()
     if mode != "stock":
@@ -49,14 +88,24 @@ def worker(job):
         from metal_arrow._context import get_context
         get_context()
     initialized = perf_counter_ns()
-    if mode == "prepared":
+    if mode in ("prepared", "pr12", "zero_copy"):
         handle = adapter.prepare_dimension(dim)
     ready = perf_counter_ns()
-    for fact in facts:
+    for fact, owner in zip(facts, owners, strict=True):
         if mode == "stock":
             result = queries.run_stock(fact, dim, "star", "lazy")
         elif mode == "pr11":
             result = adapter.fused_star_agg(fact, dim).sort("region_id", nulls_last=True)
+        elif mode == "zero_copy":
+            if fact_import == "freeze":
+                before_freeze = perf_counter_ns()
+                fact, owner = freeze_fact(fact)
+                freeze_ms.append((perf_counter_ns() - before_freeze) / 1e6)
+                frozen_sizes.append(sum(map(len, owner)))
+            result = handle.fused_star_agg(fact, import_mode="zero_copy", immutable_owner=owner).sort(
+                "region_id", nulls_last=True)
+            # Charge release of temporary staging owners to this call.
+            del fact, owner
         else:
             result = handle.fused_star_agg(fact).sort("region_id", nulls_last=True)
         results.append(result)
@@ -65,6 +114,12 @@ def worker(job):
     sample = {"startup_ms": (initialized - start) / 1e6, "prepare_ms": (ready - initialized) / 1e6,
               "cumulative_ms": [(end - start) / 1e6 for end in marks],
               "query_ms": [(end - begin) / 1e6 for begin, end in zip([ready, *marks[:-1]], marks)]}
+    if freeze_ms:
+        sample.update(freeze_ms=freeze_ms, staged_owner_bytes=frozen_sizes)
+    if fact_import == "immutable":
+        sample["eligible_fact_bytes"] = [immutable_fact_bytes(fact, owner)
+                                         for fact, owner in zip(facts, owners, strict=True)]
+        sample["source_owner_bytes"] = [sum(map(len, owner)) for owner in owners]
     if handle is not None:
         sample["dimension_copy_bytes"] = handle.copied_bytes
         before_close = perf_counter_ns()
@@ -78,10 +133,12 @@ def worker(job):
             raise AssertionError("worker loaded the wrong adapter")
         counters = native_counters()
         n = len(facts)
-        expected_dispatches = n + 1 if mode == "prepared" else 2 * n
+        expected_dispatches = 2 * n if mode == "pr11" else n + 1
         if counters["gpu_dispatches"] != expected_dispatches:
             raise AssertionError(f"unexpected dispatch count: {counters}")
-        if job["size"] == "16M":
+        if fact_import:
+            check_fact_receipts(mode, facts, dim, sample, counters)
+        elif job["size"] == "16M":
             expected_bytes = 270_532_610 * n + 33_554_432 * (1 if mode == "prepared" else n)
             if counters["input_copy_bytes"] != expected_bytes:
                 raise AssertionError(f"unexpected input copy: {counters}")
@@ -133,22 +190,22 @@ def child(python, env, action, job=None):
     return json.loads(proc.stdout)
 
 
-def summarize(samples, batches):
+def summarize(samples, batches, reference="pr11", candidate="prepared"):
     versions = sorted({r["version"] for r in samples})
     result = {}
     for version in versions:
         by_mode = {mode: sorted((s for s in samples if s["mode"] == mode and s["version"] == version),
-                                key=lambda s: s["block"]) for mode in MODES}
+                                key=lambda s: s["block"]) for mode in ("stock", reference, candidate)}
         prefixes = []
         for i in range(batches):
             times = {mode: [s["cumulative_ms"][i] for s in rows] for mode, rows in by_mode.items()}
-            wins = {ref: sum(a < b for a, b in zip(times["prepared"], times[ref], strict=True))
-                    for ref in ("stock", "pr11")}
+            wins = {ref: sum(a < b for a, b in zip(times[candidate], times[ref], strict=True))
+                    for ref in ("stock", reference)}
             prefixes.append({"queries": i + 1, "median_ms": {m: median(v) for m, v in times.items()},
-                             "prepared_wins": wins})
+                             f"{candidate}_wins": wins})
         break_even = {}
-        for ref in ("stock", "pr11"):
-            faster = [p["median_ms"]["prepared"] < p["median_ms"][ref] for p in prefixes]
+        for ref in ("stock", reference):
+            faster = [p["median_ms"][candidate] < p["median_ms"][ref] for p in prefixes]
             break_even[ref] = next((i + 1 for i in range(batches) if all(faster[i:])), None)
         result[version] = {"prefixes": prefixes, "sustained_median_break_even": break_even}
     return result
@@ -167,13 +224,18 @@ def run(args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("POLARS_", "MA_"))}
     env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
     env.pop("PYTHONPATH", None)
-    roots = {"prepared": ROOT, "pr11": args.reference_tree.resolve(strict=True)}
-    libs = {"prepared": args.library.resolve(strict=True), "pr11": args.reference_library.resolve(strict=True)}
+    candidate, reference = ("zero_copy", "pr12") if args.fact_import else ("prepared", "pr11")
+    roots = {candidate: ROOT, reference: args.reference_tree.resolve(strict=True)}
+    libs = {candidate: args.library.resolve(strict=True), reference: args.reference_library.resolve(strict=True)}
     envs = {"stock": env, **{m: {**env, "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(libs[m])}
                              for m, tree in roots.items()}}
     base = {"size": args.size, "batches": args.batches, "fact_seed": args.fact_seed}
     sources = source_hashes(json.loads(MANIFEST.read_text()))
     sources[str(Path(__file__).relative_to(ROOT))] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.fact_import:
+        base["fact_import"] = args.fact_import
+        fixture_file = Path(__file__).with_name("fact_inputs.py")
+        sources[str(fixture_file.relative_to(ROOT))] = hashlib.sha256(fixture_file.read_bytes()).hexdigest()
     report = {**base, "blocks": args.blocks, "host": args.host, "platform": platform.platform(),
               "utc_start": datetime.now(timezone.utc).isoformat(), "schedule_seed": args.seed,
               "source_sha256": sources, "native_builds": {m: provenance(t, libs[m]) for m, t in roots.items()},
@@ -197,14 +259,15 @@ def run(args):
     rng = random.Random(args.seed)
     rows = [r["star_rows"] for r in report["oracle"]]
     for block in range(1, args.blocks + 1):
-        jobs = list(itertools.product(pythons, MODES))
+        jobs = list(itertools.product(pythons, ("stock", reference, candidate)))
         rng.shuffle(jobs)
         for version, mode in jobs:
             sample = child(pythons[version], envs[mode], "--worker", {**base, "mode": mode, "expected_rows": rows})
             report["samples"].append({"block": block, "version": version, "mode": mode, **sample})
         print(f"Verified block {block}/{args.blocks}", file=sys.stderr, flush=True)
-    report["summary"] = summarize(report["samples"], args.batches)
-    report["retained_memory"] = {v: child(p, envs["prepared"], "--memory", base) for v, p in pythons.items()}
+    report["summary"] = summarize(report["samples"], args.batches, reference, candidate)
+    if not args.fact_import:
+        report["retained_memory"] = {v: child(p, envs["prepared"], "--memory", base) for v, p in pythons.items()}
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
     data = (json.dumps(report, indent=2) + "\n").encode()
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +287,9 @@ def main():
     parser.add_argument("--reference-library", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--size", choices=("smoke", "1M", "16M", "64M"), default="16M")
+    parser.add_argument("--fact-import", choices=("immutable", "freeze"),
+                        help="compare strict fact zero-copy with PR #12 and stock, starting with guarded "
+                             "immutable inputs or charging the conversion from ordinary frames")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)
     parser.add_argument("--threads", type=int, default=16)

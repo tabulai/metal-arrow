@@ -249,6 +249,22 @@ with mapl.prepare_dimension(locations, on="customer_id", region="region_id") as 
         consume(totals.sort("region_id", nulls_last=True))
 ```
 
+When an incoming fact frame already points into immutable Python `bytes`, pass
+those original owners to borrow the fact columns for one synchronous query:
+
+```python
+with mapl.prepare_dimension(locations) as dimension:
+    totals = dimension.fused_star_agg(sales, import_mode="zero_copy", immutable_owner=owners)
+```
+
+The owners can be one `bytes` object or a tuple. They must cover the actual
+key and amount buffers, including any validity bitmaps and the full pages
+Metal will register. Nullable chunks need byte-aligned validity and zero
+unused tail bits. Strict mode rejects ineligible chunks. Use
+`import_mode="auto"` for per-chunk snapshot fallback. The default keeps the
+ordinary snapshot behavior. Constructing an immutable copy from a mutable
+frame has its own cost.
+
 ## Polars selection (proof of concept)
 
 Install the optional dependency with `pip install '.[polars]'`. The explicit
