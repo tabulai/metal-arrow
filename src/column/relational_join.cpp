@@ -179,8 +179,8 @@ gpu::LookupBuffers cpu_lookup_i32(ma_context* context, const Rows& probe, const 
                 null_row = static_cast<int64_t>(start + i);
                 continue;
             }
-            const auto key = static_cast<uint32_t>(load_key(values, i, 4));
-            if (key >= cardinality) {
+            const auto key = load_key(values, i, 4);
+            if (key < 0 || static_cast<uint64_t>(key) >= cardinality) {
                 out_of_range = true;
                 continue;
             }
