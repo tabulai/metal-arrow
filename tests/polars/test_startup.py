@@ -72,18 +72,100 @@ class PolarsStartupTests(unittest.TestCase):
             assert not s._pending_releases
         ''')
 
+    def test_canonical_helpers_and_runtime_shim_keep_identity_without_loading(self):
+        self.script('''
+            import pickle, threading
+            from unittest.mock import patch
+            def unexpected(*args, **keywords):
+                raise AssertionError("ordinary import started native work")
+            with patch.object(ctypes, "_dlopen", unexpected), patch.object(threading.Thread, "start", unexpected):
+                import metal_arrow as ma
+                from metal_arrow import _startup as s, _ffi as f
+                from metal_arrow import _context as contexts
+                assert "metal_arrow._runtime" not in sys.modules
+                from metal_arrow import _runtime as compatibility
+                assert compatibility.Options is s.Options is f.Options
+                assert compatibility.library_path is s.library_path is f.library_path
+                assert compatibility.default_memory_limit is s.default_memory_limit
+                assert contexts._default_memory_limit is s.default_memory_limit
+                assert f.Options.__module__ == "metal_arrow._ffi"
+                assert pickle.loads(pickle.dumps(f.Options)) is f.Options
+                assert ma.prepare_polars is s.prepare_polars
+                assert ma.prepare_polars.__module__ == "metal_arrow._startup"
+                assert pickle.loads(pickle.dumps(ma.prepare_polars)) is ma.prepare_polars
+                assert contexts._context is None and not s._pending_releases
+        ''')
+
+    def test_failed_required_prebinding_releases_probe_before_retry(self):
+        self.script('''
+            from metal_arrow import prepare_polars
+            from metal_arrow import _startup as s, _ffi as f
+            inherited = f._Library.__getattr__
+            def missing(self, name):
+                if name == "ma_context_create":
+                    raise AttributeError("ma_context_create intentionally unavailable")
+                return inherited(self, name)
+            f._Library.__getattr__ = missing
+            try:
+                try:
+                    prepare_polars()
+                    raise AssertionError("missing required export was ignored")
+                except AttributeError as error:
+                    assert "ma_context_create" in str(error)
+                assert not s._pending_releases
+                from metal_arrow import _context as contexts
+                assert contexts._context is None
+            finally:
+                f._Library.__getattr__ = inherited
+            assert prepare_polars()[1].handle
+        ''')
+
+    def test_optional_prebinding_uses_legacy_release_fallback(self):
+        self.script('''
+            from metal_arrow import prepare_polars
+            from metal_arrow import _ffi as f
+            inherited = f._Library.__getattr__
+            def legacy(self, name):
+                if name in ("ma_context_release_slot", "ma_buffer_release_slot"):
+                    raise AttributeError(name)
+                return inherited(self, name)
+            f._Library.__getattr__ = legacy
+            try:
+                adapter, context = prepare_polars()
+                assert context.handle
+                assert context._slot_release is None and context._buffer_slot_release is None
+                context.close()
+            finally:
+                f._Library.__getattr__ = inherited
+        ''')
+
     def test_binding_precedes_wait_without_publishing_shared_context(self):
         self.script('''
             from metal_arrow import prepare_polars
             from metal_arrow import _startup as s
             events, prepared = [], []
             binding, waiting, publishing = s._prepare_library, s._wait_probe, s._shared_context
+            beginning = s._begin_probe
+            def begin(*args):
+                assert "metal_arrow._runtime" not in sys.modules
+                return beginning(*args)
+            s._begin_probe = begin
             def bind(library):
                 from metal_arrow import _context as contexts
                 assert contexts._context is None
                 assert s._pending_releases
                 typed = binding(library)
                 assert typed._ma_owner is library and typed._handle == library._handle
+                from metal_arrow import _ffi as f
+                assert "ma_context_create" in vars(typed)
+                assert typed.ma_context_create.argtypes == [ctypes.POINTER(f.Options), ctypes.POINTER(ctypes.c_void_p)]
+                assert typed.ma_context_create.restype is ctypes.c_int
+                for name in ("ma_context_release_slot", "ma_buffer_release_slot"):
+                    function = getattr(typed, name, None)
+                    if function is not None:
+                        assert name in vars(typed)
+                        assert function.argtypes == [ctypes.POINTER(ctypes.c_void_p)]
+                        assert function.restype is ctypes.c_int
                 assert contexts._context is None
                 events.append("binding")
                 prepared.append(typed)

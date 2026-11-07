@@ -39,9 +39,10 @@ switch native libraries midway through startup.
 
 The call is synchronous from the application's perspective. A native-owned
 task performs a small temporary Metal allocation while the calling Python
-thread imports the adapter and prepares its typed native-call bindings. Binding
-preparation does not create or publish a context. The task owns and releases
-its temporary resources.
+thread imports the adapter, prepares typed native-call metadata, and resolves
+the functions needed to construct the final context. Resolving these functions
+does not create or publish a context. The task owns and releases its temporary
+resources.
 The call joins that task before returning or propagating an import error or
 `KeyboardInterrupt`. It never abandons a Python import thread.
 
