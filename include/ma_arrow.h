@@ -106,6 +106,19 @@ ma_status ma_column_export_schema(const ma_column*, struct ArrowSchema* out);
  */
 ma_status ma_chunked_create(ma_context*, const struct ArrowSchema*, ma_column* const* chunks,
                             int64_t num_chunks, ma_chunked_column** out);
+/* Synchronously snapshot plain Int64 chunks into one normalized Metal-backed
+ * chunk. Schema and the contiguous array of descriptors are borrowed for the
+ * call; the caller keeps their buffers stable and releases its own roots.
+ * Validation, including null-count checks, precedes any payload allocation.
+ * On success copied_bytes is the normalized values plus packed validity bytes
+ * written. The two output locations must be distinct. Zero input chunks yield
+ * an empty collection. On failure neither
+ * output is changed. MA_ENOTSUP includes input buffers eligible for native
+ * retention and layouts whose full-column bitmap would increase the retained
+ * capacity. The ordinary chunk importer can handle those layouts. */
+ma_status ma_chunked_snapshot_i64_for_gpu(ma_context*, const struct ArrowSchema* schema,
+                                          const struct ArrowArray* chunks, int64_t num_chunks,
+                                          ma_chunked_column** out, uint64_t* copied_bytes);
 void ma_chunked_retain(ma_chunked_column*);
 void ma_chunked_release(ma_chunked_column*);
 ma_status ma_chunked_get_info(const ma_chunked_column*, ma_chunked_info* out);

@@ -25,6 +25,10 @@ struct RawAllocation {
 RawAllocation allocate_metal(uint64_t capacity);
 // Synchronous host copy into a newly allocated, unpublished shared Metal buffer.
 void copy_metal_key_values(uint8_t* destination, const void* source, std::size_t bytes);
+// Each span ends at the given byte offset in the packed destination. A null
+// source denotes a missing values buffer of an all-null Arrow chunk.
+struct SnapshotSpan { const uint8_t* source; size_t end; };
+void copy_metal_snapshot_values(uint8_t* destination, const SnapshotSpan* spans, size_t count, bool reused);
 // Wrap a verified, page-aligned span without transferring ownership of the pages.
 RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer);
 }

@@ -163,6 +163,23 @@ class Context:
                 self.release("column", handle)
         return out.value, copied
 
+    def snapshot_i64_for_gpu(self, chunked):
+        """Snapshot all chunks of a fact column in one synchronous, borrowing C call."""
+        chunks = (f.ArrowArray * chunked.num_chunks)()
+        schema = f.ArrowSchema()
+        out, copied = c.c_void_p(), c.c_uint64()
+        try:
+            pa.field("", chunked.type)._export_to_c(c.addressof(schema))
+            for array, descriptor in zip(chunked.iterchunks(), chunks, strict=True):
+                array._export_to_c(c.addressof(descriptor))
+            self.check(self.lib.ma_chunked_snapshot_i64_for_gpu(self.handle, c.byref(schema), chunks, len(chunks),
+                                                                c.byref(out), c.byref(copied)))
+        finally:
+            for descriptor in chunks:
+                f.release_export(descriptor)
+            f.release_export(schema)
+        return out.value, copied.value
+
     def table_create(self, chunked_handles, num_rows):
         """A table over already-imported chunked columns (fields must match exactly,
         so the columns' own unnamed fields are reused)."""

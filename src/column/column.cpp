@@ -481,7 +481,129 @@ template<class Fn> ma_status column_api(const ma_column* column,Fn&& fn) noexcep
     catch(const ma::detail::Error& error){return error.status;}catch(...){return MA_EBACKEND;}
 }
 }
+namespace {
+struct SnapshotBitmap {
+    const uint8_t* source;
+    uint64_t start, count;
+};
+
+// Append one input validity slice. Only the byte shared with the preceding
+// slice is read from the destination. Full interior bytes can be copied or
+// shifted in bulk, and the final partial byte always has zero padding bits.
+void append_snapshot_validity(uint8_t* output, uint64_t written, const SnapshotBitmap& part) {
+    using ma::detail::cpu::load_bits;
+    using ma::detail::cpu::low_bits;
+    auto* dst = output + written / 8;
+    uint64_t start = part.start, left = part.count;
+    const auto used = static_cast<unsigned>(written % 8);
+    if (used) {
+        const auto n = static_cast<unsigned>(std::min<uint64_t>(8 - used, left));
+        const auto bits = part.source ? load_bits(part.source, start, n) : low_bits(n);
+        *dst++ |= static_cast<uint8_t>(bits << used);
+        start += n;
+        left -= n;
+    }
+    const size_t bytes = static_cast<size_t>(left / 8);
+    if (bytes) {
+        if (!part.source) {
+            std::memset(dst, 0xff, bytes);
+        } else {
+            const auto* src = part.source + start / 8;
+            const auto shift = static_cast<unsigned>(start % 8);
+            if (!shift) {
+                std::memcpy(dst, src, bytes);
+            } else {
+                // Each output byte spans two adjacent logical source bytes.
+                for (size_t i = 0; i < bytes; ++i)
+                    dst[i] = static_cast<uint8_t>((src[i] >> shift) | (src[i + 1] << (8 - shift)));
+            }
+        }
+    }
+    const auto tail = static_cast<unsigned>(left % 8);
+    if (tail) dst[bytes] = static_cast<uint8_t>(part.source ? load_bits(part.source, start + bytes * 8, tail)
+                                                            : low_bits(tail));
+}
+}
+
 extern "C" {
+ma_status ma_chunked_snapshot_i64_for_gpu(ma_context* ctx, const ArrowSchema* schema, const ArrowArray* chunks,
+                                         int64_t num_chunks, ma_chunked_column** out, uint64_t* copied_bytes) {
+    using namespace ma::detail;
+    return api(ctx, [&] {
+        if (!out || !copied_bytes || static_cast<void*>(out) == static_cast<void*>(copied_bytes) ||
+            num_chunks < 0 || (num_chunks && !chunks))
+            throw Error(MA_EINVAL, "invalid fact snapshot arguments");
+        if (static_cast<uint64_t>(num_chunks) > MA_ARROW_MAX_CHUNKS)
+            throw Error(MA_EOOM, "fact snapshot exceeds native chunk limit");
+        auto type = clone_schema(schema);
+        if (type->format != "l" || type->dictionary || extension(*type) || storage_kind(ctx) != MA_BUFFER_METAL)
+            throw Error(MA_ENOTSUP, "fact snapshot requires plain Int64 and Metal storage");
+
+        std::vector<SnapshotSpan> values;
+        std::vector<SnapshotBitmap> validity;
+        values.reserve(static_cast<size_t>(num_chunks));
+        validity.reserve(static_cast<size_t>(num_chunks));
+        uint64_t rows = 0, nulls = 0, empty_chunks = 0, separate_capacity = 0;
+        for (int64_t i = 0; i < num_chunks; ++i) {
+            if (chunks[i].length < 0) throw Error(MA_EINVAL, "negative fact chunk length");
+            Planner planner{ctx, 0, {}};
+            auto plan = planner.build(&chunks[i], type, 0, static_cast<uint64_t>(chunks[i].length));
+            const auto& bitmap = plan->buffers[0];
+            const auto& data = plan->buffers[1];
+            if (bitmap.kind == BufferPlan::Kind::Retain || data.kind == BufferPlan::Kind::Retain)
+                throw Error(MA_ENOTSUP, "use the ordinary importer for retained native exports");
+            if (!plan->length) {
+                ++empty_chunks;
+                continue;
+            }
+            separate_capacity = add(separate_capacity, plan->capacity);
+            rows = add(rows, static_cast<uint64_t>(plan->length));
+            const auto end = mul(rows, sizeof(int64_t));
+            if (end > SIZE_MAX) throw Error(MA_EOVERFLOW, "fact snapshot exceeds host address space");
+            nulls += static_cast<uint64_t>(plan->null_count);
+            values.push_back({static_cast<const uint8_t*>(data.source), static_cast<size_t>(end)});
+            validity.push_back({static_cast<const uint8_t*>(bitmap.source), bitmap.start,
+                                static_cast<uint64_t>(plan->length)});
+        }
+
+        const uint64_t value_bytes = mul(rows, sizeof(int64_t)), bitmap_bytes = nulls ? bits_size(rows) : 0;
+        const auto capacity = add(value_bytes ? padded_capacity(value_bytes, ctx) : 0,
+                                  bitmap_bytes ? padded_capacity(bitmap_bytes, ctx) : 0);
+        // A small nullable chunk can force a full-column bitmap alongside many
+        // all-valid chunks. Preserve the space available to the subsequent GPU query.
+        if (capacity > separate_capacity)
+            throw Error(MA_ENOTSUP, "packing fact validity would increase retained buffer capacity");
+        auto reservation = reserve(ctx, capacity);
+        auto result = std::make_shared<ArrayData>();
+        result->schema = type;
+        result->length = static_cast<int64_t>(rows);
+        result->null_count = static_cast<int64_t>(nulls);
+        result->copied_bytes = add(value_bytes, bitmap_bytes);
+        result->owned_capacity_bytes = capacity;
+        result->normalized_empty_arrays = empty_chunks;
+        result->buffers.resize(2);
+        if (value_bytes) {
+            bool reused = false;
+            result->buffers[1] = allocate_reserved(ctx, reservation, value_bytes, Fill::unfilled, &reused);
+            copy_metal_snapshot_values(mutable_data(result->buffers[1].get()), values.data(), values.size(), reused);
+        }
+        if (bitmap_bytes) {
+            result->buffers[0] = allocate_reserved(ctx, reservation, bitmap_bytes, Fill::unfilled);
+            auto* dst = mutable_data(result->buffers[0].get());
+            uint64_t written = 0;
+            for (const auto& part : validity) {
+                append_snapshot_validity(dst, written, part);
+                written += part.count;
+            }
+        }
+        std::vector<std::shared_ptr<const ArrayData>> packed;
+        if (num_chunks) packed.push_back(result);
+        auto collection = make_chunked(ctx, std::move(type), std::move(packed));
+        *copied_bytes = result->copied_bytes;
+        *out = collection.release();
+    });
+}
+
 ma_status ma_column_import(ma_context* ctx,ArrowArray* array,ArrowSchema* schema,const ma_arrow_import_options* options,ma_column** out) {
     return ma_column_import_for_execution(ctx, array, schema, options, MA_EXECUTION_CPU, out);
 }
