@@ -1,8 +1,10 @@
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION
 #include "metal_device.hpp"
+#include "metal_cache_policy.hpp"
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <mach/vm_statistics.h>
 
 #include <limits>
 #include <memory>
@@ -10,6 +12,8 @@
 #include <unistd.h>
 
 namespace ma::detail {
+static_assert(VM_PAGE_QUERY_PAGE_PRESENT == 0x1 && VM_PAGE_QUERY_PAGE_PAGED_OUT == 0x10 &&
+              VM_PAGE_QUERY_PAGE_REF == 0x4 && VM_PAGE_QUERY_PAGE_DIRTY == 0x8 && VM_PAGE_QUERY_PAGE_COPIED == 0x20);
 const std::shared_ptr<DeviceOwner>& shared_device() {
     require_original_process();
     static const auto owner = [] {
@@ -38,6 +42,59 @@ struct BufferOwner {
     }
 };
 } // namespace
+
+void discard_cached_metal(RawAllocation& raw) {
+    require_original_process();
+    if (!raw.owner || raw.owner.use_count() != 1 || !raw.metal || !raw.host || !raw.capacity || !raw.device_id)
+        throw Error(MA_ESTATE, "discard requires exclusive owned Metal storage");
+    auto* buffer = static_cast<MTL::Buffer*>(raw.metal);
+    if (buffer->length() != raw.capacity || buffer->device()->registryID() != raw.device_id ||
+        buffer->storageMode() != MTL::StorageModeShared ||
+        buffer->hazardTrackingMode() != MTL::HazardTrackingModeTracked ||
+        buffer->cpuCacheMode() != MTL::CPUCacheModeDefaultCache)
+        throw Error(MA_EBACKEND, "cached Metal resource properties changed");
+    if (buffer->setPurgeableState(MTL::PurgeableStateKeepCurrent) != MTL::PurgeableStateNonVolatile)
+        throw Error(MA_EBACKEND, "cached Metal resource was unexpectedly purgeable");
+    // The setter returns the prior state; query the resulting state separately.
+    if (buffer->setPurgeableState(MTL::PurgeableStateEmpty) != MTL::PurgeableStateNonVolatile ||
+        buffer->setPurgeableState(MTL::PurgeableStateKeepCurrent) != MTL::PurgeableStateEmpty)
+        throw Error(MA_EBACKEND, "cached Metal resource did not enter the empty state");
+    if (buffer->setPurgeableState(MTL::PurgeableStateNonVolatile) != MTL::PurgeableStateEmpty ||
+        buffer->setPurgeableState(MTL::PurgeableStateKeepCurrent) != MTL::PurgeableStateNonVolatile)
+        throw Error(MA_EBACKEND, "cached Metal resource did not return to nonvolatile state");
+    void* host = buffer->contents();
+    if (!host || reinterpret_cast<uintptr_t>(host) % 64 || buffer->length() != raw.capacity ||
+        buffer->device()->registryID() != raw.device_id || buffer->allocatedSize() > raw.capacity)
+        throw Error(MA_EBACKEND, "restored Metal resource has incompatible storage");
+    raw.host = host;
+}
+
+void prepare_cached_metal(RawAllocation& raw) {
+    require_original_process();
+    if (raw.capacity < cached_metal_sample_min_capacity) return;
+    if (!raw.owner || raw.owner.use_count() != 1 || !raw.metal || !raw.host || !raw.device_id)
+        throw Error(MA_ESTATE, "cache checkout requires exclusive owned Metal storage");
+    const auto queried_page = sysconf(_SC_PAGESIZE);
+    if (queried_page < 64 || (queried_page & (queried_page - 1))) return;
+    const auto page = static_cast<uint64_t>(queried_page);
+    std::array<uint64_t, cached_metal_sample_count> offsets{};
+    std::array<int32_t, cached_metal_sample_count> statuses{};
+    std::array<uint32_t, cached_metal_sample_count> dispositions{};
+    for (size_t index = 0; index < cached_metal_sample_count; ++index) {
+        const auto offset = cached_metal_sample_offset(reinterpret_cast<uintptr_t>(raw.host), raw.capacity, page, index);
+        if (!offset) return;
+        offsets[index] = *offset;
+    }
+    // Inspect metadata only. Query all samples before deciding: a late failure
+    // or ambiguous observation must veto earlier evidence of paged-out storage.
+    for (size_t index = 0; index < cached_metal_sample_count; ++index) {
+        integer_t flags = 0, references = 0;
+        statuses[index] = mach_vm_page_query(mach_task_self(),
+            reinterpret_cast<mach_vm_offset_t>(raw.host) + offsets[index], &flags, &references);
+        dispositions[index] = static_cast<uint32_t>(flags);
+    }
+    if (cached_metal_pages_need_reset(statuses, dispositions)) discard_cached_metal(raw);
+}
 
 RawAllocation allocate_metal(uint64_t capacity) {
     require_original_process();

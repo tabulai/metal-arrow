@@ -452,6 +452,10 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     }
     const bool reused = held.bytes != 0;
     if (!reused) allocation->raw = native_allocation(state, capacity);
+    // Checkout has exclusive storage and has released state.mutex. Any failure
+    // frees the uncharged raw allocation before Held releases its pending charge.
+    // Initialization below restores the same fill and padding contract as new storage.
+    if (reused) prepare_cached_metal(allocation->raw);
     if (!allocation->raw.owner || !allocation->raw.host || allocation->raw.capacity != capacity ||
         (reinterpret_cast<uintptr_t>(allocation->raw.host) & 63u) ||
         (state.kind == MA_BUFFER_METAL && (!allocation->raw.metal || !allocation->raw.device_id)))

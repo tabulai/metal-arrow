@@ -25,6 +25,14 @@ time per call.
   most recently cached buffer, under a new allocation ID. Charged capacities
   are identical to a fresh allocation.
 - **Contents.** Reused storage reads like new storage (below).
+- **Large paged-out buffers.** Before initializing an exclusively checked-out
+  owned buffer of at least 256 MiB, the Metal backend samples eight interior VM
+  pages. It discards the old contents only when at least two samples explicitly
+  report `PAGED_OUT` and every sample has a recognized, successful disposition.
+  A missing `PRESENT` flag alone, contradictory flags, an unfamiliar disposition
+  or a failed query keeps ordinary reuse. Smaller buffers are not sampled.
+  Discard and restoration to nonvolatile storage happen outside the cache lock,
+  inside the allocation call, before any host initialization or GPU access.
 - **Accounting.** Cached bytes stay charged to the context, as `cached_bytes`
   inside `total_bytes`; `owned_bytes` and `allocation_count` cover live
   storage only.
@@ -79,6 +87,13 @@ tests run with it.
 allocations) and `cached_reuses` (cache hits), so tests and benchmarks can
 assert where storage came from.
 
+Discarding dead cached contents retains the Metal resource object and its full
+budget charge. It does not make a live allocation purgeable, change snapshot
+semantics, or guarantee that pages stay physically resident. After restoring a
+resource to nonvolatile state, the backend refreshes its host pointer and applies
+the same zero/poison/padding initialization as for any other reuse. If restoration
+fails, the unpublished allocation is freed and its pending charge is unwound.
+
 ## Tests
 
 `tests/native/buffer_cache_test.cpp` checks, on Metal storage:
@@ -98,6 +113,13 @@ assert where storage came from.
 - an untouched cache across `fork`.
 
 On CPU storage it checks that nothing is cached.
+
+`tests/native/metal_cache_policy_test.cpp` checks conservative page classification,
+late failures, interior sampling with unaligned bases, overflow and the size
+threshold. Metal builds also check actual page-query observations, reset state,
+host-pointer refresh, rejection of retained raw owners and malformed resources,
+and the fork guard. These checks run with Metal validation as well. Existing cache
+tests continue to cover initialization, retained slices/exports and budget rollback.
 
 `tests/native/gpu_test.cpp` now poisons every context. A new steady-state case
 requires each route to allocate nothing new on its second and third calls.
@@ -165,8 +187,9 @@ is not measured. AUTO still selects the CPU.
   buffers would widen reuse, at a measured memory cost.
 - Admission precedes reuse. Capacity-aware reservations would let a reservation
   claim cached storage instead of evicting it under pressure.
-- Idle unwiring is untouched; the plan keeps residency keep-alive off until
-  its latency, memory and energy costs are measured.
+- Page sampling can miss a paged-out region, and pages may change state after
+  sampling. The policy handles only explicit sampled evidence on large idle
+  buffers; it does not pin pages or eliminate every source of driver latency.
 - Asynchronous submission must track completion before storage can be
   recycled.
 - `scratch_bytes` is still not tracked separately from owned and reserved bytes.

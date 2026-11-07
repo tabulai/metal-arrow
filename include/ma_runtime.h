@@ -97,12 +97,16 @@ ma_status ma_context_execution_info(ma_context*, ma_execution_info* out);
 /* Buffer cache. A Metal-storage context keeps owned storage released by its
  * last reference (handle, slice or export) for reuse by a later allocation of
  * the same page-rounded capacity, most recently cached first. Reused storage
- * reads like new storage, under a new allocation ID. Cached bytes stay charged
- * (cached_bytes) until reused or evicted, least recently cached first: when an
- * admission needs room, when the cache exceeds its limit and when a Metal
- * allocation fails. Admission precedes reuse, so under budget pressure a
- * reservation may evict storage it could have reused. The automatic limit
- * starts at a quarter of (memory_limit_bytes - external_reservation_bytes).
+ * reads like new storage, under a new allocation ID. On checkout, large owned
+ * buffers with explicit VM evidence of paged-out contents may discard those
+ * dead contents before normal initialization; live handles, slices and exports
+ * are never eligible.
+ * Full cached capacities stay charged (cached_bytes) until reused or evicted,
+ * least recently cached first: when an admission needs room, when the cache
+ * exceeds its limit and when a Metal allocation fails. Admission precedes reuse,
+ * so under budget pressure a reservation may evict storage it could have reused.
+ * The automatic limit starts at a quarter of
+ * (memory_limit_bytes - external_reservation_bytes).
  * Successful owned allocations grow it to the observed owned + cached bytes,
  * at most half that available budget; borrowed bytes and pending reservations
  * do not grow it. set_cache_limit fixes an explicit limit for this context,

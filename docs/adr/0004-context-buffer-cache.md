@@ -84,3 +84,31 @@ An explicit setter permanently disables automatic growth for the context,
 including when it sets zero. Trimming empties the cache without changing its
 target or mode. Varying shapes can increase retention toward the bounded
 ceiling; callers needing a fixed retention limit can continue setting one.
+
+## Paged-out contents amendment, 2026-11-07
+
+Retaining resource objects does not prevent their unused backing pages from
+being paged out. Restoring old contents can make subsequent CPU writes and GPU
+preparation expensive even though a producer will replace those contents.
+
+On checkout of an owned buffer of at least 256 MiB, inspect eight evenly spaced
+interior pages using `mach_vm_page_query`. Reset the resource only when at least
+two samples explicitly report `PAGED_OUT`, every query succeeds, and every
+disposition is recognized. Exactly one of `PRESENT` and `PAGED_OUT` must be set;
+only `REF`, `DIRTY` and `COPIED` may accompany it. Missing, contradictory or
+unfamiliar flags retain ordinary reuse. Smaller buffers retain ordinary reuse
+without queries.
+
+Run this work after removing the idle buffer from the cache and releasing the
+cache lock, before initializing or publishing the new allocation. Reset with
+Metal's `Empty` then `NonVolatile` states, checking prior and current states
+separately, then refresh and validate the host pointer. These states are
+specified by [Apple's resource API](https://developer.apple.com/documentation/metal/mtlresource/setpurgeablestate(_:)).
+No public policy switch, background maintenance or custom VM allocation is
+introduced. The complete work stays in the allocation call.
+
+Only the final release of every handle, slice and export can make owned storage
+eligible. Borrowed resources and live outputs remain excluded. Full capacities
+stay charged, initialization and poisoning remain unchanged, and a failed reset
+frees unpublished storage before pending charges unwind. Sampling is a bounded
+heuristic: it can miss cold pages and is not a guarantee of physical residency.
