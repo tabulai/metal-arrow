@@ -264,6 +264,7 @@ unused tail bits. Strict mode rejects ineligible chunks. Use
 `import_mode="auto"` for per-chunk snapshot fallback. The default keeps the
 ordinary snapshot behavior. Constructing an immutable copy from a mutable
 frame has its own cost.
+[Break-even including dimension preparation and fact staging](bench/results/polars-relational/m4-max-2026-11-06-zero-copy-facts.md).
 
 ## Polars selection (proof of concept)
 
