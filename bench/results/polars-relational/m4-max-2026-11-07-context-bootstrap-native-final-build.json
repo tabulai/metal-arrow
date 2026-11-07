@@ -1,0 +1,57 @@
+{
+  "prototype_commit": "0389aca841d6fb82c6edec17741d1e3abc6e7751",
+  "core_trace_manifest": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-bootstrap-trace-pr21/trace-manifest.json",
+  "core_trace_manifest_sha256": "d5516b0f27327f344381d9b68e5a8e3eae1c26eba9cc412b7c9d91053dd64727",
+  "core_source_commit": "5e4917eb7feb2282fb8a485a7a957785a0ed0861",
+  "core_trace_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-trace-pr21-metal/libmetalarrow.dylib",
+  "core_trace_library_sha256": "331a12dfd7abb6696abdb81a2dbba0e32315765222677d533e5753726700f33d",
+  "pipeline_archive_sha256": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+  "helpers": {
+    "cb-experiment-helper": {
+      "receipt": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/build-receipt.json",
+      "receipt_sha256": "b48263bbf5339112c0c6eb52d68ca1bcb095b713d288db143544a6183bffc89c",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/libmetalarrow_bootstrap.dylib",
+      "library_sha256": "66af449e4ee6db74492fcc033615a686b951b9fc65421605b9b2c15e3c852e0c",
+      "source_commit": "0389aca841d6fb82c6edec17741d1e3abc6e7751",
+      "trace": false,
+      "tests": {
+        "build_argv": [
+          "xcrun",
+          "clang",
+          "-std=c11",
+          "-O3",
+          "-DNDEBUG",
+          "-fblocks",
+          "-fobjc-exceptions",
+          "-fno-objc-arc",
+          "-mmacosx-version-min=15.0",
+          "-Wall",
+          "-Wextra",
+          "-Wpedantic",
+          "/Users/tunguz/Programming/metal-arrow/.build/polars-context-bootstrap/bench/polars_relational/bootstrap_native/failure_test.m",
+          "-framework",
+          "Foundation",
+          "-framework",
+          "CoreFoundation",
+          "-o",
+          "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/bootstrap_failure_test"
+        ],
+        "executable_sha256": "6834295f22f4ec3b98c074b114aecf9fea33e2567f642de547025cab86a0ad34",
+        "stdout": "PASS pre-start allocation/attribute/policy/thread failure ownership\nPASS partial prerequisite launch joins and retained device lifetime\nPASS repeated wait, caller-policy preservation, one final release\nPASS four caller policies/relative offsets, unchanged callers, default21 prerequisites\nPASS release joins a token that was never waited\nPASS device exception/no-device failures join all prerequisites\nPASS eight independent concurrent tokens\nPASS fork during pending bootstrap rejects before dereference/join/release\nPASS all native bootstrap lifecycle checks (fake devices, no GPU)\n",
+        "stderr": "",
+        "returncode": 0,
+        "device_calls": "test-only fake public Metal entry points; no GPU"
+      }
+    },
+    "cb-experiment-helper-trace": {
+      "receipt": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper-trace/build-receipt.json",
+      "receipt_sha256": "54638079c8e49e07ac9fbfbddd902b10324499af94e4ed5f500531f25e0e73e8",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper-trace/libmetalarrow_bootstrap.dylib",
+      "library_sha256": "c6a02c1589dd4a7b9b888f705bdfcdb507e81814711b927185079cb7e6a72321",
+      "source_commit": "0389aca841d6fb82c6edec17741d1e3abc6e7751",
+      "trace": true,
+      "tests": null
+    }
+  },
+  "notes": "Final helper rebuilds at frozen commit reproduce prior binary hashes; native fake-device lifecycle checks rerun and passed; exact-PR21 trace core is shared by both arms. No GPU/performance runs by builder."
+}

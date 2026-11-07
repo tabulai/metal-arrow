@@ -44,6 +44,11 @@ Reliable crossover across both versions remains four frames, and 16M comparisons
 The [worker QoS qualification against PR #20](polars-relational/m4-max-2026-11-07-context-critical.md)
 rejects a caller-bounded startup-priority prototype after only one of six predeclared checks passes.
 PR #20 startup is restored; reliable 1M crossover remains four frames across both versions.
+The [explicit companion bootstrap against PR #21](polars-relational/m4-max-2026-11-07-context-bootstrap.md)
+fails four of six qualification checks and leaves production unchanged. In this round,
+the unchanged baseline reaches sustained 90% stock wins at three 1M frames in all four
+version/schedule cells; the prototype needs four in three cells. Prior-round variability
+prevents attributing the baseline's result to a new optimization.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
