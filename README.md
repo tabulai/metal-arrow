@@ -268,6 +268,7 @@ retaining their original public objects and signatures.
 [Further context reduction against PR #17: three-frame median, four-frame reliable crossover](bench/results/polars-relational/m4-max-2026-11-07-context-overlap.md).
 [Application-metadata launch-order qualification against PR #18](bench/results/polars-relational/m4-max-2026-11-07-context-metadata.md).
 [Concurrent OS-version startup against PR #19: small first-use gains, four-frame reliable crossover](bench/results/polars-relational/m4-max-2026-11-07-context-concurrent.md).
+[Worker QoS qualification against PR #20: rejected prototype, four-frame reliable crossover](bench/results/polars-relational/m4-max-2026-11-07-context-critical.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python

@@ -1,0 +1,151 @@
+{
+  "samples": [
+    {
+      "block": 1,
+      "mode": "ctypes",
+      "load_ms": 0.821417,
+      "load_and_first_ms": 0.832708
+    },
+    {
+      "block": 1,
+      "mode": "lazy",
+      "load_ms": 0.85,
+      "load_and_first_ms": 0.857125
+    },
+    {
+      "block": 1,
+      "mode": "now",
+      "load_ms": 0.827584,
+      "load_and_first_ms": 0.835084
+    },
+    {
+      "block": 2,
+      "mode": "now",
+      "load_ms": 0.780833,
+      "load_and_first_ms": 0.787375
+    },
+    {
+      "block": 2,
+      "mode": "ctypes",
+      "load_ms": 0.753958,
+      "load_and_first_ms": 0.7665
+    },
+    {
+      "block": 2,
+      "mode": "lazy",
+      "load_ms": 0.879542,
+      "load_and_first_ms": 0.886208
+    },
+    {
+      "block": 3,
+      "mode": "now",
+      "load_ms": 0.797625,
+      "load_and_first_ms": 0.807375
+    },
+    {
+      "block": 3,
+      "mode": "lazy",
+      "load_ms": 0.80525,
+      "load_and_first_ms": 0.811958
+    },
+    {
+      "block": 3,
+      "mode": "ctypes",
+      "load_ms": 0.75425,
+      "load_and_first_ms": 0.765042
+    },
+    {
+      "block": 4,
+      "mode": "lazy",
+      "load_ms": 0.815458,
+      "load_and_first_ms": 0.822125
+    },
+    {
+      "block": 4,
+      "mode": "ctypes",
+      "load_ms": 0.752333,
+      "load_and_first_ms": 0.764042
+    },
+    {
+      "block": 4,
+      "mode": "now",
+      "load_ms": 0.795916,
+      "load_and_first_ms": 0.802541
+    },
+    {
+      "block": 5,
+      "mode": "now",
+      "load_ms": 0.820542,
+      "load_and_first_ms": 0.828875
+    },
+    {
+      "block": 5,
+      "mode": "ctypes",
+      "load_ms": 0.9345,
+      "load_and_first_ms": 0.954542
+    },
+    {
+      "block": 5,
+      "mode": "lazy",
+      "load_ms": 0.852875,
+      "load_and_first_ms": 0.859625
+    },
+    {
+      "block": 6,
+      "mode": "now",
+      "load_ms": 0.956833,
+      "load_and_first_ms": 0.966
+    },
+    {
+      "block": 6,
+      "mode": "lazy",
+      "load_ms": 0.8485,
+      "load_and_first_ms": 0.855625
+    },
+    {
+      "block": 6,
+      "mode": "ctypes",
+      "load_ms": 0.758083,
+      "load_and_first_ms": 0.769208
+    },
+    {
+      "block": 7,
+      "mode": "ctypes",
+      "load_ms": 0.761583,
+      "load_and_first_ms": 0.772333
+    },
+    {
+      "block": 7,
+      "mode": "lazy",
+      "load_ms": 0.819541,
+      "load_and_first_ms": 0.825875
+    },
+    {
+      "block": 7,
+      "mode": "now",
+      "load_ms": 0.838667,
+      "load_and_first_ms": 0.845458
+    },
+    {
+      "block": 8,
+      "mode": "ctypes",
+      "load_ms": 0.742542,
+      "load_and_first_ms": 0.753417
+    },
+    {
+      "block": 8,
+      "mode": "now",
+      "load_ms": 0.803709,
+      "load_and_first_ms": 0.810042
+    },
+    {
+      "block": 8,
+      "mode": "lazy",
+      "load_ms": 0.795166,
+      "load_and_first_ms": 0.80225
+    }
+  ],
+  "notes": "Exact same PR20 dylib; fresh process per row. No GPU/context calls. Loader setup and native metadata initialization included; first call verifies typed 64-bit arithmetic. Successful handles retain the process-lifetime ctypes convention.",
+  "valid_for_timing_comparison": false,
+  "invalid_reason": "Potential overlap with reference build before exclusive-slot confirmation."
+}
