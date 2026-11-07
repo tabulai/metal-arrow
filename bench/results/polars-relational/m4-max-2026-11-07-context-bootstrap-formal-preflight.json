@@ -1,0 +1,337 @@
+{
+  "candidate_commit": "0389aca841d6fb82c6edec17741d1e3abc6e7751",
+  "reference_commit": "5e4917eb7feb2282fb8a485a7a957785a0ed0861",
+  "utc": "2026-11-07T18:32:47.901541+00:00",
+  "command_source": "import numpy,pyarrow,polars,sys,json\nfrom metal_arrow._context import get_context\nreceipt=None\nif sys.argv[1]!=\"none\":\n from bench.polars_relational.bootstrap import bootstrap_context\n from bench.polars_relational.prepared_dimension import check_bootstrap_receipt\n with bootstrap_context(sys.argv[1]) as receipt:assert get_context().metal\n check_bootstrap_receipt(receipt)\nelse:assert get_context().metal\nprint(json.dumps({\"polars\":polars.__version__,\"bootstrap_receipt\":receipt}))",
+  "records": [
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+      "build": "pr21",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-critical",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-ref-metal/libmetalarrow.dylib",
+      "helper_library": null,
+      "metal_context_passed": true,
+      "polars": "1.3.0",
+      "bootstrap_receipt": null
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+      "build": "prototype",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-bootstrap",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-ref-metal/libmetalarrow.dylib",
+      "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/libmetalarrow_bootstrap.dylib",
+      "metal_context_passed": true,
+      "polars": "1.3.0",
+      "bootstrap_receipt": {
+        "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/libmetalarrow_bootstrap.dylib",
+        "initializations": [
+          {
+            "pid": 98751,
+            "started": true,
+            "begin_status": 0,
+            "wait_status": 0,
+            "released": true,
+            "calls": [
+              {
+                "name": "helper_load",
+                "start_ns": 1628204660281833,
+                "end_ns": 1628204830845833,
+                "ms": 170.564
+              },
+              {
+                "name": "helper_begin",
+                "start_ns": 1628204830848000,
+                "end_ns": 1628204830865708,
+                "ms": 0.017708
+              },
+              {
+                "name": "main_load",
+                "start_ns": 1628204830867166,
+                "end_ns": 1628204832118916,
+                "ms": 1.25175
+              },
+              {
+                "name": "helper_wait",
+                "start_ns": 1628204832120541,
+                "end_ns": 1628204839372666,
+                "ms": 7.252125
+              },
+              {
+                "name": "helper_policy",
+                "start_ns": 1628204839379375,
+                "end_ns": 1628204839391833,
+                "ms": 0.012458
+              },
+              {
+                "name": "context_probe",
+                "start_ns": 1628204839393750,
+                "end_ns": 1628204839749500,
+                "ms": 0.35575
+              },
+              {
+                "name": "helper_release",
+                "start_ns": 1628204839751208,
+                "end_ns": 1628204839752833,
+                "ms": 0.001625
+              }
+            ],
+            "policy": {
+              "status": 0,
+              "requested_qos": 33,
+              "requested_relative": 0,
+              "actual_qos": 33,
+              "actual_relative": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+      "build": "pr21_trace",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-critical",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-trace-pr21-metal/libmetalarrow.dylib",
+      "helper_library": null,
+      "metal_context_passed": true,
+      "polars": "1.3.0",
+      "bootstrap_receipt": null
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+      "build": "prototype_trace",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-bootstrap",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-trace-pr21-metal/libmetalarrow.dylib",
+      "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper-trace/libmetalarrow_bootstrap.dylib",
+      "metal_context_passed": true,
+      "polars": "1.3.0",
+      "bootstrap_receipt": {
+        "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper-trace/libmetalarrow_bootstrap.dylib",
+        "initializations": [
+          {
+            "pid": 98753,
+            "started": true,
+            "begin_status": 0,
+            "wait_status": 0,
+            "released": true,
+            "calls": [
+              {
+                "name": "helper_load",
+                "start_ns": 1628205241802333,
+                "end_ns": 1628205420170291,
+                "ms": 178.367958
+              },
+              {
+                "name": "helper_begin",
+                "start_ns": 1628205420172458,
+                "end_ns": 1628205420199666,
+                "ms": 0.027208
+              },
+              {
+                "name": "main_load",
+                "start_ns": 1628205420201041,
+                "end_ns": 1628205421913750,
+                "ms": 1.712709
+              },
+              {
+                "name": "helper_wait",
+                "start_ns": 1628205421915458,
+                "end_ns": 1628205428145958,
+                "ms": 6.2305
+              },
+              {
+                "name": "helper_policy",
+                "start_ns": 1628205428150416,
+                "end_ns": 1628205428158291,
+                "ms": 0.007875
+              },
+              {
+                "name": "context_probe",
+                "start_ns": 1628205428159375,
+                "end_ns": 1628205428423083,
+                "ms": 0.263708
+              },
+              {
+                "name": "helper_release",
+                "start_ns": 1628205428424666,
+                "end_ns": 1628205428428333,
+                "ms": 0.003667
+              }
+            ],
+            "policy": {
+              "status": 0,
+              "requested_qos": 33,
+              "requested_relative": 0,
+              "actual_qos": 33,
+              "actual_relative": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+      "build": "pr21",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-critical",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-ref-metal/libmetalarrow.dylib",
+      "helper_library": null,
+      "metal_context_passed": true,
+      "polars": "1.44.2",
+      "bootstrap_receipt": null
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+      "build": "prototype",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-bootstrap",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-ref-metal/libmetalarrow.dylib",
+      "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/libmetalarrow_bootstrap.dylib",
+      "metal_context_passed": true,
+      "polars": "1.44.2",
+      "bootstrap_receipt": {
+        "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper/libmetalarrow_bootstrap.dylib",
+        "initializations": [
+          {
+            "pid": 98755,
+            "started": true,
+            "begin_status": 0,
+            "wait_status": 0,
+            "released": true,
+            "calls": [
+              {
+                "name": "helper_load",
+                "start_ns": 1628205699577375,
+                "end_ns": 1628205700257583,
+                "ms": 0.680208
+              },
+              {
+                "name": "helper_begin",
+                "start_ns": 1628205700258500,
+                "end_ns": 1628205700277625,
+                "ms": 0.019125
+              },
+              {
+                "name": "main_load",
+                "start_ns": 1628205700278625,
+                "end_ns": 1628205701301166,
+                "ms": 1.022541
+              },
+              {
+                "name": "helper_wait",
+                "start_ns": 1628205701303041,
+                "end_ns": 1628205705964958,
+                "ms": 4.661917
+              },
+              {
+                "name": "helper_policy",
+                "start_ns": 1628205705968750,
+                "end_ns": 1628205705975041,
+                "ms": 0.006291
+              },
+              {
+                "name": "context_probe",
+                "start_ns": 1628205705976125,
+                "end_ns": 1628205706174250,
+                "ms": 0.198125
+              },
+              {
+                "name": "helper_release",
+                "start_ns": 1628205706174833,
+                "end_ns": 1628205706175416,
+                "ms": 0.000583
+              }
+            ],
+            "policy": {
+              "status": 0,
+              "requested_qos": 33,
+              "requested_relative": 0,
+              "actual_qos": 33,
+              "actual_relative": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+      "build": "pr21_trace",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-critical",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-trace-pr21-metal/libmetalarrow.dylib",
+      "helper_library": null,
+      "metal_context_passed": true,
+      "polars": "1.44.2",
+      "bootstrap_receipt": null
+    },
+    {
+      "python": "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+      "build": "prototype_trace",
+      "tree": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-bootstrap",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/cb-trace-pr21-metal/libmetalarrow.dylib",
+      "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper-trace/libmetalarrow_bootstrap.dylib",
+      "metal_context_passed": true,
+      "polars": "1.44.2",
+      "bootstrap_receipt": {
+        "helper_library": "/Users/tunguz/Programming/metal-arrow/.build/cb-experiment-helper-trace/libmetalarrow_bootstrap.dylib",
+        "initializations": [
+          {
+            "pid": 98757,
+            "started": true,
+            "begin_status": 0,
+            "wait_status": 0,
+            "released": true,
+            "calls": [
+              {
+                "name": "helper_load",
+                "start_ns": 1628205962054958,
+                "end_ns": 1628205962752166,
+                "ms": 0.697208
+              },
+              {
+                "name": "helper_begin",
+                "start_ns": 1628205962753125,
+                "end_ns": 1628205962773333,
+                "ms": 0.020208
+              },
+              {
+                "name": "main_load",
+                "start_ns": 1628205962774291,
+                "end_ns": 1628205963778250,
+                "ms": 1.003959
+              },
+              {
+                "name": "helper_wait",
+                "start_ns": 1628205963779041,
+                "end_ns": 1628205968399750,
+                "ms": 4.620709
+              },
+              {
+                "name": "helper_policy",
+                "start_ns": 1628205968403125,
+                "end_ns": 1628205968410083,
+                "ms": 0.006958
+              },
+              {
+                "name": "context_probe",
+                "start_ns": 1628205968411125,
+                "end_ns": 1628205968627000,
+                "ms": 0.215875
+              },
+              {
+                "name": "helper_release",
+                "start_ns": 1628205968627750,
+                "end_ns": 1628205968630083,
+                "ms": 0.002333
+              }
+            ],
+            "policy": {
+              "status": 0,
+              "requested_qos": 33,
+              "requested_relative": 0,
+              "actual_qos": 33,
+              "actual_relative": 0
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "notes": "Common numpy/pyarrow/polars imports then explicit Metal context; candidate scoped bootstrap only. Eight symmetric fresh-process cases; first-ever OS validation excluded for both core libraries and candidate companion variants."
+}
