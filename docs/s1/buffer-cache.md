@@ -28,14 +28,25 @@ time per call.
 - **Accounting.** Cached bytes stay charged to the context, as `cached_bytes`
   inside `total_bytes`; `owned_bytes` and `allocation_count` cover live
   storage only.
-- **Limit.** A quarter of `memory_limit_bytes` minus
-  `external_reservation_bytes` by default. `ma_context_cache_limit` reads it;
-  `ma_context_set_cache_limit` changes it, where shrinking evicts and 0 disables
-  caching.
+- **Automatic limit.** Starts at a quarter of
+  `memory_limit_bytes - external_reservation_bytes`. After each successful
+  owned allocation, it grows to the observed physical footprint of live and
+  cached owned storage, up to half that available budget. Counting idle scratch
+  from earlier phases lets a recurring operation retain its complete working
+  set. Borrowed storage and pending reservations do not grow the limit; a
+  reservation can temporarily count cached bytes a second time. Varying shapes
+  can grow retention toward the half-budget ceiling even when their simultaneous
+  live footprint is smaller.
+- **Explicit limit.** `ma_context_cache_limit` reads the current limit.
+  `ma_context_set_cache_limit` fixes a caller-selected limit and disables
+  automatic growth for that context. Shrinking evicts, and 0 disables caching.
+  Explicit limits are not capped by the automatic ceiling; the context's hard
+  memory budget still applies to every admission.
 - **Eviction.** Least recently cached first: when an admission needs room
   (before `MA_EOOM`), when the cache would exceed its limit, and when Metal
   refuses an allocation (then one retry). `ma_context_trim` frees everything
-  cached. Releasing the last context handle frees the cache; buffers that
+  cached without changing the limit or re-enabling automatic growth. Releasing
+  the last context handle frees the cache; buffers that
   outlive their context free their storage directly.
 - **CPU storage** never caches: the limit is 0 and a nonzero limit returns
   `MA_ENOTSUP`. Reused heap memory is already cheap there.
@@ -78,6 +89,10 @@ assert where storage came from.
 - eviction order under budget pressure, including the admission-before-reuse
   case;
 - cache limits, trimming and context release;
+- bounded automatic growth from owned storage, including scratch released
+  before later outputs, while excluding borrowed bytes and reservations;
+- repeated multi-phase working sets without new allocations, with sticky
+  explicit limits and live exports protected during automatic growth;
 - exports and slices that pin live storage;
 - eight threads reusing buffers without aliasing a live one;
 - an untouched cache across `fork`.

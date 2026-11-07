@@ -101,9 +101,14 @@ ma_status ma_context_execution_info(ma_context*, ma_execution_info* out);
  * (cached_bytes) until reused or evicted, least recently cached first: when an
  * admission needs room, when the cache exceeds its limit and when a Metal
  * allocation fails. Admission precedes reuse, so under budget pressure a
- * reservation may evict storage it could have reused. The default limit is a
- * quarter of memory_limit_bytes minus external_reservation_bytes; 0 disables
- * caching. Releasing the last context handle frees the cache. CPU storage never
+ * reservation may evict storage it could have reused. The automatic limit
+ * starts at a quarter of (memory_limit_bytes - external_reservation_bytes).
+ * Successful owned allocations grow it to the observed owned + cached bytes,
+ * at most half that available budget; borrowed bytes and pending reservations
+ * do not grow it. set_cache_limit fixes an explicit limit for this context,
+ * disabling automatic growth; 0 disables caching. trim frees idle storage
+ * without changing the limit or its automatic/explicit mode. Releasing the
+ * last context handle frees the cache. CPU storage never
  * caches: its limit is 0 and a nonzero limit returns MA_ENOTSUP. */
 ma_status ma_context_cache_limit(ma_context*, uint64_t* out);
 ma_status ma_context_set_cache_limit(ma_context*, uint64_t bytes); /* shrinking evicts */

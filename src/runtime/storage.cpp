@@ -35,6 +35,7 @@ struct State {
     bool poison, open = true; // open: a context handle can still reuse cached storage
     uint64_t limit, external, owned = 0, borrowed = 0, pending = 0, cached = 0, peak, count = 0;
     uint64_t cache_limit;
+    bool explicit_cache_limit = false;
     std::mutex mutex;
     char error[256]{};
     std::unordered_map<Key, Entry, KeyHash> allocations;
@@ -50,6 +51,14 @@ struct State {
           limit(options.memory_limit_bytes), external(options.external_reservation_bytes), peak(external),
           cache_limit(kind == MA_BUFFER_METAL ? (limit - external) / 4 : 0) {}
     uint64_t total() const noexcept { return external + owned + borrowed + pending + cached; }
+    // Learn the actual owned-storage footprint, including idle scratch from an
+    // earlier phase of a synchronous operation. Pending reservations can count
+    // cached storage a second time, and borrowed storage cannot be reused here.
+    // An explicit caller limit always wins, including a limit of zero.
+    void observe_owned_storage() noexcept {
+        if (kind == MA_BUFFER_METAL && !explicit_cache_limit)
+            cache_limit = std::max(cache_limit, std::min(owned + cached, (limit - external) / 2));
+    }
     // The caller holds mutex. Storage is freed before its bytes leave the budget.
     void evict_oldest() noexcept {
         const auto oldest = cache.begin();
@@ -464,6 +473,7 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
         ++state.count;
         reservation.impl_->remaining -= capacity;
         allocation->charged = true;
+        state.observe_owned_storage();
     }
     (reused ? state.cached_reuses : state.native_allocations).fetch_add(1, std::memory_order_relaxed);
     return buffer;
@@ -631,6 +641,7 @@ ma_status ma_context_set_cache_limit(ma_context* context, uint64_t bytes) {
         auto& state = *context->state;
         if (bytes && state.kind != MA_BUFFER_METAL) throw Error(MA_ENOTSUP, "only Metal storage caches buffers");
         std::lock_guard lock(state.mutex);
+        state.explicit_cache_limit = true;
         state.cache_limit = bytes;
         state.shrink_cache(bytes);
     });

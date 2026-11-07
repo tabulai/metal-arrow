@@ -2,6 +2,7 @@
 // capacity, re-initializes them like new ones and keeps them charged until
 // eviction. CPU storage never caches. Run with --metal for the Metal cases.
 #include "ma_runtime.h"
+#include "ma/detail/storage.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -127,6 +128,123 @@ void limits_and_options() {
     options.flags = MA_CONTEXT_POISON_UNWRITTEN;
     CHECK(ma_context_create(&options, &rejected) == MA_OK && rejected);
     ma_context_release(rejected);
+}
+
+void automatic_limit_retains_a_multiphase_working_set() {
+    Context ctx(MA_BUFFER_METAL, 24 * page);
+    CHECK(cache_limit(ctx.handle) == 6 * page);
+    const auto before = counters(ctx.handle);
+    // Scratch dies before the two outputs are allocated. The maximum live
+    // footprint is eight pages, but all eleven pages recur in the next call.
+    for (int round = 0; round < 3; ++round) {
+        auto* scratch = zeros(ctx.handle, logical(3));
+        ma_buffer_release(scratch);
+        auto* a = zeros(ctx.handle, logical(4));
+        auto* b = zeros(ctx.handle, logical(4));
+        CHECK(memory(ctx.handle).owned_bytes == 8 * page);
+        CHECK(memory(ctx.handle).cached_bytes == 3 * page);
+        CHECK(cache_limit(ctx.handle) == 11 * page);
+        ma_buffer_release(a);
+        ma_buffer_release(b);
+        const auto info = memory(ctx.handle);
+        CHECK(info.owned_bytes == 0 && info.cached_bytes == 11 * page);
+        CHECK(counters(ctx.handle).native_allocations == before.native_allocations + 3);
+        CHECK(counters(ctx.handle).cached_reuses == before.cached_reuses + round * 3);
+    }
+    CHECK(ma_context_trim(ctx.handle) == MA_OK);
+    CHECK(memory(ctx.handle).total_bytes == 0 && cache_limit(ctx.handle) == 11 * page);
+    ma_buffer_release(zeros(ctx.handle, logical(3)));
+    CHECK(memory(ctx.handle).cached_bytes == 3 * page && cache_limit(ctx.handle) == 11 * page);
+}
+
+void automatic_limit_excludes_reservations_and_foreign_storage() {
+    Context ctx(MA_BUFFER_METAL, 16 * page);
+    CHECK(cache_limit(ctx.handle) == 4 * page);
+    {
+        // Reservations admit future bytes, not reusable physical storage.
+        auto pending = ma::detail::reserve(ctx.handle, 10 * page);
+        CHECK(memory(ctx.handle).reserved_bytes == 10 * page);
+        auto* small = zeros(ctx.handle, logical(1));
+        CHECK(cache_limit(ctx.handle) == 4 * page);
+        ma_buffer_release(small);
+        CHECK(cache_limit(ctx.handle) == 4 * page);
+    }
+    CHECK(memory(ctx.handle).reserved_bytes == 0);
+    const auto before = counters(ctx.handle);
+    auto* sentinel = reinterpret_cast<ma_buffer*>(uintptr_t{0x40});
+    ma_buffer* refused = sentinel;
+    CHECK(ma_buffer_zeros(ctx.handle, logical(17), &refused) == MA_EOOM && refused == sentinel);
+    CHECK(cache_limit(ctx.handle) == 4 * page && memory(ctx.handle).reserved_bytes == 0);
+    CHECK(counters(ctx.handle).native_allocations == before.native_allocations);
+
+    // Importing a tiny slice temporarily admits the entire foreign capacity.
+    // That borrowed storage must not raise the owned-storage cache target.
+    Bytes source(10 * page, 0x31);
+    unsigned refs = 1;
+    ma_buffer_view view{};
+    view.struct_size = sizeof(view);
+    view.abi_version = MA_BUFFER_ABI_VERSION;
+    view.kind = MA_BUFFER_CPU;
+    view.flags = MA_BUFFER_HOST_READABLE | MA_BUFFER_IMMUTABLE | MA_BUFFER_PRODUCER_COMPLETE;
+    view.allocation_id = 1000000;
+    view.host_base = source.data();
+    view.byte_length = 64;
+    view.capacity = source.size();
+    view.owner = &refs;
+    view.retain = [](void* owner) { ++*static_cast<unsigned*>(owner); };
+    view.release = [](void* owner) { --*static_cast<unsigned*>(owner); };
+    ma_import_result imported{};
+    CHECK(ma_buffer_import(ctx.handle, &view, MA_COPY_ALWAYS, &imported) == MA_OK);
+    CHECK(refs == 1 && imported.copied_bytes == 64 && imported.borrowed_bytes == 0);
+    CHECK(bytes(imported.buffer) == Bytes(64, 0x31));
+    CHECK(memory(ctx.handle).owned_bytes == page && memory(ctx.handle).borrowed_bytes == 0);
+    CHECK(cache_limit(ctx.handle) == 4 * page);
+    ma_buffer_release(imported.buffer);
+}
+
+void automatic_ceiling_and_explicit_limits() {
+    auto* ctx = create(MA_BUFFER_METAL, 20 * page, 0, 4 * page);
+    CHECK(cache_limit(ctx) == 4 * page); // available budget, after external headroom
+    auto* large = zeros(ctx, logical(9));
+    CHECK(cache_limit(ctx) == 8 * page); // at most half of the sixteen available pages
+    ma_buffer_release(large);
+    CHECK(memory(ctx).cached_bytes == 0); // one buffer larger than the ceiling
+
+    CHECK(ma_context_set_cache_limit(ctx, 3 * page) == MA_OK);
+    ma_buffer_release(zeros(ctx, logical(7)));
+    CHECK(cache_limit(ctx) == 3 * page && memory(ctx).cached_bytes == 0);
+    CHECK(ma_context_trim(ctx) == MA_OK && cache_limit(ctx) == 3 * page);
+    CHECK(ma_context_set_cache_limit(ctx, 0) == MA_OK);
+    ma_buffer_release(zeros(ctx, logical(9)));
+    CHECK(cache_limit(ctx) == 0 && memory(ctx).cached_bytes == 0);
+
+    // Explicit limits above the automatic ceiling keep their existing meaning.
+    CHECK(ma_context_set_cache_limit(ctx, 10 * page) == MA_OK);
+    ma_buffer_release(zeros(ctx, logical(9)));
+    CHECK(cache_limit(ctx) == 10 * page && memory(ctx).cached_bytes == 9 * page);
+    CHECK(ma_context_trim(ctx) == MA_OK && memory(ctx).total_bytes == 4 * page);
+    ma_context_release(ctx);
+}
+
+void automatic_growth_preserves_live_exports() {
+    Context ctx(MA_BUFFER_METAL, 16 * page);
+    auto* first = zeros(ctx.handle, logical(5));
+    const auto original = backing(first).metal;
+    ma_buffer_view exported{};
+    CHECK(ma_buffer_export(first, &exported) == MA_OK);
+    ma_buffer_release(first);
+    CHECK(cache_limit(ctx.handle) == 5 * page && memory(ctx.handle).cached_bytes == 0);
+    auto* second = zeros(ctx.handle, logical(5));
+    CHECK(backing(second).metal != original && cache_limit(ctx.handle) == 8 * page);
+    CHECK(memory(ctx.handle).owned_bytes == 10 * page && memory(ctx.handle).cached_bytes == 0);
+    exported.release(exported.owner);
+    CHECK(memory(ctx.handle).owned_bytes == 5 * page && memory(ctx.handle).cached_bytes == 5 * page);
+    auto* third = zeros(ctx.handle, logical(5));
+    CHECK(backing(third).metal == original && memory(ctx.handle).cached_bytes == 0);
+    CHECK(memory(ctx.handle).owned_bytes == 10 * page);
+    ma_buffer_release(second);
+    ma_buffer_release(third);
+    CHECK(memory(ctx.handle).cached_bytes == 5 * page && cache_limit(ctx.handle) == 8 * page);
 }
 
 void reuse_by_capacity() {
@@ -435,6 +553,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     limits_and_options();
+    automatic_limit_retains_a_multiphase_working_set();
+    automatic_limit_excludes_reservations_and_foreign_storage();
+    automatic_ceiling_and_explicit_limits();
+    automatic_growth_preserves_live_exports();
     reuse_by_capacity();
     reused_storage_is_reinitialized();
     poison_is_invisible_to_complete_producers(MA_BUFFER_METAL);

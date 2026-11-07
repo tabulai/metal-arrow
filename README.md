@@ -73,7 +73,12 @@ selects the CPU until measured routing constants exist. See the
 [GPU execution contract](docs/s1/gpu-execution.md); ctest also runs the GPU tests
 under Metal API and shader validation. Metal-storage contexts cache released
 buffers for reuse by later allocations of the same capacity; cached bytes stay
-charged until reused, evicted or trimmed. See the [buffer cache contract](docs/s1/buffer-cache.md).
+charged until reused, evicted or trimmed. The automatic cache limit starts at a
+quarter of the available context budget and grows with the observed owned-buffer
+footprint, up to half that budget. Explicit cache limits remain fixed, including
+zero; trimming releases idle storage without changing the policy. This can retain
+more idle memory between calls while preserving the hard allocation budget and
+the lifetime of live outputs. See the [buffer cache contract](docs/s1/buffer-cache.md).
 Column, chunk and table take, filter, combine, sort_indices and inversion also
 have forced-GPU routes for null, Boolean, fixed-width, struct and dictionary
 layouts. They read chunked inputs through tables of GPU addresses and match the

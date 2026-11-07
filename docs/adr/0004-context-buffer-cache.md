@@ -30,9 +30,11 @@ inside `total_bytes`. Eviction is least recently cached first:
 - when the cache exceeds its limit;
 - when Metal refuses an allocation, followed by one retry.
 
-The default limit is a quarter of the context budget after external headroom.
-`ma_context_set_cache_limit` changes it (0 disables), `ma_context_trim` empties
-the cache, and releasing the last context handle frees it. CPU storage does not
+The initial automatic limit is a quarter of the context budget after external
+headroom. The bounded growth amendment below lets it retain an observed working
+set larger than that initial limit. `ma_context_set_cache_limit` fixes an explicit
+limit (0 disables), `ma_context_trim` empties the cache, and releasing the last
+context handle frees it. CPU storage does not
 cache, because the system allocator already reuses memory: reused heap memory
 zero-fills at about 270 GB/s.
 
@@ -64,3 +66,21 @@ between calls miss the exact-capacity cache. Asynchronous submission will need
 completion tracking before storage can be recycled.
 
 See the [buffer cache contract](../s1/buffer-cache.md).
+
+## Bounded growth amendment, 2026-11-07
+
+A recurring operation can own more reusable storage than the fixed quarter
+budget, causing repeated eviction and native allocation despite a larger hard
+memory budget. After a successful owned allocation, the automatic cache target
+grows to the physical footprint of owned plus cached buffers, bounded by half
+the budget after external headroom. Including idle scratch from an earlier
+phase retains buffers that are not simultaneously live with the final outputs.
+Pending reservations and borrowed storage are excluded: neither contributes
+reusable owned storage, and reservations can double-count cached bytes.
+
+The target grows only after allocation succeeds; it does not preallocate or
+change admission charges. Existing eviction and initialization rules remain.
+An explicit setter permanently disables automatic growth for the context,
+including when it sets zero. Trimming empties the cache without changing its
+target or mode. Varying shapes can increase retention toward the bounded
+ceiling; callers needing a fixed retention limit can continue setting one.
