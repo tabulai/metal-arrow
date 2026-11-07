@@ -574,6 +574,15 @@ void ma_context_release(ma_context* context) {
     if (context && context->pid == getpid() && context->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
         delete context;
 }
+ma_status ma_context_release_slot(ma_context** slot) {
+    if (!slot) return MA_EINVAL;
+    auto* context = *slot;
+    if (!context) return MA_OK;
+    *slot = nullptr;
+    if (context->pid != getpid()) return MA_ESTATE;
+    ma_context_release(context);
+    return MA_OK;
+}
 ma_status ma_context_memory_info(ma_context* context, ma_memory_info* out) {
     return ma::detail::api(context, [&] {
         if (!out || out->struct_size < sizeof(*out) || out->abi_version != MA_RUNTIME_ABI_VERSION)
@@ -685,6 +694,15 @@ void ma_buffer_retain(ma_buffer* buffer) {
 void ma_buffer_release(ma_buffer* buffer) {
     if (buffer && buffer->pid == getpid() && buffer->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
         delete buffer;
+}
+ma_status ma_buffer_release_slot(ma_buffer** slot) {
+    if (!slot) return MA_EINVAL;
+    auto* buffer = *slot;
+    if (!buffer) return MA_OK;
+    *slot = nullptr;
+    if (buffer->pid != getpid()) return MA_ESTATE;
+    ma_buffer_release(buffer);
+    return MA_OK;
 }
 ma_status ma_buffer_data(const ma_buffer* buffer, const void** data, uint64_t* bytes) {
     return buffer_api(buffer, [&] {

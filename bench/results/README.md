@@ -55,6 +55,12 @@ reaches sustained 90% stock wins from three 1M frames in all four version/schedu
 cells, with all import/probe/join costs included. Production remains unchanged;
 the report retains mixed 16M comparisons and later-prefix losses.
 
+The [production opt-in startup API against PR #23](polars-relational/m4-max-2026-11-07-startup-api.md)
+retains sustained 90% stock wins from three 1M frames and one 16M frame on both
+versions, as does the successful PR #23 prototype in this round. API startup is
+0.031–0.237 ms slower across all eight cells; the report includes all 96 prefix
+rows, confirmation regressions and native ownership/packaging validation.
+
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
 target and exceeded the latency limit on smaller controls. The report links

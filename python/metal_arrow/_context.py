@@ -28,55 +28,99 @@ class NativeError(RuntimeError):
         self.status = status
 
 
-def _default_memory_limit():
-    if os.environ.get("MA_MEMORY_LIMIT"):
-        return int(os.environ["MA_MEMORY_LIMIT"])
-    try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 4
-    except (ValueError, OSError):
-        return 8 << 30
+from ._runtime import default_memory_limit as _default_memory_limit
 
 
 class Context:
     """A native context plus typed helpers. Handles returned by the helpers
     belong to the caller, who releases them with ``release``."""
 
-    def __init__(self, lib=None, storage=None, memory_limit=None):
-        self.lib = lib if lib is not None else f.load()
-        self.lock = threading.RLock()
+    def __init__(self, lib=None, storage=None, memory_limit=None, *, _metal_ready=False):
         self.pid = os.getpid()
-        self.handle = None
+        self.lock = threading.RLock()
+        # A persistent output slot owns the handle even if Ctrl-C is raised
+        # immediately after the native creator returns.
+        self._handle_slot = c.c_void_p()
+        self.lib = lib if lib is not None else f.load()
+        self._slot_release = getattr(self.lib, "ma_context_release_slot", None)
+        self._buffer_slot_release = getattr(self.lib, "ma_buffer_release_slot", None)
         limit = memory_limit or _default_memory_limit()
         kinds = [storage] if storage else [f.METAL_STORAGE, f.CPU_STORAGE]
-        for kind in kinds:
-            # A core built without Metal accepts a Metal-storage context but
-            # cannot allocate in it, so the automatic choice probes first.
-            if storage is None and kind == f.METAL_STORAGE and not self._metal_allocates(limit):
+        try:
+            for kind in kinds:
+                if (storage is None and kind == f.METAL_STORAGE and not _metal_ready
+                        and not self._metal_allocates(limit)):
+                    continue
+                options = f.Options(c.sizeof(f.Options), 1, kind, 0, limit, 0)
+                if self.lib.ma_context_create(c.byref(options), c.byref(self._handle_slot)) == 0:
+                    self.storage = kind
+                    break
+            if self.handle is None:
+                raise NativeError(-1, "ma_context_create failed for every storage kind")
+            self.metal = self.storage == f.METAL_STORAGE
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def handle(self):
+        return self._handle_slot.value
+
+    @handle.setter
+    def handle(self, value):
+        self._handle_slot.value = value
+
+    def __del__(self):
+        # Covers interruption after construction but before the shared context
+        # can publish its reference. Never release an inherited process owner.
+        try:
+            self.close()
+        except BaseException:
+            pass
+
+    def _release_context_slot(self, slot):
+        self._release_owned_slot(slot, self._slot_release, self.lib.ma_context_release)
+
+    def _release_buffer_slot(self, slot):
+        self._release_owned_slot(slot, self._buffer_slot_release, self.lib.ma_buffer_release)
+
+    def _release_owned_slot(self, slot, release_slot, legacy_release):
+        if not slot.value:
+            return
+        if os.getpid() != self.pid:
+            slot.value = None
+            return
+        if release_slot is None:
+            # Older libraries have only a void release. Detach before invoking
+            # it so a signal at return cannot cause a second release.
+            handle, slot.value = slot.value, None
+            legacy_release(handle)
+            return
+        interrupted = None
+        while slot.value:
+            try:
+                status = release_slot(c.byref(slot))
+            except KeyboardInterrupt as error:
+                interrupted = interrupted or error
                 continue
-            options = f.Options(c.sizeof(f.Options), 1, kind, 0, limit, 0)
-            handle = c.c_void_p()
-            if self.lib.ma_context_create(c.byref(options), c.byref(handle)) == 0:
-                self.handle, self.storage = handle.value, kind
-                break
-        if self.handle is None:
-            raise NativeError(-1, "ma_context_create failed for every storage kind")
-        self.metal = self.storage == f.METAL_STORAGE
+            if status:
+                raise NativeError(status, "native ownership slot release failed")
+        if interrupted is not None:
+            raise interrupted
 
     def _metal_allocates(self, limit):
-        """Probes a Metal allocation in a throwaway context, so the context
-        kept afterwards starts with no counters, cache or peak."""
+        """Probe in temporary owners so the kept context has zero counters."""
         options = f.Options(c.sizeof(f.Options), 1, f.METAL_STORAGE, 0, limit, 0)
-        probe = c.c_void_p()
-        if self.lib.ma_context_create(c.byref(options), c.byref(probe)) != 0:
-            return False
+        probe, buffer = c.c_void_p(), c.c_void_p()
         try:
-            buffer = c.c_void_p()
-            status = self.lib.ma_buffer_zeros(probe.value, 8, c.byref(buffer))
-            if buffer.value:
-                self.lib.ma_buffer_release(buffer.value)
-            return status == 0
+            if self.lib.ma_context_create(c.byref(options), c.byref(probe)) != 0:
+                return False
+            return self.lib.ma_buffer_zeros(probe.value, 8, c.byref(buffer)) == 0
         finally:
-            self.lib.ma_context_release(probe.value)
+            try:
+                self._release_buffer_slot(buffer)
+            finally:
+                self._release_context_slot(probe)
 
     # -- status ----------------------------------------------------------
     def check(self, status):
@@ -97,10 +141,13 @@ class Context:
             getattr(self.lib, f"ma_{kind}_release")(handle)
 
     def close(self):
+        # An inherited RLock may be held by a parent thread that no longer
+        # exists. Forget the inherited owner before touching any Python lock.
+        if os.getpid() != self.pid:
+            self._handle_slot.value = None
+            return
         with self.lock:
-            if self.handle is not None and os.getpid() == self.pid:
-                self.lib.ma_context_release(self.handle)
-            self.handle = None
+            self._release_context_slot(self._handle_slot)
 
     # -- PyArrow -> native ------------------------------------------------
     def import_array(self, array, field, *, immutable_bounds=None, execution=None, copy_always=False):
@@ -283,14 +330,31 @@ _lock = threading.Lock()
 _context = None
 
 
-def get_context():
-    """The shared context, created on first use (and again after a fork)."""
+def _after_fork():
+    global _lock
+    # A thread holding this Python lock does not survive in the child. Native
+    # process guards still decide whether a newly requested operation is valid.
+    _lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+def _get_context(*, library=None, metal_ready=False):
     global _context
     with _lock:
-        if _context is None or _context.pid != os.getpid():
-            # A context inherited through fork must not be used or released.
-            _context = Context()
+        if _context is None or _context.pid != os.getpid() or _context.handle is None:
+            arguments = {"lib": f.load(_library=library)} if library is not None else {}
+            if metal_ready:
+                arguments["_metal_ready"] = True
+            _context = Context(**arguments)
         return _context
+
+
+def get_context():
+    """The shared context, created on first use (and again after a fork)."""
+    return _get_context()
 
 
 def _close():

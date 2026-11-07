@@ -39,8 +39,10 @@ int main(void) {
     CHECK(ma_buffer_export(slice, &exported) == MA_OK);
     CHECK(exported.byte_offset == 1 && exported.byte_length == 2);
     ma_buffer_release(slice);
-    ma_buffer_release(buffer);
-    ma_context_release(context);
+    CHECK(ma_buffer_release_slot(&buffer) == MA_OK && buffer == NULL);
+    CHECK(ma_buffer_release_slot(&buffer) == MA_OK);
+    CHECK(ma_context_release_slot(&context) == MA_OK && context == NULL);
+    CHECK(ma_context_release_slot(&context) == MA_OK);
     /* The exported native owner, not a context/Python lifetime, pins storage. */
     CHECK(memcmp((unsigned char*)exported.host_base + exported.byte_offset, input + 1, 2) == 0);
     exported.release(exported.owner);

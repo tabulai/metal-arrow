@@ -1,0 +1,262 @@
+{
+  "candidate_commit": "2870bef410ae12d817709b0a74af71918cf1c057",
+  "reference_commit": "e82da18d96c0d8903cfa302dea8c7499112886ea",
+  "utc": "2026-11-07T19:48:56.299345+00:00",
+  "records": [
+    {
+      "wheel": "polars-min-venv",
+      "build": "pr23",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='prototype':\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n check_context_prepare_receipt(receipt)\nelse:\n from metal_arrow import prepare_polars\n adapter,context=prepare_polars()\n receipt=None\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name,'receipt':receipt}))\n",
+        "prototype",
+        "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib",
+        "receipt": {
+          "strategy": "parallel",
+          "core_library": "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib",
+          "creator_pid": 21875,
+          "worker_pid": 21875,
+          "joined": true,
+          "raw_success": true,
+          "probe_context_status": 0,
+          "probe_buffer_status": 0,
+          "probe_context_released": true,
+          "probe_buffer_released": true,
+          "caller_native_id": 207733556,
+          "worker_native_id": 207733560,
+          "caller_mask_restored": true,
+          "worker_mask_restored": true,
+          "worker_start_completed": true,
+          "worker_start_ambiguous": false,
+          "calls": [
+            {
+              "name": "worker_start",
+              "start_ns": 1632774148337541,
+              "end_ns": 1632774148396000,
+              "ms": 0.058459
+            },
+            {
+              "name": "core_load",
+              "start_ns": 1632774148410541,
+              "end_ns": 1632774149165625,
+              "ms": 0.755084
+            },
+            {
+              "name": "core_bind",
+              "start_ns": 1632774149166416,
+              "end_ns": 1632774149195541,
+              "ms": 0.029125
+            },
+            {
+              "name": "probe_create",
+              "start_ns": 1632774149195916,
+              "end_ns": 1632774149201000,
+              "ms": 0.005084
+            },
+            {
+              "name": "import_go",
+              "start_ns": 1632774149201541,
+              "end_ns": 1632774149205583,
+              "ms": 0.004042
+            },
+            {
+              "name": "adapter_import",
+              "start_ns": 1632774149221333,
+              "end_ns": 1632774150453208,
+              "ms": 1.231875
+            },
+            {
+              "name": "probe_allocate",
+              "start_ns": 1632774149207250,
+              "end_ns": 1632774154873750,
+              "ms": 5.6665
+            },
+            {
+              "name": "join",
+              "start_ns": 1632774154878083,
+              "end_ns": 1632774154885875,
+              "ms": 0.007792
+            },
+            {
+              "name": "probe_buffer_release",
+              "start_ns": 1632774154886541,
+              "end_ns": 1632774154890291,
+              "ms": 0.00375
+            },
+            {
+              "name": "probe_context_release",
+              "start_ns": 1632774154890708,
+              "end_ns": 1632774154901458,
+              "ms": 0.01075
+            },
+            {
+              "name": "ordinary_context",
+              "start_ns": 1632774154906000,
+              "end_ns": 1632774155125041,
+              "ms": 0.219041
+            }
+          ],
+          "caller_signal_mask": [],
+          "startup_ready_ns": 1632774155149416
+        }
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-min-venv",
+      "build": "candidate",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='prototype':\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n check_context_prepare_receipt(receipt)\nelse:\n from metal_arrow import prepare_polars\n adapter,context=prepare_polars()\n receipt=None\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name,'receipt':receipt}))\n",
+        "api",
+        "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib",
+        "receipt": null
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "pr23",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='prototype':\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n check_context_prepare_receipt(receipt)\nelse:\n from metal_arrow import prepare_polars\n adapter,context=prepare_polars()\n receipt=None\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name,'receipt':receipt}))\n",
+        "prototype",
+        "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-context-prepare/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib",
+        "receipt": {
+          "strategy": "parallel",
+          "core_library": "/Users/tunguz/Programming/metal-arrow/.build/sa-ref-metal/libmetalarrow.dylib",
+          "creator_pid": 21877,
+          "worker_pid": 21877,
+          "joined": true,
+          "raw_success": true,
+          "probe_context_status": 0,
+          "probe_buffer_status": 0,
+          "probe_context_released": true,
+          "probe_buffer_released": true,
+          "caller_native_id": 207733581,
+          "worker_native_id": 207733586,
+          "caller_mask_restored": true,
+          "worker_mask_restored": true,
+          "worker_start_completed": true,
+          "worker_start_ambiguous": false,
+          "calls": [
+            {
+              "name": "worker_start",
+              "start_ns": 1632774387215166,
+              "end_ns": 1632774387275666,
+              "ms": 0.0605
+            },
+            {
+              "name": "core_load",
+              "start_ns": 1632774387290458,
+              "end_ns": 1632774388036291,
+              "ms": 0.745833
+            },
+            {
+              "name": "core_bind",
+              "start_ns": 1632774388037000,
+              "end_ns": 1632774388070333,
+              "ms": 0.033333
+            },
+            {
+              "name": "probe_create",
+              "start_ns": 1632774388070708,
+              "end_ns": 1632774388075791,
+              "ms": 0.005083
+            },
+            {
+              "name": "import_go",
+              "start_ns": 1632774388076375,
+              "end_ns": 1632774388080416,
+              "ms": 0.004041
+            },
+            {
+              "name": "adapter_import",
+              "start_ns": 1632774388094708,
+              "end_ns": 1632774389239958,
+              "ms": 1.14525
+            },
+            {
+              "name": "probe_allocate",
+              "start_ns": 1632774388081166,
+              "end_ns": 1632774393682375,
+              "ms": 5.601209
+            },
+            {
+              "name": "join",
+              "start_ns": 1632774393686750,
+              "end_ns": 1632774393693375,
+              "ms": 0.006625
+            },
+            {
+              "name": "probe_buffer_release",
+              "start_ns": 1632774393694041,
+              "end_ns": 1632774393698208,
+              "ms": 0.004167
+            },
+            {
+              "name": "probe_context_release",
+              "start_ns": 1632774393698625,
+              "end_ns": 1632774393709791,
+              "ms": 0.011166
+            },
+            {
+              "name": "ordinary_context",
+              "start_ns": 1632774393714291,
+              "end_ns": 1632774393935458,
+              "ms": 0.221167
+            }
+          ],
+          "caller_signal_mask": [],
+          "startup_ready_ns": 1632774393962083
+        }
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "candidate",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,sys,json\nif sys.argv[1]=='prototype':\n from bench.polars_relational.context_prepare import initialize_polars\n from bench.polars_relational.prepared_dimension import check_context_prepare_receipt\n adapter,context,receipt=initialize_polars(sys.argv[2],strategy='parallel')\n check_context_prepare_receipt(receipt)\nelse:\n from metal_arrow import prepare_polars\n adapter,context=prepare_polars()\n receipt=None\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name,'receipt':receipt}))\n",
+        "api",
+        "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/sa-metal/libmetalarrow.dylib",
+        "receipt": null
+      },
+      "stderr": ""
+    }
+  ],
+  "note": "Four symmetric fresh-process cases, both wheels and both actual startup routes/native cores. First-ever OS validation excluded symmetrically. Diagnostics reuse the same uninstrumented core binaries."
+}
