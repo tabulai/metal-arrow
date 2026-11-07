@@ -1,0 +1,48 @@
+{
+  "reference_commit": "780f70589ff7919bd766638433795da6c90b6d83",
+  "scope": "Stock-only semantic probes; no Metal imports, no performance measurements.",
+  "artifacts": {
+    ".build/jm27-semantics.json.gz": "0fff14fac1b772f15000e48e6697337450ee5cd6dcc86b45eefe6cd66d05d56b",
+    ".build/jm27-semantics-extra.json.gz": "c45dd44212e0fd17c1543681e06af0a2169963c590edc05144c69d35b475ec59",
+    ".build/jm27-semantics.py": "c3ba2bf101c30e2efd9a691495e50bda1a83331cffae03302b89b76d2d32e9d8",
+    ".build/jm27-semantics-extra.py": "66cfc560f7a608b71a820f8e76bea0741bd5aba39eff83891e02044781afb453"
+  },
+  "initial_matrix": {
+    "1.3.0": {
+      "join_cases": 800,
+      "suffix_cases": 48,
+      "ordering_cases": 36,
+      "null_keyword": "join_nulls",
+      "maintain_order_supported": false
+    },
+    "1.44.2": {
+      "join_cases": 800,
+      "suffix_cases": 48,
+      "ordering_cases": 36,
+      "null_keyword": "nulls_equal",
+      "maintain_order_supported": true
+    }
+  },
+  "extra_stable_membership_checks": 400,
+  "extra_full_vs_head_validation_records": 336,
+  "findings": [
+    "Both versions reject validate=m:1 for semi and anti even with empty or unique inputs; use the installed Polars kind-specific error.",
+    "Inner default ordering is not left-stable in either version. New version supports maintain_order=left; old fallback needs explicit stable left ordinal sort/drop.",
+    "Semi/anti retained left order in all400 independent membership checks on sliced/chunked0..32768-row inputs at2and16threads.",
+    "Old inner m:1 with nulls unequal can accept right nulls for empty/small probes but reject identical build keys for larger probes; actual key frames differ from head(1) witnesses.",
+    "Current inner m:1 ignores repeated build nulls when nulls_equal=False; both versions reject repeated matching nulls when True.",
+    "Non-null right duplicates violate m:1 even when the left is empty or none match.",
+    "Semi/anti ignore right payload names/suffix collisions and preserve exactly the left schema.",
+    "Inner duplicate m:1 plus suffix collision error precedence differs: old reports validation error while current reports schema collision; delegate original full frames on schema collisions.",
+    "Match membership must derive from index validity, never payload validity; null payload does not make a key unmatched."
+  ],
+  "recommended_tests": [
+    "m:1 unsupported semi/anti with empty frames",
+    "inner ignored-null m:1 using one-row versus larger probes on old version",
+    "duplicate m:1 validation on empty probe",
+    "null payload matched by inner/semi",
+    "semi/anti right suffix collisions ignored",
+    "old duplicate inner fallback preserves left order and avoids ordinal/output-name collisions",
+    "all-null and sliced independently chunked inputs under both null policies"
+  ]
+}

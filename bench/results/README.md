@@ -1,5 +1,13 @@
 # Recorded evidence
 
+The [inner, semi and anti join comparison](polars-relational/m4-max-2026-11-07-join-modes.md)
+extends explicit Polars relational coverage using native unique-key lookup and
+host materialization. It compares ordered stock queries with complete first-use
+and repeat calls on both versions, including imports, CPU diagnostics and
+match-rate controls. All 50%-match repeat medians improve; all 1M first calls
+and a high-match current-version inner repeat control lose. See the
+[capability matrix](../../docs/polars-relational-coverage.md) for the full scope.
+
 The [stock Polars relational baseline](polars-relational/m4-max-2026-11-06-stock.md)
 times a filter, left join and grouped aggregation on Polars 1.3.0 and 1.44.2.
 It includes the materialized join, stage timings, memory peaks and reproduction commands.

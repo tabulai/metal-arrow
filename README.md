@@ -215,6 +215,10 @@ See the [relational capability matrix](docs/polars-relational-coverage.md) for
 supported types, delegation and the remaining operations. This is an explicit
 eager adapter, not an engine for arbitrary Polars lazy queries.
 [Materialized join timings, including import and validation](bench/results/polars-relational/m4-max-2026-11-06-left-join.md).
+[Inner/semi/anti benchmarks](bench/results/polars-relational/m4-max-2026-11-07-join-modes.md)
+cover both versions at 1M/16M with full materialization and import costs.
+The 50%-match repeat medians improve, while all 1M first calls lose and
+high-match current-version inner joins can also lose on repeats.
 
 ## Polars grouped aggregation (experimental)
 
