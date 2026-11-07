@@ -266,6 +266,7 @@ retaining their original public objects and signatures.
 [Pipeline startup break-even against PR #15, including archive loading](bench/results/polars-relational/m4-max-2026-11-07-pipeline-startup.md).
 [Context startup and preparation comparison against PR #16 and stock Polars](bench/results/polars-relational/m4-max-2026-11-07-context-startup.md).
 [Further context reduction against PR #17: three-frame median, four-frame reliable crossover](bench/results/polars-relational/m4-max-2026-11-07-context-overlap.md).
+[Application-metadata launch-order qualification against PR #18](bench/results/polars-relational/m4-max-2026-11-07-context-metadata.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python
