@@ -239,7 +239,10 @@ Int64 columns once. Preparation copies the keys, regions and validity into a
 private snapshot, checks uniqueness and builds the Metal lookup. Each query
 then imports its own fact key and amount. Reprepare when you want changes to
 the dimension to take effect. The context manager releases the snapshot and
-index after the last query.
+index after the last query. On systems with one GPU, Metal startup selects the
+enumerated device directly. Preparation also packs each dimension column into
+an owned snapshot, with a per-chunk fallback when needed.
+[Startup and preparation break-even against PR #14](bench/results/polars-relational/m4-max-2026-11-07-startup-preparation.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python

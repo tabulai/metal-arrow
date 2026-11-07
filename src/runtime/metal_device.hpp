@@ -41,6 +41,7 @@ struct DeviceOwner {
     }
 };
 
-// Creates the system default device on first use; MA_ENOTSUP without one.
+// Retains the sole GPU on first use, or the system default for another device
+// count. Reports MA_ENOTSUP when neither API provides a device.
 const std::shared_ptr<DeviceOwner>& shared_device();
 } // namespace ma::detail

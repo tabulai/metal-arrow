@@ -1,5 +1,9 @@
 #include "ma_runtime.h"
 #include "ma/detail/backend.hpp"
+#ifdef MA_TEST_METAL_DEVICE
+#include <Foundation/Foundation.hpp>
+#include <Metal/Metal.hpp>
+#endif
 
 #include <array>
 #include <cstdio>
@@ -122,6 +126,25 @@ static void concurrent_first_allocations() {
     }
     for (auto& thread : threads) thread.join();
     for (const auto device : devices) CHECK(device == devices[0]);
+#ifdef MA_TEST_METAL_DEVICE
+    // Perform independent Metal discovery only after the concurrent first
+    // allocations. Otherwise this check would warm the driver's initialization
+    // and stop testing the runtime's first-access and pre-init fork guards.
+    auto* pool = NS::AutoreleasePool::alloc()->init();
+    CHECK(pool);
+    auto* expected = MTL::CreateSystemDefaultDevice();
+    CHECK(expected && expected->registryID() == devices[0]);
+    auto* enumerated = MTL::CopyAllDevices();
+    CHECK(enumerated && enumerated->count() > 0);
+    if (enumerated->count() == 1)
+        CHECK(enumerated->object<MTL::Device>(0)->registryID() == devices[0]);
+    std::printf("Metal device selection: %lu enumerated, default registry %llu\n",
+                static_cast<unsigned long>(enumerated->count()),
+                static_cast<unsigned long long>(devices[0]));
+    enumerated->release();
+    expected->release();
+    pool->release();
+#endif
 }
 
 static void exported_slice_owns_storage() {

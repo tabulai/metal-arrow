@@ -77,7 +77,15 @@ const std::shared_ptr<DeviceOwner>& shared_device() {
     require_original_process();
     static const auto owner = [] {
         auto result = std::make_shared<DeviceOwner>();
-        result->device = MTL::CreateSystemDefaultDevice();
+        // Apple Silicon has one GPU. Enumerating it avoids the display-device
+        // selection performed by CreateSystemDefaultDevice on a cold process.
+        // Keep the system policy when enumeration does not yield one device.
+        if (auto* devices = MTL::CopyAllDevices()) {
+            if (devices->count() == 1)
+                result->device = devices->object<MTL::Device>(0)->retain();
+            devices->release();
+        }
+        if (!result->device) result->device = MTL::CreateSystemDefaultDevice();
         if (!result->device)
             throw Error(MA_ENOTSUP, "No Metal device is available for shared storage");
         result->registry_id = result->device->registryID();
