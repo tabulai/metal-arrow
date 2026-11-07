@@ -14,11 +14,11 @@ namespace ma::detail::gpu {
 using cpu::add;
 using cpu::multiply;
 
-void require_gpu(ma_context* context, uint64_t rows) {
+void require_gpu(ma_context* context, uint64_t rows, const char* first_kernel) {
     if (storage_kind(context) != MA_BUFFER_METAL)
         throw Error(MA_ENOTSUP, "GPU execution requires a Metal-storage context");
     if (rows > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU routes support fewer than 2^32 rows");
-    require_runtime();
+    require_runtime(first_kernel);
 }
 uint64_t element_offset(const ma_buffer* buffer, ma_context* context, uint64_t byte_offset, uint64_t width) {
     const uint64_t bytes = add(device_view(buffer, context).offset, byte_offset, "GPU element offset overflow");

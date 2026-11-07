@@ -15,7 +15,7 @@ inline uint64_t groups(uint64_t items, uint64_t per_group) { return items / per_
 inline std::string kernel(const char* stem, uint64_t width) { return stem + std::to_string(width); }
 
 // A Metal-storage context, fewer than 2^32 rows and a loaded runtime.
-void require_gpu(ma_context*, uint64_t rows);
+void require_gpu(ma_context*, uint64_t rows, const char* first_kernel = nullptr);
 // Kernels bind resources at their start; views travel as element offsets.
 uint64_t element_offset(const ma_buffer*, ma_context*, uint64_t byte_offset, uint64_t width);
 uint64_t bit_offset(const ma_buffer*, ma_context*, uint64_t bit);

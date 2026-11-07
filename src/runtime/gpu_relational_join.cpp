@@ -130,7 +130,8 @@ struct StarDimension {
 
 std::shared_ptr<const StarDimension> prepare_star_dimension(ma_context* context, const ChunkedView& dim_keys,
                                                             const ChunkedView& region) {
-    require_gpu(context, dim_keys.offsets->back());
+    const auto rows = dim_keys.offsets->back();
+    require_gpu(context, rows, rows ? "ma_lookup_build_dense" : nullptr);
     auto dimension = std::make_shared<StarDimension>(context, dim_keys);
     dimension->regions = star_chunks(context, region, dimension->resources);
     record_gpu(context, 1, 0, 0, 0);

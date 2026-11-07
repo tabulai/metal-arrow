@@ -29,7 +29,7 @@ Binding bind(const ma_buffer*, ma_context*);
 
 // Loads the compute runtime on first use: MA_ESTATE after fork, MA_EBACKEND
 // when the embedded kernel library cannot load.
-void require_runtime();
+void require_runtime(const char* first_kernel = nullptr);
 
 // For chunk tables: the GPU address of a buffer's first byte, and the
 // resource a batch must make resident to read through that address.
