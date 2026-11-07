@@ -39,20 +39,21 @@ def fact_bytes(frame):
 
 
 def check_fact_receipts(mode, facts, dim, sample, counters):
+    from metal_arrow import _residency
+
+    # The legacy PR #11 comparison exercises the loaded adapter's default route.
+    if mode == "prepared" and _residency.stats.get("direct_snapshot_imports", 0):
+        mode = "direct_snapshot"
     dimension_bytes = dim.height * 16  # the fixture's two non-null Int64 columns
     payload_bytes = sum(map(fact_bytes, facts))
     if "eligible_fact_bytes" in sample and sum(sample["eligible_fact_bytes"]) != payload_bytes:
         raise AssertionError("immutable witnesses do not cover the complete fact inputs")
     expected_copy = dimension_bytes
     if mode == "zero_copy":
-        from metal_arrow import _residency
-
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
     elif mode == "direct_snapshot":
-        from metal_arrow import _residency
-
         counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
@@ -145,10 +146,10 @@ def worker(job):
         expected_dispatches = 2 * n if mode == "pr11" else n + 1
         if counters["gpu_dispatches"] != expected_dispatches:
             raise AssertionError(f"unexpected dispatch count: {counters}")
-        if fact_import:
+        if fact_import or mode == "prepared":
             check_fact_receipts(mode, facts, dim, sample, counters)
-        elif job["size"] == "16M":
-            expected_bytes = 270_532_610 * n + 33_554_432 * (1 if mode == "prepared" else n)
+        elif job["size"] == "16M":  # PR #11 snapshots all four columns on every call.
+            expected_bytes = 304_087_042 * n
             if counters["input_copy_bytes"] != expected_bytes:
                 raise AssertionError(f"unexpected input copy: {counters}")
         sample["native_counters"] = counters

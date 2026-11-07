@@ -126,6 +126,33 @@ class DirectFactSnapshotTests(unittest.TestCase):
         self.assertLessEqual(owned_bytes(), initial)
         assert_frame_equal(self.prepared.fused_star_agg(fact), stock(fact, self.dim), check_exact=True)
 
+    def test_sparse_nulls_fall_back_per_column_to_avoid_bitmap_expansion(self):
+        amount = pl.concat([
+            pl.Series("amount", [None, 3], dtype=pl.Int64),
+            pl.Series("amount", np.ones(524_288, dtype=np.int64)),
+        ], rechunk=False)
+        key = pl.Series("customer_id", np.arange(len(amount), dtype=np.int64) % 4)
+        fact = pl.DataFrame([key, amount])
+        self.assertEqual(fact["amount"].chunk_lengths(), [2, 524_288])
+
+        # A single nullable chunk needs one bitmap byte as a separate snapshot.
+        # The packed alternative would retain a bitmap for all 524,290 rows.
+        with self.context.lock, self.assertRaisesRegex(NativeError, "retained buffer capacity") as rejected:
+            self.context.snapshot_i64_for_gpu(pa.chunked_array(fact["amount"]))
+        self.assertEqual(rejected.exception.status, _ffi.ENOTSUP)
+
+        before = dict(_residency.stats)
+        with patch.object(self.context, "import_chunked", wraps=self.context.import_chunked) as fallback:
+            actual = self.prepared.fused_star_agg(fact)
+        fallback.assert_called_once()
+        source = fallback.call_args.args[0]
+        self.assertEqual([len(chunk) for chunk in source.chunks], [2, 524_288])
+        self.assertEqual(source.null_count, 1)
+        self.assertEqual(_residency.stats["direct_snapshot_imports"] - before["direct_snapshot_imports"], 1)
+        self.assertEqual(_residency.stats["imported_bytes"] - before["imported_bytes"], 16 * fact.height + 1)
+        self.assertEqual(_residency.stats["zero_copy_bytes"], before["zero_copy_bytes"])
+        assert_frame_equal(actual, stock(fact, self.dim), check_exact=True)
+
     def test_old_library_headroom_and_native_exports_use_existing_importer(self):
         fact = pl.DataFrame({"customer_id": [1, 2, 0], "amount": [8, 12, -3]})
         expected = stock(fact, self.dim)
