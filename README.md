@@ -240,6 +240,7 @@ private snapshot, checks uniqueness and builds the Metal lookup. Each query
 then imports its own fact key and amount. Reprepare when you want changes to
 the dimension to take effect. The context manager releases the snapshot and
 index after the last query.
+[Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python
 with mapl.prepare_dimension(locations, on="customer_id", region="region_id") as dimension:
