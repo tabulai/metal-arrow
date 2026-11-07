@@ -28,8 +28,52 @@ class NativeFusedJoinTests(NativeTableCase):
         cls.lib.ma_chunked_inner_gather_i32.argtypes = [v, v, v, c.c_uint32, p(v), p(c.c_uint32),
                                                        c.c_uint32, c.c_int, p(v)]
         cls.lib.ma_chunked_inner_gather_i32.restype = c.c_int
+        cls.lib.ma_chunked_inner_gather_i32_writable.argtypes = [
+            v, v, v, c.c_uint32, p(v), p(c.c_uint32), c.c_uint32, c.c_int, p(c.c_uint64), p(v)]
+        cls.lib.ma_chunked_inner_gather_i32_writable.restype = c.c_int
+        cls.lib.ma_writable_buffer_data.argtypes = [v, p(v), p(c.c_uint64)]
+        cls.lib.ma_writable_buffer_data.restype = c.c_int
+        for name in ("ma_writable_buffer_retain", "ma_writable_buffer_release"):
+            getattr(cls.lib, name).argtypes = [v]
+            getattr(cls.lib, name).restype = None
         cls.lib.ma_context_execution_info.argtypes = [v, p(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
+
+    def setUp(self):
+        super().setUp()
+        self.leases = []
+
+    def tearDown(self):
+        for lease in reversed(self.leases):
+            self.lib.ma_writable_buffer_release(lease)
+        super().tearDown()
+
+    def writable(self, probe, build, payloads, sides, cardinality, route=GPU, expected=0):
+        rows = c.c_uint64(19)
+        outputs = (c.c_void_p * len(payloads))(*([17] * len(payloads)))
+        status = self.lib.ma_chunked_inner_gather_i32_writable(
+            self.context, probe, build, cardinality, (c.c_void_p * len(payloads))(*payloads),
+            (c.c_uint32 * len(sides))(*sides), len(payloads), route, c.byref(rows), outputs)
+        self.assertEqual(status, expected, self.diagnostic())
+        if expected:
+            self.assertEqual(rows.value, 19)
+            self.assertEqual(list(outputs), [17] * len(payloads))
+        else:
+            self.leases.extend(outputs)
+        return rows.value, list(outputs)
+
+    def writable_view(self, lease, dtype):
+        pointer, size = c.c_void_p(17), c.c_uint64(19)
+        self.ok(self.lib.ma_writable_buffer_data(lease, c.byref(pointer), c.byref(size)))
+        if not size.value:
+            self.assertIsNone(pointer.value)
+            return np.empty(0, dtype=dtype)
+        self.assertEqual(size.value % np.dtype(dtype).itemsize, 0)
+        return np.frombuffer((c.c_uint8 * size.value).from_address(pointer.value), dtype=dtype)
+
+    def drop_lease(self, lease):
+        self.leases.remove(lease)
+        self.lib.ma_writable_buffer_release(lease)
 
     def call(self, probe, build, payloads, sides, cardinality, route=GPU, expected=0):
         out = c.c_void_p(17)
@@ -186,6 +230,10 @@ class NativeFusedJoinTests(NativeTableCase):
         after = self.memory()
         self.assertEqual(after.owned, before)
         self.assertEqual((after.reserved, after.scratch), (0, 0))
+        self.writable(a, b, [values] * 16, [0] * 16, 1, GPU, EOOM)
+        after = self.memory()
+        self.assertEqual(after.owned, before)
+        self.assertEqual((after.reserved, after.scratch), (0, 0))
 
     def test_large_rhs_record_packing_and_optional_oom_fallback(self):
         self.gpu()
@@ -234,6 +282,109 @@ class NativeFusedJoinTests(NativeTableCase):
                     expected = raw[::-1].tobytes() if sides[index] else raw.tobytes()
                     self.assertEqual(actual.column(index).chunk(0).buffers()[1].to_pybytes(), expected)
                 self.assertEqual((self.memory().reserved, self.memory().scratch), (0, 0))
+
+    def test_writable_bits_chunks_and_immutable_outputs_remain_independent(self):
+        self.gpu()
+        keys = [None, 3, 0, 2, 3, 9, 1]
+        right = [2, None, 3, 0]
+        a, b = self.native_chunks(chunks(keys, (1, 1, 4))), self.native_chunks(chunks(right, (0, 3)))
+        arrays = [pa.array(np.array([-1, 127, -128, 4, 5, 6, 7], np.int8)),
+                  pa.array(np.array([65535, 3, 32768, 1], np.uint16)),
+                  pa.array(np.array([1, -2000000, 3, 4, 5, 6, 2147483647], np.int32)),
+                  pa.array(np.array([0x8000000000000000, 0x7ff8000000000123,
+                                     0x7ff0000000000000, 1], np.uint64).view(np.float64), from_pandas=False)]
+        payloads = [self.native_chunks(chunks(value, (1, 1, 3)), f"p{i}") for i, value in enumerate(arrays)]
+        sides = [0, 1, 0, 1]
+        rows, leases = self.writable(a, b, payloads, sides, 9)
+        immutable, _ = self.read_stream(self.call(a, b, payloads, sides, 9))
+        lookup = {key: row for row, key in enumerate(right)}
+        selected = [row for row, key in enumerate(keys) if key in lookup]
+        self.assertEqual(rows, len(selected))
+        for i, (lease, array, dtype) in enumerate(zip(leases, arrays, (np.int8, np.uint16, np.int32, np.float64))):
+            indices = [lookup[keys[row]] for row in selected] if sides[i] else selected
+            expected = array.take(pa.array(indices, type=pa.int64())).buffers()[1].to_pybytes()
+            view = self.writable_view(lease, dtype)
+            self.assertTrue(view.flags.writeable)
+            self.assertEqual(view.tobytes(), expected)
+            view.view(np.uint8)[:] = 0x5a
+            # Neither the independent immutable output nor the inputs alias
+            # a writable lease, even after multiple cache-backed operations.
+            self.assertEqual(immutable.column(i).chunk(0).buffers()[1].to_pybytes(), expected)
+            self.assertFalse(immutable.column(i).chunk(0).buffers()[1].is_mutable)
+
+    def test_writable_per_column_retention_budget_and_context_lifetime(self):
+        self.gpu()
+        a = self.native_chunks(chunks(np.arange(100, dtype=np.int32)))
+        b = self.native_chunks(chunks(np.arange(100, dtype=np.int32)))
+        rows, leases = self.writable(a, b, [a, b], [0, 1], 100)
+        self.assertEqual(rows, 100)
+        first, second = leases
+        second_values = self.writable_view(second, np.int32)
+        second_pointer = second_values.ctypes.data
+        owned = self.memory().owned
+        self.lib.ma_writable_buffer_retain(first)
+        self.leases.append(first)
+        self.drop_lease(first)
+        self.assertEqual(self.memory().owned, owned)
+        self.drop_lease(first)
+        self.assertLess(self.memory().owned, owned)
+        # A live second column cannot be recycled even while another output
+        # of the same capacity is allocated from the context's cache.
+        _, more = self.writable(a, b, [a], [0], 100)
+        self.assertNotEqual(self.writable_view(more[0], np.int32).ctypes.data, second_pointer)
+        for lease in more:
+            self.drop_lease(lease)
+        for handle in list(self.collections):
+            self.drop_collection(handle)
+        for handle in list(self.columns):
+            self.drop_column(handle)
+        for handle in list(self.contexts):
+            self.drop_context(handle)
+        gc.collect()
+        self.assertEqual(self.writable_view(second, np.int32).tolist(), list(range(100)))
+        second_values[:] = -7
+        self.assertEqual(self.writable_view(second, np.int32).tolist(), [-7] * 100)
+
+    def test_writable_empty_zero_payload_and_failure_transactions(self):
+        a = self.native_chunks(chunks([0, 1]))
+        b = self.native_chunks(chunks([0, 1]))
+        for route in (CPU, AUTO):
+            self.writable(a, b, [a], [0], 3, route, ENOTSUP)
+        self.writable(a, b, [a], [0], 3, 99, EINVAL)
+        self.writable(a, b, [a], [2], 3, GPU, EINVAL)
+        if self.storage_kind != 2:
+            self.writable(a, b, [a], [0], 3, GPU, ENOTSUP)
+            return
+        empty = self.native_chunks(chunks([]))
+        rows, leases = self.writable(empty, b, [empty], [0], 3)
+        self.assertEqual(rows, 0)
+        self.assertEqual(self.writable_view(leases[0], np.int32).size, 0)
+        pointer, size = c.c_void_p(17), c.c_uint64(19)
+        self.assertEqual(self.lib.ma_writable_buffer_data(leases[0], c.byref(pointer), None), EINVAL)
+        self.assertEqual((pointer.value, size.value), (17, 19))
+        self.assertEqual(self.lib.ma_writable_buffer_data(leases[0], None, c.byref(size)), EINVAL)
+        self.assertEqual((pointer.value, size.value), (17, 19))
+        self.assertEqual(self.lib.ma_writable_buffer_data(
+            leases[0], c.cast(c.byref(size), c.POINTER(c.c_void_p)), c.byref(size)), EINVAL)
+        self.assertEqual(size.value, 19)
+        rows, leases = self.writable(a, b, [], [], 3)
+        self.assertEqual((rows, leases), (2, []))
+        duplicate = self.native_chunks(chunks([0, 0]))
+        self.writable(empty, duplicate, [empty], [0], 3, GPU, ENOTSUP)
+        before = self.memory().owned
+        self.writable(a, duplicate, [a, a], [0, 0], 3, GPU, ENOTSUP)
+        self.assertEqual(self.memory().owned, before)
+        rows, slots = c.c_uint64(19), (c.c_void_p * 1)(17)
+        function = self.lib.ma_chunked_inner_gather_i32_writable
+        self.assertEqual(function(self.context, a, b, 3, (c.c_void_p * 1)(a), (c.c_uint32 * 1)(0), 1,
+                                  GPU, c.cast(slots, c.POINTER(c.c_uint64)), slots), EINVAL)
+        self.assertEqual(slots[0], 17)
+        self.assertEqual(function(self.context, a, b, 3, None, None, 1, GPU, c.byref(rows), slots), EINVAL)
+        self.assertEqual((rows.value, slots[0]), (19, 17))
+        self.assertEqual(function(self.context, a, b, 3, None, None, 0, GPU, None, None), EINVAL)
+        pointer, size = c.c_void_p(17), c.c_uint64(19)
+        self.assertEqual(self.lib.ma_writable_buffer_data(None, c.byref(pointer), c.byref(size)), EINVAL)
+        self.assertEqual((pointer.value, size.value), (17, 19))
 
 
 if __name__ == "__main__":

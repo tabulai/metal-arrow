@@ -1,13 +1,78 @@
 #include "ma/detail/keys.hpp"
 #include "ma/detail/relational_join.hpp"
 
+#include <atomic>
+#include <unistd.h>
+
+// This handle deliberately has no immutable column/Arrow export operation.
+// Its sole buffer stays private to the writable consumer, and cannot return to
+// the context's cache until the final lease is released.
+struct ma_writable_buffer {
+    std::atomic<uint64_t> refs{1};
+    pid_t pid = getpid();
+    ma_context* context;
+    ma::detail::BufferPtr values;
+
+    explicit ma_writable_buffer(ma_context* ctx) : context(ctx) { ma_context_retain(context); }
+    ~ma_writable_buffer() {
+        values.reset();
+        ma_context_release(context);
+    }
+};
+
 namespace {
 using namespace ma::detail;
+
+bool overlapping_outputs(const void* first, uint64_t first_size, const void* second, uint64_t second_size) {
+    const auto a = reinterpret_cast<uintptr_t>(first), b = reinterpret_cast<uintptr_t>(second);
+    return a <= b ? b - a < first_size : a - b < second_size;
+}
 
 void check_key(const ChunkedView& column) {
     const auto& type = *column.schema;
     if (type.format != "l" || type.dictionary || extension(type))
         throw Error(MA_ENOTSUP, "left lookup requires plain int64 keys");
+}
+
+struct InnerGatherInputs {
+    ChunkedView left, right;
+    std::vector<ChunkedView> columns;
+};
+
+InnerGatherInputs check_inner_gather(ma_context* context, const ma_chunked_column* probe,
+                                    const ma_chunked_column* build, uint32_t cardinality,
+                                    const ma_chunked_column* const* payloads, const uint32_t* sides,
+                                    uint32_t num_payloads, ma_execution execution) {
+    const bool on_gpu = cpu::gpu_route(execution);
+    if (!on_gpu) throw Error(MA_ENOTSUP, "fused inner gather requires GPU execution");
+    if (num_payloads > 32) throw Error(MA_ENOTSUP, "fused inner gather supports at most 32 payloads");
+    InnerGatherInputs result{chunked_data(probe, context), chunked_data(build, context), {}};
+    for (const auto* column : {&result.left, &result.right}) {
+        const auto& type = *column->schema;
+        if (type.format != "i" || type.dictionary || extension(type))
+            throw Error(MA_ENOTSUP, "dense left lookup requires plain int32 keys");
+    }
+    const uint64_t left_rows = result.left.offsets->back(), right_rows = result.right.offsets->back();
+    if (left_rows > UINT32_MAX || right_rows > UINT32_MAX)
+        throw Error(MA_ENOTSUP, "dense left lookup supports fewer than 2^32 rows per side");
+    if (!cardinality || uint64_t(cardinality) > 2 * right_rows + 1)
+        throw Error(MA_ENOTSUP, "dense left lookup cardinality must be in [1, 2*build_rows+1]");
+    result.columns.reserve(num_payloads);
+    for (uint32_t index = 0; index < num_payloads; ++index) {
+        if (sides[index] > 1) throw Error(MA_EINVAL, "fused inner gather side must be 0 or 1");
+        const auto column = chunked_data(payloads[index], context);
+        if (static_cast<uint64_t>(column.offsets->back()) != (sides[index] ? right_rows : left_rows))
+            throw Error(MA_EINVAL, "fused inner gather payload row count differs from its side");
+        const auto& type = *column.schema;
+        const auto width = type.layout.byte_width;
+        if (type.layout.kind != LayoutKind::Fixed || type.dictionary || extension(type) ||
+            (width != 1 && width != 2 && width != 4 && width != 8))
+            throw Error(MA_ENOTSUP, "fused inner gather requires plain fixed-width 1, 2, 4 or 8 byte payloads");
+        for (const auto& chunk : *column.chunks)
+            if (chunk->null_count) throw Error(MA_ENOTSUP, "fused inner gather requires non-null payloads");
+        result.columns.push_back(column);
+    }
+    return result;
 }
 
 struct BuildRow {
@@ -253,37 +318,10 @@ extern "C" ma_status ma_chunked_inner_gather_i32(ma_context* context, const ma_c
     return api(context, [&] {
         if (!out || (num_payloads && (!payloads || !sides)))
             throw Error(MA_EINVAL, "invalid fused inner gather pointers");
-        const bool on_gpu = cpu::gpu_route(execution);
-        if (!on_gpu) throw Error(MA_ENOTSUP, "fused inner gather requires GPU execution");
-        if (num_payloads > 32) throw Error(MA_ENOTSUP, "fused inner gather supports at most 32 payloads");
-        const auto left = chunked_data(probe, context), right = chunked_data(build, context);
-        for (const auto* column : {&left, &right}) {
-            const auto& type = *column->schema;
-            if (type.format != "i" || type.dictionary || extension(type))
-                throw Error(MA_ENOTSUP, "dense left lookup requires plain int32 keys");
-        }
-        const uint64_t left_rows = left.offsets->back(), right_rows = right.offsets->back();
-        if (left_rows > UINT32_MAX || right_rows > UINT32_MAX)
-            throw Error(MA_ENOTSUP, "dense left lookup supports fewer than 2^32 rows per side");
-        if (!cardinality || uint64_t(cardinality) > 2 * right_rows + 1)
-            throw Error(MA_ENOTSUP, "dense left lookup cardinality must be in [1, 2*build_rows+1]");
-        std::vector<ChunkedView> columns;
-        columns.reserve(num_payloads);
-        for (uint32_t index = 0; index < num_payloads; ++index) {
-            if (sides[index] > 1) throw Error(MA_EINVAL, "fused inner gather side must be 0 or 1");
-            const auto column = chunked_data(payloads[index], context);
-            if (static_cast<uint64_t>(column.offsets->back()) != (sides[index] ? right_rows : left_rows))
-                throw Error(MA_EINVAL, "fused inner gather payload row count differs from its side");
-            const auto& type = *column.schema;
-            const auto width = type.layout.byte_width;
-            if (type.layout.kind != LayoutKind::Fixed || type.dictionary || extension(type) ||
-                (width != 1 && width != 2 && width != 4 && width != 8))
-                throw Error(MA_ENOTSUP, "fused inner gather requires plain fixed-width 1, 2, 4 or 8 byte payloads");
-            for (const auto& chunk : *column.chunks)
-                if (chunk->null_count) throw Error(MA_ENOTSUP, "fused inner gather requires non-null payloads");
-            columns.push_back(column);
-        }
-        auto result = gpu::inner_gather_i32(context, left, right, cardinality, columns, sides);
+        const auto inputs = check_inner_gather(context, probe, build, cardinality, payloads, sides,
+                                               num_payloads, execution);
+        const auto& columns = inputs.columns;
+        auto result = gpu::inner_gather_i32(context, inputs.left, inputs.right, cardinality, columns, sides);
         auto schema = std::make_shared<Schema>();
         schema->format = "+s";
         schema->layout.kind = LayoutKind::Struct;
@@ -296,6 +334,58 @@ extern "C" ma_status ma_chunked_inner_gather_i32(ma_context* context, const ma_c
             outputs.push_back(make_chunked(context, columns[index].schema, {std::move(array)}));
         }
         *out = make_table(context, std::move(schema), std::move(outputs), result.rows, {}).release();
+    });
+}
+
+extern "C" ma_status ma_chunked_inner_gather_i32_writable(
+    ma_context* context, const ma_chunked_column* probe, const ma_chunked_column* build,
+    uint32_t cardinality, const ma_chunked_column* const* payloads, const uint32_t* sides,
+    uint32_t num_payloads, ma_execution execution, uint64_t* out_rows, ma_writable_buffer** out_buffers) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!out_rows || (num_payloads && (!out_buffers || !payloads || !sides)))
+            throw Error(MA_EINVAL, "invalid writable inner gather pointers");
+        const auto inputs = check_inner_gather(context, probe, build, cardinality, payloads, sides,
+                                               num_payloads, execution);
+        if (num_payloads && overlapping_outputs(out_rows, sizeof(*out_rows), out_buffers,
+                                                 num_payloads * sizeof(*out_buffers)))
+            throw Error(MA_EINVAL, "writable inner gather requires distinct output locations");
+        // Allocate all control owners before running or publishing. Once the
+        // GPU returns, buffer moves and publication cannot fail partway through.
+        std::vector<std::unique_ptr<ma_writable_buffer>> owners;
+        owners.reserve(num_payloads);
+        for (uint32_t index = 0; index < num_payloads; ++index)
+            owners.push_back(std::make_unique<ma_writable_buffer>(context));
+        auto result = gpu::inner_gather_i32(context, inputs.left, inputs.right, cardinality,
+                                            inputs.columns, sides);
+        for (uint32_t index = 0; index < num_payloads; ++index)
+            owners[index]->values = std::move(result.values[index]);
+        for (uint32_t index = 0; index < num_payloads; ++index)
+            out_buffers[index] = owners[index].release();
+        *out_rows = result.rows;
+    });
+}
+
+extern "C" void ma_writable_buffer_retain(ma_writable_buffer* buffer) {
+    if (buffer && buffer->pid == getpid()) buffer->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+extern "C" void ma_writable_buffer_release(ma_writable_buffer* buffer) {
+    if (buffer && buffer->pid == getpid() && buffer->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete buffer;
+}
+
+extern "C" ma_status ma_writable_buffer_data(const ma_writable_buffer* buffer, void** data, uint64_t* bytes) {
+    using namespace ma::detail;
+    if (!buffer) return MA_EINVAL;
+    if (buffer->pid != getpid()) return MA_ESTATE;
+    return api(buffer->context, [&] {
+        if (!data || !bytes || overlapping_outputs(data, sizeof(*data), bytes, sizeof(*bytes)))
+            throw Error(MA_EINVAL, "writable buffer data requires distinct output locations");
+        const auto view = buffer->values ? read(buffer->values.get(), buffer->context) : ReadView{nullptr, 0};
+        void* pointer = buffer->values ? mutable_data(buffer->values.get()) : nullptr;
+        *data = pointer;
+        *bytes = view.size;
     });
 }
 

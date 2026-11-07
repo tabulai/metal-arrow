@@ -326,6 +326,12 @@ def load(path=None):
     if hasattr(lib, "ma_chunked_inner_gather_i32"):
         signatures["ma_chunked_inner_gather_i32"] = [v, v, v, c.c_uint32, p(v), p(c.c_uint32),
                                                     c.c_uint32, c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_inner_gather_i32_writable"):
+        signatures["ma_chunked_inner_gather_i32_writable"] = [
+            v, v, v, c.c_uint32, p(v), p(c.c_uint32), c.c_uint32, c.c_int, p(c.c_uint64), p(v),
+        ]
+    if hasattr(lib, "ma_writable_buffer_data"):
+        signatures["ma_writable_buffer_data"] = [v, p(v), p(c.c_uint64)]
     if hasattr(lib, "ma_chunked_left_gather_i64"):
         signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_group_sum_i64"):
@@ -354,5 +360,9 @@ def load(path=None):
                  "ma_context_retain", "ma_buffer_retain", "ma_buffer_release"):
         function = getattr(lib, name)
         function.argtypes, function.restype = [v], None
+    for name in ("ma_writable_buffer_retain", "ma_writable_buffer_release"):
+        if hasattr(lib, name):
+            function = getattr(lib, name)
+            function.argtypes, function.restype = [v], None
     lib.ma_status_message.argtypes, lib.ma_status_message.restype = [c.c_int], c.c_char_p
     return lib

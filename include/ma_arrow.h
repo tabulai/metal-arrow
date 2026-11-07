@@ -11,6 +11,7 @@ extern "C" {
 typedef struct ma_column ma_column;
 typedef struct ma_chunked_column ma_chunked_column;
 typedef struct ma_table ma_table;
+typedef struct ma_writable_buffer ma_writable_buffer;
 #define MA_ARROW_ABI_VERSION 1u
 #define MA_ARROW_MAX_CHUNKS 1048576u
 
@@ -281,6 +282,32 @@ ma_status ma_chunked_inner_gather_i32(ma_context*, const ma_chunked_column* prob
                                       const ma_chunked_column* build, uint32_t cardinality,
                                       const ma_chunked_column* const* payloads, const uint32_t* sides,
                                       uint32_t num_payloads, ma_execution, ma_table** out);
+
+/* Writable ownership variant of the same fused inner join. The GPU finishes
+ * before return. out_buffers has num_payloads writable slots; success gives
+ * each slot one independent retained lease and sets out_rows. Failure leaves
+ * every slot and out_rows unchanged. These output locations must not overlap.
+ * A zero-payload join permits NULL slots.
+ * Each lease owns a distinct result allocation, never published through the
+ * immutable column/Arrow APIs, and pins its context and budget until release.
+ * Consumers may read/write the returned logical bytes while retaining a lease;
+ * they must synchronize their own access. Keeping one column does not retain
+ * other output columns. Retain/release are thread-safe. Inherited leases are
+ * unusable after fork (including release), like all other native handles.
+ * No schema is exported: physical types and widths are those of the payloads.
+ * Empty columns have a valid lease with a NULL data pointer and zero bytes.
+ * No lease may be cast to an immutable ma_buffer or ma_column handle. */
+ma_status ma_chunked_inner_gather_i32_writable(ma_context*, const ma_chunked_column* probe,
+                                               const ma_chunked_column* build, uint32_t cardinality,
+                                               const ma_chunked_column* const* payloads, const uint32_t* sides,
+                                               uint32_t num_payloads, ma_execution, uint64_t* out_rows,
+                                               ma_writable_buffer** out_buffers);
+void ma_writable_buffer_retain(ma_writable_buffer*);
+void ma_writable_buffer_release(ma_writable_buffer*);
+/* Both outputs are required, must not overlap and are unchanged on failure. The pointer is valid
+ * until the last retained lease is released, even after the caller releases
+ * its original context and inputs. Padding beyond bytes must not be accessed. */
+ma_status ma_writable_buffer_data(const ma_writable_buffer*, void** data, uint64_t* bytes);
 
 /* Unique left lookup with one int64 payload aligned by row to build. Returns
  * an unnamed nullable int64 column in probe order. Unmatched rows and null

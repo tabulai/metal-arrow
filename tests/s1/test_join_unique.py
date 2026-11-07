@@ -217,7 +217,10 @@ class JoinUniqueTest(unittest.TestCase):
 
     def test_fused_gpu_is_used_for_eligible_inner_and_auto(self):
         context = ma.get_context()
-        native = getattr(context.lib, "ma_chunked_inner_gather_i32", None)
+        entrypoint = ("ma_chunked_inner_gather_i32_writable"
+                      if hasattr(context.lib, "ma_chunked_inner_gather_i32_writable")
+                      else "ma_chunked_inner_gather_i32")
+        native = getattr(context.lib, entrypoint, None)
         if not context.metal or native is None:
             self.skipTest("requires the optional fused Metal inner-gather entry point")
         left = pd.DataFrame({"k": np.resize(np.array([3, -1, 1, 3, 0], np.int32), 1027),
@@ -226,7 +229,7 @@ class JoinUniqueTest(unittest.TestCase):
         right = pd.DataFrame({"k": np.array([3, 0, 2], np.int32),
                               "w": np.array([9, 8, 7], np.uint16)})
         for route in ("gpu", "auto", None):
-            with self.subTest(route=route), patch.object(context.lib, "ma_chunked_inner_gather_i32", wraps=native) as called:
+            with self.subTest(route=route), patch.object(context.lib, entrypoint, wraps=native) as called:
                 before = context.counters()
                 got = ma.join_unique(left, right, "k", output="pandas", execution=route)
                 after = context.counters()

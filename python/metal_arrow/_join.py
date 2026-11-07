@@ -1,7 +1,9 @@
 """Unique-right joins with native key matching and eager payload gathering."""
 import ctypes as c
 from contextlib import ExitStack
+import os
 import sys
+import weakref
 
 import numpy as np
 import pyarrow as pa
@@ -147,18 +149,65 @@ def _same_values(a, b):
             and xb.address == yb.address and xb.size == yb.size)
 
 
+def _release_writable(release, handle, pid, getpid=os.getpid):
+    # Like the context and immutable Arrow owners, an inherited lease must
+    # never call native code in a fork child. The native lease keeps its
+    # creating context alive independently of the Python Context wrapper.
+    if getpid() == pid:
+        release(handle)
+
+
+def _writable_numpy(context, handle, dtype, rows):
+    """A NumPy view whose base owns one private, completed native output.
+
+    These leases have never been published through Arrow. Each column has
+    its own lease so retaining a Series or NumPy view does not pin unrelated
+    columns. The ctypes base and its finalizer survive pandas view creation.
+    """
+    dtype = np.dtype(dtype)
+    address, size = c.c_void_p(), c.c_uint64()
+    context.check(context.lib.ma_writable_buffer_data(handle, c.byref(address), c.byref(size)))
+    if size.value != rows * dtype.itemsize or (size.value and address.value is None):
+        raise RuntimeError("native writable output has an invalid size or address")
+    if not rows:
+        return np.empty(0, dtype=dtype)
+    storage = (c.c_ubyte * size.value).from_address(address.value)
+    context.lib.ma_writable_buffer_retain(handle)
+    finalizer = None
+    try:
+        finalizer = weakref.finalize(storage, _release_writable,
+                                    context.lib.ma_writable_buffer_release, handle, context.pid)
+        # A view can still be read by an earlier-registered atexit callback.
+        # Only backing-object destruction releases it; process teardown can
+        # reclaim any genuinely live output after all user callbacks finish.
+        finalizer.atexit = False
+    except BaseException:
+        if finalizer is None:
+            context.lib.ma_writable_buffer_release(handle)
+        else:
+            finalizer()
+        raise
+    return np.frombuffer(storage, dtype=dtype, count=rows)
+
+
 def _fused_pandas_join(context, probe, build, columns, names):
-    native = context.lib.ma_chunked_inner_gather_i32
+    writable = getattr(context.lib, "ma_chunked_inner_gather_i32_writable", None)
+    native = writable or context.lib.ma_chunked_inner_gather_i32
     with ExitStack() as resources:
         left = _acquire(context, resources, probe)
         right = _acquire(context, resources, build)
         handles = [left if side == 0 and _same_values(array, probe)
                    else _acquire(context, resources, array) for side, _, array in columns]
-        out = c.c_void_p()
-        status = native(context.handle, left, right, min(2 * len(build) + 1, 1 << 31),
-                        (c.c_void_p * len(handles))(*handles),
-                        (c.c_uint32 * len(handles))(*(side for side, _, _ in columns)),
-                        len(handles), f.GPU, c.byref(out))
+        arguments = (context.handle, left, right, min(2 * len(build) + 1, 1 << 31),
+                     (c.c_void_p * len(handles))(*handles),
+                     (c.c_uint32 * len(handles))(*(side for side, _, _ in columns)),
+                     len(handles), f.GPU)
+        if writable:
+            rows, buffers = c.c_uint64(), (c.c_void_p * len(handles))()
+            status = native(*arguments, c.byref(rows), buffers)
+        else:
+            out = c.c_void_p()
+            status = native(*arguments, c.byref(out))
         if status:
             try:
                 context.check(status)
@@ -166,6 +215,19 @@ def _fused_pandas_join(context, probe, build, columns, names):
                 if status == f.ENOTSUP and str(error).endswith(": " + _RANGE):
                     return None
                 raise
+        if writable:
+            # Every slot is owned immediately, including when constructing a
+            # Python owner fails. Each NumPy view retains an additional ref.
+            try:
+                data = {}
+                for name, (_, categorical, array), handle in zip(names, columns, buffers):
+                    values = _writable_numpy(context, handle, array.type.to_pandas_dtype(), rows.value)
+                    data[name] = (sys.modules["pandas"].Categorical.from_codes(values, dtype=categorical)
+                                  if categorical is not None else values)
+                return sys.modules["pandas"].DataFrame(data, columns=names, copy=False)
+            finally:
+                for handle in buffers:
+                    context.lib.ma_writable_buffer_release(handle)
         resources.callback(context.release, "table", out.value)
         data = {}
         for i, (name, (_, categorical, _)) in enumerate(zip(names, columns)):
@@ -283,8 +345,10 @@ def join_unique(left, right, on, *, how="inner", suffixes=("_x", "_y"),
 
     Each call imports fresh key snapshots. Eligible pandas inner joins also
     snapshot fixed-width payloads, compact matching rows on the GPU and gather
-    all columns in one GPU dispatch. Output is copied sequentially into
-    writable pandas storage. Other joins gather payloads with pandas or Arrow.
+    all columns in one GPU dispatch. New native libraries transfer private,
+    completed output buffers directly to writable pandas storage; older
+    libraries copy immutable Arrow outputs. Other joins gather payloads with
+    pandas or Arrow.
     output="pandas" returns a DataFrame with a fresh RangeIndex. A left join
     can share its left payload storage, as ordinary pandas/Arrow operations do.
     """
