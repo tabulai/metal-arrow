@@ -1,4 +1,4 @@
-"""Explicit Polars dimension joins over ordinary eager frames."""
+"""Explicit Polars dimension and membership joins over ordinary eager frames."""
 
 import ctypes as c
 from contextlib import ExitStack
@@ -28,6 +28,27 @@ def _validate_unmatched_nulls(empty_left, null_keys):
     probe.join(build, on="key", how="left", validate="m:1", **{_NULL_KEYWORD: False})
 
 
+def _validate_membership(how):
+    # Polars rejects m:1 for semi/anti, even on empty unique inputs. Use its
+    # actual join kind so the installed version supplies the precise error.
+    empty = pl.Series("key", [], dtype=pl.Int64).to_frame()
+    empty.join(empty, on="key", how=how, validate="m:1")
+
+
+def _stock_join(left, right, options):
+    if options["how"] != "inner" or _LEFT_ORDER:
+        return left.join(right, **options)
+    # Older Polars has no maintain_order for joins. Keep the public left-order
+    # contract when duplicate build keys require its expanding inner join.
+    occupied = set(left.columns) | set(right.columns)
+    occupied.update(name + options["suffix"] for name in right.columns)
+    ordinal = "__metal_arrow_left_order"
+    while ordinal in occupied:
+        ordinal += "_"
+    joined = left.with_row_index(ordinal).join(right, **options)
+    return joined.sort(ordinal, maintain_order=True).drop(ordinal)
+
+
 def _lookup(probe, build, payload, nulls_equal, execution):
     """Return one gathered Int64 payload or a nullable right-row index per left row."""
     context = get_context()
@@ -48,26 +69,35 @@ def _lookup(probe, build, payload, nulls_equal, execution):
 
 
 def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suffix="_right", execution=None):
-    """Left join two eager DataFrames on one equally named Int64 key, in left order.
+    """Join eager DataFrames on one equally named Int64 key.
 
-    The native path checks uniqueness of matching right keys on every call. Null
-    keys do not match unless ``nulls_equal=True``. One Int64 payload is gathered
-    natively. For other payloads, Polars gathers using the native row positions.
-    Left columns pass through, and overlapping right names receive ``suffix``.
+    ``how`` accepts left, inner, semi or anti, preserving left order. The native
+    path checks uniqueness of all matchable right keys, including unused keys,
+    on every call. Null
+    keys do not match unless ``nulls_equal=True``. A left join with one Int64
+    payload gathers it natively. Inner joins and other payload layouts use
+    Polars gathers from native row positions; a matched null payload is still
+    a match. Overlapping right names receive ``suffix``. Semi/anti return only
+    left columns and never import right payloads.
 
-    With ``validate="m:1"``, validation follows the installed Polars version.
-    With ``validate="m:m"``, repeated matching build keys use stock Polars
+    With ``validate="m:1"``, validation follows the installed Polars version
+    and join kind; tested versions reject this option for semi/anti joins.
+    Inner validation with unmatched right nulls uses the actual stock key join
+    because older versions' validation depends on the probe cardinality.
+    With ``validate="m:m"``, duplicate matchable build keys use stock Polars
     for ``execution=None`` or ``"auto"``. Forced ``"gpu"`` or ``"cpu"`` raises
-    NativeError for that unsupported expansion. None selects Metal when available
-    and CPU otherwise. As in the other explicit functions, "auto" uses the
+    NativeError for that unsupported lookup, including semi/anti membership.
+    An older Polars inner fallback sorts by a temporary left ordinal to preserve
+    order. None selects Metal when available and CPU otherwise. As in the
+    other explicit functions, "auto" uses the
     native runtime's default route.
     """
     if not isinstance(left, pl.DataFrame) or not isinstance(right, pl.DataFrame):
         raise TypeError("left and right must be eager Polars DataFrames")
     if not isinstance(on, str):
         raise TypeError("on must be a single shared column name")
-    if how != "left":
-        raise ValueError("this join supports how='left'")
+    if how not in ("left", "inner", "semi", "anti"):
+        raise ValueError("how must be 'left', 'inner', 'semi' or 'anti'")
     if validate not in ("m:m", "m:1"):
         raise ValueError("validate must be 'm:m' or 'm:1'")
     if execution not in (None, "auto", "cpu", "gpu"):
@@ -78,21 +108,30 @@ def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suff
     if probe.dtype != pl.Int64 or build.dtype != pl.Int64:
         raise TypeError("both join keys must have Polars Int64 dtype")
 
-    stock_options = {"on": on, "how": "left", "validate": validate, "suffix": suffix,
+    stock_options = {"on": on, "how": how, "validate": validate, "suffix": suffix,
                      _NULL_KEYWORD: nulls_equal, **_LEFT_ORDER}
-    payloads = [column for column in right.get_columns() if column.name != on]
-    left_names = set(left.columns)
-    names = [col.name + suffix if col.name in left_names else col.name for col in payloads]
-    if len(left_names.union(names)) != len(left_names) + len(names):
-        # Let stock report the exact schema error and its precedence over validation.
-        return left.join(right, **stock_options)
+    membership = how in ("semi", "anti")
+    if membership:
+        if validate == "m:1":
+            _validate_membership(how)
+        payloads, names = [], []
+    else:
+        payloads = [column for column in right.get_columns() if column.name != on]
+        left_names = set(left.columns)
+        names = [col.name + suffix if col.name in left_names else col.name for col in payloads]
+        if len(left_names.union(names)) != len(left_names) + len(names):
+            # Let stock report the exact schema error and its precedence over validation.
+            return left.join(right, **stock_options)
 
     if validate == "m:1" and not nulls_equal:
         nulls = build.null_count()
         if nulls:
-            _validate_unmatched_nulls(left.height == 0, min(nulls, 2))
+            if how == "inner":
+                probe.to_frame().join(build.to_frame(), **stock_options)
+            else:
+                _validate_unmatched_nulls(left.height == 0, min(nulls, 2))
 
-    direct = len(payloads) == 1 and payloads[0].dtype == pl.Int64
+    direct = how == "left" and len(payloads) == 1 and payloads[0].dtype == pl.Int64
     try:
         found = _lookup(probe, build, payloads[0] if direct else None, nulls_equal, execution)
     except NativeError as error:
@@ -100,12 +139,18 @@ def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suff
             raise
         if validate == "m:1":
             # Return Polars' own validation error on the actual duplicate build
-            # keys. One probe row (or none) suffices for many-to-one validation.
-            probe.head(1).to_frame().join(build.to_frame(), **stock_options)
+            # keys. Inner validation may depend on the actual probe cardinality.
+            validation_probe = probe if how == "inner" else probe.head(1)
+            validation_probe.to_frame().join(build.to_frame(), **stock_options)
         if execution in ("cpu", "gpu"):
             raise
-        return left.join(right, **stock_options)
+        return _stock_join(left, right, stock_options)
 
     if direct:
         return left.hstack([found.rename(names[0])])
+    if membership:
+        return left.filter(found.is_null() if how == "anti" else found.is_not_null())
+    if how == "inner":
+        matches = found.is_not_null()
+        left, found = left.filter(matches), found.filter(matches)
     return left.hstack([col.gather(found).rename(name) for col, name in zip(payloads, names)])
