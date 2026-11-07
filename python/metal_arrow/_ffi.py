@@ -303,6 +303,9 @@ def load(path=None):
     # Selection benchmarks also load archived libraries from earlier prototypes.
     if hasattr(lib, "ma_column_import_for_execution"):
         signatures["ma_column_import_for_execution"] = [v, p(ArrowArray), p(ArrowSchema), v, c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_snapshot_i64_for_gpu"):
+        signatures["ma_chunked_snapshot_i64_for_gpu"] = [v, p(ArrowSchema), p(ArrowArray), c.c_int64, p(v),
+                                                          p(c.c_uint64)]
     if hasattr(lib, "ma_column_import_integer_nocopy"):
         signatures["ma_column_import_integer_nocopy"] = [v, p(ArrowArray), p(ArrowSchema),
                                                          v, c.c_uint64, v, c.c_uint64, p(v)]

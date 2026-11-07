@@ -39,17 +39,27 @@ def fact_bytes(frame):
 
 
 def check_fact_receipts(mode, facts, dim, sample, counters):
+    from metal_arrow import _residency
+
+    # The legacy PR #11 comparison exercises the loaded adapter's default route.
+    if mode == "prepared" and _residency.stats.get("direct_snapshot_imports", 0):
+        mode = "direct_snapshot"
     dimension_bytes = dim.height * 16  # the fixture's two non-null Int64 columns
     payload_bytes = sum(map(fact_bytes, facts))
     if "eligible_fact_bytes" in sample and sum(sample["eligible_fact_bytes"]) != payload_bytes:
         raise AssertionError("immutable witnesses do not cover the complete fact inputs")
     expected_copy = dimension_bytes
     if mode == "zero_copy":
-        from metal_arrow import _residency
-
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
+    elif mode == "direct_snapshot":
+        counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
+        counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
+        if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
+            raise AssertionError(f"ordinary inputs must take the owned fact snapshot path: {counters}")
+        # The packed snapshot has a single validity bitmap per nullable column.
+        expected_copy += sum(len(fact) * 16 + (len(fact) + 7) // 8 for fact in facts)
     else:
         expected_copy += payload_bytes
     if sample["dimension_copy_bytes"] != dimension_bytes or counters["input_copy_bytes"] != expected_copy:
@@ -76,7 +86,7 @@ def worker(job):
     facts, dim, owners = fact_bank(job)
     mode = job["mode"]
     fact_import = job.get("fact_import")
-    if fact_import:
+    if fact_import in ("immutable", "freeze"):
         from bench.polars_relational.fact_inputs import freeze_fact, immutable_fact_bytes
     if "metal_arrow" in sys.modules:
         raise RuntimeError("adapter imported before timed interval")
@@ -88,7 +98,7 @@ def worker(job):
         from metal_arrow._context import get_context
         get_context()
     initialized = perf_counter_ns()
-    if mode in ("prepared", "pr12", "zero_copy"):
+    if mode not in ("stock", "pr11"):
         handle = adapter.prepare_dimension(dim)
     ready = perf_counter_ns()
     for fact, owner in zip(facts, owners, strict=True):
@@ -136,10 +146,10 @@ def worker(job):
         expected_dispatches = 2 * n if mode == "pr11" else n + 1
         if counters["gpu_dispatches"] != expected_dispatches:
             raise AssertionError(f"unexpected dispatch count: {counters}")
-        if fact_import:
+        if fact_import or mode == "prepared":
             check_fact_receipts(mode, facts, dim, sample, counters)
-        elif job["size"] == "16M":
-            expected_bytes = 270_532_610 * n + 33_554_432 * (1 if mode == "prepared" else n)
+        elif job["size"] == "16M":  # PR #11 snapshots all four columns on every call.
+            expected_bytes = 304_087_042 * n
             if counters["input_copy_bytes"] != expected_bytes:
                 raise AssertionError(f"unexpected input copy: {counters}")
         sample["native_counters"] = counters
@@ -224,7 +234,12 @@ def run(args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("POLARS_", "MA_"))}
     env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
     env.pop("PYTHONPATH", None)
-    candidate, reference = ("zero_copy", "pr12") if args.fact_import else ("prepared", "pr11")
+    if args.fact_import == "direct":
+        candidate, reference = "direct_snapshot", "pr13"
+    elif args.fact_import:
+        candidate, reference = "zero_copy", "pr12"
+    else:
+        candidate, reference = "prepared", "pr11"
     roots = {candidate: ROOT, reference: args.reference_tree.resolve(strict=True)}
     libs = {candidate: args.library.resolve(strict=True), reference: args.reference_library.resolve(strict=True)}
     envs = {"stock": env, **{m: {**env, "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(libs[m])}
@@ -234,6 +249,7 @@ def run(args):
     sources[str(Path(__file__).relative_to(ROOT))] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if args.fact_import:
         base["fact_import"] = args.fact_import
+    if args.fact_import in ("immutable", "freeze"):
         fixture_file = Path(__file__).with_name("fact_inputs.py")
         sources[str(fixture_file.relative_to(ROOT))] = hashlib.sha256(fixture_file.read_bytes()).hexdigest()
     report = {**base, "blocks": args.blocks, "host": args.host, "platform": platform.platform(),
@@ -287,9 +303,9 @@ def main():
     parser.add_argument("--reference-library", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--size", choices=("smoke", "1M", "16M", "64M"), default="16M")
-    parser.add_argument("--fact-import", choices=("immutable", "freeze"),
-                        help="compare strict fact zero-copy with PR #12 and stock, starting with guarded "
-                             "immutable inputs or charging the conversion from ordinary frames")
+    parser.add_argument("--fact-import", choices=("immutable", "freeze", "direct"),
+                        help="direct compares ordinary mutable snapshots with PR #13 and stock. "
+                             "immutable and freeze compare strict fact zero-copy with PR #12 and stock.")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)
     parser.add_argument("--threads", type=int, default=16)

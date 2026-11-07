@@ -287,9 +287,25 @@ def _star_outputs(region):
     return {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
 
 
-def _star_handles(context, resources, columns, *, import_mode="snapshot", immutable_owner=None):
+def _snapshot_fact(context, resources, column):
+    try:
+        handle, copied = context.snapshot_i64_for_gpu(column)
+    except ma.NativeError as error:
+        # Exact native exports can reuse storage. The per-chunk importer also
+        # works when a single coalesced allocation exceeds the available budget.
+        if error.status in (_ffi.ENOTSUP, _ffi.EOOM):
+            return _acquire(context, resources, column, execution=_ffi.GPU)
+        raise
+    resources.callback(context.release, "chunked", handle)
+    _residency.record_import(copied, direct_snapshot=True)
+    return handle
+
+
+def _star_handles(context, resources, columns, *, import_mode="snapshot", immutable_owner=None, snapshot_facts=False):
     allocations = _integer_witnesses(context, import_mode, immutable_owner)
     if not allocations:
+        if snapshot_facts and hasattr(context.lib, "ma_chunked_snapshot_i64_for_gpu"):
+            return [_snapshot_fact(context, resources, pa.chunked_array(column)) for column in columns]
         return [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
 
     handles = []
@@ -393,7 +409,8 @@ class PreparedDimension:
         context = self._context
         with context.lock, ExitStack() as resources:
             self._check_open()
-            handles = _star_handles(context, resources, columns, import_mode=import_mode, immutable_owner=immutable_owner)
+            handles = _star_handles(context, resources, columns, import_mode=import_mode,
+                                    immutable_owner=immutable_owner, snapshot_facts=True)
             return _run_group_stats(context, resources, self._query, (*handles, self._handle, threshold), self._outputs)
 
     def close(self):

@@ -41,16 +41,19 @@ class PreparedDimensionTests(unittest.TestCase):
         dim = dim.rename({"customer_id": "id", "region_id": "area"}).with_columns(pl.lit(True).alias("ignored"))
         ctx = self.context
         with patch.object(ctx, "import_chunked", wraps=ctx.import_chunked) as imports, \
+             patch.object(ctx, "snapshot_i64_for_gpu", wraps=ctx.snapshot_i64_for_gpu) as snapshots, \
              patch.object(ctx.lib, "ma_prepare_dimension_i64", wraps=ctx.lib.ma_prepare_dimension_i64) as builds:
             with mp.prepare_dimension(dim, on="id", region="area") as prepared:
                 self.assertEqual(prepared.copied_bytes, 3 * 16 + 1)
                 self.assertEqual([call.args[0].to_pylist() for call in imports.call_args_list], [[2, 0, 1], [None, 0, 1]])
                 for threshold in (0, 1, 5):
                     imports.reset_mock()
+                    snapshots.reset_mock()
                     actual = prepared.fused_star_agg(fact, amount="sales", threshold=threshold)
                     assert_frame_equal(actual, stock(fact, dim, on="id", amount="sales", region="area",
                                                      threshold=threshold), check_exact=True)
-                    self.assertEqual([call.args[0].to_pylist() for call in imports.call_args_list],
+                    fact_imports = snapshots if hasattr(ctx.lib, "ma_chunked_snapshot_i64_for_gpu") else imports
+                    self.assertEqual([call.args[0].to_pylist() for call in fact_imports.call_args_list],
                                      [fact["id"].to_list(), fact["sales"].to_list()])
         builds.assert_called_once()
 

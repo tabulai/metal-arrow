@@ -14,12 +14,15 @@
 #include <unistd.h>
 
 namespace ma::detail {
+namespace {
+std::binary_semaphore parallel_copy_slot{1};
+} // namespace
+
 void copy_metal_key_values(uint8_t* destination, const void* source, size_t bytes) {
     // Multiple contexts may import concurrently. Let one import fan out at
     // a time; other callers continue copying on their own thread.
-    static std::binary_semaphore available{1};
     constexpr size_t minimum = 8u << 20;
-    if (bytes < minimum || !available.try_acquire()) {
+    if (bytes < minimum || !parallel_copy_slot.try_acquire()) {
         std::memcpy(destination, source, bytes);
         return;
     }
@@ -33,7 +36,41 @@ void copy_metal_key_values(uint8_t* destination, const void* source, size_t byte
         const size_t length = i + 1 == stripes ? bytes - start : stride;
         std::memcpy(destination + start, input + start, length);
     });
-    available.release();
+    parallel_copy_slot.release();
+}
+
+namespace {
+void copy_snapshot_stripe(uint8_t* destination, const SnapshotSpan* spans, size_t count,
+                          size_t start, size_t end) {
+    const auto* span = std::upper_bound(spans, spans + count, start,
+        [](size_t offset, const SnapshotSpan& value) { return offset < value.end; });
+    while (start < end) {
+        const size_t stop = std::min(end, span->end);
+        const size_t span_start = span == spans ? 0 : span[-1].end;
+        if (span->source) std::memcpy(destination + start, span->source + (start - span_start), stop - start);
+        else std::memset(destination + start, 0, stop - start);
+        start = stop;
+        ++span;
+    }
+}
+} // namespace
+
+void copy_metal_snapshot_values(uint8_t* destination, const SnapshotSpan* spans, size_t count, bool reused) {
+    const size_t bytes = spans[count - 1].end;
+    constexpr size_t tile = 1u << 20;
+    if (bytes < 2 * tile || !parallel_copy_slot.try_acquire()) {
+        copy_snapshot_stripe(destination, spans, count, 0, bytes);
+        return;
+    }
+    // New shared pages incur first-write faults. Fewer concurrent faulting
+    // writers help cold buffers; resident cache hits sustain more copy lanes.
+    const size_t stripes = std::min<size_t>(reused ? 12 : 4, bytes / tile);
+    const size_t stripe_size = (bytes / stripes / 64) * 64;
+    dispatch_apply(stripes, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        copy_snapshot_stripe(destination, spans, count, i * stripe_size,
+                             i + 1 == stripes ? bytes : (i + 1) * stripe_size);
+    });
+    parallel_copy_slot.release();
 }
 
 const std::shared_ptr<DeviceOwner>& shared_device() {

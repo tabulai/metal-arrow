@@ -10,6 +10,9 @@ RawAllocation allocate_metal(uint64_t) {
 void copy_metal_key_values(uint8_t*, const void*, size_t) {
     throw Error(MA_ENOTSUP, "Metal storage is disabled in this build");
 }
+void copy_metal_snapshot_values(uint8_t*, const SnapshotSpan*, size_t, bool) {
+    throw Error(MA_ENOTSUP, "Metal storage is disabled in this build");
+}
 RawAllocation wrap_metal_pages(const void*, uint64_t, std::shared_ptr<void>) {
     throw Error(MA_ENOTSUP, "Metal no-copy storage is disabled in this build");
 }

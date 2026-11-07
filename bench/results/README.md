@@ -20,6 +20,9 @@ including startup and preparation, against PR #11 and stock Polars.
 The [zero-copy fact benchmark](polars-relational/m4-max-2026-11-06-zero-copy-facts.md)
 compares borrowing both fresh fact columns with PR #12 and stock, including
 dimension preparation and a separate ordinary-input staging control.
+The [direct snapshot benchmark](polars-relational/m4-max-2026-11-06-direct-snapshot.md)
+measures when ordinary mutable 1M- and 16M-row fact frames repay dimension preparation
+against PR #13 and stock on both Polars versions.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
