@@ -251,10 +251,11 @@ with mapl.prepare_dimension(locations, on="customer_id", region="region_id") as 
 
 With ordinary mutable fact frames, the default importer validates all Arrow
 chunks of each Int64 fact column in one native call. It copies values into a
-private Metal buffer and packs nullable chunks into one validity bitmap. A new
+Metal buffer owned by the adapter and packs nullable chunks into one validity bitmap. A new
 query takes a fresh snapshot, even when its source is the same DataFrame.
 Recognized native exports and inputs that require more memory to pack use the
 existing per-chunk importer.
+[Mutable fact break-even against PR #13 and stock Polars](bench/results/polars-relational/m4-max-2026-11-06-direct-snapshot.md).
 
 When an incoming fact frame already points into immutable Python `bytes`, pass
 those original owners to borrow the fact columns for one synchronous query:
