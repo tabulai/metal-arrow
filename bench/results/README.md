@@ -35,6 +35,9 @@ crossover against PR #16 and stock Polars with all startup costs included.
 The [further context reduction benchmark](polars-relational/m4-max-2026-11-07-context-overlap.md)
 compares application-metadata overlap and deferred Python bindings against PR #17
 and stock, distinguishing three-frame median crossover from reliable wins.
+The [application-metadata launch-order qualification](polars-relational/m4-max-2026-11-07-context-metadata.md)
+tests further startup scheduling against PR #18 and stock. It records the rejected
+prototype and confirms that reliable 1M crossover across both versions remains four frames.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
