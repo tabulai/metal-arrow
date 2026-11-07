@@ -2,7 +2,8 @@
 
 Each query/tier is a separate process. Timed calls include input conversion or
 native snapshots, join execution, suffix projection and eager pandas output.
-DuckDB code projection, key alignment and registration repeat inside timing.
+Both peers' code projection and key alignment repeat inside timing, as does
+DuckDB registration or Arrow conversion to numeric tables.
 File reads, common input frames, connection/native context, independent Polars
 reference, garbage collection and full validation are outside timing.
 """
@@ -71,11 +72,29 @@ def result_sources(left, right, key):
 
 
 def arrow_query(left, right, key, how, sources=None, diagnostics=None):
+    """Original dictionary-table route, retained for diagnostic reproduction."""
     probe = pa.Table.from_pandas(left, preserve_index=False)
     build = pa.Table.from_pandas(right, preserve_index=False)
     result = probe.join(build, keys=key, join_type="inner" if how == "inner" else "left outer",
                         left_suffix=SUFFIXES[0], right_suffix=SUFFIXES[1], coalesce_keys=True, use_threads=True)
     return arrow_to_pandas(result, sources or result_sources(left, right, key), diagnostics)
+
+
+def arrow_code_query(left, right, key, how, sources=None, diagnostics=None):
+    prepare_ms, frames = timed(lambda: code_frames(left, right, key))
+    conversion_ms, (probe, build) = timed(lambda: tuple(
+        pa.Table.from_pandas(frame, preserve_index=False) for frame in frames))
+    join_ms, result = timed(lambda: probe.join(
+        build, keys=key, join_type="inner" if how == "inner" else "left outer",
+        left_suffix=SUFFIXES[0], right_suffix=SUFFIXES[1], coalesce_keys=True, use_threads=True))
+    fetch_ms, result = timed(result.to_pandas)
+    output_ms, result = timed(lambda: codes_to_pandas(
+        result, sources or result_sources(left, right, key), diagnostics))
+    if diagnostics is not None:
+        diagnostics.update(route="aligned-categorical-code-arrow", input_preparation_ms=prepare_ms,
+                           arrow_conversion_ms=conversion_ms, join_ms=join_ms,
+                           numeric_to_pandas_ms=fetch_ms, pandas_assembly_ms=output_ms)
+    return result
 
 
 def duck_code_query(connection, left, right, key, how, sources=None, diagnostics=None, sql=None):
@@ -215,7 +234,8 @@ def main():
               "cycles": args.cycles, "setup": setup, "duckdb_sql": sql,
               "timing": {"metal": "Public join_unique on both full pandas frames; fresh int32 key snapshots, one GPU lookup, then pandas CPU payload gathering and eager pandas result (left join may share unchanged left blocks through pandas copy-on-write)",
                          "duckdb": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, registration of both numeric pandas frames, SQL join/full suffix projection, numeric .df(), and writable pandas categorical reconstruction from original dictionaries",
-                         "pyarrow": "Table.from_pandas on both frames, native Table.join with full payloads, then writable pandas construction; reuse source CategoricalDtype only after exact Arrow output-dictionary equality"},
+                         "pyarrow": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, Table.from_pandas on both numeric frames, native Table.join with full payloads, numeric .to_pandas(), and writable pandas categorical reconstruction from original dictionaries"},
+              "diagnostic_routes": {"pyarrow_dictionary": "bench.h2o_join_pandas.arrow_query retains the original dictionary Table.join and exact output-dictionary verification; excluded from the primary three-arm schedule"},
               "dtype_policy": "All engines return ordinary eager pandas results with categorical string columns, int32 numeric columns and float64 measures; missing right integers promote to float64/NaN. The explicit categorical join retains the left dictionary, unlike stock pandas with mismatched category domains.",
               "validation": "Independent Polars key join to original left id3 and right row positions; verify every output payload and null mask against source rows and require complete unique left-id coverage. Order is not compared.",
               "warmups": {}, "rounds": []}
@@ -241,7 +261,7 @@ def main():
         calls = {"metal": lambda: ma.join_unique(left, right, on=key, how=how, suffixes=SUFFIXES,
                                                  execution="gpu", output="pandas"),
                  "duckdb": lambda: duck_code_query(connection, left, right, key, how, sources, diagnostics["duckdb"], sql),
-                 "pyarrow": lambda: arrow_query(left, right, key, how, sources, diagnostics["pyarrow"])}
+                 "pyarrow": lambda: arrow_code_query(left, right, key, how, sources, diagnostics["pyarrow"])}
         save()
         for name in ARMS:
             report["warmups"][name] = sample(name, calls[name], context, oracle, diagnostics.get(name))

@@ -3,8 +3,8 @@
 An eager pandas categorical stores row codes and a category Index. Reusing a
 known dictionary avoids the object-string roundtrip in generic Arrow/pandas
 conversion. Arrow output dictionaries are compared exactly before reuse.
-DuckDB receives pandas views of the codes, so it never constructs ENUM label
-objects; categorical join keys are aligned by their actual string labels.
+Both peers receive numeric codes, so their joins do not construct or process
+dictionary labels; categorical keys are aligned by their actual string labels.
 All preparation and result assembly are charged to each timed call.
 """
 import numpy as np
@@ -105,11 +105,15 @@ def code_frames(left, right, key):
             # the left domain. None can collide with a matching left label.
             mapping[missing] = np.arange(len(labels[0]), len(labels[0]) + count, dtype=np.int32)
             projected[1][key] = mapping[projected[1][key].to_numpy(copy=False)]
+        # Arrow joins require equal key types. The aligned domain may be wider
+        # than either original categorical's narrow codes; use int32 on both.
+        for frame in projected:
+            frame[key] = frame[key].to_numpy(copy=False).astype(np.int32, copy=False)
     return tuple(projected)
 
 
 def codes_to_pandas(frame, sources, diagnostics=None):
-    """Reconstruct ordinary pandas columns after the numeric DuckDB query."""
+    """Reconstruct ordinary pandas columns after either numeric peer query."""
     data = {}
     categorical = []
     for name in frame:
@@ -119,9 +123,12 @@ def codes_to_pandas(frame, sources, diagnostics=None):
             data[name] = pd.Categorical.from_codes(codes, dtype=source.dtype)
             categorical.append(name)
         else:
-            # DuckDB's missing int32 payload is nullable Int32. Match normal
-            # Arrow/pandas materialization by promoting it to float64/NaN.
-            dtype = np.float64 if str(column.dtype) == "Int32" else source.dtype
+            # Missing int32 payloads arrive as DuckDB nullable Int32 or Arrow
+            # float64. Preserve missing values as ordinary float64/NaN.
+            nullable_integer = (pd.api.types.is_integer_dtype(source.dtype)
+                                and (str(column.dtype) == "Int32"
+                                     or pd.api.types.is_float_dtype(column.dtype)))
+            dtype = np.float64 if nullable_integer else source.dtype
             data[name] = _writable_values(column, dtype=dtype, na_value=np.nan if dtype == np.float64 else 0)
     result = pd.DataFrame(data, columns=frame.columns, copy=False)
     if diagnostics is not None:

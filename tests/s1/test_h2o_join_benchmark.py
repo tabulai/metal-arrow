@@ -18,11 +18,12 @@ class JoinBenchmarkTests(unittest.TestCase):
         import pandas as pd
         import pyarrow as pa
         from bench.h2o_join_oracle import JoinOracle, polars_index_reference
-        from bench.h2o_join_pandas import arrow_query, duck_sql, duck_code_query
+        from bench.h2o_join_pandas import arrow_query, arrow_code_query, duck_sql, duck_code_query
         cls.np, cls.pd, cls.pa = np, pd, pa
         cls.JoinOracle = JoinOracle
         cls.polars_reference = staticmethod(polars_index_reference)
         cls.arrow_query, cls.duck_sql = staticmethod(arrow_query), staticmethod(duck_sql)
+        cls.arrow_code_query = staticmethod(arrow_code_query)
         cls.duck_code_query = staticmethod(duck_code_query)
         def frame(ids, measures):
             d = {name: np.asarray(values, dtype=np.int32) for name, values in ids.items()}
@@ -59,7 +60,8 @@ class JoinBenchmarkTests(unittest.TestCase):
                 self.connection.register("h2o_join_right", right)
                 results = [self.left.merge(right, on=key, how=how), self.arrow_query(self.left, right, key, how),
                            self.connection.execute(self.duck_sql(self.left, right, key, how)).df(),
-                           self.duck_code_query(self.connection, self.left, right, key, how)]
+                           self.duck_code_query(self.connection, self.left, right, key, how),
+                           self.arrow_code_query(self.left, right, key, how)]
                 for result in results:
                     self.assertTrue(oracle.verify(result)["exact"])
                     self.assertTrue(oracle.verify(result.iloc[::-1].reset_index(drop=True))["exact"])
@@ -67,6 +69,7 @@ class JoinBenchmarkTests(unittest.TestCase):
                     self.assertEqual(str(results[0].id1_y.dtype), "float64")
                     self.assertEqual(str(results[2].id1_y.dtype), "Int32")
                     self.assertEqual(str(results[3].id1_y.dtype), "float64")
+                    self.assertEqual(str(results[4].id1_y.dtype), "float64")
 
     def test_optimized_peer_outputs_are_writable_and_independent(self):
         from bench.h2o_join_pandas import QUERIES
@@ -74,6 +77,7 @@ class JoinBenchmarkTests(unittest.TestCase):
             right = self.right[name]
             left_before, right_before = self.left.copy(deep=True), right.copy(deep=True)
             for call in (lambda: self.arrow_query(self.left, right, key, how),
+                         lambda: self.arrow_code_query(self.left, right, key, how),
                          lambda: self.duck_code_query(self.connection, self.left, right, key, how)):
                 with self.subTest(query=query, call=call):
                     result = call()
