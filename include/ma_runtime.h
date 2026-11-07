@@ -7,13 +7,15 @@ extern "C" {
 
 /* Experimental S1 ABI: synchronous immutable storage, native CPU operations and
  * forced-GPU routes for the raw primitives, not a complete Arrow/column adapter.
- * Functions returning status leave public outputs unchanged on failure.
+ * Functions returning status leave public outputs unchanged on failure, except
+ * the explicitly consuming *_release_slot/startup_probe_release operations.
  * Retain/release are thread-safe; callers keep handles alive during each call.
  * Inherited handles are unusable after fork (including release); use exec/spawn.
  */
 #define MA_RUNTIME_ABI_VERSION 1u
 typedef struct ma_context ma_context;
 typedef struct ma_buffer ma_buffer;
+typedef struct ma_startup_probe ma_startup_probe;
 typedef enum ma_copy_policy {
     MA_COPY_AUTO = 0, MA_COPY_NEVER = 1, MA_COPY_ALWAYS = 2
 } ma_copy_policy;
@@ -62,6 +64,43 @@ typedef struct ma_import_result {
 ma_status ma_context_create(const ma_context_options*, ma_context** out);
 void ma_context_retain(ma_context*);
 void ma_context_release(ma_context*);
+/* Consume this caller-owned slot, clearing it inside the native call before
+ * releasing its reference. A NULL slot is EINVAL; an empty slot succeeds.
+ * An inherited context is forgotten without entering its parent runtime and
+ * returns ESTATE. Do not access the slot concurrently with this call. */
+ma_status ma_context_release_slot(ma_context** slot);
+
+/* Optional, explicitly requested startup overlap; ordinary context creation
+ * stays lazy. begin copies Metal context options and starts one owned native
+ * worker which performs the same temporary 8-byte allocation probe. Nothing
+ * runs before begin. All worker-owned context/buffer resources are released
+ * before wait/release completes; no work is detached or cancelled.
+ *
+ * Initialize *out to NULL. On success it owns a token even if the probe later
+ * fails. begin publishes ownership before returning; failures leave *out
+ * unchanged. A short/missing options struct or invalid budget is EINVAL;
+ * unsupported versions/flags/reserved fields/storage, CPU-only builds, or an
+ * unavailable requested-QoS policy return ENOTSUP. Thread setup failures are
+ * EBACKEND (allocation failure EOOM). On macOS the worker requests the caller's
+ * QoS class/relative priority, without changing the caller or promising any
+ * effective scheduler priority.
+ *
+ * wait joins once and returns the allocation-probe status; repeated waits are
+ * allowed. release joins if needed, clears *slot before deleting the token,
+ * and returns OK even when the completed probe failed. A join failure returns
+ * EBACKEND and preserves the slot for retry. An empty slot succeeds. In a fork
+ * child, begin/wait return ESTATE before touching inherited synchronization;
+ * release clears the unusable inherited slot, returns ESTATE and does not join
+ * or destroy it. Use exec/spawn to initialize Metal in another process.
+ *
+ * Calls sharing one token/slot must be serialized, with its lifetime retained
+ * across each call. Distinct tokens may be used concurrently. These calls do
+ * not invoke user callbacks and do not support pthread cancellation. Language
+ * bindings must retain an out-slot across begin and release it in cleanup;
+ * an interruption delivered on native return cannot hide or double-free it. */
+ma_status ma_startup_probe_begin(const ma_context_options*, ma_startup_probe** out);
+ma_status ma_startup_probe_wait(ma_startup_probe*);
+ma_status ma_startup_probe_release(ma_startup_probe** slot);
 /* Initialize out.struct_size and out.abi_version before calling. */
 ma_status ma_context_memory_info(ma_context*, ma_memory_info* out);
 /* Copy the context's latest diagnostic, including NUL; insufficient capacity
@@ -119,6 +158,9 @@ ma_status ma_buffer_zeros(ma_context*, uint64_t bytes, ma_buffer** out);
 ma_status ma_buffer_copy_from_host(ma_context*, const void*, uint64_t bytes, ma_buffer** out);
 void ma_buffer_retain(ma_buffer*);
 void ma_buffer_release(ma_buffer*);
+/* Consumes/clears one caller-owned reference with the same null, fork and
+ * serialization contract as ma_context_release_slot. */
+ma_status ma_buffer_release_slot(ma_buffer** slot);
 ma_status ma_buffer_data(const ma_buffer*, const void** data, uint64_t* bytes);
 ma_status ma_buffer_slice(const ma_buffer*, uint64_t offset, uint64_t length, ma_buffer** out);
 /* Import copies descriptor fields; caller retains its own reference. First

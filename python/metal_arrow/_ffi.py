@@ -9,8 +9,6 @@ that, every argument type against the header prototypes and every struct
 layout. Some tests and benchmarks keep private copies (docs/s1/abi-conventions.md).
 """
 import ctypes as c
-import os
-from pathlib import Path
 
 CPU, GPU, AUTO = 1, 2, 3                      # ma_execution
 CPU_STORAGE, METAL_STORAGE = 1, 2             # ma_storage_kind
@@ -31,10 +29,7 @@ NULLS_MASK, NULLS_SENTINEL, NULLS_ENCODE = 0, 1, 2  # ma_factorize_nulls
 EQUIVALENCE_BITWISE, EQUIVALENCE_NUMERIC = 0, 1  # ma_float_equivalence
 
 
-class Options(c.Structure):
-    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("storage_kind", c.c_uint32),
-                ("flags", c.c_uint32), ("memory_limit_bytes", c.c_uint64), ("external", c.c_uint64),
-                ("reserved", c.c_uint64 * 2)]
+from ._runtime import Options
 
 
 class ExecutionInfo(c.Structure):
@@ -206,25 +201,18 @@ def release_view(view):
         view.release = None
 
 
-_PACKAGE_LIB = Path(__file__).resolve().parent / "lib" / "libmetalarrow.dylib"
-_CHECKOUT_LIB = Path(__file__).resolve().parents[2] / ".build" / "s1" / "libmetalarrow.dylib"
-
-
-def library_path():
-    """MA_LIBRARY (or the older MA_S1_LIBRARY), then the installed copy, then a checkout build."""
-    for variable in ("MA_LIBRARY", "MA_S1_LIBRARY"):
-        if os.environ.get(variable):
-            return Path(os.environ[variable])
-    for candidate in (_PACKAGE_LIB, _CHECKOUT_LIB):
-        if candidate.exists():
-            return candidate
-    raise OSError("libmetalarrow.dylib not found; install metal-arrow, build .build/s1 or set MA_LIBRARY")
+from ._runtime import library_path
 
 
 def _signatures():
     p, v = c.POINTER, c.c_void_p
     signatures = {
         "ma_context_create": [p(Options), p(v)],
+        "ma_context_release_slot": [p(v)],
+        "ma_buffer_release_slot": [p(v)],
+        "ma_startup_probe_begin": [p(Options), p(v)],
+        "ma_startup_probe_wait": [v],
+        "ma_startup_probe_release": [p(v)],
         "ma_context_execution_info": [v, p(ExecutionInfo)],
         "ma_context_error_copy": [v, c.c_char_p, c.c_uint64],
         "ma_context_trim": [v],
@@ -332,9 +320,12 @@ def _signatures():
 class _Library(c.CDLL):
     """Bind each available C entry point before returning or caching it."""
 
-    def __init__(self, path, signatures):
+    def __init__(self, path, signatures, *, owner=None):
         self._ma_signatures = signatures
-        super().__init__(path)
+        # An opt-in startup owner pins the exact loaded image, even if cwd or
+        # environment changes while the adapter imports. Keep it alive too.
+        self._ma_owner = owner
+        super().__init__(path, handle=None if owner is None else owner._handle)
 
     def __getitem__(self, name):
         signature = self._ma_signatures.get(name)
@@ -344,5 +335,6 @@ class _Library(c.CDLL):
         return function
 
 
-def load(path=None):
-    return _Library(str(path or library_path()), _signatures())
+def load(path=None, *, _library=None):
+    selected = path or (_library._name if _library is not None else library_path())
+    return _Library(str(selected), _signatures(), owner=_library)

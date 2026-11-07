@@ -43,6 +43,8 @@ def _profile(job, bootstrap_scopes):
         raise RuntimeError("profiling requires a fresh adapter")
     bootstrap_receipt = None
     context_prepare_receipt = None
+    startup_api_calls = []
+    startup_api_boundaries = None
     calls, column_samples, queries, results = [], [], [], []
     phase = "context"
     probe_depth = 0
@@ -100,7 +102,47 @@ def _profile(job, bootstrap_scopes):
             profiler_setup_intervals.append({"start_ns": setup_start, "end_ns": setup_end})
 
         start = perf_counter_ns()
-        if job.get("context_prepare"):
+        if job.get("prepare_polars"):
+            if job.get("context_prepare") or job.get("bootstrap_library"):
+                raise ValueError("public startup API excludes other startup experiments")
+            import metal_arrow
+            root_imported = perf_counter_ns()
+            from metal_arrow import prepare_polars, _startup
+            api_resolved = perf_counter_ns()
+            setup_start = perf_counter_ns()
+            def startup_call(name, function):
+                def call(*args, **kwargs):
+                    begin = perf_counter_ns()
+                    result = function(*args, **kwargs)
+                    end = perf_counter_ns()
+                    record = {"name": name, "start_ns": begin, "end_ns": end,
+                              "ms": (end - begin) / 1e6}
+                    if name in ("_begin_probe", "_wait_probe"):
+                        record["status"] = result
+                    if name == "_begin_probe":
+                        record["token_owned"] = bool(args[2].value)
+                    if name == "_release_probe":
+                        record["token_released"] = not bool(args[1].value)
+                    if name == "_load_library":
+                        record["native_api_available"] = result[1]
+                    if name == "_shared_context":
+                        record["metal_ready"] = args[1]
+                    startup_api_calls.append(record)
+                    return result
+                return call
+            for name in ("_load_library", "_begin_probe", "_import_adapter", "_wait_probe",
+                         "_release_probe", "_shared_context"):
+                patches.enter_context(patch.object(_startup, name, startup_call(name, getattr(_startup, name))))
+            setup_end = perf_counter_ns()
+            profiler_setup_ms += (setup_end - setup_start) / 1e6
+            profiler_setup_intervals.append({"start_ns": setup_start, "end_ns": setup_end})
+            api_start = perf_counter_ns()
+            adapter, context = prepare_polars()
+            api_end = perf_counter_ns()
+            startup_api_boundaries = {"root_import_start": start, "root_import_end": root_imported,
+                                      "api_resolution_start": root_imported, "api_resolution_end": api_resolved,
+                                      "api_call_start": api_start, "api_call_end": api_end}
+        elif job.get("context_prepare"):
             if job.get("bootstrap_library"):
                 raise ValueError("context preparation and bootstrap are mutually exclusive")
             from bench.polars_relational.context_prepare import initialize_polars
@@ -124,6 +166,12 @@ def _profile(job, bootstrap_scopes):
         if Path(adapter.__file__).resolve().parents[1] != Path(os.environ["PYTHONPATH"]):
             raise AssertionError("worker loaded the wrong adapter")
 
+        if job.get("prepare_polars"):
+            # Startup already owns/joins its native probe. Only dimension work is
+            # instrumented here, after startup; this setup stays in the gap.
+            native_prepare = context.lib.ma_prepare_dimension_i64
+            patches.enter_context(patch.object(context.lib, "ma_prepare_dimension_i64",
+                measured("ma_prepare_dimension_i64", native_prepare, counters=True)))
         from metal_arrow import _residency
         original_columns = adapter._star_columns
         # Column hooks are installed only after startup is complete; their setup
@@ -188,7 +236,11 @@ def _profile(job, bootstrap_scopes):
     for result, rows, query in zip(results, job["expected_rows"], queries, strict=True):
         oracle = fixture.Oracle({}, list(map(tuple, rows)), [], "")
         query["verified_star_sha256"] = oracle.verify("star", result)["output_sha256"]
-    if context_prepare_receipt is not None:
+    if startup_api_boundaries is not None:
+        nested = {call["name"]: call for call in startup_api_calls}
+        import_start, imported = (nested["_import_adapter"][key] for key in ("start_ns", "end_ns"))
+        context_start, context_end = (nested["_shared_context"][key] for key in ("start_ns", "end_ns"))
+    elif context_prepare_receipt is not None:
         check_context_prepare_receipt(context_prepare_receipt, start, initialized)
         nested = {call["name"]: call for call in context_prepare_receipt["calls"]}
         import_start, imported = (nested["adapter_import"][key] for key in ("start_ns", "end_ns"))
@@ -214,6 +266,7 @@ def _profile(job, bootstrap_scopes):
             "dimension_native_counters": {k: after_dimension[k] - before_dimension[k] for k in after_dimension},
             "native_calls": calls, "queries": queries, "bootstrap_receipt": bootstrap_receipt,
             "context_prepare_receipt": context_prepare_receipt,
+            "startup_api_calls": startup_api_calls, "startup_api_boundaries_ns": startup_api_boundaries,
             "cold_phase_partition": "startup_ready_wall+dimension+first_query",
             "cold_wall_ms": cold_wall, "cold_phase_sum_ms": phase_sum,
             "cold_instrumentation_gap_ms": cold_wall - phase_sum,
@@ -237,6 +290,12 @@ def run(args):
         if name not in builds or name in preparations or strategy not in ("parallel", "sequential"):
             raise ValueError("context preparation must name a distinct build and valid strategy")
         preparations[name] = strategy
+    startup_apis = set(args.prepare_polars or [])
+    reference_workers = set(args.reference_worker or [])
+    if not startup_apis <= builds.keys() or not reference_workers <= builds.keys():
+        raise ValueError("startup API/reference worker must name configured builds")
+    if startup_apis & (preparations.keys() | reference_workers):
+        raise ValueError("public startup API cannot share a preparation/reference-worker build")
     bootstraps = {}
     for name, path in args.bootstrap_library or []:
         if name not in builds or name in bootstraps:
@@ -267,8 +326,10 @@ def run(args):
         raise ValueError("context preparation and bootstrap are mutually exclusive")
     if preparations:
         for python in pythons.values():
-            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
-                            str(Path(__file__).with_name("context_prepare.py"))], env=env, check=True)
+            for name in preparations:
+                tree = builds[name][0] if name in reference_workers else ROOT
+                subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                                str(tree / "bench/polars_relational")], env=env, check=True)
     trace_manifests = {}
     trace_manifest_hashes = {}
     for name, filename in args.trace_manifest or []:
@@ -286,7 +347,7 @@ def run(args):
         source[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     if bootstraps:
         source.update(bootstrap_sources())
-    if preparations:
+    if set(preparations) - reference_workers:
         source.update(context_prepare_sources())
     report = {"utc_start": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(), "threads": args.threads,
               "batches": args.batches, "blocks": args.blocks, "fact_seed": args.fact_seed, "schedule_seed": args.seed,
@@ -295,6 +356,14 @@ def run(args):
               "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold wall includes adapter import, context, dimension and first sorted query plus diagnostic instrumentation gaps. The phase sum partitions complete startup-ready wall, dimension and first query; it excludes gaps between those stages. Adapter/raw-probe/ordinary-context/join spans are nested diagnostics and cannot be added. Native-hook setup remains inside startup-ready wall and is separately reported. End-to-end startup_ms determines qualification, not this instrumented wall. Absolute monotonic boundaries include all startup and joins. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
               "versions": versions, "builds": {k: provenance(*v) for k, v in builds.items()},
               "source_sha256": source, "samples": []}
+    reference_sources = {name: {str(path.relative_to(builds[name][0])): hashlib.sha256(path.read_bytes()).hexdigest()
+                               for path in sorted((builds[name][0] / "bench/polars_relational").glob("*.py"))}
+                         for name in reference_workers}
+    if reference_sources:
+        report["reference_workers"] = {name: {"cwd": str(builds[name][0]), "source_sha256": sources}
+                                       for name, sources in reference_sources.items()}
+    if startup_apis:
+        report["startup_api_builds"] = {name: "metal_arrow.prepare_polars" for name in startup_apis}
     if bootstraps:
         report["bootstrap_builds"] = {name: bootstrap_provenance(path) for name, path in bootstraps.items()}
     if preparations:
@@ -317,9 +386,12 @@ def run(args):
                 job["bootstrap_library"] = str(bootstraps[build])
             if build in preparations:
                 job["context_prepare"] = preparations[build]
+            if build in startup_apis:
+                job["prepare_polars"] = True
+            worker_root = tree if build in reference_workers else ROOT
             proc = subprocess.run([pythons[version], "-B", "-m", MODULE, "--worker"],
                                   env={**env, **build_env[build], "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(lib)},
-                                  cwd=ROOT, input=json.dumps(job), text=True, capture_output=True,
+                                  cwd=worker_root, input=json.dumps(job), text=True, capture_output=True,
                                   timeout=args.worker_timeout)
             if proc.returncode:
                 raise RuntimeError(proc.stderr)
@@ -339,6 +411,10 @@ def run(args):
         raise RuntimeError("adapter or native binary changed during profiling")
     if bootstraps and {name: bootstrap_provenance(path) for name, path in bootstraps.items()} != report["bootstrap_builds"]:
         raise RuntimeError("bootstrap companion or build receipt changed during profiling")
+    for name, sources in reference_sources.items():
+        for path, digest in sources.items():
+            if hashlib.sha256((builds[name][0] / path).read_bytes()).hexdigest() != digest:
+                raise RuntimeError(f"reference profiling worker changed: {name}/{path}")
     for path, digest in report["source_sha256"].items():
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"profiling source changed during the run: {path}")
@@ -362,6 +438,10 @@ def main():
                         help="explicit benchmark-only companion for one configured build")
     parser.add_argument("--context-prepare", nargs=2, action="append", metavar=("BUILD", "STRATEGY"),
                         help="explicit benchmark-only caller probe with parallel or sequential adapter import")
+    parser.add_argument("--prepare-polars", action="append", metavar="BUILD",
+                        help="profile the public prepare_polars API for the configured build")
+    parser.add_argument("--reference-worker", action="append", metavar="BUILD",
+                        help="execute the exact configured-tree profiling worker instead of the coordinator tree")
     parser.add_argument("--build-env", nargs=3, action="append", metavar=("BUILD", "VARIABLE", "VALUE"),
                         help="explicit per-build diagnostic environment, recorded in the output")
     parser.add_argument("--trace-manifest", nargs=2, action="append", metavar=("BUILD", "MANIFEST"),
