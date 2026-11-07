@@ -1,0 +1,16 @@
+warm-up before: 3449.37 ms
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_paired.py", line 198, in <module>
+    main()
+    ~~~~^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_paired.py", line 173, in main
+    report["warmups"][arm] = sample(arm)
+                             ~~~~~~^^^^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_paired.py", line 163, in sample
+    result = record(calls[arm], oracle, module=packages.get(arm),
+                    contract=contracts.get(arm), diagnostics=diagnostics.get(arm))
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_replay.py", line 219, in record
+    raise AssertionError(f"Snapshot contract mismatch for {key}: {residency[key]} vs {expected}")
+AssertionError: Snapshot contract mismatch for unregistered_imports: 13 vs 12

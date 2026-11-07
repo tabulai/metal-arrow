@@ -1,0 +1,2458 @@
+{
+  "query": "j5",
+  "tier": "100m",
+  "key": "id3",
+  "how": "inner",
+  "primary": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/j5-100m.json",
+  "primary_sha256": "3215895a612e5fb78efa6b031b8b4f90715bf3c9ae1229664945d559c8187419",
+  "fixture_manifest": "/private/tmp/metal-arrow-h2o-join-data/100m-manifest.json",
+  "fixture_manifest_sha256": "59ec05de98d761839e5fe57dc6b3c822e183c18b929e5e85b3ce0745cf3e0ee6",
+  "upstream_commit": "2f05a6fca95116ab65e9cf8af53f9dc144a8023f",
+  "inputs": {
+    "left": {
+      "path": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_NA_0_0.feather",
+      "sha256": "697cc63653513d423385eaafe76b25e4972554c04cd0de019f5c2ab10a554742",
+      "rows": 100000000
+    },
+    "right": {
+      "path": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e8_0_0.feather",
+      "sha256": "7f2ccbce06e602dafc76ccde0a3de7cf9b159d9510ec1eb788fc6e593b73569d",
+      "rows": 100000000
+    }
+  },
+  "input_rows": 100000000,
+  "right_rows": 100000000,
+  "output_rows": 90000000,
+  "output_columns": [
+    "id1_x",
+    "id2_x",
+    "id3",
+    "id4_x",
+    "id5_x",
+    "id6_x",
+    "v1",
+    "id1_y",
+    "id2_y",
+    "id4_y",
+    "id5_y",
+    "id6_y",
+    "v2"
+  ],
+  "null_right_rows": 0,
+  "input_dtypes": {
+    "left": {
+      "id1": "int32",
+      "id2": "int32",
+      "id3": "int32",
+      "id4": "category",
+      "id5": "category",
+      "id6": "category",
+      "v1": "float64"
+    },
+    "right": {
+      "id1": "int32",
+      "id2": "int32",
+      "id3": "int32",
+      "id4": "category",
+      "id5": "category",
+      "id6": "category",
+      "v2": "float64"
+    }
+  },
+  "polars_reference": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-oracles/j5-100m-polars-index.feather",
+  "reference_sha256": "734955d9f8cb394d807797dea6a228e2b6238ab9b8fa96991b18a3b97deedc44",
+  "reference_origin": "published-index",
+  "setup": {
+    "hash_left_ms": 3003.451333,
+    "read_left_ms": 241.669584,
+    "pandas_left_ms": 82130.148667,
+    "hash_right_ms": 3035.887083,
+    "read_right_ms": 164.881,
+    "pandas_right_ms": 95087.309833,
+    "reference_hash_ms": 417.575417,
+    "reference_read_ms": 28.260625,
+    "validation_index_ms": 3868.409916,
+    "duckdb_connect_ms": 15.108875,
+    "duckdb_plan_prepare_ms": 1.558875,
+    "duckdb_plan_register_left_ms": 1.388583,
+    "duckdb_plan_register_right_ms": 0.529542
+  },
+  "python": "3.14.2",
+  "pandas": "3.0.5",
+  "numpy": "2.3.5",
+  "pyarrow": "23.0.0",
+  "duckdb": "2.0.0",
+  "polars": "1.40.0",
+  "expected_output_representation": {
+    "dtypes": {
+      "id1_x": "int32",
+      "id2_x": "int32",
+      "id3": "int32",
+      "id4_x": "category",
+      "id5_x": "category",
+      "id6_x": "category",
+      "v1": "float64",
+      "id1_y": "int32",
+      "id2_y": "int32",
+      "id4_y": "category",
+      "id5_y": "category",
+      "id6_y": "category",
+      "v2": "float64"
+    },
+    "categorical_dictionaries_equal": {
+      "id4_x": true,
+      "id5_x": true,
+      "id6_x": true,
+      "id4_y": true,
+      "id5_y": true,
+      "id6_y": true
+    }
+  },
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "polars_oracle_threads": 20,
+  "pyarrow_threads": 20,
+  "memory_limit_setting": "51539607552",
+  "started_at_utc": "2026-11-07T15:57:28.127111+00:00",
+  "arms": [
+    "before",
+    "candidate",
+    "duckdb",
+    "pyarrow"
+  ],
+  "source": {
+    "before": {
+      "checkout": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before",
+      "commit": "985f8f0b86c868d4cf043ffc2db2d6aba647bac9",
+      "python_files": 22,
+      "python_sha256": "4196e1606f2eaca051d7b13b941b0445ef9432c064ed104ec2989c3d7a838cf1",
+      "source_status": ""
+    },
+    "candidate": {
+      "checkout": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "commit": "df86a295adb8316ecfec45a7b2395176434916f9",
+      "python_files": 22,
+      "python_sha256": "3d26782576885edad267895e5759adf71182abeacfe4e14e99bf12e3de0defdc",
+      "source_status": ""
+    }
+  },
+  "native": {
+    "before": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-native/libmetalarrow.dylib",
+      "library_sha256": "b704b8e88d63526c0bd4c6c3e06055620140ff8b28dae654a13c80a80cbadb50",
+      "symbols": [
+        "ma_chunked_left_lookup_i32",
+        "ma_chunked_left_lookup_i64"
+      ],
+      "context_setup_ms": 63.7235,
+      "bindings": {
+        "ma_chunked_left_lookup_i32": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-native/libmetalarrow.dylib",
+        "ma_chunked_left_lookup_i64": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-native/libmetalarrow.dylib"
+      },
+      "context_is_metal": true,
+      "build": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "MA_ENABLE_METAL": "ON",
+        "metallib_sha256": "998238ccfb278f7c2e1afec584117e6654eb80e511ee9a640de53a677f27a8f4"
+      }
+    },
+    "candidate": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+      "library_sha256": "0d992ac1c2ae533bb42b8885750a5a056680ea7f477c41af55fb56e0658505c6",
+      "symbols": [
+        "ma_chunked_inner_gather_i32"
+      ],
+      "context_setup_ms": 4.947167,
+      "bindings": {
+        "ma_chunked_inner_gather_i32": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib"
+      },
+      "context_is_metal": true,
+      "build": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "MA_ENABLE_METAL": "ON",
+        "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294"
+      }
+    }
+  },
+  "allow_dirty": false,
+  "snapshot_contracts": {
+    "before": {
+      "residency": {
+        "unregistered_imports": 2,
+        "imported_bytes": 800000000
+      },
+      "counters": {
+        "gpu_operations": 1
+      }
+    },
+    "candidate": {
+      "residency": {
+        "unregistered_imports": 14,
+        "imported_bytes": 5800000000
+      },
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_dispatches": 7,
+        "gpu_command_buffers": 3
+      },
+      "derivation": {
+        "method": "Input row counts, original numeric dtypes and categorical code widths; no observed counters",
+        "route": "fused-inner-gather",
+        "join_key": "id3",
+        "normalized_key_bytes": 800000000,
+        "payload_columns": [
+          {
+            "side": "left",
+            "column": "id1",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "left",
+            "column": "id2",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "left",
+            "column": "id3",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "left",
+            "column": "id4",
+            "physical_dtype": "int8",
+            "rows": 100000000,
+            "bytes_per_row": 1,
+            "bytes": 100000000
+          },
+          {
+            "side": "left",
+            "column": "id5",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "left",
+            "column": "id6",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "left",
+            "column": "v1",
+            "physical_dtype": "float64",
+            "rows": 100000000,
+            "bytes_per_row": 8,
+            "bytes": 800000000
+          },
+          {
+            "side": "right",
+            "column": "id1",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "right",
+            "column": "id2",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "right",
+            "column": "id4",
+            "physical_dtype": "int8",
+            "rows": 100000000,
+            "bytes_per_row": 1,
+            "bytes": 100000000
+          },
+          {
+            "side": "right",
+            "column": "id5",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "right",
+            "column": "id6",
+            "physical_dtype": "int32",
+            "rows": 100000000,
+            "bytes_per_row": 4,
+            "bytes": 400000000
+          },
+          {
+            "side": "right",
+            "column": "v2",
+            "physical_dtype": "float64",
+            "rows": 100000000,
+            "bytes_per_row": 8,
+            "bytes": 800000000
+          }
+        ],
+        "payload_physical_bytes": 5400000000,
+        "reuse_left_int32_key": true,
+        "deduplicated_left_key_bytes": 400000000,
+        "rhs_packing_eligible": true,
+        "packing_policy": "Inner join, RHS rows >= 2**20, output rows >= ceil(RHS rows/2), and at least 3 RHS payload columns; canonical run requires optional packing allocation to succeed",
+        "bytes_formula": "4*(left_rows+right_rows) + physical_payload_bytes - reused_left_key_bytes",
+        "receipt_file": "j5-100m.json",
+        "receipt_sha256": "3215895a612e5fb78efa6b031b8b4f90715bf3c9ae1229664945d559c8187419",
+        "input_dtypes": {
+          "left": {
+            "id1": "int32",
+            "id2": "int32",
+            "id3": "int32",
+            "id4": "category",
+            "id5": "category",
+            "id6": "category",
+            "v1": "float64"
+          },
+          "right": {
+            "id1": "int32",
+            "id2": "int32",
+            "id3": "int32",
+            "id4": "category",
+            "id5": "category",
+            "id6": "category",
+            "v2": "float64"
+          }
+        },
+        "category_code_dtypes": {
+          "left": {
+            "id4": "int8",
+            "id5": "int32",
+            "id6": "int32"
+          },
+          "right": {
+            "id4": "int8",
+            "id5": "int32",
+            "id6": "int32"
+          }
+        }
+      }
+    }
+  },
+  "implementation_status": "",
+  "implementation_status_paths": [
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "cmake",
+    "include",
+    "src",
+    "python",
+    "tests",
+    "bench",
+    ":(exclude)bench/results"
+  ],
+  "candidate_contract_file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/candidate-contract.json",
+  "candidate_contract_sha256": "c49d37f8fd8dc9aba2f052410bcba55754ca628fec4e4c74472e3e3b9817a3ac",
+  "harness_sha256": "a2f1bde5fffcd9845d84eedc25376dee869e0011b2f7773aabd8476b83ce7e53",
+  "replay_source_sha256": "0dedac193fc39ec5f37e88513534b0701fce2eca3ddf283bb5ec311ae16a5972",
+  "peer_harness_sha256": "2c0c34f065e0a795757a69720cf7993246f0200de9fb97446b28d4fa9b93dcdd",
+  "materializer_source_sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307",
+  "previous_materializer_source_sha256": "410d6bad05f0b35e92d104a33647db180742a46c7d97d7968a6b4d42c7bd767b",
+  "materializer_expected_sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307",
+  "materializer_override_requested": true,
+  "materializer_policy": "explicitly-pinned-shared-materializer; SQL/join harness and oracle unchanged",
+  "oracle_source_sha256": "5b286874e7de42d23486de7bd198a5aafde4d9d70b3bd3f70d849b97c5d339b4",
+  "cycles": 2,
+  "seed": 20261107,
+  "schedule": "randomized Williams design",
+  "timing": {
+    "before": "Public join_unique on both full pandas frames; fresh int32 key snapshots, one GPU lookup, then pandas CPU payload gathering and eager pandas result (left join may share unchanged left blocks through pandas copy-on-write)",
+    "candidate": "Public join_unique from the same complete pandas inputs through its eager pandas result, including every per-call input snapshot, native operation and output construction",
+    "duckdb": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, registration of both numeric pandas frames, SQL join/full suffix projection, numeric .df(), and writable pandas categorical reconstruction from original dictionaries",
+    "pyarrow": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, Table.from_pandas on both numeric frames, native Table.join with full payloads, numeric .to_pandas(), and writable pandas categorical reconstruction from original dictionaries"
+  },
+  "dtype_policy": "All engines return ordinary eager pandas results with categorical string columns, int32 numeric columns and float64 measures; missing right integers promote to float64/NaN. The explicit categorical join retains the left dictionary, unlike stock pandas with mismatched category domains.",
+  "validation": "Independent Polars key join to original left id3 and right row positions; verify every output payload and null mask against source rows and require complete unique left-id coverage. Order is not compared.",
+  "warmups": {
+    "before": {
+      "ms": 12803.329709,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 3,
+        "gpu_dispatches": 3,
+        "gpu_time_ns": 215022291,
+        "native_allocations": 8,
+        "cached_reuses": 1,
+        "host_wait_ns": 279808583,
+        "host_fill_bytes": 800125920
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 2,
+        "imported_bytes": 800000000,
+        "unregistered_imports": 2,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 0,
+        "cached_bytes": 2412609536,
+        "total_bytes": 2412609536,
+        "peak_bytes": 2412609536
+      },
+      "validation_ms": 11855.188291,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 90000000,
+        "columns_checked": 13,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2_x": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6_x": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id2_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "id6_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6_x": true,
+          "id4_y": true,
+          "id5_y": true,
+          "id6_y": true
+        },
+        "exact": true
+      }
+    },
+    "candidate": {
+      "ms": 4146.065333,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 3,
+        "gpu_dispatches": 7,
+        "gpu_time_ns": 582483206,
+        "native_allocations": 49,
+        "cached_reuses": 2,
+        "host_wait_ns": 2765863793,
+        "host_fill_bytes": 800629072
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 14,
+        "imported_bytes": 5800000000,
+        "unregistered_imports": 14,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 0,
+        "cached_bytes": 11498078208,
+        "total_bytes": 11498078208,
+        "peak_bytes": 14723121152
+      },
+      "validation_ms": 11620.403666,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 90000000,
+        "columns_checked": 13,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2_x": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6_x": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id2_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "id6_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6_x": true,
+          "id4_y": true,
+          "id5_y": true,
+          "id6_y": true
+        },
+        "exact": true
+      }
+    },
+    "duckdb": {
+      "ms": 13712.000333,
+      "materialization": {
+        "route": "aligned-categorical-code-pandas",
+        "reconstructed_categories": [
+          "id4_x",
+          "id5_x",
+          "id6_x",
+          "id4_y",
+          "id5_y",
+          "id6_y"
+        ],
+        "input_preparation_ms": 0.819791,
+        "registration_ms": 2.964167,
+        "query_and_fetch_ms": 12918.036083,
+        "pandas_assembly_ms": 789.834584
+      },
+      "validation_ms": 13957.785583,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 90000000,
+        "columns_checked": 13,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2_x": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6_x": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id2_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "id6_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6_x": true,
+          "id4_y": true,
+          "id5_y": true,
+          "id6_y": true
+        },
+        "exact": true
+      }
+    },
+    "pyarrow": {
+      "ms": 11979.838041,
+      "materialization": {
+        "route": "aligned-categorical-code-arrow",
+        "reconstructed_categories": [
+          "id4_x",
+          "id5_x",
+          "id6_x",
+          "id4_y",
+          "id5_y",
+          "id6_y"
+        ],
+        "input_preparation_ms": 0.8885,
+        "arrow_conversion_ms": 436.825292,
+        "join_ms": 10953.553792,
+        "numeric_to_pandas_ms": 298.400833,
+        "pandas_assembly_ms": 265.704167
+      },
+      "validation_ms": 12489.16575,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 90000000,
+        "columns_checked": 13,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2_x": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6_x": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id2_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "id6_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6_x": true,
+          "id4_y": true,
+          "id5_y": true,
+          "id6_y": true
+        },
+        "exact": true
+      }
+    }
+  },
+  "rounds": [
+    {
+      "order": [
+        "duckdb",
+        "before",
+        "pyarrow",
+        "candidate"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 12908.398208,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.786125,
+            "registration_ms": 2.667792,
+            "query_and_fetch_ms": 12245.750541,
+            "pandas_assembly_ms": 659.044417
+          },
+          "validation_ms": 13494.218583,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "before": {
+          "ms": 11695.9585,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 217667125,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 345661833,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11721.254417,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 6683.885666,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.770167,
+            "arrow_conversion_ms": 672.748791,
+            "join_ms": 5201.472792,
+            "numeric_to_pandas_ms": 329.154042,
+            "pandas_assembly_ms": 449.056292
+          },
+          "validation_ms": 11372.076041,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "candidate": {
+          "ms": 5876.700125,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 579335789,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 2525561166,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11110.438375,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "duckdb",
+        "candidate",
+        "before"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 9376.868708,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.689916,
+            "arrow_conversion_ms": 526.218666,
+            "join_ms": 8109.986917,
+            "numeric_to_pandas_ms": 299.389875,
+            "pandas_assembly_ms": 414.243417
+          },
+          "validation_ms": 11618.381833,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 12548.33375,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.721834,
+            "registration_ms": 2.4445,
+            "query_and_fetch_ms": 11908.601584,
+            "pandas_assembly_ms": 636.490667
+          },
+          "validation_ms": 13078.152125,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "candidate": {
+          "ms": 6143.840791,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 580892457,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 2533635291,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11122.371125,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "before": {
+          "ms": 10807.369208,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 219680997,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 344146501,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11271.673583,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "pyarrow",
+        "before",
+        "duckdb"
+      ],
+      "arms": {
+        "candidate": {
+          "ms": 1665.125375,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 578224250,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 907086124,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11104.803917,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 6758.678625,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 1.084792,
+            "arrow_conversion_ms": 702.093333,
+            "join_ms": 5262.889959,
+            "numeric_to_pandas_ms": 297.80975,
+            "pandas_assembly_ms": 460.472125
+          },
+          "validation_ms": 11451.057458,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "before": {
+          "ms": 10340.210875,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 221727541,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 285373250,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11423.242833,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 13020.126667,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.859542,
+            "registration_ms": 1.967,
+            "query_and_fetch_ms": 12234.230209,
+            "pandas_assembly_ms": 782.917792
+          },
+          "validation_ms": 13954.360459,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "candidate",
+        "duckdb",
+        "pyarrow"
+      ],
+      "arms": {
+        "before": {
+          "ms": 11444.315458,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 220473667,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 337187209,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11497.997583,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "candidate": {
+          "ms": 5951.5585,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 580922707,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 2602007624,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11136.740042,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 9728.310875,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.693042,
+            "registration_ms": 2.31225,
+            "query_and_fetch_ms": 8979.223208,
+            "pandas_assembly_ms": 746.002166
+          },
+          "validation_ms": 13962.041834,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 9657.960292,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.780708,
+            "arrow_conversion_ms": 439.029708,
+            "join_ms": 8523.810584,
+            "numeric_to_pandas_ms": 308.294792,
+            "pandas_assembly_ms": 360.872458
+          },
+          "validation_ms": 11527.168625,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "before",
+        "pyarrow",
+        "candidate"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 10010.229625,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.783709,
+            "registration_ms": 2.119875,
+            "query_and_fetch_ms": 9289.071625,
+            "pandas_assembly_ms": 718.134666
+          },
+          "validation_ms": 12849.077083,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "before": {
+          "ms": 10959.959125,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 215680079,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 340417000,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11512.666166,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 7317.8545,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.695875,
+            "arrow_conversion_ms": 660.150792,
+            "join_ms": 5841.399292,
+            "numeric_to_pandas_ms": 340.214417,
+            "pandas_assembly_ms": 448.396875
+          },
+          "validation_ms": 11720.2205,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "candidate": {
+          "ms": 5398.482,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 585641998,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 2193801626,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11106.731459,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "pyarrow",
+        "before",
+        "duckdb"
+      ],
+      "arms": {
+        "candidate": {
+          "ms": 1746.259042,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 584070370,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 953044791,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11083.746625,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 8202.614125,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.7205,
+            "arrow_conversion_ms": 532.043667,
+            "join_ms": 6874.747833,
+            "numeric_to_pandas_ms": 301.079833,
+            "pandas_assembly_ms": 460.126709
+          },
+          "validation_ms": 11469.521667,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "before": {
+          "ms": 10840.113083,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 219493832,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 333784543,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11522.992625,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 11881.755125,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.697292,
+            "registration_ms": 1.76,
+            "query_and_fetch_ms": 11220.689875,
+            "pandas_assembly_ms": 658.540792
+          },
+          "validation_ms": 13303.972542,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "duckdb",
+        "candidate",
+        "before"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 9960.2245,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.845917,
+            "arrow_conversion_ms": 660.309459,
+            "join_ms": 8486.77275,
+            "numeric_to_pandas_ms": 330.582041,
+            "pandas_assembly_ms": 456.603417
+          },
+          "validation_ms": 11773.062083,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 11199.658292,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.759583,
+            "registration_ms": 2.480458,
+            "query_and_fetch_ms": 10594.879417,
+            "pandas_assembly_ms": 601.442667
+          },
+          "validation_ms": 13620.878209,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "candidate": {
+          "ms": 5833.410916,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 586405292,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 2319025083,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11141.360791,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "before": {
+          "ms": 10289.280875,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 217691999,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 338869624,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11165.251042,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "before",
+        "candidate",
+        "duckdb",
+        "pyarrow"
+      ],
+      "arms": {
+        "before": {
+          "ms": 9572.33675,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 3,
+            "gpu_time_ns": 218139290,
+            "native_allocations": 0,
+            "cached_reuses": 9,
+            "host_wait_ns": 256489333,
+            "host_fill_bytes": 800125920
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 2,
+            "imported_bytes": 800000000,
+            "unregistered_imports": 2,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 2412609536,
+            "total_bytes": 2412609536,
+            "peak_bytes": 3212623872
+          },
+          "validation_ms": 11134.189417,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "candidate": {
+          "ms": 3560.02775,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 7,
+            "gpu_time_ns": 584889954,
+            "native_allocations": 3,
+            "cached_reuses": 48,
+            "host_wait_ns": 2255909917,
+            "host_fill_bytes": 800629072
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 14,
+            "imported_bytes": 5800000000,
+            "unregistered_imports": 14,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 0,
+            "cached_bytes": 11498078208,
+            "total_bytes": 11498078208,
+            "peak_bytes": 16383229952
+          },
+          "validation_ms": 11149.043291,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 12523.753833,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.757167,
+            "registration_ms": 2.590375,
+            "query_and_fetch_ms": 11913.136917,
+            "pandas_assembly_ms": 607.1515
+          },
+          "validation_ms": 13504.236333,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 9018.281,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6_x",
+              "id4_y",
+              "id5_y",
+              "id6_y"
+            ],
+            "input_preparation_ms": 0.75475,
+            "arrow_conversion_ms": 1104.430541,
+            "join_ms": 7125.090792,
+            "numeric_to_pandas_ms": 313.5455,
+            "pandas_assembly_ms": 444.05575
+          },
+          "validation_ms": 11567.143,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 90000000,
+            "columns_checked": 13,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2_x": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6_x": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id2_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "id6_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6_x": true,
+              "id4_y": true,
+              "id5_y": true,
+              "id6_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    }
+  ],
+  "duckdb_plan": "\u256d\u2500 Hash Join \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Join Type: INNER      \u2502\n\u2502 Conditions: id3 = id3 \u2502\n\u2502 ~100,000,000 rows     \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n            \u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u256d\u2500 Pandas Scan \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e  \u256d\u2500 Pandas Scan \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Function: PANDAS_SCAN \u2502  \u2502 Function: PANDAS_SCAN \u2502\n\u2502 Projections: id1,     \u2502  \u2502 Projections: id1,     \u2502\n\u2502              id2,     \u2502  \u2502              id2,     \u2502\n\u2502              id3,     \u2502  \u2502              id3,     \u2502\n\u2502              id4,     \u2502  \u2502              id4,     \u2502\n\u2502              id5,     \u2502  \u2502              id5,     \u2502\n\u2502              id6, v1  \u2502  \u2502              id6, v2  \u2502\n\u2502 ~100,000,000 rows     \u2502  \u2502 ~100,000,000 rows     \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f  \u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n",
+  "duckdb_sql": "SELECT l.\"id1\" AS \"id1_x\", l.\"id2\" AS \"id2_x\", l.\"id3\" AS \"id3\", l.\"id4\" AS \"id4_x\", l.\"id5\" AS \"id5_x\", l.\"id6\" AS \"id6_x\", l.\"v1\" AS \"v1\", r.\"id1\" AS \"id1_y\", r.\"id2\" AS \"id2_y\", r.\"id4\" AS \"id4_y\", r.\"id5\" AS \"id5_y\", r.\"id6\" AS \"id6_y\", r.\"v2\" AS \"v2\" FROM h2o_join_left l INNER JOIN h2o_join_right r ON l.\"id3\" = r.\"id3\"",
+  "duckdb_threads": 20,
+  "median_ms": {
+    "before": 10823.7411455,
+    "candidate": 5615.946458,
+    "duckdb": 12202.754479,
+    "pyarrow": 8610.447562500001
+  },
+  "candidate_paired_comparison": {
+    "before": {
+      "wins": 8,
+      "median_peer_over_candidate_ratio": 2.0102091396763866,
+      "min_peer_over_candidate_ratio": 1.759057497686385,
+      "max_peer_over_candidate_ratio": 6.209869256841996
+    },
+    "duckdb": {
+      "wins": 8,
+      "median_peer_over_candidate_ratio": 2.1194817385133695,
+      "min_peer_over_candidate_ratio": 1.6345820804752234,
+      "max_peer_over_candidate_ratio": 7.819307099923331
+    },
+    "pyarrow": {
+      "wins": 8,
+      "median_peer_over_candidate_ratio": 1.665102948796473,
+      "min_peer_over_candidate_ratio": 1.1373535357991402,
+      "max_peer_over_candidate_ratio": 4.6972493357030825
+    }
+  },
+  "completed_at_utc": "2026-11-07T16:13:14.398992+00:00"
+}

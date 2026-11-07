@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="3"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="2"
+	timestamp="2026-11-07T09:48:50"
+	>
+	<testcase name="kernel_inventory" classname="kernel_inventory" time="1.88428" status="run">
+		<properties/>
+		<system-out>2026-11-07 09:48:50.149 ma_kernel_inventory_test[51432:129098015] Metal API Validation Enabled
+kernel inventory: 240 kernels; largest static threadgroup memory 9216 bytes (ma_radix_scatter_k8_v8)
+</system-out>
+	</testcase>
+	<testcase name="kernel_inventory_rejects_name" classname="kernel_inventory_rejects_name" time="0.0887411" status="run">
+		<properties/>
+		<system-out>2026-11-07 09:48:52.034 ma_kernel_inventory_test[51448:129098085] Metal API Validation Enabled
+kernel inventory: ma_inventory_large_threadgroup: static threadgroup memory 20480 bytes exceeds 16384
+kernel inventory: inventory_unprefixed: name lacks the ma_ prefix
+kernel inventory: 2 kernels; largest static threadgroup memory 20480 bytes (ma_inventory_large_threadgroup)
+</system-out>
+	</testcase>
+	<testcase name="kernel_inventory_rejects_memory" classname="kernel_inventory_rejects_memory" time="0.0525144" status="run">
+		<properties/>
+		<system-out>2026-11-07 09:48:52.123 ma_kernel_inventory_test[51450:129098095] Metal API Validation Enabled
+kernel inventory: ma_inventory_large_threadgroup: static threadgroup memory 20480 bytes exceeds 16384
+kernel inventory: inventory_unprefixed: name lacks the ma_ prefix
+kernel inventory: 2 kernels; largest static threadgroup memory 20480 bytes (ma_inventory_large_threadgroup)
+</system-out>
+	</testcase>
+</testsuite>

@@ -1,0 +1,777 @@
+{
+  "source_head": "daaf77a3d6713ea39e11db166bbf9f19d74d1999",
+  "source_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "started_utc": "2026-11-07T14:46:48Z",
+  "cpu_rebuild": {
+    "command": [
+      "cmake",
+      "--build",
+      "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu",
+      "-j",
+      "4"
+    ],
+    "exit_code": 0,
+    "note": "Completed immediately before qualification; all targets current."
+  },
+  "suites": [
+    {
+      "build": "metal",
+      "suite": "ctest",
+      "command": [
+        "ctest",
+        "--test-dir",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native",
+        "-j",
+        "1",
+        "--output-on-failure",
+        "--output-junit",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/ctest.xml"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python",
+        "MTL_DEBUG_LAYER": "1",
+        "MTL_SHADER_VALIDATION": "1",
+        "MA_ASSERT_INTERNAL": "1"
+      },
+      "library_sha256": "0d992ac1c2ae533bb42b8885750a5a056680ea7f477c41af55fb56e0658505c6",
+      "exit_code": 8,
+      "elapsed_seconds": 45.676,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/ctest.log",
+      "tests": 43,
+      "failures": 2,
+      "errors": 0,
+      "skipped": 0,
+      "resolved_configuration_failures": [
+        38,
+        40
+      ]
+    },
+    {
+      "build": "metal",
+      "suite": "s1",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1",
+        "-v"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python",
+        "MTL_DEBUG_LAYER": "1",
+        "MTL_SHADER_VALIDATION": "1",
+        "MA_ASSERT_INTERNAL": "1"
+      },
+      "library_sha256": "0d992ac1c2ae533bb42b8885750a5a056680ea7f477c41af55fb56e0658505c6",
+      "exit_code": 0,
+      "elapsed_seconds": 27.065,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/s1.log",
+      "tests": 320,
+      "skip_reasons": [
+        [
+          "setUpClass (test_metal_graph_csr.MetalGraphCSRTests)",
+          "'metal-graph oracle unavailable at /Users/tunguz/Programming/metal-arrow/.build/h2o-main/.build/mg-oracle/mg_build_oracle: run tests/oracle/build_mg_oracle.sh or set MA_MG_ORACLE'"
+        ],
+        [
+          "test_refuses_eighty_billion_potential_null_matches (test_native_relational_join.NativeLeftLookupTests.test_refuses_eighty_billion_potential_null_matches)",
+          "'large P2 null-join refusal'"
+        ]
+      ],
+      "skipped": 2,
+      "failures": 0,
+      "errors": 0,
+      "failure_details": []
+    },
+    {
+      "build": "metal",
+      "suite": "pandas",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/pandas",
+        "-v"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python",
+        "MTL_DEBUG_LAYER": "1",
+        "MTL_SHADER_VALIDATION": "1",
+        "MA_ASSERT_INTERNAL": "1"
+      },
+      "library_sha256": "0d992ac1c2ae533bb42b8885750a5a056680ea7f477c41af55fb56e0658505c6",
+      "exit_code": 0,
+      "elapsed_seconds": 6.764,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/pandas.log",
+      "tests": 65,
+      "skip_reasons": [
+        [
+          "test_all_or_no_rows (test_r3_filter.FrameFilterTest.test_all_or_no_rows)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_fallback_labels_warnings_and_reentrancy (test_r3_filter.FrameFilterTest.test_fallback_labels_warnings_and_reentrancy)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_reordered_mask_and_specialized_row_indexes_keep_stock_labels (test_r3_filter.FrameFilterTest.test_reordered_mask_and_specialized_row_indexes_keep_stock_labels)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_reordered_mask_uses_its_labels (test_r3_filter.FrameFilterTest.test_reordered_mask_uses_its_labels)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_shared_selection_and_metadata (test_r3_filter.FrameFilterTest.test_shared_selection_and_metadata)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_writable_mask_and_payload_aliases (test_r3_filter.FrameFilterTest.test_writable_mask_and_payload_aliases)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_aggregation_and_transform_through_seriesgroupby_sum (test_r3_group.PandasGroupSumTest.test_aggregation_and_transform_through_seriesgroupby_sum)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_deferred_factorization_and_method_restoration (test_r3_group.PandasGroupSumTest.test_deferred_factorization_and_method_restoration)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_empty_all_null_and_singleton (test_r3_group.PandasGroupSumTest.test_empty_all_null_and_singleton)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_layout_options_and_dtypes_delegate (test_r3_group.PandasGroupSumTest.test_layout_options_and_dtypes_delegate)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_reused_groupby_and_fresh_groupby_after_aliased_writes (test_r3_group.PandasGroupSumTest.test_reused_groupby_and_fresh_groupby_after_aliased_writes)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_sliced_chunks_wrapped_sum_metadata_and_order (test_r3_group.PandasGroupSumTest.test_sliced_chunks_wrapped_sum_metadata_and_order)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_sparse_high_cardinality_and_pandas_aggregation_assembly (test_r3_group.PandasGroupSumTest.test_sparse_high_cardinality_and_pandas_aggregation_assembly)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_contiguous_and_shuffled_intp_indexers (test_r3_join.PandasLeftJoinTest.test_contiguous_and_shuffled_intp_indexers)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_dimension_mutation_visible_across_calls (test_r3_join.PandasLeftJoinTest.test_dimension_mutation_visible_across_calls)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_duplicate_dimensions_delegate_under_strict (test_r3_join.PandasLeftJoinTest.test_duplicate_dimensions_delegate_under_strict)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_other_merges_delegate (test_r3_join.PandasLeftJoinTest.test_other_merges_delegate)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_pandas_owns_suffixes_missing_rows_and_validation (test_r3_join.PandasLeftJoinTest.test_pandas_owns_suffixes_missing_rows_and_validation)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_sliced_chunked_keys_dispatch_and_copy_on_write (test_r3_join.PandasLeftJoinTest.test_sliced_chunked_keys_dispatch_and_copy_on_write)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_filter_payload_and_nested_take (test_r3_mutable_bitmaps.MutableBitmapTests.test_filter_payload_and_nested_take)",
+          "'requires all three qualified pandas hooks'"
+        ],
+        [
+          "test_group_keys_and_values_follow_separate_pandas_rules (test_r3_mutable_bitmaps.MutableBitmapTests.test_group_keys_and_values_follow_separate_pandas_rules)",
+          "'requires all three qualified pandas hooks'"
+        ],
+        [
+          "test_merge_right_key_becomes_repeated_null (test_r3_mutable_bitmaps.MutableBitmapTests.test_merge_right_key_becomes_repeated_null)",
+          "'requires all three qualified pandas hooks'"
+        ],
+        [
+          "test_drifted_parameter_names_kinds_and_defaults (test_r3_registration.RegistrationTests.test_drifted_parameter_names_kinds_and_defaults)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_foreign_wrappers_survive_install_and_uninstall (test_r3_registration.RegistrationTests.test_foreign_wrappers_survive_install_and_uninstall)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_repeated_enable_temporary_disable_and_restore (test_r3_registration.RegistrationTests.test_repeated_enable_temporary_disable_and_restore)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_staged_311_legacy_signature_guard (test_r3_registration.RegistrationTests.test_staged_311_legacy_signature_guard)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_staging_switch_and_independent_release_selection (test_r3_registration.RegistrationTests.test_staging_switch_and_independent_release_selection)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_unavailable_library_and_individually_missing_native_symbols (test_r3_registration.RegistrationTests.test_unavailable_library_and_individually_missing_native_symbols)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_unqualified_host_and_each_dependency_patch (test_r3_registration.RegistrationTests.test_unqualified_host_and_each_dependency_patch)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_bounded_fallback_and_retry (test_r4_admission.AdmissionTests.test_bounded_fallback_and_retry)",
+          "'requires all three pilot hooks on a pinned local stack'"
+        ],
+        [
+          "test_fragmented_skewed_pipeline_and_null_build_key (test_r4_admission.AdmissionTests.test_fragmented_skewed_pipeline_and_null_build_key)",
+          "'requires all three pilot hooks on a pinned local stack'"
+        ],
+        [
+          "test_oversized_logical_columns_delegate_before_allocation (test_r4_admission.AdmissionTests.test_oversized_logical_columns_delegate_before_allocation)",
+          "'requires all three pilot hooks on a pinned local stack'"
+        ]
+      ],
+      "skipped": 32,
+      "failures": 0,
+      "errors": 0,
+      "failure_details": []
+    },
+    {
+      "build": "metal",
+      "suite": "polars",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/polars",
+        "-v"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python",
+        "MTL_DEBUG_LAYER": "1",
+        "MTL_SHADER_VALIDATION": "1",
+        "MA_ASSERT_INTERNAL": "1"
+      },
+      "library_sha256": "0d992ac1c2ae533bb42b8885750a5a056680ea7f477c41af55fb56e0658505c6",
+      "exit_code": 0,
+      "elapsed_seconds": 7.202,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/polars.log",
+      "tests": 33,
+      "skip_reasons": [],
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "failure_details": []
+    },
+    {
+      "build": "cpu",
+      "suite": "ctest",
+      "command": [
+        "ctest",
+        "--test-dir",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu",
+        "-j",
+        "1",
+        "--output-on-failure",
+        "--output-junit",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/qualification/ctest.xml"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "cpu",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python"
+      },
+      "library_sha256": "4519da9d99f788692c623b5a3b3491175c2b4d1a985f347d214f6c5defcbda52",
+      "exit_code": 0,
+      "elapsed_seconds": 4.837,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/qualification/ctest.log",
+      "tests": 22,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "build": "cpu",
+      "suite": "s1",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1",
+        "-v"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "cpu",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python"
+      },
+      "library_sha256": "4519da9d99f788692c623b5a3b3491175c2b4d1a985f347d214f6c5defcbda52",
+      "exit_code": 0,
+      "elapsed_seconds": 6.513,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/qualification/s1.log",
+      "tests": 317,
+      "skip_reasons": [
+        [
+          "setUpClass (test_fused_group_reductions.FusedGroupReductions)",
+          "'requires fused GPU reductions'"
+        ],
+        [
+          "test_fused_gpu_is_used_for_eligible_inner_and_auto (test_join_unique.JoinUniqueTest.test_fused_gpu_is_used_for_eligible_inner_and_auto)",
+          "'requires the optional fused Metal inner-gather entry point'"
+        ],
+        [
+          "setUpClass (test_metal_graph_csr.MetalGraphCSRTests)",
+          "'metal-graph oracle unavailable at /Users/tunguz/Programming/metal-arrow/.build/h2o-main/.build/mg-oracle/mg_build_oracle: run tests/oracle/build_mg_oracle.sh or set MA_MG_ORACLE'"
+        ],
+        [
+          "Offsets are checked before per-segment scratch is reserved, so a",
+          "'core built without Metal'"
+        ],
+        [
+          "test_device_rejections_for_bounds_and_nan_in_both_routes (test_native_dense_group.DenseGroupTests.test_device_rejections_for_bounds_and_nan_in_both_routes)",
+          "'requires Metal storage'"
+        ],
+        [
+          "test_sparse_boundary_groups_have_exact_slots_and_empty_padding (test_native_dense_group.DenseGroupTests.test_sparse_boundary_groups_have_exact_slots_and_empty_padding)",
+          "'requires Metal storage'"
+        ],
+        [
+          "test_complete_build_validation_with_empty_probe (test_native_fused_join.NativeFusedJoinTests.test_complete_build_validation_with_empty_probe)",
+          "'fused route needs Metal; refusal tests cover CPU-only builds'"
+        ],
+        [
+          "test_empty_build_no_matches_and_zero_payloads (test_native_fused_join.NativeFusedJoinTests.test_empty_build_no_matches_and_zero_payloads)",
+          "'fused route needs Metal; refusal tests cover CPU-only builds'"
+        ],
+        [
+          "test_large_rhs_record_packing_and_optional_oom_fallback (test_native_fused_join.NativeFusedJoinTests.test_large_rhs_record_packing_and_optional_oom_fallback)",
+          "'fused route needs Metal; refusal tests cover CPU-only builds'"
+        ],
+        [
+          "test_mixed_widths_bits_chunks_and_stable_partial_words (test_native_fused_join.NativeFusedJoinTests.test_mixed_widths_bits_chunks_and_stable_partial_words)",
+          "'fused route needs Metal; refusal tests cover CPU-only builds'"
+        ],
+        [
+          "test_output_reservation_failure_rolls_back (test_native_fused_join.NativeFusedJoinTests.test_output_reservation_failure_rolls_back)",
+          "'fused route needs Metal; refusal tests cover CPU-only builds'"
+        ],
+        [
+          "test_snapshots_and_output_survive_all_native_owners (test_native_fused_join.NativeFusedJoinTests.test_snapshots_and_output_survive_all_native_owners)",
+          "'fused route needs Metal; refusal tests cover CPU-only builds'"
+        ],
+        [
+          "test_auto_stays_on_cpu (test_native_gpu.NativeGPUTests.test_auto_stays_on_cpu)",
+          "'core built without Metal; test_forced_gpu_refusals covers it'"
+        ],
+        [
+          "test_invert_permutation_matches_numpy_and_cpu_errors (test_native_gpu.NativeGPUTests.test_invert_permutation_matches_numpy_and_cpu_errors)",
+          "'core built without Metal; test_forced_gpu_refusals covers it'"
+        ],
+        [
+          "test_scan_matches_numpy_across_tiles_and_rejects_overflow (test_native_gpu.NativeGPUTests.test_scan_matches_numpy_across_tiles_and_rejects_overflow)",
+          "'core built without Metal; test_forced_gpu_refusals covers it'"
+        ],
+        [
+          "test_sort_pairs_is_numpy_stable_argsort (test_native_gpu.NativeGPUTests.test_sort_pairs_is_numpy_stable_argsort)",
+          "'core built without Metal; test_forced_gpu_refusals covers it'"
+        ],
+        [
+          "test_take_matches_pyarrow_with_nulls_offsets_and_wide_values (test_native_gpu.NativeGPUTests.test_take_matches_pyarrow_with_nulls_offsets_and_wide_values)",
+          "'core built without Metal; test_forced_gpu_refusals covers it'"
+        ],
+        [
+          "test_warm_gpu_calls_reuse_cached_buffers (test_native_gpu.NativeGPUTests.test_warm_gpu_calls_reuse_cached_buffers)",
+          "'core built without Metal; test_forced_gpu_refusals covers it'"
+        ],
+        [
+          "test_chunked_selection_and_combine_match_pyarrow (test_native_gpu_columns.NativeGPUColumnTests.test_chunked_selection_and_combine_match_pyarrow)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "Each chunk's codes rank through its own dictionary; equal values tie across chunks.",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "Both routes fail with one message: the first failing row in CPU scan order.",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_filter_matches_pyarrow_for_every_gpu_layout (test_native_gpu_columns.NativeGPUColumnTests.test_filter_matches_pyarrow_for_every_gpu_layout)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_inversion_matches_pyarrow (test_native_gpu_columns.NativeGPUColumnTests.test_inversion_matches_pyarrow)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "Validity and Boolean outputs over 8192 rows span several threadgroups.",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_routes_without_gpu_layouts_refuse (test_native_gpu_columns.NativeGPUColumnTests.test_routes_without_gpu_layouts_refuse)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_sort_indices_match_pyarrow (test_native_gpu_columns.NativeGPUColumnTests.test_sort_indices_match_pyarrow)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_table_selection_matches_pyarrow (test_native_gpu_columns.NativeGPUColumnTests.test_table_selection_matches_pyarrow)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_take_matches_pyarrow_for_every_gpu_layout_and_index_type (test_native_gpu_columns.NativeGPUColumnTests.test_take_matches_pyarrow_for_every_gpu_layout_and_index_type)",
+          "'core built without Metal; test_native_gpu.py covers its refusals'"
+        ],
+        [
+          "test_budget_failure_recovers_without_publication (test_native_group_correlation.GroupCorrelationTests.test_budget_failure_recovers_without_publication)",
+          "'requires Metal storage'"
+        ],
+        [
+          "test_contended_signed_96_bit_moments_and_cancellation (test_native_group_correlation.GroupCorrelationTests.test_contended_signed_96_bit_moments_and_cancellation)",
+          "'requires Metal storage'"
+        ],
+        [
+          "test_empty_and_last_domain_slot (test_native_group_correlation.GroupCorrelationTests.test_empty_and_last_domain_slot)",
+          "'requires Metal storage'"
+        ],
+        [
+          "test_budget_rejection_is_atomic_and_retry_works (test_native_group_layout.GroupLayoutTests.test_budget_rejection_is_atomic_and_retry_works)",
+          "'layout needs Metal storage'"
+        ],
+        [
+          "test_stable_payload_bits_sparse_and_multitile (test_native_group_layout.GroupLayoutTests.test_stable_payload_bits_sparse_and_multitile)",
+          "'layout needs Metal storage'"
+        ],
+        [
+          "test_refuses_eighty_billion_potential_null_matches (test_native_relational_join.NativeLeftLookupTests.test_refuses_eighty_billion_potential_null_matches)",
+          "'large P2 null-join refusal'"
+        ],
+        [
+          "test_all_false_and_empty_selection_keep_schema_and_index (test_pandas_gpu_examples.PandasGPUExampleTests.test_all_false_and_empty_selection_keep_schema_and_index)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_cli_empty_arrow_cases_keep_semantics_without_requiring_dispatch (test_pandas_gpu_examples.PandasGPUExampleTests.test_cli_empty_arrow_cases_keep_semantics_without_requiring_dispatch)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_cli_single_row_take_can_have_no_selected_rows (test_pandas_gpu_examples.PandasGPUExampleTests.test_cli_single_row_take_can_have_no_selected_rows)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_cpu_and_auto_on_metal_storage_do_not_dispatch (test_pandas_gpu_examples.PandasGPUExampleTests.test_cpu_and_auto_on_metal_storage_do_not_dispatch)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_empty_input_all_operations_preserve_empty_frame (test_pandas_gpu_examples.PandasGPUExampleTests.test_empty_input_all_operations_preserve_empty_frame)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_filter_nullable_mask_across_independent_and_empty_chunks (test_pandas_gpu_examples.PandasGPUExampleTests.test_filter_nullable_mask_across_independent_and_empty_chunks)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_import_is_owned_snapshot_and_export_outlives_session (test_pandas_gpu_examples.PandasGPUExampleTests.test_import_is_owned_snapshot_and_export_outlives_session)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_import_mask_accepts_exact_index_and_nullable_boolean (test_pandas_gpu_examples.PandasGPUExampleTests.test_import_mask_accepts_exact_index_and_nullable_boolean)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_invalid_positional_indices_and_variable_width_gpu_payload_reject (test_pandas_gpu_examples.PandasGPUExampleTests.test_invalid_positional_indices_and_variable_width_gpu_payload_reject)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_sort_numeric_keys_is_stable_with_nulls_and_mixed_directions (test_pandas_gpu_examples.PandasGPUExampleTests.test_sort_numeric_keys_is_stable_with_nulls_and_mixed_directions)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_sort_temporal_key_and_equal_rows_preserves_order (test_pandas_gpu_examples.PandasGPUExampleTests.test_sort_temporal_key_and_equal_rows_preserves_order)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_take_preserves_range_duplicate_named_and_numeric_multiindex (test_pandas_gpu_examples.PandasGPUExampleTests.test_take_preserves_range_duplicate_named_and_numeric_multiindex)",
+          "'native build has no Metal support; forced GPU refusals remain tested'"
+        ],
+        [
+          "test_duplicate_precedes_early_payload_import_failure (test_relational_api.RelationalApiTest.test_duplicate_precedes_early_payload_import_failure)",
+          "'fused Python routing requires Metal'"
+        ],
+        [
+          "test_fused_gather_admission_and_budget_replay (test_relational_api.RelationalApiTest.test_fused_gather_admission_and_budget_replay)",
+          "'fused Python routing requires Metal'"
+        ]
+      ],
+      "skipped": 48,
+      "failures": 0,
+      "errors": 0,
+      "failure_details": []
+    },
+    {
+      "build": "cpu",
+      "suite": "pandas",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/pandas",
+        "-v"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "cpu",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python"
+      },
+      "library_sha256": "4519da9d99f788692c623b5a3b3491175c2b4d1a985f347d214f6c5defcbda52",
+      "exit_code": 0,
+      "elapsed_seconds": 4.496,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/qualification/pandas.log",
+      "tests": 65,
+      "skip_reasons": [
+        [
+          "test_gpu_dispatch (test_dropin.DropInTest.test_gpu_dispatch)",
+          "'CPU-only library'"
+        ],
+        [
+          "test_all_or_no_rows (test_r3_filter.FrameFilterTest.test_all_or_no_rows)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_fallback_labels_warnings_and_reentrancy (test_r3_filter.FrameFilterTest.test_fallback_labels_warnings_and_reentrancy)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_reordered_mask_and_specialized_row_indexes_keep_stock_labels (test_r3_filter.FrameFilterTest.test_reordered_mask_and_specialized_row_indexes_keep_stock_labels)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_reordered_mask_uses_its_labels (test_r3_filter.FrameFilterTest.test_reordered_mask_uses_its_labels)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_shared_selection_and_metadata (test_r3_filter.FrameFilterTest.test_shared_selection_and_metadata)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_writable_mask_and_payload_aliases (test_r3_filter.FrameFilterTest.test_writable_mask_and_payload_aliases)",
+          "'version, hardware or native library outside the pandas pilot'"
+        ],
+        [
+          "test_aggregation_and_transform_through_seriesgroupby_sum (test_r3_group.PandasGroupSumTest.test_aggregation_and_transform_through_seriesgroupby_sum)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_deferred_factorization_and_method_restoration (test_r3_group.PandasGroupSumTest.test_deferred_factorization_and_method_restoration)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_empty_all_null_and_singleton (test_r3_group.PandasGroupSumTest.test_empty_all_null_and_singleton)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_layout_options_and_dtypes_delegate (test_r3_group.PandasGroupSumTest.test_layout_options_and_dtypes_delegate)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_reused_groupby_and_fresh_groupby_after_aliased_writes (test_r3_group.PandasGroupSumTest.test_reused_groupby_and_fresh_groupby_after_aliased_writes)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_sliced_chunks_wrapped_sum_metadata_and_order (test_r3_group.PandasGroupSumTest.test_sliced_chunks_wrapped_sum_metadata_and_order)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_sparse_high_cardinality_and_pandas_aggregation_assembly (test_r3_group.PandasGroupSumTest.test_sparse_high_cardinality_and_pandas_aggregation_assembly)",
+          "'pandas group sum is unqualified in this environment'"
+        ],
+        [
+          "test_contiguous_and_shuffled_intp_indexers (test_r3_join.PandasLeftJoinTest.test_contiguous_and_shuffled_intp_indexers)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_dimension_mutation_visible_across_calls (test_r3_join.PandasLeftJoinTest.test_dimension_mutation_visible_across_calls)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_duplicate_dimensions_delegate_under_strict (test_r3_join.PandasLeftJoinTest.test_duplicate_dimensions_delegate_under_strict)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_other_merges_delegate (test_r3_join.PandasLeftJoinTest.test_other_merges_delegate)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_pandas_owns_suffixes_missing_rows_and_validation (test_r3_join.PandasLeftJoinTest.test_pandas_owns_suffixes_missing_rows_and_validation)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_sliced_chunked_keys_dispatch_and_copy_on_write (test_r3_join.PandasLeftJoinTest.test_sliced_chunked_keys_dispatch_and_copy_on_write)",
+          "'pandas left-join hook is unqualified in this environment'"
+        ],
+        [
+          "test_filter_payload_and_nested_take (test_r3_mutable_bitmaps.MutableBitmapTests.test_filter_payload_and_nested_take)",
+          "'requires all three qualified pandas hooks'"
+        ],
+        [
+          "test_group_keys_and_values_follow_separate_pandas_rules (test_r3_mutable_bitmaps.MutableBitmapTests.test_group_keys_and_values_follow_separate_pandas_rules)",
+          "'requires all three qualified pandas hooks'"
+        ],
+        [
+          "test_merge_right_key_becomes_repeated_null (test_r3_mutable_bitmaps.MutableBitmapTests.test_merge_right_key_becomes_repeated_null)",
+          "'requires all three qualified pandas hooks'"
+        ],
+        [
+          "test_drifted_parameter_names_kinds_and_defaults (test_r3_registration.RegistrationTests.test_drifted_parameter_names_kinds_and_defaults)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_foreign_wrappers_survive_install_and_uninstall (test_r3_registration.RegistrationTests.test_foreign_wrappers_survive_install_and_uninstall)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_repeated_enable_temporary_disable_and_restore (test_r3_registration.RegistrationTests.test_repeated_enable_temporary_disable_and_restore)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_staged_311_legacy_signature_guard (test_r3_registration.RegistrationTests.test_staged_311_legacy_signature_guard)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_staging_switch_and_independent_release_selection (test_r3_registration.RegistrationTests.test_staging_switch_and_independent_release_selection)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_unavailable_library_and_individually_missing_native_symbols (test_r3_registration.RegistrationTests.test_unavailable_library_and_individually_missing_native_symbols)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_unqualified_host_and_each_dependency_patch (test_r3_registration.RegistrationTests.test_unqualified_host_and_each_dependency_patch)",
+          "'registration oracle uses the qualified M4 Max pandas stack'"
+        ],
+        [
+          "test_bounded_fallback_and_retry (test_r4_admission.AdmissionTests.test_bounded_fallback_and_retry)",
+          "'requires all three pilot hooks on a pinned local stack'"
+        ],
+        [
+          "test_fragmented_skewed_pipeline_and_null_build_key (test_r4_admission.AdmissionTests.test_fragmented_skewed_pipeline_and_null_build_key)",
+          "'requires all three pilot hooks on a pinned local stack'"
+        ],
+        [
+          "test_oversized_logical_columns_delegate_before_allocation (test_r4_admission.AdmissionTests.test_oversized_logical_columns_delegate_before_allocation)",
+          "'requires all three pilot hooks on a pinned local stack'"
+        ]
+      ],
+      "skipped": 33,
+      "failures": 0,
+      "errors": 0,
+      "failure_details": []
+    },
+    {
+      "build": "cpu",
+      "suite": "polars",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/polars",
+        "-v"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "cpu",
+        "MA_S1_POISON": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python"
+      },
+      "library_sha256": "4519da9d99f788692c623b5a3b3491175c2b4d1a985f347d214f6c5defcbda52",
+      "exit_code": 0,
+      "elapsed_seconds": 0.72,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-cpu/qualification/polars.log",
+      "tests": 33,
+      "skip_reasons": [],
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "failure_details": []
+    }
+  ],
+  "finished_utc": "2026-11-07T14:48:31Z",
+  "success": true,
+  "inventory_resolution": {
+    "suite": "kernel_inventory",
+    "command": [
+      "env",
+      "-u",
+      "MTL_SHADER_VALIDATION",
+      "MTL_DEBUG_LAYER=1",
+      "ctest",
+      "--test-dir",
+      "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native",
+      "--output-on-failure",
+      "-R",
+      "kernel_inventory"
+    ],
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/inventory-uninstrumented.log",
+    "junit": "/Users/tunguz/Programming/metal-arrow/.build/h2o-fused-join-native/qualification/inventory-uninstrumented.xml",
+    "reason": "Global shader instrumentation doubles static threadgroup storage, invalidating the inventory convention cap and negative-fixture exact-byte expectation. Rerun uses the intended uninstrumented shader resource inventory with Metal API validation still enabled; original failed CTest logs retained."
+  },
+  "qualification_success": true,
+  "qualification_finished_utc": "2026-11-07T14:49:09Z",
+  "initial_run_success": false
+}

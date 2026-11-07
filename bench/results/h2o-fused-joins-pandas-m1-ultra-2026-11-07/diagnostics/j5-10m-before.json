@@ -1,0 +1,846 @@
+{
+  "query": "j5",
+  "tier": "10m",
+  "key": "id3",
+  "how": "inner",
+  "primary": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/j5-10m.json",
+  "primary_sha256": "87d62779d37a5b1adad3e3c41cc27a3ac9c4348a3fb939f958b02d0dc345e039",
+  "fixture_manifest": "/private/tmp/metal-arrow-h2o-join-data/10m-manifest.json",
+  "fixture_manifest_sha256": "68bdc53c23328b03dac8d623cf3e5768460502baa6ff2cf89f5a0f42f4d3ff34",
+  "upstream_commit": "2f05a6fca95116ab65e9cf8af53f9dc144a8023f",
+  "inputs": {
+    "left": {
+      "path": "/private/tmp/metal-arrow-h2o-join-data/J1_1e7_NA_0_0.feather",
+      "sha256": "626fc6e84c18a13d2638873a3cacb81ffba6f1a9361054de2211f5c6a8ccce87",
+      "rows": 10000000
+    },
+    "right": {
+      "path": "/private/tmp/metal-arrow-h2o-join-data/J1_1e7_1e7_0_0.feather",
+      "sha256": "5e93e592a3dd424ad0082b2f1c7444f2c7eb9591e619914fb9ccb07f2cac6b1b",
+      "rows": 10000000
+    }
+  },
+  "input_rows": 10000000,
+  "right_rows": 10000000,
+  "output_rows": 9000000,
+  "output_columns": [
+    "id1_x",
+    "id2_x",
+    "id3",
+    "id4_x",
+    "id5_x",
+    "id6_x",
+    "v1",
+    "id1_y",
+    "id2_y",
+    "id4_y",
+    "id5_y",
+    "id6_y",
+    "v2"
+  ],
+  "null_right_rows": 0,
+  "input_dtypes": {
+    "left": {
+      "id1": "int32",
+      "id2": "int32",
+      "id3": "int32",
+      "id4": "category",
+      "id5": "category",
+      "id6": "category",
+      "v1": "float64"
+    },
+    "right": {
+      "id1": "int32",
+      "id2": "int32",
+      "id3": "int32",
+      "id4": "category",
+      "id5": "category",
+      "id6": "category",
+      "v2": "float64"
+    }
+  },
+  "polars_reference": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-oracles/j5-10m-polars-index.feather",
+  "reference_sha256": "b4a3722ec3f3fff2fc98c9179de2719f78fccef30bf95064343d695dd12b2e76",
+  "reference_origin": "published-index",
+  "setup": {
+    "hash_left_ms": 265.942583,
+    "read_left_ms": 14.922875,
+    "pandas_left_ms": 6163.574791,
+    "hash_right_ms": 287.081959,
+    "read_right_ms": 16.160542,
+    "pandas_right_ms": 6066.679042,
+    "reference_hash_ms": 40.031792,
+    "reference_read_ms": 3.0505,
+    "validation_index_ms": 255.645042
+  },
+  "python": "3.14.2",
+  "pandas": "3.0.5",
+  "numpy": "2.3.5",
+  "pyarrow": "23.0.0",
+  "duckdb": "2.0.0",
+  "polars": "1.40.0",
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "polars_oracle_threads": 20,
+  "pyarrow_threads": 20,
+  "memory_limit_setting": "51539607552",
+  "started_at_utc": "2026-11-07T14:20:17.038722+00:00",
+  "python_source": {
+    "checkout": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before",
+    "commit": "985f8f0b86c868d4cf043ffc2db2d6aba647bac9",
+    "python_files": 22,
+    "python_sha256": "4196e1606f2eaca051d7b13b941b0445ef9432c064ed104ec2989c3d7a838cf1",
+    "source_status": ""
+  },
+  "native": {
+    "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-native/libmetalarrow.dylib",
+    "library_sha256": "b704b8e88d63526c0bd4c6c3e06055620140ff8b28dae654a13c80a80cbadb50",
+    "symbols": [
+      "ma_chunked_left_lookup_i32",
+      "ma_chunked_left_lookup_i64"
+    ],
+    "context_setup_ms": 52.737708,
+    "build": {
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+      "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+      "CMAKE_OSX_ARCHITECTURES": "",
+      "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+      "MA_ENABLE_METAL": "ON",
+      "metallib_sha256": "998238ccfb278f7c2e1afec584117e6654eb80e511ee9a640de53a677f27a8f4"
+    }
+  },
+  "harness_sha256": "dfdc8af9b7452d13fecdab04da5542200c3834dd1847f86fd54da9c16bab7672",
+  "replay_source_sha256": "dc3274c768dd0454637384a2b717e80e4ba3dfb466e9ce4c1d232d82f3889de6",
+  "repeats": 2,
+  "instrumentation": "Profile public pandas joins with canonical full-output validation.\n\nStage wrappers add small measurement overhead. These diagnostic timings are\nseparate from the uninstrumented paired benchmark. All stages are inclusive;\nexclusive times subtract nested instrumented stages only.\n",
+  "samples": [
+    {
+      "ms": 658.107917,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 3,
+        "gpu_dispatches": 3,
+        "gpu_time_ns": 7827288,
+        "native_allocations": 0,
+        "cached_reuses": 9,
+        "host_wait_ns": 13563458,
+        "host_fill_bytes": 80102704
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 2,
+        "imported_bytes": 80000000,
+        "unregistered_imports": 2,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 0,
+        "cached_bytes": 241336320,
+        "total_bytes": 241336320,
+        "peak_bytes": 321339392
+      },
+      "validation_ms": 961.000833,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 9000000,
+        "columns_checked": 13,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2_x": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6_x": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id2_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "id6_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6_x": true,
+          "id4_y": true,
+          "id5_y": true,
+          "id6_y": true
+        },
+        "exact": true
+      },
+      "stages": {
+        "functions": {
+          "_source": {
+            "calls": 2,
+            "inclusive_ms": 0.050583,
+            "exclusive_ms": 0.050583
+          },
+          "_names": {
+            "calls": 1,
+            "inclusive_ms": 0.013709,
+            "exclusive_ms": 0.013709
+          },
+          "_column": {
+            "calls": 2,
+            "inclusive_ms": 0.146876,
+            "exclusive_ms": 0.146876
+          },
+          "_keys": {
+            "calls": 1,
+            "inclusive_ms": 0.028917,
+            "exclusive_ms": 0.028917
+          },
+          "_acquire": {
+            "calls": 2,
+            "inclusive_ms": 2.921583,
+            "exclusive_ms": 2.921583
+          },
+          "_lookup": {
+            "calls": 1,
+            "inclusive_ms": 25.553667,
+            "exclusive_ms": 22.632084
+          },
+          "_pandas_join": {
+            "calls": 1,
+            "inclusive_ms": 584.854416,
+            "exclusive_ms": 584.854416
+          }
+        },
+        "unattributed_ms": 47.45974899999999,
+        "lookup_to_materialization_ms": 46.468792,
+        "gap_definition": "After _lookup returns and before _pandas_join/_arrow_join enters; includes inner-match compaction and row-index selection"
+      }
+    },
+    {
+      "ms": 669.34175,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 3,
+        "gpu_dispatches": 3,
+        "gpu_time_ns": 7993624,
+        "native_allocations": 0,
+        "cached_reuses": 9,
+        "host_wait_ns": 16845666,
+        "host_fill_bytes": 80102704
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 2,
+        "imported_bytes": 80000000,
+        "unregistered_imports": 2,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 0,
+        "cached_bytes": 241336320,
+        "total_bytes": 241336320,
+        "peak_bytes": 321339392
+      },
+      "validation_ms": 971.196875,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 9000000,
+        "columns_checked": 13,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2_x": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6_x": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id2_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "id6_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6_x": true,
+          "id4_y": true,
+          "id5_y": true,
+          "id6_y": true
+        },
+        "exact": true
+      },
+      "stages": {
+        "functions": {
+          "_source": {
+            "calls": 2,
+            "inclusive_ms": 0.056125,
+            "exclusive_ms": 0.056125
+          },
+          "_names": {
+            "calls": 1,
+            "inclusive_ms": 0.013875,
+            "exclusive_ms": 0.013875
+          },
+          "_column": {
+            "calls": 2,
+            "inclusive_ms": 0.171667,
+            "exclusive_ms": 0.171667
+          },
+          "_keys": {
+            "calls": 1,
+            "inclusive_ms": 0.030583,
+            "exclusive_ms": 0.030583
+          },
+          "_acquire": {
+            "calls": 2,
+            "inclusive_ms": 1.3154569999999999,
+            "exclusive_ms": 1.3154569999999999
+          },
+          "_lookup": {
+            "calls": 1,
+            "inclusive_ms": 19.452209,
+            "exclusive_ms": 18.136752
+          },
+          "_pandas_join": {
+            "calls": 1,
+            "inclusive_ms": 598.232375,
+            "exclusive_ms": 598.232375
+          }
+        },
+        "unattributed_ms": 51.38491600000009,
+        "lookup_to_materialization_ms": 50.696375,
+        "gap_definition": "After _lookup returns and before _pandas_join/_arrow_join enters; includes inner-match compaction and row-index selection"
+      }
+    }
+  ],
+  "warmup": {
+    "ms": 737.573125,
+    "counters": {
+      "gpu_operations": 1,
+      "gpu_command_buffers": 3,
+      "gpu_dispatches": 3,
+      "gpu_time_ns": 7938499,
+      "native_allocations": 8,
+      "cached_reuses": 1,
+      "host_wait_ns": 22047708,
+      "host_fill_bytes": 80102704
+    },
+    "residency": {
+      "hits": 0,
+      "misses": 2,
+      "imported_bytes": 80000000,
+      "unregistered_imports": 2,
+      "native_hit_bytes": 0,
+      "registered": 0,
+      "evictions": 0
+    },
+    "native_memory_with_result": {
+      "owned_bytes": 0,
+      "cached_bytes": 241336320,
+      "total_bytes": 241336320,
+      "peak_bytes": 241336320
+    },
+    "validation_ms": 992.470334,
+    "validation": {
+      "matches": "polars-index-reference-and-complete-source-payloads",
+      "rows": 9000000,
+      "columns_checked": 13,
+      "null_right_rows": 0,
+      "dtypes": {
+        "id1_x": "int32",
+        "id2_x": "int32",
+        "id3": "int32",
+        "id4_x": "category",
+        "id5_x": "category",
+        "id6_x": "category",
+        "v1": "float64",
+        "id1_y": "int32",
+        "id2_y": "int32",
+        "id4_y": "category",
+        "id5_y": "category",
+        "id6_y": "category",
+        "v2": "float64"
+      },
+      "categorical_dictionaries_equal": {
+        "id4_x": true,
+        "id5_x": true,
+        "id6_x": true,
+        "id4_y": true,
+        "id5_y": true,
+        "id6_y": true
+      },
+      "exact": true
+    }
+  },
+  "median_ms": 663.7248335,
+  "cprofile": {
+    "ms": 649.884167,
+    "counters": {
+      "gpu_operations": 1,
+      "gpu_command_buffers": 3,
+      "gpu_dispatches": 3,
+      "gpu_time_ns": 7796206,
+      "native_allocations": 0,
+      "cached_reuses": 9,
+      "host_wait_ns": 13979167,
+      "host_fill_bytes": 80102704
+    },
+    "residency": {
+      "hits": 0,
+      "misses": 2,
+      "imported_bytes": 80000000,
+      "unregistered_imports": 2,
+      "native_hit_bytes": 0,
+      "registered": 0,
+      "evictions": 0
+    },
+    "native_memory_with_result": {
+      "owned_bytes": 0,
+      "cached_bytes": 241336320,
+      "total_bytes": 241336320,
+      "peak_bytes": 321339392
+    },
+    "validation_ms": 963.554709,
+    "validation": {
+      "matches": "polars-index-reference-and-complete-source-payloads",
+      "rows": 9000000,
+      "columns_checked": 13,
+      "null_right_rows": 0,
+      "dtypes": {
+        "id1_x": "int32",
+        "id2_x": "int32",
+        "id3": "int32",
+        "id4_x": "category",
+        "id5_x": "category",
+        "id6_x": "category",
+        "v1": "float64",
+        "id1_y": "int32",
+        "id2_y": "int32",
+        "id4_y": "category",
+        "id5_y": "category",
+        "id6_y": "category",
+        "v2": "float64"
+      },
+      "categorical_dictionaries_equal": {
+        "id4_x": true,
+        "id5_x": true,
+        "id6_x": true,
+        "id4_y": true,
+        "id5_y": true,
+        "id6_y": true
+      },
+      "exact": true
+    },
+    "profile": {
+      "total_seconds": 0.6498293340000006,
+      "top_cumulative": [
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_profile.py",
+          "line": 120,
+          "function": "<lambda>",
+          "calls": 1,
+          "self_ms": 0.7080830000000001,
+          "cumulative_ms": 649.8055420000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/_join.py",
+          "line": 155,
+          "function": "join_unique",
+          "calls": 1,
+          "self_ms": 9.213921,
+          "cumulative_ms": 649.0974590000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/_join.py",
+          "line": 127,
+          "function": "_pandas_join",
+          "calls": 1,
+          "self_ms": 0.100415,
+          "cumulative_ms": 589.9085
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/arrays/_mixins.py",
+          "line": 161,
+          "function": "take",
+          "calls": 9,
+          "self_ms": 0.06741899999999999,
+          "cumulative_ms": 540.447043
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/algorithms.py",
+          "line": 1111,
+          "function": "take",
+          "calls": 9,
+          "self_ms": 0.04633,
+          "cumulative_ms": 540.324665
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'take' of 'numpy.ndarray' objects>",
+          "calls": 6,
+          "self_ms": 518.648875,
+          "cumulative_ms": 518.648875
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/arrays/numpy_.py",
+          "line": 370,
+          "function": "take",
+          "calls": 3,
+          "self_ms": 0.022999000000000002,
+          "cumulative_ms": 303.08891800000004
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/generic.py",
+          "line": 3998,
+          "function": "take",
+          "calls": 1,
+          "self_ms": 0.030957000000000002,
+          "cumulative_ms": 67.602916
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/internals/managers.py",
+          "line": 1065,
+          "function": "take",
+          "calls": 1,
+          "self_ms": 0.016625,
+          "cumulative_ms": 67.545208
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/internals/managers.py",
+          "line": 813,
+          "function": "reindex_indexer",
+          "calls": 1,
+          "self_ms": 0.04754,
+          "cumulative_ms": 57.918875
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/internals/blocks.py",
+          "line": 995,
+          "function": "take_nd",
+          "calls": 5,
+          "self_ms": 0.06725300000000001,
+          "cumulative_ms": 57.827374
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/array_algos/take.py",
+          "line": 57,
+          "function": "take_nd",
+          "calls": 8,
+          "self_ms": 0.061163999999999996,
+          "cumulative_ms": 57.717666
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/array_algos/take.py",
+          "line": 118,
+          "function": "_take_nd_ndarray",
+          "calls": 5,
+          "self_ms": 47.904376000000006,
+          "cumulative_ms": 49.619335
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pyarrow/compute.py",
+          "line": 467,
+          "function": "take",
+          "calls": 1,
+          "self_ms": 25.618000000000002,
+          "cumulative_ms": 25.618000000000002
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/_join.py",
+          "line": 73,
+          "function": "_lookup",
+          "calls": 1,
+          "self_ms": 15.015126,
+          "cumulative_ms": 16.733959
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'reduce' of 'numpy.ufunc' objects>",
+          "calls": 11,
+          "self_ms": 11.142503000000001,
+          "cumulative_ms": 11.142503000000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/indexers/utils.py",
+          "line": 189,
+          "function": "validate_indices",
+          "calls": 3,
+          "self_ms": 0.016207000000000003,
+          "cumulative_ms": 7.927833000000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/numpy/_core/numeric.py",
+          "line": 680,
+          "function": "flatnonzero",
+          "calls": 1,
+          "self_ms": 0.0061660000000000005,
+          "cumulative_ms": 7.225167
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/numpy/_core/fromnumeric.py",
+          "line": 2018,
+          "function": "nonzero",
+          "calls": 1,
+          "self_ms": 0.001709,
+          "cumulative_ms": 7.2089170000000005
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/numpy/_core/fromnumeric.py",
+          "line": 51,
+          "function": "_wrapfunc",
+          "calls": 1,
+          "self_ms": 0.002333,
+          "cumulative_ms": 7.2072080000000005
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'nonzero' of 'numpy.ndarray' objects>",
+          "calls": 1,
+          "self_ms": 7.204708000000001,
+          "cumulative_ms": 7.204708000000001
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'min' of 'numpy.ndarray' objects>",
+          "calls": 4,
+          "self_ms": 0.013667000000000002,
+          "cumulative_ms": 5.347208
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/numpy/_core/_methods.py",
+          "line": 45,
+          "function": "_amin",
+          "calls": 4,
+          "self_ms": 0.006164,
+          "cumulative_ms": 5.333541
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'max' of 'numpy.ndarray' objects>",
+          "calls": 4,
+          "self_ms": 0.011336,
+          "cumulative_ms": 5.314584000000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/numpy/_core/_methods.py",
+          "line": 41,
+          "function": "_amax",
+          "calls": 4,
+          "self_ms": 0.005873000000000001,
+          "cumulative_ms": 5.303248
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/indexes/range.py",
+          "line": 1484,
+          "function": "take",
+          "calls": 1,
+          "self_ms": 0.034375,
+          "cumulative_ms": 4.887958
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/indexers/utils.py",
+          "line": 241,
+          "function": "maybe_convert_indices",
+          "calls": 1,
+          "self_ms": 4.343084,
+          "cumulative_ms": 4.710750000000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/frame.py",
+          "line": 702,
+          "function": "__init__",
+          "calls": 1,
+          "self_ms": 0.007502,
+          "cumulative_ms": 2.0482500000000003
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/internals/construction.py",
+          "line": 375,
+          "function": "dict_to_mgr",
+          "calls": 1,
+          "self_ms": 0.012416000000000002,
+          "cumulative_ms": 2.033583
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'astype' of 'numpy.ndarray' objects>",
+          "calls": 1,
+          "self_ms": 2.0170000000000003,
+          "cumulative_ms": 2.0170000000000003
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/construction.py",
+          "line": 531,
+          "function": "sanitize_array",
+          "calls": 9,
+          "self_ms": 0.080542,
+          "cumulative_ms": 1.980293
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/internals/construction.py",
+          "line": 96,
+          "function": "arrays_to_mgr",
+          "calls": 1,
+          "self_ms": 0.008208,
+          "cumulative_ms": 1.760875
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/internals/construction.py",
+          "line": 553,
+          "function": "_homogenize",
+          "calls": 1,
+          "self_ms": 0.010828,
+          "cumulative_ms": 1.6866250000000003
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/array_algos/take.py",
+          "line": 516,
+          "function": "_take_preprocess_indexer_and_fill_value",
+          "calls": 5,
+          "self_ms": 1.4575420000000001,
+          "cumulative_ms": 1.679459
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/relational.py",
+          "line": 53,
+          "function": "_acquire",
+          "calls": 2,
+          "self_ms": 0.005209,
+          "cumulative_ms": 1.6652510000000003
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/_residency.py",
+          "line": 57,
+          "function": "acquire",
+          "calls": 2,
+          "self_ms": 0.016498,
+          "cumulative_ms": 1.652249
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/construction.py",
+          "line": 430,
+          "function": "extract_array",
+          "calls": 15,
+          "self_ms": 0.013251,
+          "cumulative_ms": 1.6033750000000002
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/_context.py",
+          "line": 130,
+          "function": "import_chunked",
+          "calls": 2,
+          "self_ms": 0.081627,
+          "cumulative_ms": 1.6029170000000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/arrays/numpy_.py",
+          "line": 573,
+          "function": "to_numpy",
+          "calls": 3,
+          "self_ms": 0.011375,
+          "cumulative_ms": 1.588833
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/dtypes/missing.py",
+          "line": 97,
+          "function": "isna",
+          "calls": 6,
+          "self_ms": 0.0052910000000000006,
+          "cumulative_ms": 1.5840420000000002
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/dtypes/missing.py",
+          "line": 180,
+          "function": "_isna",
+          "calls": 6,
+          "self_ms": 0.010625,
+          "cumulative_ms": 1.5787510000000002
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/arrays/numpy_.py",
+          "line": 283,
+          "function": "isna",
+          "calls": 3,
+          "self_ms": 0.001542,
+          "cumulative_ms": 1.576209
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/dtypes/missing.py",
+          "line": 223,
+          "function": "_isna_array",
+          "calls": 3,
+          "self_ms": 1.5627080000000002,
+          "cumulative_ms": 1.565458
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-before/python/metal_arrow/_context.py",
+          "line": 106,
+          "function": "import_array",
+          "calls": 2,
+          "self_ms": 1.489751,
+          "cumulative_ms": 1.496499
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/frame.py",
+          "line": 4337,
+          "function": "__getitem__",
+          "calls": 8,
+          "self_ms": 0.09829500000000001,
+          "cumulative_ms": 0.7635010000000001
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/frame.py",
+          "line": 4968,
+          "function": "_get_item",
+          "calls": 8,
+          "self_ms": 0.011959000000000001,
+          "cumulative_ms": 0.576957
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/frame.py",
+          "line": 4292,
+          "function": "_ixs",
+          "calls": 8,
+          "self_ms": 0.010831,
+          "cumulative_ms": 0.550665
+        },
+        {
+          "file": "~",
+          "line": 0,
+          "function": "<method 'any' of 'numpy.ndarray' objects>",
+          "calls": 3,
+          "self_ms": 0.012167,
+          "cumulative_ms": 0.536166
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/numpy/_core/_methods.py",
+          "line": 57,
+          "function": "_any",
+          "calls": 3,
+          "self_ms": 0.006248,
+          "cumulative_ms": 0.523999
+        },
+        {
+          "file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/lib/python3.14/site-packages/pandas/core/indexes/base.py",
+          "line": 486,
+          "function": "__new__",
+          "calls": 3,
+          "self_ms": 0.056959,
+          "cumulative_ms": 0.437958
+        }
+      ]
+    },
+    "profile_path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-profile/j5-10m-before.prof",
+    "profile_sha256": "3d961156e8a65ce0d192acb26cda211c8c6b4e3bfecbe94e7e9211e05fc259b2"
+  },
+  "completed_at_utc": "2026-11-07T14:20:37.029883+00:00"
+}

@@ -608,23 +608,25 @@ The machine also ran background CPU jobs and desktop/media services during the m
 
 ## H2O join benchmarks on M1 Ultra
 
-The November 7, 2026 run measured all five joins at both sizes on commit `95b3e7e`, starting from the same prepared pandas frames and ending with complete pandas results. Times are median wall-clock **milliseconds**; bold marks the fastest engine at each size. Every join returns all 9–13 result columns.
+The November 7, 2026 run measured the fused join implementation at `df86a29`, alongside the previous version (`985f8f0`), DuckDB and PyArrow. Against DuckDB and PyArrow, current Metal Arrow had the lowest median in **all ten cases**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest current engine at each size; every join returns all 9–13 result columns.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
-| J1 | Small inner join on id1 | 196.71 | 255.73 | **125.57** | 2,155.49 | 5,082.57 | **1,101.62** |
-| J2 | Medium inner join on id2 | 230.39 | 290.55 | **137.42** | 2,968.25 | 7,298.82 | **1,421.86** |
-| J3 | Medium left join on id2 | **73.39** | 478.13 | 177.31 | **1,051.47** | 11,009.86 | 2,114.65 |
-| J4 | Medium inner join on categorical id5 | 326.07 | 320.60 | **140.65** | 3,726.13 | 5,243.63 | **3,520.10** |
-| J5 | Large inner join on id3 | 673.74 | **416.75** | 500.67 | 10,222.41 | 10,599.77 | **7,749.30** |
+| J1 | Small inner join on id1 | **49.10** | 222.20 | 116.13 | **857.45** | 2,387.41 | 1,425.33 |
+| J2 | Medium inner join on id2 | **44.47** | 260.52 | 125.79 | **2,158.68** | 3,489.21 | 3,668.68 |
+| J3 | Medium left join on id2 | **72.17** | 463.36 | 165.07 | **897.12** | 5,418.38 | 2,835.59 |
+| J4 | Medium inner join on categorical id5 | **62.04** | 295.77 | 140.38 | **1,811.92** | 3,673.06 | 4,573.03 |
+| J5 | Large inner join on id3 | **105.97** | 362.41 | 496.84 | **5,615.95** | 12,202.75 | 8,610.45 |
 
-The machine and package versions match the group-by environment above: M1 Ultra, 20 CPU cores, 64 GPU cores, 128 GiB memory, pandas 3.0.5, DuckDB 2.0.0 and PyArrow 23.0.0. Both peers use 20 compute threads. String columns are pandas categoricals. The inputs follow the pinned H2O generator, with unique right keys, unsorted rows, no missing input values and 90% shared key domains. The 100M cases return roughly 90M rows, or all 100M for the left join.
+For J1, J2, J4 and J5, the optimized implementation improved end-to-end medians by **1.34–6.12×** over the previous version measured in the same run. The GPU compacts matches in stable left order and fuses lookup with gathering every payload column. Large J5 right-side payloads are packed into aligned records to reduce random reads. Timing includes fresh key and payload snapshots plus the sequential copy into writable pandas results. J3 retains its existing left-join path and pandas copy-on-write behavior.
 
-Metal Arrow uses the explicit `ma.join_unique(..., execution="gpu", output="pandas")` API: fresh key snapshots, GPU lookup and CPU pandas payload gathering. Its left join can share unchanged left columns through pandas copy-on-write. Both peers use optimized categorical-code adapters with exact label alignment; the timer includes code preparation, DuckDB registration or Arrow conversion, the full join and pandas reconstruction. Reading files, preparing the common pandas frames, creating contexts and validating outputs occur outside timing. These are measurements of the documented adapters. At 100M, J4 varied substantially: PyArrow took 1.26–5.84 s and Metal Arrow 3.01–4.40 s, so their median ordering should be read alongside the sample ranges.
+The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB memory. The environment used pandas 3.0.5, DuckDB 2.0.0 and PyArrow 23.0.0; both peers used 20 compute threads. Inputs are the unchanged, unsorted H2O fixtures with unique right keys, no missing source values and 90% shared key domains. String columns are pandas categoricals. The 100M cases return roughly 90M rows, or all 100M for J3.
 
-Each engine ran one warm-up and six timed calls per case, covering all six engine-order permutations. All **210 outputs** passed exact full-column and missing-value checks against an independent Polars join. Of the ten cases, PyArrow had the lowest median in seven, Metal Arrow in two, and DuckDB in one. The machine also ran background CPU and desktop/media workloads.
+The three current implementations use read-only categorical code views to avoid pandas 3 accessor copies. The peer SQL and full-payload joins remain unchanged from the previous comparison. Timing includes code preparation, exact key-label alignment, DuckDB registration or Arrow conversion, the full join and pandas reconstruction. File reads, preparing the common pandas frames, creating contexts and validating outputs are outside timing. These results measure the documented adapters and their full pandas output boundary.
 
-[Join methods, raw samples, timing ranges and replay](bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/README.md) · [Peer adapter diagnostics](bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/diagnostics/README.md)
+Each of the four arms ran one warm-up and eight timed calls per case in balanced Williams order. All **360 outputs** passed exact full-column, missing-value, dtype and categorical-dictionary checks against the independent Polars reference. Among the three current engines, Metal Arrow finished first in **75 of 80 rounds**. Measurements ran alongside background CPU and desktop workloads and varied substantially at 100M; the report preserves every sample, timing range and paired comparison.
+
+[Full comparison, previous-version gains, ranges and replay](bench/results/h2o-fused-joins-pandas-m1-ultra-2026-11-07/README.md) · [Original join measurements](bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/README.md)
 
 ## Benchmarks against PyArrow
 
