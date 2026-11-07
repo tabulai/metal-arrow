@@ -279,6 +279,8 @@ unchanged baseline reaches three frames in this round](bench/results/polars-rela
 three-frame crossover on both versions](bench/results/polars-relational/m4-max-2026-11-07-context-prepare.md).
 [Production opt-in startup API against the PR #23 parallel prototype: three-frame
 1M crossover retained, with measured startup overhead](bench/results/polars-relational/m4-max-2026-11-07-startup-api.md).
+[Startup overhead reduction against the PR #24 API: 0.101–0.219 ms lower startup,
+unchanged three-frame 1M crossover and mixed first-result timings](bench/results/polars-relational/m4-max-2026-11-07-startup-overhead.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python

@@ -1,0 +1,75 @@
+{
+  "declared_utc": "2026-11-07T21:43:51.602540+00:00",
+  "declared_before_candidate_screening_and_formal_measurements": true,
+  "reference_commit": "05d5bdc341edc759c588707f8138db1fd1ead14e",
+  "reference_mode": "Exact PR24 public metal_arrow.prepare_polars, executed using its original reference-tree worker and profiler; not the PR23 benchmark prototype or ordinary synchronous default.",
+  "candidate_scope": "Reduce overhead of the supported opt-in prepare_polars API while preserving native ownership, cleanup, fallback, library selection and compatibility. No public API change.",
+  "retention_checks": {
+    "strictly_lower_uninstrumented_1m_startup_ms_median": [
+      "1m/1.3.0",
+      "1m/1.44.2",
+      "1m-confirmation/1.3.0",
+      "1m-confirmation/1.44.2"
+    ],
+    "all_safety_correctness_tests_pass": true,
+    "ownership_cleanup_fallback_contract_preserved": true
+  },
+  "decision_rule": "All four strict full-precision startup median comparisons and safety/compatibility checks must pass. No numeric tolerance, post-hoc retuning or selected-schedule exclusions. Otherwise retain the tested PR24 API behavior and preserve the rejected prototype evidence.",
+  "first_result_policy": "No first-result or query non-regression gate. Expected approximately 0.15 ms startup saving is smaller than dimension/query variability. Report all eight first-result cells and all 96 cumulative-prefix rows, every regression and paired win vector; never describe this rule as whole-query non-regression.",
+  "other_startup_policy": "Report all four 16M startup comparisons and confirmation behavior; the four 1M primary/confirmation startup checks decide retention.",
+  "reliable_three_frame_requirement": "At least 90 percent matched-block wins versus stock at frame three and every later measured prefix, separately in all four 1M version/schedule cells. Apply identical rule to PR24. Empirical frequency, not a confidence bound; no improved-reliability claim unless supported by data.",
+  "timing_scope": "Uninstrumented startup begins before root/API imports and includes core load, native begin, caller adapter import, typed FFI preparation, wait/join/disposal and final shared-context publication. Cumulative timings also include dimension preparation, fresh fact snapshots, GPU submission/wait and ordered materialization. No startup-owned work outside clocks.",
+  "diagnostic_scope": "Complete profile startup/cold walls and nested private helper spans are diagnostic only; they cannot replace uninstrumented startup_ms. Moving typed work into an overlapped interval is counted in complete wall, never omitted or subtracted twice.",
+  "schedules": {
+    "1m": {
+      "size": "1M",
+      "frames": 16,
+      "blocks": 20,
+      "schedule_seed": 20270122,
+      "fact_seed": 20270120
+    },
+    "16m": {
+      "size": "16M",
+      "frames": 8,
+      "blocks": 20,
+      "schedule_seed": 20270123,
+      "fact_seed": 20270120
+    },
+    "1m-confirmation": {
+      "size": "1M",
+      "frames": 16,
+      "blocks": 10,
+      "schedule_seed": 20270124,
+      "fact_seed": 20270121
+    },
+    "16m-confirmation": {
+      "size": "16M",
+      "frames": 8,
+      "blocks": 10,
+      "schedule_seed": 20270125,
+      "fact_seed": 20270121
+    }
+  },
+  "phase": {
+    "blocks": 3,
+    "frames": 2,
+    "schedule_seed": 20270126,
+    "fact_seed": 20270120
+  },
+  "screen": {
+    "blocks": 6,
+    "frames": 2,
+    "sizes": [
+      "1M"
+    ],
+    "schedule_seed": 20270117,
+    "fact_seed": 20270110,
+    "notes": "Previously exercised PR24 facts only. One bounded paired screen; no held-out fact/schedule tuning."
+  },
+  "versions": [
+    "1.3.0",
+    "1.44.2"
+  ],
+  "threads": 16,
+  "approval": "Root selected this startup-specific four-check rule before candidate screening; it replaces the initially discussed two-startup/four-first-result gate."
+}
