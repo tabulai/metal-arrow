@@ -18,20 +18,20 @@ from metal_arrow import _ffi as f  # noqa: E402
 
 class LazyFFITests(unittest.TestCase):
     def test_library_overrides_skip_fallback_filesystem_work(self):
-        from metal_arrow import _runtime
+        from metal_arrow import _startup as runtime
         for environment, expected in (
                 ({"MA_LIBRARY": "relative/new.dylib", "MA_S1_LIBRARY": "old.dylib"}, "relative/new.dylib"),
                 ({"MA_LIBRARY": "", "MA_S1_LIBRARY": "relative/old.dylib"}, "relative/old.dylib")):
             with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True), \
                     patch.object(Path, "resolve", side_effect=AssertionError("fallback resolved")), \
                     patch.object(Path, "exists", side_effect=AssertionError("fallback inspected")):
-                self.assertEqual(_runtime.library_path(), Path(expected))
+                self.assertEqual(runtime.library_path(), Path(expected))
 
     def test_fallback_search_resolves_once_and_prefers_package(self):
-        from metal_arrow import _runtime
+        from metal_arrow import _startup as runtime
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "python" / "metal_arrow" / "_runtime.py"
+            source = root / "python" / "metal_arrow" / "_startup.py"
             package = source.parent / "lib" / "libmetalarrow.dylib"
             checkout = root / ".build" / "s1" / "libmetalarrow.dylib"
             for library in (package, checkout):
@@ -42,18 +42,18 @@ class LazyFFITests(unittest.TestCase):
             def counted(path, *args, **keywords):
                 calls.append(path)
                 return resolve(path, *args, **keywords)
-            with patch.dict(os.environ, {}, clear=True), patch.object(_runtime, "__file__", str(source)), \
+            with patch.dict(os.environ, {}, clear=True), patch.object(runtime, "__file__", str(source)), \
                     patch.object(Path, "resolve", counted):
-                self.assertEqual(_runtime.library_path(), expected_package)
+                self.assertEqual(runtime.library_path(), expected_package)
                 self.assertEqual(calls, [source])
                 calls.clear()
                 package.unlink()
-                self.assertEqual(_runtime.library_path(), expected_checkout)
+                self.assertEqual(runtime.library_path(), expected_checkout)
                 self.assertEqual(calls, [source])
                 calls.clear()
                 checkout.unlink()
                 with self.assertRaisesRegex(OSError, "libmetalarrow.dylib not found"):
-                    _runtime.library_path()
+                    runtime.library_path()
                 self.assertEqual(calls, [source])
 
     def test_indexed_and_attribute_access_are_typed_before_call(self):

@@ -28,7 +28,7 @@ class NativeError(RuntimeError):
         self.status = status
 
 
-from ._runtime import default_memory_limit as _default_memory_limit
+from ._startup import default_memory_limit as _default_memory_limit
 
 
 class Context:

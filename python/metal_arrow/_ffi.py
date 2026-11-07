@@ -29,7 +29,7 @@ NULLS_MASK, NULLS_SENTINEL, NULLS_ENCODE = 0, 1, 2  # ma_factorize_nulls
 EQUIVALENCE_BITWISE, EQUIVALENCE_NUMERIC = 0, 1  # ma_float_equivalence
 
 
-from ._runtime import Options
+from ._startup import Options
 
 
 class ExecutionInfo(c.Structure):
@@ -201,7 +201,7 @@ def release_view(view):
         view.release = None
 
 
-from ._runtime import library_path
+from ._startup import library_path
 
 
 def _signatures():

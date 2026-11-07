@@ -67,6 +67,12 @@ all eight startup cells with explicit library selection. Both arms retain
 three-frame 1M and one-frame 16M crossovers; four first-result and two final-prefix
 medians regress. The report preserves all 96 prefix rows and the shared-native proof.
 
+The [startup helper consolidation and early Context bindings against PR #25](polars-relational/m4-max-2026-11-07-startup-binding.md)
+pass all four strict 1M startup checks, saving 0.077–0.129 ms. Seven of eight
+startup medians improve; three first-result and four final-prefix medians regress.
+Both APIs retain three-frame 1M and one-frame 16M stock crossovers. All 96 prefixes
+and the unchanged PR #24-origin native-core provenance are included.
+
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
 target and exceeded the latency limit on smaller controls. The report links

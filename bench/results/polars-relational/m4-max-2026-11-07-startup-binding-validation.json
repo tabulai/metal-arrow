@@ -1,0 +1,234 @@
+{
+  "completed_utc": "2026-11-07T22:43:10.755267+00:00",
+  "prototype_commit": "39ce943a8d9e587c019d05b794bc2972e3d8d5ea",
+  "base_commit": "f72d1096440319a5d683dacf19b0ab498be3a372",
+  "scope": "Consolidate canonical lightweight startup helpers with compatibility aliases and prebind final Context constructor functions while the existing native probe is owned; preserve API identities and interruption cleanup/publication boundaries.",
+  "source_sha256": {
+    "bench/polars_relational/prepared_dimension.py": "9149239072e0d5fc1dbecb37932b1c2e78e32e30a13bb33397ee1be7b28e70dd",
+    "docs/polars-startup.md": "64dbec1044409563d8693400126da67bf17c71329a03dbce05a0620cee68df52",
+    "python/metal_arrow/_context.py": "3e021226d8fee977bf9ff062932d7d24949a6fc0acd907586ac0e76a01ef89b5",
+    "python/metal_arrow/_ffi.py": "cc8c0310042f341c5edef81d640f011994cbabe6899a6884432b1479111e48a3",
+    "python/metal_arrow/_runtime.py": "b25db1b93305dc49f045de6029bbc96c3fbb30fc1e6c5cc0050af36c490dd391",
+    "python/metal_arrow/_startup.py": "366c6979ba343592894a5b3de014926a1e39035175f054377d962e62d3c95290",
+    "tests/polars/test_startup.py": "d09ed7a1b0ba4eb4e91105b12eaf24b6194dca7a154da2b9f5dbc376a41e34ce",
+    "tests/s1/test_lazy_ffi.py": "5a33267827d790a87c238a4153f161d3b9097cf884f743cfefae2f0affb0fb86"
+  },
+  "committed_sources_match_validated": true,
+  "focused_startup_test_methods": 20,
+  "focused_ffi_and_path_tests": {
+    "tests_run": 6,
+    "passed": 6,
+    "skipped": 0,
+    "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-ffi-focused.log",
+    "log_sha256": "0b6739f89ec7361a0781e6c0e22fe8f2df2dfba5139c95de737bbb3eb4df6e8c"
+  },
+  "polars_matrix": [
+    {
+      "backend": "metal",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-polars-metal-polars-min-venv.log",
+      "tests_run": 103,
+      "passed": 103,
+      "skipped": 0,
+      "log_sha256": "1d421e9266159d2f23d8f53f2cff0a5c2642b1c7f131dcba73bcfde8b3adf0ae"
+    },
+    {
+      "backend": "metal",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-polars-metal-polars-venv.log",
+      "tests_run": 103,
+      "passed": 103,
+      "skipped": 0,
+      "log_sha256": "4813f11f56d531b2b7daad63e833de00e16d43446252835c878bf38f7c973ac4"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-polars-cpu-polars-min-venv.log",
+      "tests_run": 88,
+      "passed": 71,
+      "skipped": 17,
+      "log_sha256": "7c6976b8a4ace3b1270013561719fec4df2a75b9a6701a91698c8b26672d2570"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-polars-cpu-polars-venv.log",
+      "tests_run": 88,
+      "passed": 71,
+      "skipped": 17,
+      "log_sha256": "cb065ca1c11306baeb993a0659fe11dd90b9c3e9a6c531abdd66fbf79ddb9b4e"
+    }
+  ],
+  "legacy_startup": [
+    {
+      "version": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-legacy-startup-polars-min-venv.log",
+      "tests_run": 20,
+      "passed": 20,
+      "skipped": 0,
+      "log_sha256": "eff05c643d351e0f3d4cf4d1648dbeef508f68afce20f5384a4e422450e81067"
+    },
+    {
+      "version": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-legacy-startup-polars-venv.log",
+      "tests_run": 20,
+      "passed": 20,
+      "skipped": 0,
+      "log_sha256": "0d5516d804257cdd53346a11c3cacf57b406fd5e32c84bda2912321f445440e5"
+    }
+  ],
+  "broad_regressions": [
+    {
+      "storage": "cpu",
+      "suite": "s1",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-regressions-cpu-s1.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib",
+      "library_sha256": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+      "tests_run": 213,
+      "passed": 171,
+      "skipped": 42,
+      "log_sha256": "adb2bfd448d6cdee70ac932ca7131451bb8af20c89f0f12e0382677d11c64136"
+    },
+    {
+      "storage": "cpu",
+      "suite": "pandas",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/pandas"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-regressions-cpu-pandas.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib",
+      "library_sha256": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+      "tests_run": 65,
+      "passed": 64,
+      "skipped": 1,
+      "log_sha256": "428d69c84521afef739fe65044c1b6585c4f97d6826fe599b109bca5eb1bb0fe"
+    },
+    {
+      "storage": "metal",
+      "suite": "s1",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/s1"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-regressions-metal-s1.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib",
+      "library_sha256": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+      "tests_run": 213,
+      "passed": 211,
+      "skipped": 2,
+      "log_sha256": "2aa98f467db8fad49460505c43d27471a9812c7fb2a626b02333466dcf5b303c"
+    },
+    {
+      "storage": "metal",
+      "suite": "pandas",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests/pandas"
+      ],
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-regressions-metal-pandas.log",
+      "returncode": 0,
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib",
+      "library_sha256": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+      "tests_run": 65,
+      "passed": 65,
+      "skipped": 0,
+      "log_sha256": "6b5d1ea58f153d2f6cd6405eb74096772ac34033dd063ad9182332e0b7e42a81"
+    }
+  ],
+  "native_unchanged_from_pr25": true,
+  "native_equivalence_receipt": "/Users/tunguz/Programming/metal-arrow/.build/sp26-native-equivalence.json",
+  "shared_metal_core": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib",
+  "shared_metal_core_sha256": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+  "reused_cpu_core": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib",
+  "native_test_note": "No new native CTest run claimed. The equivalence receipt checks the PR24-origin core inputs against PR25 and the candidate. The CPU library and prior 24-test receipt are reused unchanged; both formal Metal arms share the same PR24-origin core/archive, unchanged through PR25.",
+  "actual_new_wheel": {
+    "completed_utc": "2026-11-07T22:39:42.381161+00:00",
+    "wheel": "/Users/tunguz/Programming/metal-arrow/.build/sp26-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl",
+    "sha256": "0692b02b5bc86ff4f6009a673560fadb596626387fa6ba6005a1c12b669c0cc0",
+    "package_python_matches_source": true,
+    "records": [
+      {
+        "version": "polars-min-venv",
+        "returncode": 0,
+        "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-full-wheel-polars-min-venv.log"
+      },
+      {
+        "version": "polars-venv",
+        "returncode": 0,
+        "log": "/Users/tunguz/Programming/metal-arrow/.build/sp26-full-wheel-polars-venv.log"
+      }
+    ],
+    "packaged_library_sha256": "87379f7386b6cb58793a46aa8db9330f4682a859af7f242ea5255f77a980dac1"
+  },
+  "harness_smokes": [
+    {
+      "kind": "prepared",
+      "samples": 6,
+      "outputs": 12,
+      "artifact": "/Users/tunguz/Programming/metal-arrow/.build/sp26-prepared-validation-smoke.json",
+      "sha256": "03dc871ca63ca8439f1fe954f4c140942f348ef435381b05b5215784485c1e2e",
+      "purpose": "Correctness/receipt integration only; no performance claim"
+    },
+    {
+      "kind": "profile",
+      "samples": 4,
+      "outputs": 8,
+      "artifact": "/Users/tunguz/Programming/metal-arrow/.build/sp26-profile-validation-smoke.json",
+      "sha256": "d35fb88c7c7950c0bd1c30b804b411b6fe6b314f88af590154a205a8a6ced9bf",
+      "purpose": "Correctness/receipt integration only; no performance claim"
+    }
+  ],
+  "artifacts_sha256": {
+    "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+    "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/metal_arrow_pipelines.metalarc": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+    "/Users/tunguz/Programming/metal-arrow/.build/cp-ref-metal/libmetalarrow.dylib": "65fe95001fdb95e4f546f82e53653bde57e3a8e401ae442acbb80a74d0fcf3ba",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl": "0692b02b5bc86ff4f6009a673560fadb596626387fa6ba6005a1c12b669c0cc0",
+    "/Users/tunguz/Programming/metal-arrow/.build/so-reference-build.json": "629bfe94ca1195dadab17b720f3ca6c24890921c0f106987e0725e1bb9c148cb",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-native-equivalence.json": "af9f615952bc3164e4c271e3743b851330b281e73ed5a390a267cc303d91637d",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/build-receipt.json": "29902c082ccb160334d34af3a3ad25100db7862b8e61e97f9920d8efea2b2d22",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-regressions.json": "d70864df54cadf98e3caa43ed97722150ef4c80dac355b1d28e3a1ccbe0cc802",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-full-wheel-smoke.json": "8312f6fc156d86d75898672c90595ef47e8702e69a6da49046bf0fa40e55a6de",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-wheel-build-receipt.json": "28188cb2b59b9c475ec48ec2372e917513984d738977889cb37067cd6e156703",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-polars-checks.json": "e84448af5bb7f80447f74f275143e2ebeee8345aa7bc5dd23b9a477894185eac",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-validation-smokes.json": "e86343143cfa92a266f979487a55319ea664038e64b97223693639f364dc2ab3",
+    "/Users/tunguz/Programming/metal-arrow/.build/sp26-legacy-startup.json": "c334d5f2d045485afdbf8e32742a2b1ab5da5ebaaad351fdcd2a2d7336a2afda"
+  },
+  "primary_21_tracked_35_untracked_unchanged": true,
+  "limitations": "Real SIGINT cleanup boundaries and repeated signals are tested. Scheduled-wait tests do not prove signal arrival inside a native call. Arbitrary asynchronous exception injection/process termination are not guaranteed recoverable; old cores retain their void-release fallback limitations. Formal benchmarks select the core explicitly. Installed/default lookup compatibility is tested without a separate timing claim."
+}

@@ -281,6 +281,8 @@ three-frame crossover on both versions](bench/results/polars-relational/m4-max-2
 1M crossover retained, with measured startup overhead](bench/results/polars-relational/m4-max-2026-11-07-startup-api.md).
 [Startup overhead reduction against the PR #24 API: 0.101–0.219 ms lower startup,
 unchanged three-frame 1M crossover and mixed first-result timings](bench/results/polars-relational/m4-max-2026-11-07-startup-overhead.md).
+[Consolidated startup and early Context bindings against PR #25: 0.077–0.129 ms
+lower 1M startup, unchanged stock crossovers and mixed cumulative results](bench/results/polars-relational/m4-max-2026-11-07-startup-binding.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python
