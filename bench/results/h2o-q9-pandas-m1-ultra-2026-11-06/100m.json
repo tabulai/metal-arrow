@@ -1,0 +1,669 @@
+{
+  "query": "q9",
+  "tier": "100m",
+  "started_at_utc": "2026-11-07T01:33:15.158521+00:00",
+  "input": "/private/tmp/metal-arrow-h2o-data/G1_1e8_1e2_0_0.feather",
+  "input_sha256": "a8bf3248447b07767f81dff200839ec886bbefae940f4616e2cfe96419831f4d",
+  "input_rows": 100000000,
+  "input_dtypes": {
+    "id2": "category",
+    "id4": "int32",
+    "v1": "int32",
+    "v2": "int32"
+  },
+  "category_code_dtype": "int8",
+  "integer_measure_bounds": {
+    "v1": {
+      "min": 1,
+      "max": 5
+    },
+    "v2": {
+      "min": 1,
+      "max": 15
+    }
+  },
+  "prior_input_receipt": "bench/results/h2o-merged-m1-ultra-2026-11-06/q2-100m.json",
+  "prior_input_receipt_sha256": "8677f5a0cb6f59e5b8557a25e4ed93ef2b4237a47d215fcc26d4a2a655d8512f",
+  "output_rows": 10000,
+  "polars_reference": "100m-polars.feather",
+  "reference_sha256": "f25fb081e5a14f55ee1cc639fd705625148a6040aa28fa526cad0bf9971826ea",
+  "reference_check": {
+    "polars_vs_exact_rational": {
+      "max_abs_r2_error": 1.734723475976807e-18,
+      "max_abs_r_magnitude_error": 3.729655473350135e-17
+    },
+    "exact_zero_r2_groups": 0,
+    "smallest_positive_r2": 4.430193915026983e-12,
+    "absolute_r_tolerance": 2e-14,
+    "relative_r_tolerance": 1e-11
+  },
+  "polars": "1.40.0",
+  "polars_oracle_threads": 20,
+  "pandas": "3.0.5",
+  "numpy": "2.3.5",
+  "pyarrow": "23.0.0",
+  "duckdb": "2.0.0",
+  "python": "3.14.2",
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "python_source": {
+    "checkout": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+    "commit": "dde5c27acf96bbe0a9af747dae2050a7804716b4",
+    "python_files": 21,
+    "python_sha256": "7d559170af0cbe2ab849320f4250d0a19e6254cdaaf2d29f5424d7af5660402d",
+    "source_status": ""
+  },
+  "harness_sha256": "0227d33fffd28998f978b0c2beea88483afa27c071c5177ed6ca426e20272e3f",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-q9-native/libmetalarrow.dylib",
+  "library_sha256": "f00b22f05da43619bffcac3c752a5d104f0e75fd046ec605c3d4371d70a5b576",
+  "build": {
+    "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_OSX_ARCHITECTURES": "",
+    "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+    "MA_ENABLE_METAL": "ON",
+    "metallib_sha256": "0ef7529f3c2b941030eb49ce413ed3291b6c2e3636968373b5b7815edc165d69"
+  },
+  "candidate_symbol": "ma_group_corr_squared_i32",
+  "memory_limit_setting": "51539607552",
+  "pyarrow_threads": 20,
+  "duckdb_threads": 20,
+  "seed": 20261106,
+  "cycles": 1,
+  "setup": {
+    "metal_context_ms": 44.151333,
+    "read_feather_ms": 345.633125,
+    "polars_oracle_ms": 3292.748833,
+    "pandas_frame_ms": 1087.020625,
+    "duckdb_connect_ms": 14.701709,
+    "duckdb_register_ms": 12.0565
+  },
+  "duckdb_sql": "SELECT id2, id4, power(corr(v1, v2), 2) AS r2 FROM h2o_q9 GROUP BY id2, id4",
+  "timing": {
+    "metal": "Public group_corr_squared on pandas with native snapshots and pandas output",
+    "duckdb": "Registered PANDAS_SCAN, native corr(v1,v2) squared, then .df()",
+    "pyarrow": "Table.from_pandas, zero-copy 32K batches, Acero streaming integer products and one hash aggregation, centered moments and to_pandas()"
+  },
+  "warmups": {
+    "metal": {
+      "ms": 195.771333,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 1,
+        "gpu_dispatches": 1,
+        "gpu_time_ns": 61113541,
+        "native_allocations": 8,
+        "cached_reuses": 0,
+        "host_wait_ns": 85323167,
+        "host_fill_bytes": 687680
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 4,
+        "imported_bytes": 1300000000,
+        "unregistered_imports": 4,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      },
+      "native_peak_bytes": 1300807680,
+      "validation": {
+        "matches": "polars",
+        "rows": 10000,
+        "dtypes": {
+          "id2": "category",
+          "id4": "int32",
+          "r2": "float64"
+        },
+        "max_abs_r2_error": 1.5178830414797062e-18,
+        "max_abs_r_magnitude_error": 3.729655473350135e-17,
+        "vs_exact_rational": {
+          "max_abs_r2_error": 2.168404344971009e-19,
+          "max_abs_r_magnitude_error": 6.938893903907228e-18
+        }
+      }
+    },
+    "duckdb": {
+      "ms": 124.712625,
+      "validation": {
+        "matches": "polars",
+        "rows": 10000,
+        "dtypes": {
+          "id2": "category",
+          "id4": "int32",
+          "r2": "float64"
+        },
+        "max_abs_r2_error": 4.336808689942018e-18,
+        "max_abs_r_magnitude_error": 9.020562075079397e-17,
+        "vs_exact_rational": {
+          "max_abs_r2_error": 4.336808689942018e-18,
+          "max_abs_r_magnitude_error": 9.71445146547012e-17
+        }
+      }
+    },
+    "pyarrow": {
+      "ms": 355.716208,
+      "validation": {
+        "matches": "polars",
+        "rows": 10000,
+        "dtypes": {
+          "id2": "category",
+          "id4": "int32",
+          "r2": "float64"
+        },
+        "max_abs_r2_error": 1.5178830414797062e-18,
+        "max_abs_r_magnitude_error": 3.729655473350135e-17,
+        "vs_exact_rational": {
+          "max_abs_r2_error": 2.168404344971009e-19,
+          "max_abs_r_magnitude_error": 6.938893903907228e-18
+        }
+      }
+    }
+  },
+  "rounds": [
+    {
+      "order": [
+        "metal",
+        "pyarrow",
+        "duckdb"
+      ],
+      "arms": {
+        "metal": {
+          "ms": 86.913416,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 1,
+            "gpu_dispatches": 1,
+            "gpu_time_ns": 60202375,
+            "native_allocations": 0,
+            "cached_reuses": 8,
+            "host_wait_ns": 60991500,
+            "host_fill_bytes": 687680
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 4,
+            "imported_bytes": 1300000000,
+            "unregistered_imports": 4,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_peak_bytes": 1700823040,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "pyarrow": {
+          "ms": 347.994208,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "duckdb": {
+          "ms": 119.639791,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 3.7947076036992655e-18,
+            "max_abs_r_magnitude_error": 9.280770596475918e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 3.3610267347050637e-18,
+              "max_abs_r_magnitude_error": 9.627715291671279e-17
+            }
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "metal",
+        "pyarrow"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 120.055042,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 4.7704895589362195e-18,
+            "max_abs_r_magnitude_error": 9.540979117872439e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 4.336808689942018e-18,
+              "max_abs_r_magnitude_error": 9.8879238130678e-17
+            }
+          }
+        },
+        "metal": {
+          "ms": 86.664042,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 1,
+            "gpu_dispatches": 1,
+            "gpu_time_ns": 59335250,
+            "native_allocations": 0,
+            "cached_reuses": 8,
+            "host_wait_ns": 60155750,
+            "host_fill_bytes": 687680
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 4,
+            "imported_bytes": 1300000000,
+            "unregistered_imports": 4,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_peak_bytes": 1700823040,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "pyarrow": {
+          "ms": 354.076,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "pyarrow",
+        "metal"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 114.982875,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 5.637851296924623e-18,
+            "max_abs_r_magnitude_error": 8.847089727481716e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 4.336808689942018e-18,
+              "max_abs_r_magnitude_error": 9.324138683375338e-17
+            }
+          }
+        },
+        "pyarrow": {
+          "ms": 345.2945,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "metal": {
+          "ms": 83.908,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 1,
+            "gpu_dispatches": 1,
+            "gpu_time_ns": 61012333,
+            "native_allocations": 0,
+            "cached_reuses": 8,
+            "host_wait_ns": 61535292,
+            "host_fill_bytes": 687680
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 4,
+            "imported_bytes": 1300000000,
+            "unregistered_imports": 4,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_peak_bytes": 1700823040,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "metal",
+        "duckdb"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 350.35,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "metal": {
+          "ms": 85.35025,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 1,
+            "gpu_dispatches": 1,
+            "gpu_time_ns": 61092957,
+            "native_allocations": 0,
+            "cached_reuses": 8,
+            "host_wait_ns": 61800750,
+            "host_fill_bytes": 687680
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 4,
+            "imported_bytes": 1300000000,
+            "unregistered_imports": 4,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_peak_bytes": 1700823040,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "duckdb": {
+          "ms": 117.82825,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 6.288372600415926e-18,
+            "max_abs_r_magnitude_error": 9.367506770274758e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 4.7704895589362195e-18,
+              "max_abs_r_magnitude_error": 1.0061396160665481e-16
+            }
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "metal",
+        "duckdb",
+        "pyarrow"
+      ],
+      "arms": {
+        "metal": {
+          "ms": 87.72225,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 1,
+            "gpu_dispatches": 1,
+            "gpu_time_ns": 60209041,
+            "native_allocations": 0,
+            "cached_reuses": 8,
+            "host_wait_ns": 61200000,
+            "host_fill_bytes": 687680
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 4,
+            "imported_bytes": 1300000000,
+            "unregistered_imports": 4,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_peak_bytes": 1700823040,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "duckdb": {
+          "ms": 116.482166,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 4.9873299934333204e-18,
+            "max_abs_r_magnitude_error": 8.673617379884035e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 4.336808689942018e-18,
+              "max_abs_r_magnitude_error": 9.367506770274758e-17
+            }
+          }
+        },
+        "pyarrow": {
+          "ms": 359.125834,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "duckdb",
+        "metal"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 348.144959,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        },
+        "duckdb": {
+          "ms": 114.757125,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 4.553649124439119e-18,
+            "max_abs_r_magnitude_error": 9.367506770274758e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 4.119968255444917e-18,
+              "max_abs_r_magnitude_error": 8.370040771588094e-17
+            }
+          }
+        },
+        "metal": {
+          "ms": 81.441125,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 1,
+            "gpu_dispatches": 1,
+            "gpu_time_ns": 58778541,
+            "native_allocations": 0,
+            "cached_reuses": 8,
+            "host_wait_ns": 59502042,
+            "host_fill_bytes": 687680
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 4,
+            "imported_bytes": 1300000000,
+            "unregistered_imports": 4,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_peak_bytes": 1700823040,
+          "validation": {
+            "matches": "polars",
+            "rows": 10000,
+            "dtypes": {
+              "id2": "category",
+              "id4": "int32",
+              "r2": "float64"
+            },
+            "max_abs_r2_error": 1.5178830414797062e-18,
+            "max_abs_r_magnitude_error": 3.729655473350135e-17,
+            "vs_exact_rational": {
+              "max_abs_r2_error": 2.168404344971009e-19,
+              "max_abs_r_magnitude_error": 6.938893903907228e-18
+            }
+          }
+        }
+      }
+    }
+  ],
+  "duckdb_plan": "\u256d\u2500 Projection \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Projections: id2, id4, r2        \u2502\n\u2502 ~99,999,999 rows                 \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n\u256d\u2500 Hash Group By \u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Groups: #0, #1                   \u2502\n\u2502 Aggregates: corr(#2, #3)         \u2502\n\u2502 ~99,999,999 rows                 \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n\u256d\u2500 Projection \u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Projections: id2, id4,           \u2502\n\u2502              CAST(v1 AS DOUBLE), \u2502\n\u2502              CAST(v2 AS DOUBLE)  \u2502\n\u2502 ~100,000,000 rows                \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n\u256d\u2500 Pandas Scan \u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Function: PANDAS_SCAN            \u2502\n\u2502 Projections: id2, id4, v1, v2    \u2502\n\u2502 ~100,000,000 rows                \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n",
+  "median_ms": {
+    "metal": 86.007146,
+    "duckdb": 117.155208,
+    "pyarrow": 349.2474795
+  },
+  "completed_at_utc": "2026-11-07T01:33:27.923879+00:00"
+}
