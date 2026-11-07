@@ -126,3 +126,51 @@ kernel void ma_lookup_validity(constant MALeftLookupParams& p [[buffer(0)]],
         if (positions[first + bit] >= 0) bits |= uchar(1u << bit);
     valid[byte] = bits;
 }
+
+// Selection uses one word per 32 probe rows. The subsequent exclusive scan
+// establishes a stable output base without materializing a row permutation.
+kernel void ma_inner_gather_count(constant MALeftLookupParams& p [[buffer(0)]],
+                                  device const MAChunk* probe [[buffer(1)]],
+                                  device const MAChunk* build [[buffer(2)]],
+                                  device const uint* index [[buffer(3)]],
+                                  device uint* words [[buffer(4)]],
+                                  device ulong* counts [[buffer(5)]],
+                                  uint row [[thread_position_in_grid]],
+                                  ushort lane [[thread_index_in_simdgroup]]) {
+    const bool matched = row < p.probe_rows && ma_lookup_match(p, probe, build, index, row) >= 0;
+    const uint bits = uint(ulong(simd_ballot(matched)));
+    if (lane == 0 && row < p.probe_rows) {
+        words[row / 32] = bits;
+        counts[row / 32] = popcount(bits);
+    }
+}
+
+// Re-probe once for each selected row and immediately gather every payload.
+// Integer loads/stores preserve all float bits, including NaNs and signed zero.
+kernel void ma_inner_gather_payloads(constant MAInnerGatherParams& p [[buffer(0)]],
+                                     device const MAChunk* probe [[buffer(1)]],
+                                     device const MAChunk* build [[buffer(2)]],
+                                     device const uint* index [[buffer(3)]],
+                                     device const uint* words [[buffer(4)]],
+                                     device const ulong* offsets [[buffer(5)]],
+                                     device const MAInnerGatherColumn* columns [[buffer(6)]],
+                                     uint row [[thread_position_in_grid]]) {
+    if (row >= p.lookup.probe_rows) return;
+    const uint mask = words[row / 32], bit = 1u << (row % 32);
+    if (!(mask & bit)) return;
+    const ulong target = offsets[row / 32] + popcount(mask & (bit - 1u));
+    const ulong matched = ulong(ma_lookup_match(p.lookup, probe, build, index, row));
+    for (uint column = 0; column < p.columns; ++column) {
+        const MAInnerGatherColumn descriptor = columns[column];
+        const ulong source = descriptor.side ? matched : ulong(row);
+        device const MAChunk* chunks = (device const MAChunk*)descriptor.chunks;
+        const MAChunk chunk = chunks[descriptor.count == 1 ? 0 : ma_find(chunks, descriptor.count, source)];
+        const ulong local = source - chunk.first;
+        switch (descriptor.width) {
+        case 1: descriptor.output[target] = chunk.values[local]; break;
+        case 2: ((device ushort*)descriptor.output)[target] = ((device const ushort*)chunk.values)[local]; break;
+        case 4: ((device uint*)descriptor.output)[target] = ((device const uint*)chunk.values)[local]; break;
+        case 8: ((device ulong*)descriptor.output)[target] = ((device const ulong*)chunk.values)[local]; break;
+        }
+    }
+}

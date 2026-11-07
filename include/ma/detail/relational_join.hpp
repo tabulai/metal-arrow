@@ -13,4 +13,11 @@ inline constexpr const char* bounded_lookup_key = "int32 build key outside decla
 LookupBuffers left_lookup_i64(ma_context*, const ChunkedView& probe, const ChunkedView& build,
                               const ChunkedView* payload = nullptr);
 LookupBuffers left_lookup_i32(ma_context*, const ChunkedView& probe, const ChunkedView& build, uint32_t cardinality);
+struct InnerGatherBuffers {
+    uint64_t rows = 0;
+    std::vector<BufferPtr> values;
+};
+InnerGatherBuffers inner_gather_i32(ma_context*, const ChunkedView& probe, const ChunkedView& build,
+                                    uint32_t cardinality, const std::vector<ChunkedView>& payloads,
+                                    const uint32_t* sides);
 } // namespace ma::detail::gpu

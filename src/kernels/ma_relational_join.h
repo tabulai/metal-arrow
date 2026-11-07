@@ -24,4 +24,26 @@ struct MALeftLookupParams {
 #ifndef __METAL_VERSION__
 static_assert(sizeof(MALeftLookupParams) == 48);
 #endif
+
+struct MAInnerGatherParams {
+    MALeftLookupParams lookup;
+    ma_u32 columns;
+    ma_u32 reserved;
+};
+struct MAInnerGatherColumn {
+    ma_address chunks;
+#ifdef __METAL_VERSION__
+    device uchar* output;
+#else
+    ma_u64 output;
+#endif
+    ma_u32 count;
+    ma_u32 width;
+    ma_u32 side;
+    ma_u32 reserved;
+};
+#ifndef __METAL_VERSION__
+static_assert(sizeof(MAInnerGatherParams) == 56);
+static_assert(sizeof(MAInnerGatherColumn) == 32);
+#endif
 #endif

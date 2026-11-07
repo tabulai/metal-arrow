@@ -18,6 +18,8 @@ namespace {
 } // namespace
 LookupBuffers left_lookup_i64(ma_context*, const ChunkedView&, const ChunkedView&, const ChunkedView*) { disabled(); }
 LookupBuffers left_lookup_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t) { disabled(); }
+InnerGatherBuffers inner_gather_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t,
+                                    const std::vector<ChunkedView>&, const uint32_t*) { disabled(); }
 relational::GroupOutput group_sum_codes_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t) {
     disabled();
 }

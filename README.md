@@ -156,10 +156,12 @@ The right key must be unique, including at most one null. Null keys match,
 and left joins fill unmatched right payloads with missing values. Results
 follow left row order, retain the left key once and suffix overlapping
 payload names. Categories keep their source dictionaries. Each call takes
-fresh snapshots of both keys, computes matches on Metal, then gathers
-the payloads with pandas or Arrow on the CPU. A pandas left join can share
-left payload blocks through copy-on-write. Arrow tables and streams are
-also accepted, and `output="arrow"` is the default.
+fresh snapshots of both keys. Eligible pandas inner joins also snapshot
+fixed-width payloads, compact matches on the GPU and fuse lookup with gathering
+all output columns. A sequential output copy produces writable pandas storage.
+Other joins use pandas or Arrow payload gathering; a pandas left join can share
+left blocks through copy-on-write. Arrow tables and streams are also accepted,
+and `output="arrow"` is the default.
 
 The single-key grouped sum takes one int64 key and one int64 value. It drops null keys,
 emits groups in first-observed order and sums valid values, yielding zero

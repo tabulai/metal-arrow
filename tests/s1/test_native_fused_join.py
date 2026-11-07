@@ -1,0 +1,192 @@
+"""Direct ABI checks for stable fused inner gathering of fixed-width payloads."""
+import ctypes as c
+import gc
+import unittest
+
+import numpy as np
+import pyarrow as pa
+
+from test_native_gpu import ExecutionInfo
+from test_native_selection import AUTO, CPU, EINVAL, ENOTSUP, EOOM, GPU
+from test_native_table import NativeTableCase
+
+
+def chunks(values, cuts=()):
+    if not isinstance(values, pa.Array):
+        values = pa.array(values, type=pa.int32())
+    # Exercise nonzero foreign offsets and repeated empty chunks independently.
+    extended = pa.concat_arrays([pa.array([0], values.type), values, pa.array([0], values.type)])
+    edges = [0, *sorted(cut for cut in cuts if cut <= len(values)), len(values)]
+    return pa.chunked_array([extended.slice(1 + a, b - a) for a, b in zip(edges, edges[1:])], values.type)
+
+
+class NativeFusedJoinTests(NativeTableCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        v, p = c.c_void_p, c.POINTER
+        cls.lib.ma_chunked_inner_gather_i32.argtypes = [v, v, v, c.c_uint32, p(v), p(c.c_uint32),
+                                                       c.c_uint32, c.c_int, p(v)]
+        cls.lib.ma_chunked_inner_gather_i32.restype = c.c_int
+        cls.lib.ma_context_execution_info.argtypes = [v, p(ExecutionInfo)]
+        cls.lib.ma_context_execution_info.restype = c.c_int
+
+    def call(self, probe, build, payloads, sides, cardinality, route=GPU, expected=0):
+        out = c.c_void_p(17)
+        status = self.lib.ma_chunked_inner_gather_i32(
+            self.context, probe, build, cardinality, (c.c_void_p * len(payloads))(*payloads),
+            (c.c_uint32 * len(sides))(*sides), len(payloads), route, c.byref(out))
+        self.assertEqual(status, expected, self.diagnostic())
+        if expected:
+            self.assertEqual(out.value, 17)
+        else:
+            self.tables.append(out.value)
+        return out.value
+
+    def gpu(self):
+        if self.storage_kind != 2:
+            self.skipTest("fused route needs Metal; refusal tests cover CPU-only builds")
+
+    def counters(self):
+        info = ExecutionInfo(c.sizeof(ExecutionInfo), 1)
+        self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
+        return info
+
+    def test_mixed_widths_bits_chunks_and_stable_partial_words(self):
+        self.gpu()
+        for length in (0, 1, 31, 32, 33, 255, 256, 257, 8193):
+            with self.subTest(length=length):
+                left = [None if row % 31 == 2 else row % 19 - 1 for row in range(length)]
+                right = [13, None, 2, 16, 0, 6, 9, 3, 11, 1]
+                a = self.native_chunks(chunks(left, (0, 1, 31, 31, 97)), "left_key")
+                b = self.native_chunks(chunks(right, (0, 3, 3, 9)), "right_key")
+                inputs, handles, sides, fields = [], [], [], []
+                for column in range(13):
+                    side = column % 2
+                    count = len(right) if side else length
+                    dtype = (np.int8, np.uint16, np.int32, np.float64)[column % 4]
+                    if dtype == np.float64:
+                        bits = np.resize(np.array([0x8000000000000000, 0x7ff8000000000123,
+                                                   0x7ff0000000000000, 0xfff0000000000000,
+                                                   0x0000000000000001], dtype=np.uint64), count)
+                        data = bits.view(np.float64)
+                    else:
+                        data = (np.arange(count, dtype=np.int64) % 117 - (1 if dtype == np.int8 else 0)).astype(dtype)
+                    array = pa.array(data, from_pandas=False)
+                    field = pa.field(f"p{column}", array.type, nullable=False, metadata={b"source": str(column).encode()})
+                    inputs.append(array)
+                    fields.append(field)
+                    handles.append(self.import_chunked(chunks(array, (0, column + 1, column + 1, 65)), field))
+                    sides.append(side)
+                before = self.counters()
+                table = self.call(a, b, handles, sides, 21)
+                after = self.counters()
+                actual, _ = self.read_stream(table)
+                mapping = {key: row for row, key in enumerate(right)}
+                selected = [row for row, key in enumerate(left) if key in mapping]
+                matched = [mapping[left[row]] for row in selected]
+                self.assertEqual(actual.num_rows, len(selected))
+                self.assertTrue(actual.schema.equals(pa.schema(fields), check_metadata=True))
+                self.assertEqual(after.gpu_operations - before.gpu_operations, 1)
+                if selected:
+                    self.assertEqual(after.gpu_command_buffers - before.gpu_command_buffers, 3)
+                    self.assertEqual(after.gpu_dispatches - before.gpu_dispatches, 6)
+                for column, values in enumerate(inputs):
+                    expected = values.take(pa.array(matched if sides[column] else selected, type=pa.int64()))
+                    output = actual.column(column).combine_chunks()
+                    self.assertEqual(output.null_count, 0)
+                    expected_bytes = b"" if not len(expected) else expected.buffers()[1].to_pybytes()
+                    actual_bytes = b"" if not len(output) else output.buffers()[1].to_pybytes()
+                    self.assertEqual(actual_bytes, expected_bytes, column)
+
+    def test_empty_build_no_matches_and_zero_payloads(self):
+        self.gpu()
+        for left, right, domain in (([], [], 1), ([None, 0], [], 1), ([7, 9], [0, 1], 3)):
+            a, b = self.native_chunks(chunks(left)), self.native_chunks(chunks(right))
+            payload = self.native_chunks(chunks(np.arange(len(left), dtype=np.int32)))
+            result = self.call(a, b, [payload], [0], domain)
+            table, _ = self.read_stream(result)
+            self.assertEqual((table.num_rows, table.num_columns), (0, 1))
+        a, b = self.native_chunks(chunks([0, 1, 0])), self.native_chunks(chunks([0]))
+        result = self.call(a, b, [], [], 1)
+        info = self.table_info(result)
+        self.assertEqual((info.num_rows, info.num_columns), (2, 0))
+
+    def test_routes_payload_eligibility_and_argument_sentinels(self):
+        a = self.native_chunks(chunks([0, 1]))
+        b = self.native_chunks(chunks([0, 1]))
+        for route in (CPU, AUTO):
+            self.call(a, b, [a], [0], 3, route, ENOTSUP)
+        self.call(a, b, [a], [0], 3, 99, EINVAL)
+        if self.storage_kind != 2:
+            self.call(a, b, [a], [0], 3, GPU, ENOTSUP)
+        self.call(a, b, [a], [2], 3, GPU, EINVAL)
+        self.call(a, b, [a] * 33, [0] * 33, 3, GPU, ENOTSUP)
+        self.call(a, b, [None], [0], 3, GPU, EINVAL)
+        self.call(a, b, [a], [0], 0, GPU, ENOTSUP)
+        short = self.native_chunks(chunks([0]))
+        self.call(a, b, [short], [0], 3, GPU, EINVAL)
+        for array in (pa.array([0, None], pa.int32()), pa.array([True, False]),
+                      pa.array(["a", "b"]), pa.array([b"abc", b"def"], pa.binary(3)),
+                      pa.array(["a", "b"]).dictionary_encode()):
+            value = self.native_chunks(pa.chunked_array([array]))
+            self.call(a, b, [value], [0], 3, GPU, ENOTSUP)
+        out = c.c_void_p(17)
+        self.assertEqual(self.lib.ma_chunked_inner_gather_i32(self.context, a, b, 3, None, None, 1,
+                                                             GPU, c.byref(out)), EINVAL)
+        self.assertEqual(out.value, 17)
+        self.assertEqual(self.lib.ma_chunked_inner_gather_i32(self.context, a, b, 3, None, None, 0,
+                                                             GPU, None), EINVAL)
+
+    def test_complete_build_validation_with_empty_probe(self):
+        self.gpu()
+        a = self.native_chunks(chunks([]))
+        for right, message in (([0, 0], "unique build keys"), ([None, None], "unique build keys"),
+                               ([0, -1], "outside declared dense domain"), ([0, 5], "outside declared dense domain")):
+            b = self.native_chunks(chunks(right, (1, 1)))
+            self.call(a, b, [], [], 5, GPU, ENOTSUP)
+            self.assertIn(message, self.diagnostic())
+
+    def test_snapshots_and_output_survive_all_native_owners(self):
+        self.gpu()
+        key = np.array([1, 0, 1], np.int32)
+        values = np.array([-1, 127, -128], np.int8)
+        a = self.native_chunks(pa.chunked_array([pa.array(key)]))
+        b = self.native_chunks(chunks([0, 1]))
+        payload = self.native_chunks(pa.chunked_array([pa.array(values)]))
+        key[:] = 5
+        values[:] = 0
+        result = self.call(a, b, [payload], [0], 3)
+        actual, _ = self.read_stream(result)
+        for handle in self.tables:
+            self.lib.ma_table_release(handle)
+        self.tables.clear()
+        for handle in list(self.collections):
+            self.drop_collection(handle)
+        for handle in list(self.columns):
+            self.drop_column(handle)
+        for handle in list(self.contexts):
+            self.drop_context(handle)
+        gc.collect()
+        self.assertEqual(actual.column(0).to_pylist(), [-1, 127, -128])
+        self.assertFalse(actual.column(0).chunk(0).buffers()[1].is_mutable)
+
+    def test_output_reservation_failure_rolls_back(self):
+        self.gpu()
+        left = chunks(np.zeros(8193, np.int32))
+        right = chunks([0])
+        payload = chunks(pa.array(np.arange(8193, dtype=np.int64)))
+        self.native_chunks(left)
+        self.native_chunks(right)
+        self.native_chunks(payload)
+        self.context = self.new_context(self.memory().owned + (256 << 10))
+        a, b, values = self.native_chunks(left), self.native_chunks(right), self.native_chunks(payload)
+        before = self.memory().owned
+        self.call(a, b, [values] * 16, [0] * 16, 1, GPU, EOOM)
+        after = self.memory()
+        self.assertEqual(after.owned, before)
+        self.assertEqual((after.reserved, after.scratch), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -245,6 +245,60 @@ extern "C" ma_status ma_chunked_left_lookup_i64(ma_context* context, const ma_ch
     });
 }
 
+extern "C" ma_status ma_chunked_inner_gather_i32(ma_context* context, const ma_chunked_column* probe,
+                                                 const ma_chunked_column* build, uint32_t cardinality,
+                                                 const ma_chunked_column* const* payloads, const uint32_t* sides,
+                                                 uint32_t num_payloads, ma_execution execution, ma_table** out) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!out || (num_payloads && (!payloads || !sides)))
+            throw Error(MA_EINVAL, "invalid fused inner gather pointers");
+        const bool on_gpu = cpu::gpu_route(execution);
+        if (!on_gpu) throw Error(MA_ENOTSUP, "fused inner gather requires GPU execution");
+        if (num_payloads > 32) throw Error(MA_ENOTSUP, "fused inner gather supports at most 32 payloads");
+        const auto left = chunked_data(probe, context), right = chunked_data(build, context);
+        for (const auto* column : {&left, &right}) {
+            const auto& type = *column->schema;
+            if (type.format != "i" || type.dictionary || extension(type))
+                throw Error(MA_ENOTSUP, "dense left lookup requires plain int32 keys");
+        }
+        const uint64_t left_rows = left.offsets->back(), right_rows = right.offsets->back();
+        if (left_rows > UINT32_MAX || right_rows > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "dense left lookup supports fewer than 2^32 rows per side");
+        if (!cardinality || uint64_t(cardinality) > 2 * right_rows + 1)
+            throw Error(MA_ENOTSUP, "dense left lookup cardinality must be in [1, 2*build_rows+1]");
+        std::vector<ChunkedView> columns;
+        columns.reserve(num_payloads);
+        for (uint32_t index = 0; index < num_payloads; ++index) {
+            if (sides[index] > 1) throw Error(MA_EINVAL, "fused inner gather side must be 0 or 1");
+            const auto column = chunked_data(payloads[index], context);
+            if (static_cast<uint64_t>(column.offsets->back()) != (sides[index] ? right_rows : left_rows))
+                throw Error(MA_EINVAL, "fused inner gather payload row count differs from its side");
+            const auto& type = *column.schema;
+            const auto width = type.layout.byte_width;
+            if (type.layout.kind != LayoutKind::Fixed || type.dictionary || extension(type) ||
+                (width != 1 && width != 2 && width != 4 && width != 8))
+                throw Error(MA_ENOTSUP, "fused inner gather requires plain fixed-width 1, 2, 4 or 8 byte payloads");
+            for (const auto& chunk : *column.chunks)
+                if (chunk->null_count) throw Error(MA_ENOTSUP, "fused inner gather requires non-null payloads");
+            columns.push_back(column);
+        }
+        auto result = gpu::inner_gather_i32(context, left, right, cardinality, columns, sides);
+        auto schema = std::make_shared<Schema>();
+        schema->format = "+s";
+        schema->layout.kind = LayoutKind::Struct;
+        std::vector<ChunkedPtr> outputs;
+        outputs.reserve(num_payloads);
+        for (uint32_t index = 0; index < num_payloads; ++index) {
+            auto array = result_array(context, columns[index].schema, result.rows, 0, nullptr,
+                                      std::move(result.values[index]));
+            schema->children.push_back(columns[index].schema);
+            outputs.push_back(make_chunked(context, columns[index].schema, {std::move(array)}));
+        }
+        *out = make_table(context, std::move(schema), std::move(outputs), result.rows, {}).release();
+    });
+}
+
 extern "C" ma_status ma_chunked_left_gather_i64(ma_context* context, const ma_chunked_column* probe,
                                                 const ma_chunked_column* build, const ma_chunked_column* payload,
                                                 ma_execution execution, ma_column** out) {

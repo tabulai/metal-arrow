@@ -1,5 +1,6 @@
 """Full-payload joins checked against pandas with independent key dictionaries."""
 from pathlib import Path
+import gc
 import sys
 import unittest
 from unittest.mock import patch
@@ -170,7 +171,181 @@ class JoinUniqueTest(unittest.TestCase):
                 for how in ("inner", "left"):
                     got = ma.join_unique(a, b, "k", how=how, output="pandas", execution=route)
                     pd.testing.assert_frame_equal(got, expected(a, b, how))
-                self.assertEqual(called.call_count, 2)
+                fused = route == "gpu" and hasattr(ma.get_context().lib, "ma_chunked_inner_gather_i32")
+                self.assertEqual(called.call_count, 1 if fused else 2)
+
+    def test_batched_fixed_width_inner_preserves_bits_and_categories(self):
+        def frame(keys, prefix):
+            n = len(keys)
+            i = np.arange(n)
+            # Cover every supported storage width, signedness, and float bits
+            # that ordinary numeric equality cannot distinguish.
+            data = {
+                "k": np.asarray(keys, dtype=np.int32),
+                prefix + "i8": (i % 127 - 63).astype(np.int8),
+                prefix + "u16": (65000 + i % 500).astype(np.uint16),
+                prefix + "i32": (i * -31).astype(np.int32),
+                prefix + "i64": np.iinfo(np.int64).min + i.astype(np.int64),
+                prefix + "u64": np.uint64(1 << 63) + i.astype(np.uint64),
+                prefix + "f32": np.resize(np.array([0x80000000, 0x7f800000, 0xff800000,
+                                                      0x7fc000ab, 0x3fa00000], np.uint32), n).view(np.float32),
+                prefix + "f64": np.resize(np.array([0x8000000000000000, 0x7ff0000000000000,
+                                                      0xfff0000000000000, 0x7ff80000000000ab,
+                                                      0x3ff4000000000000], np.uint64), n).view(np.float64),
+            }
+            for width, count in ((8, 3), (16, 131), (32, 32769)):
+                labels = pd.Index([f"{prefix}{j}" for j in range(count)])
+                data[prefix + f"cat{width}"] = pd.Categorical.from_codes(
+                    np.resize([-1, 0, count - 1, 1], n), labels, ordered=True)
+            return pd.DataFrame(data, index=np.arange(n)[::-1] + 70)
+
+        left = frame(np.resize([3, 2, 0, 5, -1, 3, 4], 515), "l_")
+        right = frame([4, 0, 2, 1, 3], "r_")
+        want = expected(left, right, "inner")
+        for route in routes():
+            with self.subTest(route=route):
+                got = ma.join_unique(left, right, "k", output="pandas", execution=route)
+                pd.testing.assert_frame_equal(got, want, check_exact=True)
+                for name in ("l_f32", "r_f32", "l_f64", "r_f64"):
+                    bits = np.uint32 if name.endswith("32") else np.uint64
+                    np.testing.assert_array_equal(got[name].to_numpy().view(bits),
+                                                  want[name].to_numpy().view(bits))
+                for name in ("l_cat8", "r_cat8", "l_cat16", "r_cat16", "l_cat32", "r_cat32"):
+                    source = left if name.startswith("l_") else right
+                    self.assertEqual(got[name].dtype, source[name].dtype)
+                    self.assertEqual(got[name].cat.codes.dtype, source[name].cat.codes.dtype)
+
+    def test_fused_gpu_is_used_for_eligible_inner_and_auto(self):
+        context = ma.get_context()
+        native = getattr(context.lib, "ma_chunked_inner_gather_i32", None)
+        if not context.metal or native is None:
+            self.skipTest("requires the optional fused Metal inner-gather entry point")
+        left = pd.DataFrame({"k": np.resize(np.array([3, -1, 1, 3, 0], np.int32), 1027),
+                             "v": np.arange(1027, dtype=np.float64),
+                             "cat": pd.Categorical(np.resize(["a", None, "b"], 1027))})
+        right = pd.DataFrame({"k": np.array([3, 0, 2], np.int32),
+                              "w": np.array([9, 8, 7], np.uint16)})
+        for route in ("gpu", "auto", None):
+            with self.subTest(route=route), patch.object(context.lib, "ma_chunked_inner_gather_i32", wraps=native) as called:
+                before = context.counters()
+                got = ma.join_unique(left, right, "k", output="pandas", execution=route)
+                after = context.counters()
+                pd.testing.assert_frame_equal(got, expected(left, right, "inner"), check_exact=True)
+                self.assertEqual(called.call_count, 1)
+                self.assertGreater(after["gpu_dispatches"], before["gpu_dispatches"])
+
+    def test_inner_outputs_are_writable_independent_and_keep_source_categories(self):
+        for route in routes():
+            left = pd.DataFrame({"k": np.array([2, 1, 2, 0], np.int32),
+                                 "v": np.array([7, 8, 9, 10], np.int32),
+                                 "cat": pd.Categorical(["b", "a", None, "b"],
+                                                       categories=["unused", "a", "b"], ordered=True)})
+            right = pd.DataFrame({"k": np.array([2, 0], np.int32),
+                                  "v": np.array([2.5, -0.0], np.float64),
+                                  "cat": pd.Categorical(["x", None], categories=["y", "x"], ordered=True)})
+            want = expected(left, right, "inner")
+            got = ma.join_unique(left, right, "k", output="pandas", execution=route)
+            for column, source, original in (("k", left, "k"), ("v_x", left, "v"), ("v_y", right, "v")):
+                self.assertFalse(np.shares_memory(got[column].to_numpy(), source[original].to_numpy()))
+            left.loc[0, ["k", "v", "cat"]] = [0, 111, "a"]
+            right.loc[0, ["k", "v", "cat"]] = [1, 222., "y"]
+            pd.testing.assert_frame_equal(got, want, check_exact=True)
+            # Exercise output writes before and after input destruction and
+            # another native call, which may reuse cached native allocations.
+            got.loc[0, ["v_x", "v_y", "cat_x", "cat_y"]] = [17, 18., "unused", "y"]
+            self.assertEqual(left.loc[0, "v"], 111)
+            self.assertEqual(right.loc[0, "v"], 222.)
+            want.loc[0, ["v_x", "v_y", "cat_x", "cat_y"]] = [17, 18., "unused", "y"]
+            del left, right
+            gc.collect()
+            replacement = pd.DataFrame({"k": np.arange(11, dtype=np.int32), "p": np.arange(11, dtype=np.int64)})
+            ma.join_unique(replacement, replacement, "k", output="pandas", execution=route)
+            pd.testing.assert_frame_equal(got, want, check_exact=True)
+            got.loc[0, "v_y"] = 19.
+            self.assertEqual(got.loc[0, "v_y"], 19.)
+
+    def test_readonly_strided_payloads_and_no_matches(self):
+        def readonly(values):
+            values.flags.writeable = False
+            return values
+
+        left = pd.DataFrame({"k": readonly(np.arange(18, dtype=np.int32)[::2]),
+                             "v": readonly(np.arange(18, dtype=np.float64)[::2])}, copy=False)
+        right = pd.DataFrame({"k": readonly(np.array([4, 0, 8, 2], np.int32)),
+                              "w": readonly(np.arange(8, dtype=np.int16)[::2]),
+                              "cat": pd.Categorical(["x", None, "y", "x"], categories=["y", "unused", "x"])}, copy=False)
+        original_left, original_right = left.copy(deep=True), right.copy(deep=True)
+        for route in routes():
+            for a, b in ((left, right), (left.assign(k=left.k + 100), right),
+                         (left.iloc[:0], right), (left, right.iloc[:0])):
+                with self.subTest(route=route, left=len(a), right=len(b)):
+                    got = ma.join_unique(a, b, "k", output="pandas", execution=route)
+                    pd.testing.assert_frame_equal(got, expected(a, b, "inner"), check_exact=True)
+                    if len(got):
+                        got.loc[0, ["v", "w", "cat"]] = [91., 92, "unused"]
+        pd.testing.assert_frame_equal(left, original_left)
+        pd.testing.assert_frame_equal(right, original_right)
+
+    def test_extension_payloads_nullable_keys_and_left_join_fallback(self):
+        left = pd.DataFrame({"k": pd.array([None, 2, 1, None, 7], dtype="Int32"),
+                             "v": pd.array([1, None, 3, 4, 5], dtype="Int16"),
+                             "tag": pd.array(["a", None, "b", "a", "c"], dtype="string"),
+                             "flag": pd.array([True, False, None, True, False], dtype="boolean")})
+        right = pd.DataFrame({"k": pd.array([1, None, 2], dtype="Int32"),
+                              "v": pd.array([2., None, 4.], dtype="Float64"),
+                              "when": pd.date_range("2024-01-01", periods=3, tz="UTC")})
+        for route in routes():
+            for how in ("inner", "left"):
+                got = ma.join_unique(left, right, "k", how=how, output="pandas", execution=route)
+                pd.testing.assert_frame_equal(got, expected(left, right, how), check_exact=True)
+
+    def test_wide_and_unsupported_payloads_remain_complete(self):
+        left = pd.DataFrame({"k": np.array([2, 0, 1, 2], np.int32),
+                             **{f"v{i}": np.arange(4, dtype=np.int32) + i for i in range(33)}})
+        right = pd.DataFrame({"k": np.array([2, 0], np.int32), "w": np.array([3., 4.])})
+        unusual = pd.DataFrame({"k": np.array([2, 0, 1, 2], np.int32),
+                                "flag": [True, False, True, False],
+                                "half": np.array([1., -0., np.nan, 3.], np.float16),
+                                "object": pd.Series([[1], None, {"a": 2}, [3]], dtype=object)})
+        for route in routes():
+            for frame in (left, unusual):
+                got = ma.join_unique(frame, right, "k", output="pandas", execution=route)
+                pd.testing.assert_frame_equal(got, expected(frame, right, "inner"), check_exact=True)
+
+    def test_right_dictionary_alignment_keeps_distinct_absent_labels(self):
+        # Large unused left dictionaries must not force unbounded dense lookup;
+        # different right-only labels must never collapse to one build key.
+        for count in (4, 8193):
+            labels = [f"label{i}" for i in range(count)]
+            left = pd.DataFrame({"k": pd.Categorical([labels[-1], None, labels[0], labels[-1], labels[1]],
+                                                       categories=labels, ordered=True),
+                                 "row": np.arange(5, dtype=np.int32)})
+            right = pd.DataFrame({"k": pd.Categorical(["absent-b", labels[-1], None, "absent-a"],
+                                                        categories=["absent-a", labels[-1], "unused", "absent-b"]),
+                                  "v": np.array([10, 20, 30, 40], np.int32)})
+            for route in routes():
+                for how in ("inner", "left"):
+                    with self.subTest(count=count, route=route, how=how):
+                        got = ma.join_unique(left, right, "k", how=how, output="pandas", execution=route)
+                        pd.testing.assert_frame_equal(got, expected(left, right, how), check_exact=True)
+                duplicate = pd.concat([right, right.iloc[[0]]], ignore_index=True)
+                for a in (left, left.iloc[:0]):
+                    with self.assertRaisesRegex(ma.NativeError, "unique build keys"):
+                        ma.join_unique(a, duplicate, "k", output="pandas", execution=route)
+
+    def test_sparse_inner_fallback_does_not_hide_duplicate_build_keys(self):
+        left = pd.DataFrame({"k": np.array([2**31-1, -2**31, 7, 2**31-1], np.int32),
+                             "v": np.array([1, 2, 3, 4], np.int8)})
+        right = pd.DataFrame({"k": np.array([-2**31, 2**31-1], np.int32),
+                              "w": np.array([7., 8.], np.float64)})
+        for route in routes():
+            got = ma.join_unique(left, right, "k", output="pandas", execution=route)
+            pd.testing.assert_frame_equal(got, expected(left, right, "inner"), check_exact=True)
+            for build in (right, pd.DataFrame({"k": np.array([1, 2], np.int32), "w": [7., 8.]})):
+                duplicate = pd.concat([build, build.iloc[[0]]], ignore_index=True)
+                for probe in (left, left.iloc[:0]):
+                    with self.assertRaisesRegex(ma.NativeError, "unique build keys"):
+                        ma.join_unique(probe, duplicate, "k", output="pandas", execution=route)
 
 
 if __name__ == "__main__":

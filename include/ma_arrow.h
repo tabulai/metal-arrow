@@ -267,6 +267,21 @@ ma_status ma_chunked_left_lookup_i32(ma_context*, const ma_chunked_column* probe
                                      const ma_chunked_column* build, uint32_t cardinality,
                                      ma_execution, ma_column** out);
 
+/* Stable unique-right inner join with a fused fixed-width payload gather.
+ * Keys obey the int32 lookup contract above, including null-key equality and
+ * full-build uniqueness checks when probe is empty. Each payload has the row
+ * count of probe (side 0) or build (side 1). Payloads must be plain, non-null
+ * fixed-width arrays of 1, 2, 4 or 8 bytes; floating payload bits are preserved.
+ * At most 32 payloads are accepted, in output order. The result has one owned
+ * chunk per field with the payload's schema, and follows original probe order.
+ * Only MA_EXECUTION_GPU is supported. Unsupported payloads/routes return
+ * MA_ENOTSUP; malformed pointers, side values or row counts return MA_EINVAL.
+ * Failure publishes no output. All inputs must remain alive for the call. */
+ma_status ma_chunked_inner_gather_i32(ma_context*, const ma_chunked_column* probe,
+                                      const ma_chunked_column* build, uint32_t cardinality,
+                                      const ma_chunked_column* const* payloads, const uint32_t* sides,
+                                      uint32_t num_payloads, ma_execution, ma_table** out);
+
 /* Unique left lookup with one int64 payload aligned by row to build. Returns
  * an unnamed nullable int64 column in probe order. Unmatched rows and null
  * payloads produce nulls. The same full-build uniqueness and null-key rules

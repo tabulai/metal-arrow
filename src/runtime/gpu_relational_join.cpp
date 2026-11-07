@@ -2,6 +2,8 @@
 #include "../kernels/ma_relational_join.h"
 #include "ma/detail/relational_join.hpp"
 
+#include <cstring>
+
 namespace ma::detail::gpu {
 namespace {
 BufferPtr build_index(ma_context* context, const ChunkedView& build, const Table& table,
@@ -111,5 +113,89 @@ LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, con
 LookupBuffers left_lookup_i32(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                               uint32_t cardinality) {
     return left_lookup(context, probe, build, nullptr, 4, cardinality);
+}
+
+InnerGatherBuffers inner_gather_i32(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
+                                    uint32_t cardinality, const std::vector<ChunkedView>& payloads,
+                                    const uint32_t* sides) {
+    const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();
+    require_gpu(context, std::max(probe_rows, build_rows));
+    InnerGatherBuffers result;
+    result.values.resize(payloads.size());
+    std::vector<MTL::Buffer*> resources;
+    const auto build_table = make_table(context, arrays_of(*build.chunks), build.offsets->data(), 4, resources);
+    MALeftLookupParams params{probe_rows, build_rows, cardinality, 0, build_table.count, 0, 0, 0, 4};
+    // The complete RHS is validated before any output allocation, even when
+    // the probe is empty. An invalid dense domain never reaches a probe.
+    auto index = build_index(context, build, build_table, resources, params);
+    if (!probe_rows || !build_rows) {
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    const auto probe_table = make_table(context, arrays_of(*probe.chunks), probe.offsets->data(), 4, resources);
+    params.probe_chunks = probe_table.count;
+    const uint64_t words = groups(probe_rows, 32);
+    auto selected = allocate(context, words * sizeof(uint32_t), Fill::unfilled);
+    auto offsets = allocate(context, (words + 1) * sizeof(uint64_t), Fill::unfilled);
+    {
+        auto counts = allocate(context, words * sizeof(uint64_t), Fill::unfilled);
+        auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+        const auto scan = prepare_scan(context, words);
+        Batch batch(context);
+        batch.use(resources);
+        batch.dispatch("ma_inner_gather_count", params,
+                       {bind_new(probe_table.entries, context), bind_new(build_table.entries, context),
+                        bind_new(index, context), bind_new(selected, context), bind_new(counts, context)},
+                       groups(probe_rows, MA_GPU_THREADS));
+        encode_scan(batch, context, scan, bind_new(counts, context), bind_new(offsets, context), bind_new(flags, context));
+        batch.commit_and_wait();
+        if (word(flags, context)) throw Error(MA_EBACKEND, "fused inner gather scan overflow");
+        std::memcpy(&result.rows, read(offsets.get(), context).data + words * sizeof(uint64_t), sizeof(result.rows));
+        if (result.rows > probe_rows) throw Error(MA_EBACKEND, "fused inner gather selected count exceeds probe rows");
+    }
+    if (!result.rows || payloads.empty()) {
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
+    // Reserve all result storage together. Inputs, descriptors and the dense
+    // index remain owned until the one batched gather has completed.
+    uint64_t capacity = 0;
+    std::vector<uint64_t> sizes;
+    for (const auto& payload : payloads) {
+        const auto bytes = cpu::multiply(result.rows, payload.schema->layout.byte_width, "inner gather size overflow");
+        sizes.push_back(bytes);
+        capacity = cpu::add(capacity, padded_capacity(bytes, context), "inner gather capacity overflow");
+    }
+    auto reservation = reserve(context, capacity);
+    std::vector<Table> tables;
+    std::vector<MAInnerGatherColumn> descriptors;
+    std::vector<MTL::Buffer*> written;
+    for (size_t column = 0; column < payloads.size(); ++column) {
+        const auto& payload = payloads[column];
+        const auto width = payload.schema->layout.byte_width;
+        tables.push_back(make_table(context, arrays_of(*payload.chunks), payload.offsets->data(), width, resources));
+        const auto& table = tables.back();
+        resources.push_back(resource(table.entries.get(), context));
+        result.values[column] = allocate_reserved(context, reservation, sizes[column], Fill::unfilled);
+        written.push_back(resource(result.values[column].get(), context));
+        descriptors.push_back({address(table.entries.get(), context), address(result.values[column].get(), context),
+                               table.count, static_cast<uint32_t>(width), sides[column], 0});
+    }
+    auto columns = allocate(context, descriptors.size() * sizeof(MAInnerGatherColumn), Fill::unfilled);
+    std::memcpy(mutable_data(columns.get()), descriptors.data(), descriptors.size() * sizeof(MAInnerGatherColumn));
+    {
+        Batch batch(context);
+        batch.use(resources);
+        batch.use(written, MTL::ResourceUsageWrite);
+        const MAInnerGatherParams gather{params, static_cast<uint32_t>(payloads.size()), 0};
+        batch.dispatch("ma_inner_gather_payloads", gather,
+                       {bind_new(probe_table.entries, context), bind_new(build_table.entries, context),
+                        bind_new(index, context), bind_new(selected, context), bind_new(offsets, context),
+                        bind_new(columns, context)}, groups(probe_rows, MA_GPU_THREADS));
+        batch.commit_and_wait();
+    }
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
 }
 } // namespace ma::detail::gpu
