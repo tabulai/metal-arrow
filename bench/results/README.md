@@ -38,6 +38,9 @@ and stock, distinguishing three-frame median crossover from reliable wins.
 The [application-metadata launch-order qualification](polars-relational/m4-max-2026-11-07-context-metadata.md)
 tests further startup scheduling against PR #18 and stock. It records the rejected
 prototype and confirms that reliable 1M crossover across both versions remains four frames.
+The [concurrent OS-version startup benchmark](polars-relational/m4-max-2026-11-07-context-concurrent.md)
+retains a small 1M first-use improvement against PR #19 after six predeclared checks.
+Reliable crossover across both versions remains four frames, and 16M comparisons are mixed.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
