@@ -23,6 +23,9 @@ dimension preparation and a separate ordinary-input staging control.
 The [direct snapshot benchmark](polars-relational/m4-max-2026-11-06-direct-snapshot.md)
 measures when ordinary mutable 1M- and 16M-row fact frames repay dimension preparation
 against PR #13 and stock on both Polars versions.
+The [startup and preparation benchmark](polars-relational/m4-max-2026-11-07-startup-preparation.md)
+profiles cold device selection and dimension import, then measures crossover
+against PR #14 and stock with the full cold cost on both versions.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
