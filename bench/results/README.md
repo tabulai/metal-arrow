@@ -1,5 +1,7 @@
 # Recorded evidence
 
+The November 7 M1 Ultra run measures all ten H2O group-by queries on merged commit `9736954`, from shared pandas input through pandas output. Metal Arrow recorded the lowest median in all 20 cases at 10M and 100M rows. All 492 reported outputs passed validation. [Complete comparison, raw samples and replay](h2o-merged-m1-ultra-2026-11-07/README.md)
+
 At 100M rows on the M1 Ultra, H2O Q9 took 86.01 ms with Metal Arrow, 117.16 ms with DuckDB and 349.25 ms with PyArrow, from a shared pandas frame to a pandas result. [Q9 timings at both scales, accuracy checks and replay](h2o-q9-pandas-m1-ultra-2026-11-06/README.md)
 
 On 100M rows from a prepared pandas 3.0.5 frame, the fused Metal paths took 11.81 ms for the single-key sum (Q1), 45.17 ms for three means (Q4) and 310.64 ms for three sums (Q5). DuckDB took 30.92, 74.92 and 496.33 ms. [Paired Q1/Q4/Q5 comparison, raw samples and replay](h2o-fused-q1-q4-q5-m1-ultra-2026-11-06/README.md)

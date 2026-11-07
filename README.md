@@ -561,28 +561,28 @@ because the patches target its internals.
 
 ## H2O group-by benchmarks on M1 Ultra
 
-Metal Arrow had the lowest median on all ten H2O group-by queries at both 10 million and 100 million rows. The November 6, 2026 suite measured eight queries on merged commit `66f7eaa`. Separate three-engine runs measured Q6 on `a5715b3` and Q9 on `dde5c27`. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frame and ending with a fully materialized pandas result. Bold marks the fastest engine at each size.
+The November 7, 2026 run measured all ten queries at both sizes on merged commit `9736954`. Metal Arrow had the lowest median in all 20 cases. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frame and ending with a fully materialized pandas result. Bold marks the fastest engine at each size.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Q1 | Sum v1 by id1 | **3.22** | 4.77 | 30.73 | **13.91** | 29.33 | 276.69 |
-| Q2 | Sum v1 by id1, id2 | **7.40** | 13.74 | 36.79 | **39.31** | 94.64 | 301.13 |
-| Q3 | Sum v1 and mean v3 by id3 | **63.82** | 119.52 | 85.70 | **873.87** | 1,377.72 | 1,875.74 |
-| Q4 | Mean of v1, v2, v3 by id4 | **8.25** | 10.48 | 30.57 | **61.08** | 74.07 | 266.43 |
-| Q5 | Sum of v1, v2, v3 by id6 | **21.08** | 46.50 | 69.36 | **318.64** | 503.05 | 1,598.42 |
-| [Q6](bench/results/h2o-q6-pandas-m1-ultra-2026-11-06/README.md) | Median and sample std of v3 by id4, id5 | **38.94** | 54.03 | 218.27 | **380.54** | 527.23 | 1,875.99 |
-| Q7 | Max v1 − min v2 by id3 | **12.94** | 112.13 | 80.23 | **151.30** | 1,321.46 | 1,826.94 |
-| Q8 | Top two v3 by id6 | **8.15** | 63.15 | 130.11 | **83.00** | 804.85 | 2,892.25 |
-| [Q9](bench/results/h2o-q9-pandas-m1-ultra-2026-11-06/README.md) | Squared Pearson correlation of v1 and v2 by id2, id4 | **12.70** | 16.14 | 41.52 | **86.01** | 117.16 | 349.25 |
-| Q10 | Sum v3 and count rows by all six IDs | **192.78** | 335.03 | 975.58 | **3,503.85** | 4,013.76 | 14,710.61 |
+| Q1 | Sum v1 by id1 | **3.10** | 5.02 | 30.84 | **13.26** | 31.69 | 275.26 |
+| Q2 | Sum v1 by id1, id2 | **6.84** | 13.09 | 35.40 | **38.02** | 90.13 | 298.21 |
+| Q3 | Sum v1 and mean v3 by id3 | **63.89** | 117.84 | 84.60 | **937.99** | 1,356.74 | 1,851.51 |
+| Q4 | Mean of v1, v2, v3 by id4 | **8.35** | 10.07 | 30.07 | **60.57** | 74.84 | 265.20 |
+| Q5 | Sum of v1, v2, v3 by id6 | **21.25** | 43.93 | 66.05 | **403.87** | 496.93 | 1,609.44 |
+| Q6 | Median and sample std of v3 by id4, id5 | **37.86** | 54.51 | 218.00 | **392.52** | 490.50 | 2,019.18 |
+| Q7 | Max v1 − min v2 by id3 | **12.44** | 112.70 | 78.90 | **150.69** | 1,289.58 | 1,825.24 |
+| Q8 | Top two v3 by id6 | **8.02** | 61.26 | 131.16 | **88.47** | 802.96 | 2,881.31 |
+| Q9 | Squared Pearson correlation of v1 and v2 by id2, id4 | **12.63** | 16.60 | 41.94 | **86.52** | 119.23 | 358.70 |
+| Q10 | Sum v3 and count rows by all six IDs | **215.62** | 344.06 | 1,020.36 | **3,983.10** | 7,244.57 | 16,148.39 |
 
-The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB of unified memory. Metal Arrow used its explicit GPU operations with pandas 3.0.5. DuckDB 2.0.0 and PyArrow 23.0.0 each used 20 threads. The timer includes input snapshots or conversion, execution and output construction. Reading the fixture, preparing the shared frame, creating contexts and registering the frame with DuckDB took place before timing.
+The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB unified memory. A fresh Metal-enabled build used the merged Python sources with pandas 3.0.5. DuckDB 2.0.0 and PyArrow 23.0.0 each used 20 compute threads. Timing includes input snapshots or conversion, query execution and output construction. Reading the fixture, preparing the shared frame, creating contexts and registering the frame with DuckDB occurred before timing.
 
-Each engine ran one warm-up, then eight timed calls per case, six for Q6 and Q9, or four for Q10. Every output was checked against Polars. On Q6, Metal Arrow beat both peers in all six rounds at each size. The three engines returned exactly matching medians across all 10,000 groups. [Q6 results, validation and replay](bench/results/h2o-q6-pandas-m1-ultra-2026-11-06/README.md)
+Each engine ran one warm-up, then eight timed calls per case, six for Q6 and Q9, or four for Q10. All **492 warm-up and timed outputs** from the three reported engines matched the full Polars reference within the documented tolerances. Q9 also passed its exact-rational reference check. Metal Arrow finished first in **143 of 144 rounds**. DuckDB won one 100M Q4 round.
 
-On Q9, one Metal dispatch accumulated the statistics for all 10,000 groups. At 100M rows, Metal Arrow was **1.36× faster than DuckDB** and **4.06× faster than PyArrow** end to end. It finished first in every round at both sizes. All three engines also passed a group-by-group check against an exact-rational reference. [Q9 timings, validation and replay](bench/results/h2o-q9-pandas-m1-ultra-2026-11-06/README.md)
+Both Q10 fixtures had one distinct six-key group per input row, so the 100M case also materialized a 100M-row result. At 100M, Metal Arrow took 3.10–4.23 s, DuckDB 6.11–9.27 s and PyArrow 13.87–19.45 s across four timed calls.
 
-Both Q10 fixtures had one distinct six-key group per input row, so the 100M case also materialized a 100M-row result. Metal Arrow took 3.02–3.92 s and DuckDB took 3.45–5.79 s. Metal Arrow finished ahead of DuckDB in three of four rounds. The H2O join suite is outside the scope of these measurements. [Original eight-query results, validation and replay](bench/results/h2o-merged-m1-ultra-2026-11-06/README.md)
+The machine also ran background CPU jobs and desktop/media services during the measurements. The report records the hardware-load snapshots, timing boundaries, validation details and replay commands. [All ten queries, raw samples and replay](bench/results/h2o-merged-m1-ultra-2026-11-07/README.md)
 
 ## Benchmarks against PyArrow
 
