@@ -24,6 +24,7 @@ from unittest.mock import patch
 from bench.polars_relational.baseline import MANIFEST, ROOT, native_counters, source_hashes
 from bench.polars_relational.prepared_dimension import (
     bootstrap_provenance, bootstrap_sources, check_bootstrap_receipt, child, provenance,
+    check_context_prepare_receipt, context_prepare_sources,
 )
 
 MODULE = "bench.polars_relational.startup_profile"
@@ -41,28 +42,13 @@ def _profile(job, bootstrap_scopes):
     if "metal_arrow" in sys.modules:
         raise RuntimeError("profiling requires a fresh adapter")
     bootstrap_receipt = None
-    start = perf_counter_ns()
-    if job.get("bootstrap_library"):
-        from bench.polars_relational.bootstrap import bootstrap_context
-        bootstrap_receipt = bootstrap_scopes.enter_context(bootstrap_context(job["bootstrap_library"]))
-    import metal_arrow.polars as adapter
-    from metal_arrow import _ffi, _residency
-    from metal_arrow._context import Context, get_context
-    imported = perf_counter_ns()
-    if Path(adapter.__file__).resolve().parents[1] != Path(os.environ["PYTHONPATH"]):
-        raise AssertionError("worker loaded the wrong adapter")
-
+    context_prepare_receipt = None
     calls, column_samples, queries, results = [], [], [], []
     phase = "context"
     probe_depth = 0
     context = None
-    original_load = _ffi.load
-    # Lazy symbol binding uses a CDLL subclass; patch its module reference so
-    # the constructor remains visible without changing the subclass behavior.
-    loader_owner = _ffi if hasattr(_ffi, "_Library") else _ffi.c
-    loader_name = "_Library" if hasattr(_ffi, "_Library") else "CDLL"
-    original_cdll = getattr(loader_owner, loader_name)
-    original_columns = adapter._star_columns
+    profiler_setup_ms = 0.0
+    profiler_setup_intervals = []
 
     def measured(name, function, *, counters=False):
         def call(*args, **kwargs):
@@ -80,28 +66,68 @@ def _profile(job, bootstrap_scopes):
         return call
 
     with ExitStack() as patches:
-        def load(*args, **kwargs):
-            lib = original_load(*args, **kwargs)
-            for name in ("ma_context_create", "ma_buffer_zeros", "ma_prepare_dimension_i64"):
-                if hasattr(lib, name):
-                    patches.enter_context(patch.object(lib, name, measured(name, getattr(lib, name), counters=name == "ma_prepare_dimension_i64")))
-            return lib
+        def install_native(context_module, ffi_module):
+            nonlocal profiler_setup_ms, probe_depth
+            setup_start = perf_counter_ns()
+            Context = context_module.Context
+            original_load = ffi_module.load
+            loader_owner = ffi_module if hasattr(ffi_module, "_Library") else ffi_module.c
+            loader_name = "_Library" if hasattr(ffi_module, "_Library") else "CDLL"
+            original_cdll = getattr(loader_owner, loader_name)
 
-        if hasattr(Context, "_metal_allocates"):
-            original_probe = Context._metal_allocates
-            def probe(*args, **kwargs):
-                nonlocal probe_depth
-                probe_depth += 1
-                try:
-                    return measured("metal_allocation_probe", original_probe)(*args, **kwargs)
-                finally:
-                    probe_depth -= 1
-            patches.enter_context(patch.object(Context, "_metal_allocates", probe))
-        patches.enter_context(patch.object(loader_owner, loader_name, measured("cdll_load", original_cdll)))
-        patches.enter_context(patch.object(_ffi, "load", measured("ffi_load", load)))
+            def load(*args, **kwargs):
+                lib = original_load(*args, **kwargs)
+                for name in ("ma_context_create", "ma_buffer_zeros", "ma_prepare_dimension_i64"):
+                    if hasattr(lib, name):
+                        patches.enter_context(patch.object(lib, name, measured(
+                            name, getattr(lib, name), counters=name == "ma_prepare_dimension_i64")))
+                return lib
 
-        # The iterator brackets each complete adapter import, including the
-        # Polars-to-Arrow export and native validation/snapshot, in both versions.
+            if hasattr(Context, "_metal_allocates"):
+                original_probe = Context._metal_allocates
+                def probe(*args, **kwargs):
+                    nonlocal probe_depth
+                    probe_depth += 1
+                    try:
+                        return measured("metal_allocation_probe", original_probe)(*args, **kwargs)
+                    finally:
+                        probe_depth -= 1
+                patches.enter_context(patch.object(Context, "_metal_allocates", probe))
+            patches.enter_context(patch.object(loader_owner, loader_name, measured("cdll_load", original_cdll)))
+            patches.enter_context(patch.object(ffi_module, "load", measured("ffi_load", load)))
+            setup_end = perf_counter_ns()
+            profiler_setup_ms += (setup_end - setup_start) / 1e6
+            profiler_setup_intervals.append({"start_ns": setup_start, "end_ns": setup_end})
+
+        start = perf_counter_ns()
+        if job.get("context_prepare"):
+            if job.get("bootstrap_library"):
+                raise ValueError("context preparation and bootstrap are mutually exclusive")
+            from bench.polars_relational.context_prepare import initialize_polars
+            adapter, context, context_prepare_receipt = initialize_polars(
+                os.environ["MA_LIBRARY"], strategy=job["context_prepare"],
+                before_normal_context=install_native)
+        else:
+            if job.get("bootstrap_library"):
+                from bench.polars_relational.bootstrap import bootstrap_context
+                bootstrap_receipt = bootstrap_scopes.enter_context(bootstrap_context(job["bootstrap_library"]))
+            import metal_arrow.polars as adapter
+            from metal_arrow import _context, _ffi
+            imported = perf_counter_ns()
+            install_native(_context, _ffi)
+            context_start = perf_counter_ns()
+            context = _context.get_context()
+            bootstrap_scopes.close()
+        initialized = perf_counter_ns()
+        if not context.metal:
+            raise AssertionError("expected a Metal context")
+        if Path(adapter.__file__).resolve().parents[1] != Path(os.environ["PYTHONPATH"]):
+            raise AssertionError("worker loaded the wrong adapter")
+
+        from metal_arrow import _residency
+        original_columns = adapter._star_columns
+        # Column hooks are installed only after startup is complete; their setup
+        # remains visible in the gap before dimension preparation.
         def columns(*args, **kwargs):
             source_columns = original_columns(*args, **kwargs)
             def timed_columns():
@@ -118,12 +144,6 @@ def _profile(job, bootstrap_scopes):
                         "native_counters": {k: after[k] - before[k] for k in after}})
             return timed_columns()
         patches.enter_context(patch.object(adapter, "_star_columns", columns))
-        context_start = perf_counter_ns()
-        context = get_context()
-        bootstrap_scopes.close()
-        initialized = perf_counter_ns()
-        if not context.metal:
-            raise AssertionError("expected a Metal context")
         phase = "dimension"
         before_dimension = native_counters()
         dimension_start = perf_counter_ns()
@@ -168,31 +188,41 @@ def _profile(job, bootstrap_scopes):
     for result, rows, query in zip(results, job["expected_rows"], queries, strict=True):
         oracle = fixture.Oracle({}, list(map(tuple, rows)), [], "")
         query["verified_star_sha256"] = oracle.verify("star", result)["output_sha256"]
-    adapter_import = (imported - start) / 1e6
-    context_ms = (initialized - context_start) / 1e6
+    if context_prepare_receipt is not None:
+        check_context_prepare_receipt(context_prepare_receipt, start, initialized)
+        nested = {call["name"]: call for call in context_prepare_receipt["calls"]}
+        import_start, imported = (nested["adapter_import"][key] for key in ("start_ns", "end_ns"))
+        context_start, context_end = (nested["ordinary_context"][key] for key in ("start_ns", "end_ns"))
+    else:
+        import_start, context_end = start, initialized
+    adapter_import = (imported - import_start) / 1e6
+    context_ms = (context_end - context_start) / 1e6
+    startup_wall = (initialized - start) / 1e6
     dimension_ms = (prepared - dimension_start) / 1e6
-    phase_sum = adapter_import + context_ms + dimension_ms + queries[0]["total_query_ms"]
+    # Partition by complete, non-overlapping stages. Import/raw probe/context
+    # spans may overlap or nest and must never be added as independent costs.
+    phase_sum = startup_wall + dimension_ms + queries[0]["total_query_ms"]
     cold_wall = (cold_finished - start) / 1e6
-    # Optional experiment diagnostics are read only after all timed work. Never
-    # import a bootstrap module here: its loading belongs inside Context.
     if bootstrap_receipt is not None:
         check_bootstrap_receipt(bootstrap_receipt)
     else:
         bootstrap_receipt = getattr(sys.modules.get("metal_arrow._bootstrap_probe"), "last_status", None)
     return {"adapter_import_ms": adapter_import, "context_ms": context_ms,
+            "startup_ready_wall_ms": startup_wall,
             "dimension_ms": dimension_ms, "dimension_copy_bytes": handle.copied_bytes,
             "dimension_columns": dimension_columns,
             "dimension_native_counters": {k: after_dimension[k] - before_dimension[k] for k in after_dimension},
             "native_calls": calls, "queries": queries, "bootstrap_receipt": bootstrap_receipt,
-            # Keep wall time alongside the partitioned phases: asynchronous
-            # initialization can progress during diagnostic instrumentation gaps.
+            "context_prepare_receipt": context_prepare_receipt,
+            "cold_phase_partition": "startup_ready_wall+dimension+first_query",
             "cold_wall_ms": cold_wall, "cold_phase_sum_ms": phase_sum,
             "cold_instrumentation_gap_ms": cold_wall - phase_sum,
-            "phase_boundaries_ns": {"adapter_import_start": start, "adapter_import_end": imported,
-                "context_start": context_start, "context_end": initialized,
+            "phase_boundaries_ns": {"startup_start": start, "startup_ready": initialized,
+                "adapter_import_start": import_start, "adapter_import_end": imported,
+                "context_start": context_start, "context_end": context_end,
                 "dimension_start": dimension_start, "dimension_end": prepared,
                 "first_query_start": queries[0]["start_ns"], "first_query_end": cold_finished},
-            "profiler_setup_ms": (context_start - imported) / 1e6}
+            "profiler_setup_ms": profiler_setup_ms, "profiler_setup_intervals": profiler_setup_intervals}
 
 
 def run(args):
@@ -202,6 +232,11 @@ def run(args):
     builds = {name: (Path(tree).resolve(strict=True), Path(lib).resolve(strict=True)) for name, tree, lib in args.build}
     if len(builds) != len(args.build):
         raise ValueError("duplicate build name")
+    preparations = {}
+    for name, strategy in args.context_prepare or []:
+        if name not in builds or name in preparations or strategy not in ("parallel", "sequential"):
+            raise ValueError("context preparation must name a distinct build and valid strategy")
+        preparations[name] = strategy
     bootstraps = {}
     for name, path in args.bootstrap_library or []:
         if name not in builds or name in bootstraps:
@@ -228,6 +263,12 @@ def run(args):
         if bootstraps:
             subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
                             str(Path(__file__).with_name("bootstrap.py"))], env=env, check=True)
+    if set(preparations) & set(bootstraps):
+        raise ValueError("context preparation and bootstrap are mutually exclusive")
+    if preparations:
+        for python in pythons.values():
+            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                            str(Path(__file__).with_name("context_prepare.py"))], env=env, check=True)
     trace_manifests = {}
     trace_manifest_hashes = {}
     for name, filename in args.trace_manifest or []:
@@ -245,15 +286,19 @@ def run(args):
         source[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     if bootstraps:
         source.update(bootstrap_sources())
+    if preparations:
+        source.update(context_prepare_sources())
     report = {"utc_start": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(), "threads": args.threads,
               "batches": args.batches, "blocks": args.blocks, "fact_seed": args.fact_seed, "schedule_seed": args.seed,
               "worker_timeout_seconds": args.worker_timeout,
               "build_environment": build_env,
-              "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold wall includes adapter import, context, dimension and first sorted query plus diagnostic instrumentation gaps. The phase sum excludes those gaps and must not stand in for wall time when asynchronous work overlaps them. Absolute monotonic boundaries include all startup and joins. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
+              "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold wall includes adapter import, context, dimension and first sorted query plus diagnostic instrumentation gaps. The phase sum partitions complete startup-ready wall, dimension and first query; it excludes gaps between those stages. Adapter/raw-probe/ordinary-context/join spans are nested diagnostics and cannot be added. Native-hook setup remains inside startup-ready wall and is separately reported. End-to-end startup_ms determines qualification, not this instrumented wall. Absolute monotonic boundaries include all startup and joins. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
               "versions": versions, "builds": {k: provenance(*v) for k, v in builds.items()},
               "source_sha256": source, "samples": []}
     if bootstraps:
         report["bootstrap_builds"] = {name: bootstrap_provenance(path) for name, path in bootstraps.items()}
+    if preparations:
+        report["context_prepare_builds"] = preparations
     if trace_manifests:
         report["native_trace_builds"] = trace_manifests
     oracle = {size: child(next(iter(pythons.values())), env, "--oracle",
@@ -270,6 +315,8 @@ def run(args):
                    "expected_rows": [record["star_rows"] for record in oracle[size]]}
             if build in bootstraps:
                 job["bootstrap_library"] = str(bootstraps[build])
+            if build in preparations:
+                job["context_prepare"] = preparations[build]
             proc = subprocess.run([pythons[version], "-B", "-m", MODULE, "--worker"],
                                   env={**env, **build_env[build], "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(lib)},
                                   cwd=ROOT, input=json.dumps(job), text=True, capture_output=True,
@@ -313,6 +360,8 @@ def main():
     parser.add_argument("--build", required=True, nargs=3, action="append", metavar=("NAME", "TREE", "LIBRARY"))
     parser.add_argument("--bootstrap-library", nargs=2, action="append", metavar=("BUILD", "LIBRARY"),
                         help="explicit benchmark-only companion for one configured build")
+    parser.add_argument("--context-prepare", nargs=2, action="append", metavar=("BUILD", "STRATEGY"),
+                        help="explicit benchmark-only caller probe with parallel or sequential adapter import")
     parser.add_argument("--build-env", nargs=3, action="append", metavar=("BUILD", "VARIABLE", "VALUE"),
                         help="explicit per-build diagnostic environment, recorded in the output")
     parser.add_argument("--trace-manifest", nargs=2, action="append", metavar=("BUILD", "MANIFEST"),
