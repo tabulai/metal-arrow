@@ -145,6 +145,28 @@ kernel void ma_inner_gather_count(constant MALeftLookupParams& p [[buffer(0)]],
     }
 }
 
+// Optional cache-friendly RHS layout. Fields are ordered/aligned by width on
+// the host; record padding is never read. Each lane owns one complete record.
+kernel void ma_inner_gather_pack(constant MAInnerGatherParams& p [[buffer(0)]],
+                                 device const MAInnerGatherColumn* columns [[buffer(1)]],
+                                 device uchar* packed [[buffer(2)]], uint row [[thread_position_in_grid]]) {
+    if (row >= p.lookup.build_rows) return;
+    for (uint column = 0; column < p.columns; ++column) {
+        const MAInnerGatherColumn descriptor = columns[column];
+        if (!descriptor.side) continue;
+        device const MAChunk* chunks = (device const MAChunk*)descriptor.chunks;
+        const MAChunk chunk = chunks[descriptor.count == 1 ? 0 : ma_find(chunks, descriptor.count, row)];
+        const ulong local = ulong(row) - chunk.first;
+        device uchar* target = packed + ulong(row) * p.packed_stride + descriptor.packed_offset;
+        switch (descriptor.width) {
+        case 1: *target = chunk.values[local]; break;
+        case 2: *((device ushort*)target) = ((device const ushort*)chunk.values)[local]; break;
+        case 4: *((device uint*)target) = ((device const uint*)chunk.values)[local]; break;
+        case 8: *((device ulong*)target) = ((device const ulong*)chunk.values)[local]; break;
+        }
+    }
+}
+
 // Re-probe once for each selected row and immediately gather every payload.
 // Integer loads/stores preserve all float bits, including NaNs and signed zero.
 kernel void ma_inner_gather_payloads(constant MAInnerGatherParams& p [[buffer(0)]],
@@ -163,14 +185,21 @@ kernel void ma_inner_gather_payloads(constant MAInnerGatherParams& p [[buffer(0)
     for (uint column = 0; column < p.columns; ++column) {
         const MAInnerGatherColumn descriptor = columns[column];
         const ulong source = descriptor.side ? matched : ulong(row);
-        device const MAChunk* chunks = (device const MAChunk*)descriptor.chunks;
-        const MAChunk chunk = chunks[descriptor.count == 1 ? 0 : ma_find(chunks, descriptor.count, source)];
-        const ulong local = source - chunk.first;
+        device const uchar* values;
+        ulong local = 0;
+        if (descriptor.side && p.packed) {
+            values = p.packed + source * p.packed_stride + descriptor.packed_offset;
+        } else {
+            device const MAChunk* chunks = (device const MAChunk*)descriptor.chunks;
+            const MAChunk chunk = chunks[descriptor.count == 1 ? 0 : ma_find(chunks, descriptor.count, source)];
+            values = chunk.values;
+            local = source - chunk.first;
+        }
         switch (descriptor.width) {
-        case 1: descriptor.output[target] = chunk.values[local]; break;
-        case 2: ((device ushort*)descriptor.output)[target] = ((device const ushort*)chunk.values)[local]; break;
-        case 4: ((device uint*)descriptor.output)[target] = ((device const uint*)chunk.values)[local]; break;
-        case 8: ((device ulong*)descriptor.output)[target] = ((device const ulong*)chunk.values)[local]; break;
+        case 1: descriptor.output[target] = values[local]; break;
+        case 2: ((device ushort*)descriptor.output)[target] = ((device const ushort*)values)[local]; break;
+        case 4: ((device uint*)descriptor.output)[target] = ((device const uint*)values)[local]; break;
+        case 8: ((device ulong*)descriptor.output)[target] = ((device const ulong*)values)[local]; break;
         }
     }
 }

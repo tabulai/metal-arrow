@@ -2,6 +2,7 @@
 #include "../kernels/ma_relational_join.h"
 #include "ma/detail/relational_join.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace ma::detail::gpu {
@@ -183,12 +184,54 @@ InnerGatherBuffers inner_gather_i32(ma_context* context, const ChunkedView& prob
                                table.count, static_cast<uint32_t>(width), sides[column], 0});
     }
     auto columns = allocate(context, descriptors.size() * sizeof(MAInnerGatherColumn), Fill::unfilled);
+
+    // Large random RHS gathers otherwise fetch a cache line per column. Pack
+    // three or more fields into naturally aligned records when at least half
+    // a build side's worth of rows will be gathered. Small/sparse joins keep
+    // the direct column route. Width-descending layout needs only tail padding
+    // (23 physical bytes become a 24-byte record, 25 become 32).
+    BufferPtr packed;
+    uint32_t packed_stride = 0;
+    std::vector<size_t> right_columns;
+    for (size_t column = 0; column < payloads.size(); ++column)
+        if (sides[column]) right_columns.push_back(column);
+    if (build_rows >= (uint64_t{1} << 20) && result.rows >= (build_rows + 1) / 2 && right_columns.size() >= 3) {
+        std::stable_sort(right_columns.begin(), right_columns.end(), [&](size_t a, size_t b) {
+            return descriptors[a].width > descriptors[b].width;
+        });
+        auto packed_descriptors = descriptors;
+        uint32_t bytes = 0;
+        for (const auto column : right_columns) {
+            packed_descriptors[column].packed_offset = bytes;
+            bytes += descriptors[column].width;
+        }
+        const uint32_t stride = (bytes + 7u) & ~7u;
+        // All mandatory inputs, tables, outputs and descriptors already fit.
+        // Failure of optional scratch allocation cannot turn that valid join
+        // into an OOM: leave every direct-gather descriptor unchanged.
+        try {
+            packed = allocate(context, cpu::multiply(build_rows, stride, "inner gather record size overflow"),
+                              Fill::unfilled);
+        } catch (const Error& error) {
+            if (error.status != MA_EOOM) throw;
+        }
+        if (packed) {
+            descriptors = std::move(packed_descriptors);
+            packed_stride = stride;
+        }
+    }
     std::memcpy(mutable_data(columns.get()), descriptors.data(), descriptors.size() * sizeof(MAInnerGatherColumn));
     {
         Batch batch(context);
         batch.use(resources);
         batch.use(written, MTL::ResourceUsageWrite);
-        const MAInnerGatherParams gather{params, static_cast<uint32_t>(payloads.size()), 0};
+        const MAInnerGatherParams gather{params, static_cast<uint32_t>(payloads.size()), packed_stride,
+                                         packed ? address(packed.get(), context) : 0};
+        if (packed) {
+            batch.use({resource(packed.get(), context)}, MTL::ResourceUsageRead | MTL::ResourceUsageWrite);
+            batch.dispatch("ma_inner_gather_pack", gather,
+                           {bind_new(columns, context), bind_new(packed, context)}, groups(build_rows, MA_GPU_THREADS));
+        }
         batch.dispatch("ma_inner_gather_payloads", gather,
                        {bind_new(probe_table.entries, context), bind_new(build_table.entries, context),
                         bind_new(index, context), bind_new(selected, context), bind_new(offsets, context),

@@ -187,6 +187,54 @@ class NativeFusedJoinTests(NativeTableCase):
         self.assertEqual(after.owned, before)
         self.assertEqual((after.reserved, after.scratch), (0, 0))
 
+    def test_large_rhs_record_packing_and_optional_oom_fallback(self):
+        self.gpu()
+        # The general packing threshold is 2^20 RHS rows, at least three RHS
+        # fields and at least RHS/2 selected rows. These shuffled fields total
+        # 23 bytes and require a 24-byte naturally aligned record.
+        length = 1 << 20
+        left = chunks(np.arange(length, dtype=np.int32), (31, 31, length - 1))
+        right = chunks(np.arange(length - 1, -1, -1, dtype=np.int32), (0, 256, length - 3))
+        arrays = []
+        for dtype in (np.int8, np.float64, np.int32, np.int16, np.uint32, np.int32, np.int64):
+            if dtype == np.float64:
+                values = np.resize(np.array([0x8000000000000000, 0x7ff8000000000123,
+                                              0x0000000000000001, 0xfff0000000000000], np.uint64), length).view(dtype)
+            else:
+                values = np.arange(length, dtype=np.int64).astype(dtype)
+            arrays.append(pa.array(values, from_pandas=False))
+        sides = [1] * 6 + [0]
+        output_bytes = sum(array.nbytes for array in arrays)
+        payloads = [chunks(array, (0, index + 1, index + 1, length - 7)) for index, array in enumerate(arrays)]
+
+        def imported():
+            return (self.native_chunks(left), self.native_chunks(right),
+                    [self.native_chunks(value, f"p{index}") for index, value in enumerate(payloads)])
+
+        a, b, values = imported()
+        owned_inputs = self.memory().owned
+        low_budget = owned_inputs + output_bytes + length * 4 + (1 << 20)
+        for packed in (True, False):
+            with self.subTest(packed=packed):
+                if not packed:
+                    # Required output storage fits, while the optional 24MiB
+                    # record buffer does not. The same call must still succeed.
+                    self.context = self.new_context(low_budget)
+                    a, b, values = imported()
+                before = self.counters()
+                result = self.call(a, b, values, sides, length)
+                after = self.counters()
+                self.assertEqual(after.gpu_operations - before.gpu_operations, 1)
+                self.assertEqual(after.gpu_command_buffers - before.gpu_command_buffers, 3)
+                self.assertEqual(after.gpu_dispatches - before.gpu_dispatches, 7 if packed else 6)
+                actual, _ = self.read_stream(result)
+                self.assertEqual(actual.num_rows, length)
+                for index, original in enumerate(arrays):
+                    raw = np.frombuffer(original.buffers()[1], dtype=f"V{original.type.bit_width // 8}")
+                    expected = raw[::-1].tobytes() if sides[index] else raw.tobytes()
+                    self.assertEqual(actual.column(index).chunk(0).buffers()[1].to_pybytes(), expected)
+                self.assertEqual((self.memory().reserved, self.memory().scratch), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

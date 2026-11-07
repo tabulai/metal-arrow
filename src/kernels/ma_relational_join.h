@@ -28,7 +28,8 @@ static_assert(sizeof(MALeftLookupParams) == 48);
 struct MAInnerGatherParams {
     MALeftLookupParams lookup;
     ma_u32 columns;
-    ma_u32 reserved;
+    ma_u32 packed_stride;
+    ma_address packed;
 };
 struct MAInnerGatherColumn {
     ma_address chunks;
@@ -40,10 +41,10 @@ struct MAInnerGatherColumn {
     ma_u32 count;
     ma_u32 width;
     ma_u32 side;
-    ma_u32 reserved;
+    ma_u32 packed_offset;
 };
 #ifndef __METAL_VERSION__
-static_assert(sizeof(MAInnerGatherParams) == 56);
+static_assert(sizeof(MAInnerGatherParams) == 64);
 static_assert(sizeof(MAInnerGatherColumn) == 32);
 #endif
 #endif

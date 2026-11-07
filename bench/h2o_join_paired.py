@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import random
 from statistics import median
+import subprocess
 
 import duckdb
 import metal_arrow as ma
@@ -25,6 +26,14 @@ from bench.h2o_q7_import_paired import python_identity
 from bench.h2o_run import timed
 
 ARMS = ("before", "candidate", "duckdb", "pyarrow")
+IMPLEMENTATION_PATHS = ("CMakeLists.txt", "CMakePresets.json", "cmake", "include", "src",
+                        "python", "tests", "bench", ":(exclude)bench/results")
+
+
+def implementation_status(root):
+    return subprocess.check_output(
+        ["git", "-C", str(root), "status", "--short", "--untracked-files=all", "--", *IMPLEMENTATION_PATHS],
+        text=True).strip()
 
 
 def schedule(cycles, seed):
@@ -82,6 +91,9 @@ def main():
         parser.error("Choose a fresh results path")
     if Path(ma.__file__).resolve().parent != ROOT / "python/metal_arrow":
         parser.error("Set PYTHONPATH to the candidate checkout's python directory")
+    code_status = implementation_status(ROOT)
+    if code_status and not args.allow_dirty:
+        raise ValueError("Commit all implementation and harness changes before final measurements:\n" + code_status)
     started = utc_now()
     pa.set_cpu_count(20)
     left, right, oracle, info, primary = prepare_case(
@@ -111,6 +123,8 @@ def main():
               "source": {"before": before_identity, "candidate": candidate_identity},
               "native": {"before": before_native, "candidate": candidate_native},
               "allow_dirty": args.allow_dirty, "snapshot_contracts": contracts,
+              "implementation_status": code_status,
+              "implementation_status_paths": list(IMPLEMENTATION_PATHS),
               "candidate_contract_file": str(args.candidate_contract.resolve()),
               "candidate_contract_sha256": sha256(args.candidate_contract),
               "harness_sha256": sha256(Path(__file__)),

@@ -54,9 +54,14 @@ def derive_contract(receipt):
         imports = 2 + len(payloads) - int(reused)
         payload_bytes = sum(column["bytes"] for column in payloads)
         reused_bytes = 4 * left_rows if reused else 0
-        dispatches = 6
+        right_payloads = [column for column in payloads if column["side"] == "right"]
+        packing_eligible = (right_rows >= 1 << 20
+                            and receipt["output_rows"] >= (right_rows + 1) // 2
+                            and len(right_payloads) >= 3)
+        dispatches = 7 if packing_eligible else 6
     elif how == "left" and receipt["query"] == "j3":
         imports, payload_bytes, reused_bytes, reused, dispatches = 2, 0, 0, False, 3
+        packing_eligible = False
     else:
         raise ValueError("Contract is limited to the five canonical unique-right H2O joins")
     return {
@@ -69,6 +74,8 @@ def derive_contract(receipt):
             "join_key": key, "normalized_key_bytes": key_bytes,
             "payload_columns": payloads, "payload_physical_bytes": payload_bytes,
             "reuse_left_int32_key": reused, "deduplicated_left_key_bytes": reused_bytes,
+            "rhs_packing_eligible": packing_eligible,
+            "packing_policy": "Inner join, RHS rows >= 2**20, output rows >= ceil(RHS rows/2), and at least 3 RHS payload columns; canonical run requires optional packing allocation to succeed",
             "bytes_formula": "4*(left_rows+right_rows) + physical_payload_bytes - reused_left_key_bytes",
         },
     }

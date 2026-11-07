@@ -158,7 +158,9 @@ follow left row order, retain the left key once and suffix overlapping
 payload names. Categories keep their source dictionaries. Each call takes
 fresh snapshots of both keys. Eligible pandas inner joins also snapshot
 fixed-width payloads, compact matches on the GPU and fuse lookup with gathering
-all output columns. A sequential output copy produces writable pandas storage.
+all output columns. Large right-side payloads may be packed into aligned records
+to reduce random memory reads; if that optional buffer cannot fit, the join
+keeps its direct column gather. A sequential output copy produces writable pandas storage.
 Other joins use pandas or Arrow payload gathering; a pandas left join can share
 left blocks through copy-on-write. Arrow tables and streams are also accepted,
 and `output="arrow"` is the default.

@@ -52,6 +52,18 @@ def versions():
             "duckdb": duckdb.__version__, "polars": pl.__version__}
 
 
+def published_representation(primary):
+    samples = [*primary["warmups"].values(),
+               *(sample for row in primary["rounds"] for sample in row["arms"].values())]
+    expected = {"dtypes": samples[0]["validation"]["dtypes"],
+                "categorical_dictionaries_equal": samples[0]["validation"]["categorical_dictionaries_equal"]}
+    if not all(expected["categorical_dictionaries_equal"].values()):
+        raise ValueError("The primary receipt does not preserve every source category dictionary")
+    if any(any(sample["validation"][key] != value for key, value in expected.items()) for sample in samples):
+        raise ValueError("The primary arms do not share one output representation")
+    return expected
+
+
 def load_package(root, *, expected=None):
     """Load a separate package/context without changing candidate imports."""
     root = Path(root).resolve(strict=True)
@@ -85,12 +97,16 @@ def open_context(module, library, *, symbols=SYMBOLS, expected_sha256=None):
     elapsed, context = timed(module.get_context)
     if not context.metal:
         raise RuntimeError("The join replay requires a Metal context")
+    bindings = {}
     for symbol in symbols:
         function = getattr(context.lib, symbol)
-        if not function.argtypes or loaded_library(function) != library:
+        image = loaded_library(function)
+        if not function.argtypes or image != library:
             raise RuntimeError(f"{symbol} did not bind to the selected library")
+        bindings[symbol] = str(image)
     return context, {"library": str(library), "library_sha256": digest,
                      "symbols": list(symbols), "context_setup_ms": elapsed,
+                     "bindings": bindings, "context_is_metal": bool(context.metal),
                      "build": build_info(library)}
 
 
@@ -108,6 +124,7 @@ def prepare_case(manifest_path, query, scratch, stem, *, primary_path=None):
     primary_path = (Path(primary_path) if primary_path is not None
                     else PUBLISHED / f"{query}-{manifest['tier']}.json").resolve(strict=True)
     primary = json.loads(primary_path.read_text())
+    representation = published_representation(primary)
     for name, actual in versions().items():
         if primary[name] != actual:
             raise ValueError(f"{name} differs from the published run: {actual}")
@@ -147,6 +164,9 @@ def prepare_case(manifest_path, query, scratch, stem, *, primary_path=None):
             tables["left"], tables["right"], key, how))
         setup["reference_write_ms"], _ = timed(lambda: write_reference(
             reference, reference_path, manifest_digest, query))
+        # write_reference attaches metadata to its saved table, not to the
+        # original in-memory Polars table. Validate the actual saved index.
+        setup["reference_read_ms"], reference = timed(lambda: feather.read_table(reference_path, memory_map=True))
         reference_digest = sha256(reference_path)
         reference_origin = "regenerated-independent-polars-index"
     metadata = reference.schema.metadata or {}
@@ -159,6 +179,7 @@ def prepare_case(manifest_path, query, scratch, stem, *, primary_path=None):
     if (oracle.null_right_rows != spec["null_right_rows"]
             or [name for name, _, _ in oracle.fields] != spec["output_columns"]):
         raise ValueError("Polars index output does not match the source manifest")
+    oracle.published_representation = representation
     info = {"query": query, "tier": manifest["tier"], "key": key, "how": how,
             "primary": str(primary_path), "primary_sha256": sha256(primary_path),
             "fixture_manifest": str(manifest_path), "fixture_manifest_sha256": manifest_digest,
@@ -169,6 +190,7 @@ def prepare_case(manifest_path, query, scratch, stem, *, primary_path=None):
                              for side, frame in frames.items()},
             "polars_reference": str(reference_path), "reference_sha256": reference_digest,
             "reference_origin": reference_origin, "setup": setup, **versions(),
+            "expected_output_representation": representation,
             "platform": platform.platform(), "polars_oracle_threads": pl.thread_pool_size(),
             "pyarrow_threads": pa.cpu_count(), "memory_limit_setting": os.environ.get("MA_MEMORY_LIMIT")}
     return left, right, oracle, info, primary
@@ -200,7 +222,13 @@ def record(call, oracle, *, module=None, contract=None, diagnostics=None):
                     raise AssertionError(f"Execution contract mismatch for {key}: {counters[key]} vs {expected}")
         result.update(counters=counters, residency=residency,
                       native_memory_with_result=native_memory(module, context))
-    result["validation_ms"], result["validation"] = timed(lambda: oracle.verify(answer))
+    def validate():
+        validation = oracle.verify(answer)
+        for key, expected in oracle.published_representation.items():
+            if validation[key] != expected:
+                raise AssertionError(f"Output representation differs from the published boundary: {key}")
+        return validation
+    result["validation_ms"], result["validation"] = timed(validate)
     return result
 
 
