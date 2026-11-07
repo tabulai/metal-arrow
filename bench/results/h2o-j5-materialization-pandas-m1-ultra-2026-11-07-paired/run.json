@@ -1,0 +1,313 @@
+{
+  "started_at_utc": "2026-11-07T18:08:59.346149+00:00",
+  "mode": "paired",
+  "measured_commit": "9e0664b98c05d586acd242930b5f5f5cc931d716",
+  "baseline_commit": "7100577b8c96fe8e15b22ea84e7747619bde7c18",
+  "base_main": "7100577b8c96fe8e15b22ea84e7747619bde7c18",
+  "source_status": "",
+  "runner_sha256": "5b474e29f203f9bef7277d54a07b8b0af09ad9d8a80e024f408caad70c52095b",
+  "metal_contract_sha256": "c49d37f8fd8dc9aba2f052410bcba55754ca628fec4e4c74472e3e3b9817a3ac",
+  "materializer_source_sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-native/libmetalarrow.dylib",
+  "library_sha256": "90b53220cf505120f152ea0d44272c2b6f6c6b4eefb05a88af5f859294cee654",
+  "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294",
+  "build": {
+    "MA_ENABLE_METAL": "ON",
+    "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+  },
+  "extra_metal_symbols": [],
+  "warmups_per_arm": 1,
+  "timed_rounds": 8,
+  "arms": [
+    "before",
+    "metal"
+  ],
+  "host": {
+    "cpu": "Apple M1 Ultra",
+    "cpu_cores": 20,
+    "gpu_cores": 64,
+    "memory_bytes": 137438953472,
+    "macos": "26.5.1"
+  },
+  "environment": {
+    "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python",
+    "MA_MEMORY_LIMIT": "51539607552",
+    "POLARS_MAX_THREADS": "20"
+  },
+  "start_load": {
+    "at_utc": "2026-11-07T18:08:59.466630+00:00",
+    "load_average": [
+      9.6416015625,
+      10.24853515625,
+      10.23291015625
+    ],
+    "gpu_utilization": [
+      {
+        "Device Utilization %": 23,
+        "Renderer Utilization %": 19,
+        "Tiler Utilization %": 19
+      }
+    ],
+    "swap": "vm.swapusage: total = 33792.00M  used = 32616.69M  free = 1175.31M  (encrypted)",
+    "top_cpu_processes": [
+      "39580 214.4 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+      "18700  99.5 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18978  99.5 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "52690  99.4 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18415  96.9 ./prove_b2_b3_asan",
+      "  652  25.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+      "84100  19.5 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+      "73817  17.2 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "97594  12.2 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/157.0.8103.39/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)",
+      "41749   9.1 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+    ]
+  },
+  "fixture_manifests": {
+    "10m": {
+      "file": "10m-manifest.json",
+      "sha256": "68bdc53c23328b03dac8d623cf3e5768460502baa6ff2cf89f5a0f42f4d3ff34"
+    },
+    "100m": {
+      "file": "100m-manifest.json",
+      "sha256": "59ec05de98d761839e5fe57dc6b3c822e183c18b929e5e85b3ce0745cf3e0ee6"
+    }
+  },
+  "cases": [
+    {
+      "query": "j5",
+      "tier": "10m",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "bench.h2o_join_j5",
+        "--mode",
+        "paired",
+        "--manifest",
+        "/private/tmp/metal-arrow-h2o-join-data/10m-manifest.json",
+        "--query",
+        "j5",
+        "--source-commit",
+        "9e0664b98c05d586acd242930b5f5f5cc931d716",
+        "--library",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-native/libmetalarrow.dylib",
+        "--library-sha256",
+        "90b53220cf505120f152ea0d44272c2b6f6c6b4eefb05a88af5f859294cee654",
+        "--metal-contract",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-native/metal-contract.json",
+        "--metal-contract-sha256",
+        "c49d37f8fd8dc9aba2f052410bcba55754ca628fec4e4c74472e3e3b9817a3ac",
+        "--scratch",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-oracles",
+        "--seed",
+        "20261107",
+        "--out",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-j5-materialization-pandas-m1-ultra-2026-11-07-paired/j5-10m.json",
+        "--baseline-root",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-before",
+        "--baseline-library",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-merged-join-native/libmetalarrow.dylib"
+      ],
+      "started_at_utc": "2026-11-07T18:08:59.475371+00:00",
+      "elapsed_seconds": 34.342296082526445,
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-07T18:09:33.817519+00:00",
+      "result": "j5-10m.json",
+      "result_sha256": "5959456d20a479760589725e2e79a6fe2d9384f92553811466048662023d19de",
+      "median_ms": {
+        "before": 92.402979,
+        "metal": 80.727313
+      },
+      "host_load": {
+        "at_utc": "2026-11-07T18:09:33.894211+00:00",
+        "load_average": [
+          10.49658203125,
+          10.3681640625,
+          10.27490234375
+        ],
+        "gpu_utilization": [
+          {
+            "Device Utilization %": 50,
+            "Renderer Utilization %": 43,
+            "Tiler Utilization %": 44
+          }
+        ],
+        "swap": "vm.swapusage: total = 33792.00M  used = 32616.69M  free = 1175.31M  (encrypted)",
+        "top_cpu_processes": [
+          "39580 209.4 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+          "18978  99.2 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "18700  99.1 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "52690  99.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "18415  97.2 ./prove_b2_b3_asan",
+          "84100  25.6 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+          "  652  23.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+          "  630  11.8 /usr/libexec/dasd",
+          "41749   9.8 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+          "41729   6.0 /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"
+        ]
+      }
+    },
+    {
+      "query": "j5",
+      "tier": "100m",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "-m",
+        "bench.h2o_join_j5",
+        "--mode",
+        "paired",
+        "--manifest",
+        "/private/tmp/metal-arrow-h2o-join-data/100m-manifest.json",
+        "--query",
+        "j5",
+        "--source-commit",
+        "9e0664b98c05d586acd242930b5f5f5cc931d716",
+        "--library",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-native/libmetalarrow.dylib",
+        "--library-sha256",
+        "90b53220cf505120f152ea0d44272c2b6f6c6b4eefb05a88af5f859294cee654",
+        "--metal-contract",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-native/metal-contract.json",
+        "--metal-contract-sha256",
+        "c49d37f8fd8dc9aba2f052410bcba55754ca628fec4e4c74472e3e3b9817a3ac",
+        "--scratch",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-oracles",
+        "--seed",
+        "20261107",
+        "--out",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-j5-materialization-pandas-m1-ultra-2026-11-07-paired/j5-100m.json",
+        "--baseline-root",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-before",
+        "--baseline-library",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-merged-join-native/libmetalarrow.dylib"
+      ],
+      "started_at_utc": "2026-11-07T18:09:33.978947+00:00",
+      "elapsed_seconds": 440.1330821663141,
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-07T18:16:54.105822+00:00",
+      "result": "j5-100m.json",
+      "result_sha256": "8047e15c7c71ab10227fd5f752ca37c815cc4d37b0f4d61202efb3b8e726e139",
+      "median_ms": {
+        "before": 2087.2211669999997,
+        "metal": 1684.0751875
+      },
+      "host_load": {
+        "at_utc": "2026-11-07T18:16:54.186814+00:00",
+        "load_average": [
+          10.62841796875,
+          10.21533203125,
+          10.208984375
+        ],
+        "gpu_utilization": [
+          {
+            "Device Utilization %": 76,
+            "Renderer Utilization %": 74,
+            "Tiler Utilization %": 74
+          }
+        ],
+        "swap": "vm.swapusage: total = 33792.00M  used = 32432.69M  free = 1359.31M  (encrypted)",
+        "top_cpu_processes": [
+          "39580 198.8 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+          "18700  99.6 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "52690  99.5 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "18978  98.5 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "18415  97.0 ./prove_b2_b3_asan",
+          "  652  25.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+          "84100  20.2 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+          "41749   9.7 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+          "67766   7.7 /System/Library/Frameworks/CoreSpotlight.framework/spotlightknowledged",
+          "41729   5.0 /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"
+        ]
+      }
+    }
+  ],
+  "baseline_root": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-before",
+  "baseline_library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-merged-join-native/libmetalarrow.dylib",
+  "baseline_library_sha256": "635748fee55fc3f84698ecd89f28952d8a400cd385ec59a859533c275dd50e12",
+  "after_10m_load": {
+    "at_utc": "2026-11-07T18:09:33.974064+00:00",
+    "load_average": [
+      10.49658203125,
+      10.3681640625,
+      10.27490234375
+    ],
+    "gpu_utilization": [
+      {
+        "Device Utilization %": 0,
+        "Renderer Utilization %": 0,
+        "Tiler Utilization %": 0
+      }
+    ],
+    "swap": "vm.swapusage: total = 33792.00M  used = 32616.69M  free = 1175.31M  (encrypted)",
+    "top_cpu_processes": [
+      "39580 214.2 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+      "18700 100.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18978 100.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "52690 100.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18415  96.9 ./prove_b2_b3_asan",
+      "84100  24.9 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+      "  652  23.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+      "  630  11.8 /usr/libexec/dasd",
+      "41749   9.9 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+      "41729   5.7 /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"
+    ]
+  },
+  "after_100m_load": {
+    "at_utc": "2026-11-07T18:16:54.268264+00:00",
+    "load_average": [
+      10.62841796875,
+      10.21533203125,
+      10.208984375
+    ],
+    "gpu_utilization": [
+      {
+        "Device Utilization %": 0,
+        "Renderer Utilization %": 0,
+        "Tiler Utilization %": 0
+      }
+    ],
+    "swap": "vm.swapusage: total = 33792.00M  used = 32432.69M  free = 1359.31M  (encrypted)",
+    "top_cpu_processes": [
+      "39580 211.7 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+      "18700 100.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "52690 100.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18978  99.4 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18415  97.0 ./prove_b2_b3_asan",
+      "  652  25.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+      "84100  22.8 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+      "41749   9.2 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+      "41729   5.1 /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
+      " 1978   5.0 /System/Applications/Messages.app/Contents/MacOS/Messages"
+    ]
+  },
+  "end_load": {
+    "at_utc": "2026-11-07T18:16:54.350045+00:00",
+    "load_average": [
+      10.62841796875,
+      10.21533203125,
+      10.208984375
+    ],
+    "gpu_utilization": [
+      {
+        "Device Utilization %": 0,
+        "Renderer Utilization %": 0,
+        "Tiler Utilization %": 0
+      }
+    ],
+    "swap": "vm.swapusage: total = 33792.00M  used = 32432.69M  free = 1359.31M  (encrypted)",
+    "top_cpu_processes": [
+      "39580 202.2 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+      "52690 100.0 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18700  99.7 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18978  99.3 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+      "18415  97.1 ./prove_b2_b3_asan",
+      "  652  23.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+      "84100  22.9 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+      "41749   9.7 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+      "74865   6.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared",
+      "73817   6.5 /opt/homebrew/Cellar/python@3.14/3.14.2/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python"
+    ]
+  },
+  "completed_at_utc": "2026-11-07T18:16:54.353958+00:00"
+}

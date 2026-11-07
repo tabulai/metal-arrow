@@ -160,7 +160,11 @@ fresh snapshots of both keys. Eligible pandas inner joins also snapshot
 fixed-width payloads, compact matches on the GPU and fuse lookup with gathering
 all output columns. Large right-side payloads may be packed into aligned records
 to reduce random memory reads; if that optional buffer cannot fit, the join
-keeps its direct column gather. A sequential output copy produces writable pandas storage.
+keeps its direct column gather. With current native libraries, completed outputs
+transfer through independent column owners directly into writable pandas storage,
+without an Arrow export or sequential copy. Retained pandas/NumPy views keep each
+native allocation alive and counted against the context memory limit. Older native
+libraries retain the copied-output path. Categorical code validation is preserved.
 Other joins use pandas or Arrow payload gathering; a pandas left join can share
 left blocks through copy-on-write. Arrow tables and streams are also accepted,
 and `output="arrow"` is the default.
@@ -608,23 +612,25 @@ The machine also ran background CPU jobs and desktop/media services during the m
 
 ## H2O join benchmarks on M1 Ultra
 
-The November 7, 2026 rerun used a fresh build of merged `main` at `cb9209a`, with unchanged implementation and peer adapters. Metal Arrow had the lowest median in **all ten cases** and finished first in **53 of 60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; every join returns all 9–13 result columns.
+The November 7, 2026 run measured the pandas output optimization at `9e0664b` against DuckDB and PyArrow. Metal Arrow had the lowest median in **all ten cases** and finished first in **59 of 60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; every join returns all 9–13 result columns.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
-| J1 | Small inner join on id1 | **106.56** | 232.17 | 118.87 | **804.39** | 1,960.79 | 1,065.39 |
-| J2 | Medium inner join on id2 | **83.84** | 284.69 | 127.11 | **1,083.60** | 3,404.89 | 1,542.83 |
-| J3 | Medium left join on id2 | **74.75** | 486.64 | 167.15 | **799.99** | 5,274.29 | 1,854.44 |
-| J4 | Medium inner join on categorical id5 | **104.34** | 285.67 | 137.03 | **1,144.37** | 3,422.11 | 1,380.41 |
-| J5 | Large inner join on id3 | **117.87** | 369.47 | 496.28 | **5,897.45** | 11,572.57 | 6,403.21 |
+| J1 | Small inner join on id1 | **26.25** | 244.87 | 118.73 | **264.97** | 2,653.81 | 1,097.70 |
+| J2 | Medium inner join on id2 | **32.39** | 294.71 | 128.27 | **444.72** | 3,535.71 | 1,300.46 |
+| J3 | Medium left join on id2 | **73.62** | 497.98 | 169.07 | **787.64** | 5,177.98 | 1,693.05 |
+| J4 | Medium inner join on categorical id5 | **40.22** | 334.15 | 147.32 | **526.73** | 3,674.05 | 1,286.96 |
+| J5 | Large inner join on id3 | **84.22** | 384.65 | 494.18 | **5,054.58** | 12,115.16 | 6,709.33 |
+
+J1, J2, J4 and J5 now transfer private GPU output buffers directly into pandas through independent column owners, removing the Arrow export and sequential output copy. At 100M, J5 avoids **copying 4.86 GB of output per call**. Fresh input snapshots and categorical code validation remain inside timing. Retained pandas/NumPy views keep their native allocations alive and budgeted. J3 retains its existing left-join path and pandas copy-on-write behavior. In the separate paired J5 comparison, the previous/current median ratio was **1.14× at 10M** and **1.24× at 100M**. The report includes all before/after samples and ranges; ratios above 1 favor the new version.
 
 The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB memory. The environment used pandas 3.0.5, DuckDB 2.0.0 and PyArrow 23.0.0; both peers used 20 compute threads. Inputs are the unchanged, unsorted H2O fixtures with unique right keys, no missing source values and 90% shared key domains. String columns are pandas categoricals. The 100M cases return roughly 90M rows, or all 100M for J3.
 
-Timing includes fresh input snapshots or conversion, categorical key alignment, registration, the full join and pandas output construction. J1, J2, J4 and J5 use fused GPU lookup and payload gathering; J5 also packs right-side payloads. J3 retains its existing left-join path and pandas copy-on-write behavior. The three adapters use read-only categorical code views. File reads, preparing the common pandas frames, creating contexts and validating outputs are outside timing.
+Timing includes input snapshots or conversion, categorical key alignment, registration, the full join and pandas output construction. The peer adapters are unchanged. File reads, preparing common pandas frames, creating contexts, garbage collection and validation are outside timing. Each engine ran one warmup and six timed calls per case, covering all six engine-order permutations. All **210 suite outputs** passed exact full-column, missing-value, dtype and categorical-dictionary checks; the paired J5 run adds **36 checked outputs**.
 
-Each engine ran one warmup and six timed calls per case, covering all six engine-order permutations. All **210 outputs** passed exact full-column, missing-value, dtype and categorical-dictionary checks against the independent Polars reference. Background CPU and desktop workloads remained active; the report preserves every sample, timing range and host-load snapshot. This three-engine rerun uses a different interleaving and native-context footprint from the earlier four-arm optimization comparison, so differences between those runs do not measure a code change.
+Background CPU and desktop workloads remained active. The report retains every sample, range and host-load snapshot. The paired comparison has two Metal contexts; the three-engine suite has one. Read the paired before/after measurements to assess the implementation change rather than comparing absolute times across those runs.
 
-[Merged-version results, ranges and replay](bench/results/h2o-merged-joins-pandas-m1-ultra-2026-11-07/README.md) · [Earlier optimization comparison](bench/results/h2o-fused-joins-pandas-m1-ultra-2026-11-07/README.md) · [Original join measurements](bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/README.md)
+[Current results, J5 before/after and replay](bench/results/h2o-j5-materialization-pandas-m1-ultra-2026-11-07/README.md) · [Previous merged-version run](bench/results/h2o-merged-joins-pandas-m1-ultra-2026-11-07/README.md) · [Earlier kernel optimization comparison](bench/results/h2o-fused-joins-pandas-m1-ultra-2026-11-07/README.md)
 
 ## Benchmarks against PyArrow
 
