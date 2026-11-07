@@ -46,7 +46,9 @@ def _pandas_keys(left, right, on):
         dictionary = _label_snapshot(pd, column.cat.categories, column.cat.ordered, "arrow")
         if dictionary is None:
             return None
-        codes = column.cat.codes.to_numpy(copy=False)
+        # Series.cat.codes constructs a copied Series in pandas 3. The
+        # Categorical view avoids that copy; _acquire still snapshots it.
+        codes = column.array.codes
         minimum, maximum = codes.min(initial=0), codes.max(initial=-1)
         if minimum < -1 or maximum >= len(dictionary):
             raise ValueError("categorical code outside its dictionary")
@@ -121,12 +123,12 @@ def _fixed_payloads(left, right, payloads):
     result = []
     for side, source in sources:
         categorical = isinstance(source.dtype, pd.CategoricalDtype)
-        dtype = source.cat.codes.dtype if categorical else source.dtype
+        dtype = source.array.codes.dtype if categorical else source.dtype
         if (not isinstance(dtype, np.dtype) or not dtype.isnative
                 or dtype.kind not in "iuf" or dtype.itemsize not in (1, 2, 4, 8)
                 or (dtype.kind == "f" and dtype.itemsize not in (4, 8))):
             return None
-        values = source.cat.codes.to_numpy(copy=False) if categorical else source.to_numpy(copy=False)
+        values = source.array.codes if categorical else source.to_numpy(copy=False)
         # NaN payloads and categorical -1s are data here, not Arrow null bits.
         array = pa.array(values, from_pandas=False)
         result.append((side, source.dtype if categorical else None,

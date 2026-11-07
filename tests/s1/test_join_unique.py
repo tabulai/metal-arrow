@@ -234,6 +234,61 @@ class JoinUniqueTest(unittest.TestCase):
                 self.assertEqual(called.call_count, 1)
                 self.assertGreater(after["gpu_dispatches"], before["gpu_dispatches"])
 
+    def test_int32_categorical_key_reuses_one_fresh_native_snapshot(self):
+        context = ma.get_context()
+        if not context.metal or not hasattr(context.lib, "ma_chunked_inner_gather_i32"):
+            self.skipTest("requires the optional fused Metal inner-gather entry point")
+        count = 40_000  # pandas uses int32 codes above its int16 category limit.
+        labels = pd.Index([f"key{i}" for i in range(count)])
+        left = pd.DataFrame({
+            "k": pd.Categorical.from_codes(np.tile(np.arange(count, dtype=np.int32)[::-1], 2),
+                                            labels, ordered=True),
+            "v": np.arange(2 * count, dtype=np.int32),
+            "tag": pd.Categorical(np.resize(["left", None, "other"], 2 * count),
+                                  categories=["unused", "other", "left"], ordered=True),
+        })
+        # Different dictionary order and right-only labels require real label
+        # alignment. L+R fits the native dense domain while half the left
+        # rows are unmatched, so every output column is actually gathered.
+        right_labels = pd.Index([f"absent{i}" for i in range(count // 2)] +
+                                list(labels[:count // 2][::-1]))
+        right = pd.DataFrame({
+            "k": pd.Categorical.from_codes(np.arange(count, dtype=np.int32), right_labels),
+            "v": np.arange(count, dtype=np.float64) * 0.25,
+            "tag": pd.Categorical(np.resize([None, "right", "last"], count),
+                                  categories=["right", "unused", "last"]),
+        })
+        self.assertEqual(left.k.array.codes.dtype, np.dtype("int32"))
+        self.assertEqual(right.k.array.codes.dtype, np.dtype("int32"))
+        want = expected(left, right, "inner")
+        before = dict(ma._residency.stats)
+        counters = context.counters()
+        got = ma.join_unique(left, right, "k", output="pandas", execution="gpu")
+        delta = {name: value - before[name] for name, value in ma._residency.stats.items()}
+        self.assertEqual(delta["unregistered_imports"], 2 + len(got.columns) - 1)
+        physical_bytes = sum(
+            len(frame) * (frame[name].array.codes.dtype.itemsize
+                          if isinstance(frame[name].dtype, pd.CategoricalDtype)
+                          else frame[name].dtype.itemsize)
+            for side, frame in enumerate((left, right)) for name in frame
+            if not (side == 1 and name == "k"))
+        self.assertEqual(delta["imported_bytes"], 4 * (len(left) + len(right)) + physical_bytes - 4 * len(left))
+        self.assertEqual(delta["hits"], 0)
+        self.assertEqual(delta["native_hit_bytes"], 0)
+        self.assertGreater(context.counters()["gpu_dispatches"], counters["gpu_dispatches"])
+        pd.testing.assert_frame_equal(got, want, check_exact=True)
+        for name, source in (("k", left.k), ("tag_x", left.tag), ("tag_y", right.tag)):
+            self.assertEqual(got[name].dtype, source.dtype)
+            self.assertFalse(np.shares_memory(got[name].array.codes, source.array.codes))
+        left_before, right_before = left.copy(deep=True), right.copy(deep=True)
+        got.loc[0, ["k", "v_x", "v_y", "tag_x", "tag_y"]] = [labels[-1], -7, -8., "unused", "unused"]
+        pd.testing.assert_frame_equal(left, left_before, check_exact=True)
+        pd.testing.assert_frame_equal(right, right_before, check_exact=True)
+        saved = got.copy(deep=True)
+        left.loc[count // 2, ["k", "v", "tag"]] = [labels[0], -20, "unused"]
+        right.loc[count // 2, ["k", "v", "tag"]] = [right_labels[-1], -30., "unused"]
+        pd.testing.assert_frame_equal(got, saved, check_exact=True)
+
     def test_inner_outputs_are_writable_independent_and_keep_source_categories(self):
         for route in routes():
             left = pd.DataFrame({"k": np.array([2, 1, 2, 0], np.int32),

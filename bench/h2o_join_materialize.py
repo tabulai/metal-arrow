@@ -58,7 +58,7 @@ def arrow_to_pandas(table, sources, diagnostics=None):
                     same = False
                     break
         if same:
-            codes = _category_codes(array, source.cat.codes.dtype)
+            codes = _category_codes(array, source.array.codes.dtype)
             data[name] = pd.Categorical.from_codes(codes, dtype=source.dtype)
             info["reused_categories"].append(name)
         else:
@@ -80,7 +80,7 @@ def code_frames(left, right, key):
     """
     projected = []
     for frame in (left, right):
-        columns = {name: (frame[name].cat.codes.to_numpy(copy=False)
+        columns = {name: (frame[name].array.codes
                           if isinstance(frame[name].dtype, pd.CategoricalDtype)
                           else frame[name].to_numpy(copy=False)) for name in frame}
         projected.append(pd.DataFrame(columns, index=frame.index, copy=False))
@@ -119,7 +119,7 @@ def codes_to_pandas(frame, sources, diagnostics=None):
     for name in frame:
         source, column = sources[name], frame[name]
         if isinstance(source.dtype, pd.CategoricalDtype):
-            codes = _writable_values(column, dtype=source.cat.codes.dtype, na_value=-1)
+            codes = _writable_values(column, dtype=source.array.codes.dtype, na_value=-1)
             data[name] = pd.Categorical.from_codes(codes, dtype=source.dtype)
             categorical.append(name)
         else:

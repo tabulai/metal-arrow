@@ -3,7 +3,8 @@
 Two randomized Williams cycles give eight rounds: each arm occupies every
 position twice and each ordered adjacent pair occurs twice. One warm-up per
 arm plus eight timed calls produce 36 independently validated outputs per case.
-Peer conversion/query/materialization code is identical to the published run.
+Peer SQL/join queries are unchanged. The shared materializer defaults to the
+published digest; an intentional update requires an explicit pinned digest.
 """
 import argparse
 import itertools
@@ -67,6 +68,22 @@ def candidate_contract(path, query, tier):
     return contract
 
 
+def materializer_provenance(primary, override=None):
+    previous = primary["materializer_source_sha256"]
+    expected = previous if override is None else override.lower()
+    if len(expected) != 64 or any(character not in "0123456789abcdef" for character in expected):
+        raise ValueError("Expected a complete materializer SHA-256 digest")
+    actual = sha256(Path(__file__).with_name("h2o_join_materialize.py"))
+    if actual != expected:
+        raise ValueError("Shared materializer differs from its pinned digest; an intentional update requires --materializer-sha256")
+    return {"materializer_source_sha256": actual,
+            "previous_materializer_source_sha256": previous,
+            "materializer_expected_sha256": expected,
+            "materializer_override_requested": override is not None,
+            "materializer_policy": ("published-primary" if override is None
+                                    else "explicitly-pinned-shared-materializer; SQL/join harness and oracle unchanged")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -77,6 +94,7 @@ def main():
     parser.add_argument("--candidate-contract", type=Path, required=True,
                         help="JSON with exact residency/counter expectations, or a mapping by j1-10m etc.")
     parser.add_argument("--candidate-symbol", action="append", help="Mapped native symbol(s); defaults to fused gather")
+    parser.add_argument("--materializer-sha256", help="Explicit digest pin for an intentional shared peer materializer update")
     parser.add_argument("--primary", type=Path, help="Override published receipt for tiny smoke fixtures")
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -100,10 +118,10 @@ def main():
         args.manifest, args.query, args.scratch, out.stem, primary_path=args.primary)
     # Prevent silent changes to the comparison's established peer endpoints.
     for key, filename in (("harness_sha256", "h2o_join_pandas.py"),
-                          ("materializer_source_sha256", "h2o_join_materialize.py"),
                           ("oracle_source_sha256", "h2o_join_oracle.py")):
         if sha256(Path(__file__).with_name(filename)) != primary[key]:
             raise ValueError(f"The published peer/validator source changed: {filename}")
+    materializer = materializer_provenance(primary, args.materializer_sha256)
     before_package, before_identity = load_package(args.baseline_root, expected=primary)
     candidate_identity = python_identity(ROOT)
     if candidate_identity["source_status"] and not args.allow_dirty:
@@ -130,7 +148,7 @@ def main():
               "harness_sha256": sha256(Path(__file__)),
               "replay_source_sha256": sha256(Path(__file__).with_name("h2o_join_replay.py")),
               "peer_harness_sha256": primary["harness_sha256"],
-              "materializer_source_sha256": primary["materializer_source_sha256"],
+              **materializer,
               "oracle_source_sha256": primary["oracle_source_sha256"],
               "cycles": args.cycles, "seed": args.seed, "schedule": "randomized Williams design",
               "timing": {"before": primary["timing"]["metal"],

@@ -91,6 +91,29 @@ class JoinBenchmarkTests(unittest.TestCase):
                     self.pd.testing.assert_frame_equal(self.left, left_before)
                     self.pd.testing.assert_frame_equal(right, right_before)
 
+    def test_peer_helpers_borrow_codes_without_copying_a_series(self):
+        from pandas.core.arrays.categorical import CategoricalAccessor
+        from bench.h2o_join_materialize import arrow_to_pandas, code_frames
+        from bench.h2o_join_pandas import QUERIES
+        dictionary_table = self.pa.Table.from_pandas(self.left, preserve_index=False)
+        def forbidden(_):
+            raise AssertionError("Series.cat.codes copies the row codes under pandas 3")
+        # Prevent both value access and dtype-only access through the copying
+        # accessor. The peer joins still construct their own writable outputs.
+        with patch.object(CategoricalAccessor, "codes", property(forbidden)):
+            decoded = arrow_to_pandas(dictionary_table, {name: self.left[name] for name in self.left})
+            a, _ = code_frames(self.left, self.right["small"], "id1")
+            for name in ("id4", "id5", "id6"):
+                self.assertTrue(self.np.shares_memory(a[name].to_numpy(copy=False), self.left[name].array.codes))
+            outputs = []
+            for _, (name, key, how) in QUERIES.items():
+                for call in (lambda: self.arrow_code_query(self.left, self.right[name], key, how),
+                             lambda: self.duck_code_query(self.connection, self.left, self.right[name], key, how)):
+                    outputs.append((name, key, how, call()))
+        self.pd.testing.assert_frame_equal(decoded, self.left)
+        for name, key, how, result in outputs:
+            self.assertTrue(self.oracle(name, key, how).verify(result)["exact"])
+
     def test_code_alignment_uses_labels_and_rejects_bad_key_domains(self):
         from bench.h2o_join_materialize import code_frames
         pd, np = self.pd, self.np
