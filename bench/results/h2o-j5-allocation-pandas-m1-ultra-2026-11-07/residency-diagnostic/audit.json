@@ -1,0 +1,1067 @@
+{
+  "audit_passed": true,
+  "audit_scope": "Complete instrumented residency reversal; not official benchmark results",
+  "validated_outputs": 27,
+  "receipt_sha256": "d1bc8431ef0838ba2b9a13af91fa32ed6ff9b906d70f8ef1a2450090091b9216",
+  "log_sha256": "885d2a54bfc8ff4482a3d9119080793f67b8d0733621899c23f1a33367f4771a",
+  "post_run_preflight": {
+    "duckdb_setup_preflight.py": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-profile/duckdb_setup_preflight.py",
+      "sha256": "2ba79f57268c3eb171549f9f4a10e4c167d2ee9cfef0d0fcba8b7e72356079b2"
+    },
+    "duckdb_setup_preflight.log": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-profile/duckdb_setup_preflight.log",
+      "sha256": "3742a4c6aa2e7147749ee08738b5635480272eb3e7215764eeb4cfdb6240180f"
+    },
+    "duckdb_setup_preflight.recorded-note.txt": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-profile/duckdb_setup_preflight.recorded-note.txt",
+      "sha256": "abf51fe5c9f741ebd9e8b9ebcf6a93edc6265c658a50b7cba7ae46c51cdd727b"
+    },
+    "scope": "Actual captured stdout from post-run CPU-only verification; earlier transcribed note preserved separately"
+  },
+  "driver_sha256": "7e860e8e1d9a028b7485ba535ced2f00fee64e783b5a7e399fbd98ecff5ceaf5",
+  "source_sha256": "79041bf19f699a74234f5282048d6440d47cffe8ca3be7f263c9aa0bcd4817f7",
+  "library_sha256": "bc1ad98a305e98dc3521eaf5a17c3b037e7b651e825c2c4eb8e59b8bf2e5a3bd",
+  "qualification": {
+    "build.log": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-native/build.log",
+      "sha256": "e8b53c124ac79102ca9cccc14170f07bfed8ffb573e1df87caedefae60319efd"
+    },
+    "ctest-residency.log": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-native/ctest-residency.log",
+      "sha256": "05270698c4af645f8023f29fd3690dac807c80cdf68ee97d23210acd1200b927",
+      "tests_passed": 43
+    },
+    "probe-lifetime.log": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-native/probe-lifetime.log",
+      "sha256": "665518337ab4e9b389fa7cb1c03d482a0c54806cdd768da78ba4e47eb405c213",
+      "validated_residency_lifecycle_passed": true
+    },
+    "probe_lifetime_test.cpp": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-native/probe_lifetime_test.cpp",
+      "sha256": "cb6eb6e010e3c887878632c66046b449d4bc8590205af1cf8b967d062a2143ad"
+    },
+    "probe_lifetime_test": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-native/probe_lifetime_test",
+      "sha256": "762b617031c5833ca4da32fc7a7d236e1e5e24f70b5005fe31ae9292e2a5d530"
+    },
+    "probe.patch": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-native/probe.patch",
+      "sha256": "fac0a16f8dc3be588c35bd28b5edaaaccfaf5cf6540c20fcbc354931e2e0a218"
+    }
+  },
+  "warmup_metal": {
+    "wall_ms": 3047.675,
+    "gpu_ms": 580.586833879,
+    "driver_ms": 1659.398414194,
+    "driver_to_gpu_ms": 0.678708777,
+    "host_wait_ms": 2241.3194590000003,
+    "host_commit_ms": 0.063041,
+    "host_total_ms": 2241.383168,
+    "residency_prepare_ms": 0.000668,
+    "import_ms": 561.9092499999999,
+    "native_call_ms": 2313.337208,
+    "output_wrap_ms": 0.477042,
+    "cpu_user_ms": 454.9660000000131,
+    "cpu_system_ms": 2486.4129999999986,
+    "minor_faults": 625022,
+    "major_faults": 4,
+    "native_allocations": 49,
+    "cached_reuses": 2,
+    "set_allocated_bytes": 0,
+    "cached_bytes": 14723121152,
+    "per_batch": [
+      {
+        "first_kernel": "ma_lookup_build_dense",
+        "driver_ms": 21.676873788,
+        "gpu_ms": 107.100665569,
+        "host_wait_ms": 129.484667,
+        "host_total_ms": 129.53025
+      },
+      {
+        "first_kernel": "ma_inner_gather_count",
+        "driver_ms": 19.951291382,
+        "gpu_ms": 106.631500646,
+        "host_wait_ms": 126.841167,
+        "host_total_ms": 126.853459
+      },
+      {
+        "first_kernel": "ma_inner_gather_pack",
+        "driver_ms": 1617.770249024,
+        "gpu_ms": 366.854667664,
+        "host_wait_ms": 1984.993625,
+        "host_total_ms": 1984.999459
+      }
+    ]
+  },
+  "warmup_peers_ms": {
+    "duckdb": 13578.522042,
+    "pyarrow": 9639.42775
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "requested": false,
+      "toggle_ms": 0.00275,
+      "toggle_before": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 0,
+        "enabled": 0,
+        "requested": 0
+      },
+      "toggle_after": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 0,
+        "enabled": 0,
+        "requested": 0
+      },
+      "cycles": [
+        {
+          "wall_ms": 5634.453458,
+          "gpu_ms": 582.760497927,
+          "driver_ms": 2217.787999659,
+          "driver_to_gpu_ms": 0.360209495,
+          "host_wait_ms": 2801.7533320000002,
+          "host_commit_ms": 0.038668,
+          "host_total_ms": 2801.7945,
+          "residency_prepare_ms": 0.0025,
+          "import_ms": 2538.036834,
+          "native_call_ms": 2929.667958,
+          "output_wrap_ms": 0.3760800000000001,
+          "cpu_user_ms": 475.29700000001185,
+          "cpu_system_ms": 10931.096999999994,
+          "minor_faults": 501927,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 0,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 18.077874556,
+              "gpu_ms": 104.669915512,
+              "host_wait_ms": 123.376541,
+              "host_total_ms": 123.401625
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 28.094373643,
+              "gpu_ms": 106.724416837,
+              "host_wait_ms": 135.117166,
+              "host_total_ms": 135.126958
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2171.61575146,
+              "gpu_ms": 371.366165578,
+              "host_wait_ms": 2543.259625,
+              "host_total_ms": 2543.265917
+            }
+          ],
+          "phase": 1,
+          "cycle": 1,
+          "immediate_peer": "pyarrow",
+          "peer_ms": {
+            "duckdb": 10790.58875,
+            "pyarrow": 9166.30075
+          }
+        },
+        {
+          "wall_ms": 5770.643292,
+          "gpu_ms": 578.219793737,
+          "driver_ms": 2224.1902500389997,
+          "driver_to_gpu_ms": 0.278582796,
+          "host_wait_ms": 2803.5038750000003,
+          "host_commit_ms": 0.053416,
+          "host_total_ms": 2803.558416,
+          "residency_prepare_ms": 0.0011250000000000001,
+          "import_ms": 2660.163208,
+          "native_call_ms": 2943.113417,
+          "output_wrap_ms": 0.40650100000000006,
+          "cpu_user_ms": 463.07500000000346,
+          "cpu_system_ms": 11383.240000000002,
+          "minor_faults": 635658,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 0,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 20.793041214,
+              "gpu_ms": 105.067791417,
+              "host_wait_ms": 126.183208,
+              "host_total_ms": 126.212041
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 29.091957957,
+              "gpu_ms": 106.436125934,
+              "host_wait_ms": 136.000667,
+              "host_total_ms": 136.019
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2174.305250868,
+              "gpu_ms": 366.715876386,
+              "host_wait_ms": 2541.32,
+              "host_total_ms": 2541.327375
+            }
+          ],
+          "phase": 1,
+          "cycle": 2,
+          "immediate_peer": "duckdb",
+          "peer_ms": {
+            "duckdb": 13278.272833,
+            "pyarrow": 6442.034291
+          }
+        }
+      ],
+      "all_call_ms_including_peers": 51082.293374
+    },
+    {
+      "phase": 2,
+      "requested": true,
+      "toggle_ms": 244.635834,
+      "toggle_before": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 0,
+        "enabled": 0,
+        "requested": 0
+      },
+      "toggle_after": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 14723121152,
+        "enabled": 1,
+        "requested": 1
+      },
+      "cycles": [
+        {
+          "wall_ms": 5593.35625,
+          "gpu_ms": 586.737083271,
+          "driver_ms": 2228.395456448,
+          "driver_to_gpu_ms": 0.595001503,
+          "host_wait_ms": 2816.680459,
+          "host_commit_ms": 0.043292,
+          "host_total_ms": 2816.725209,
+          "residency_prepare_ms": 0.001458,
+          "import_ms": 2484.692042,
+          "native_call_ms": 2940.671917,
+          "output_wrap_ms": 0.47929299999999997,
+          "cpu_user_ms": 432.99100000001545,
+          "cpu_system_ms": 10656.025999999998,
+          "minor_faults": 501651,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 14723121152,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 33.545332029,
+              "gpu_ms": 106.752291322,
+              "host_wait_ms": 140.8685,
+              "host_total_ms": 140.891834
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 19.587500021,
+              "gpu_ms": 106.237290427,
+              "host_wait_ms": 126.490834,
+              "host_total_ms": 126.506375
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2175.262624398,
+              "gpu_ms": 373.747501522,
+              "host_wait_ms": 2549.321125,
+              "host_total_ms": 2549.327
+            }
+          ],
+          "phase": 2,
+          "cycle": 1,
+          "immediate_peer": "pyarrow",
+          "peer_ms": {
+            "duckdb": 10200.480709,
+            "pyarrow": 5968.571209
+          }
+        },
+        {
+          "wall_ms": 5786.183667,
+          "gpu_ms": 578.93287763,
+          "driver_ms": 2284.696750343,
+          "driver_to_gpu_ms": 0.29745698,
+          "host_wait_ms": 2865.060292,
+          "host_commit_ms": 0.059959,
+          "host_total_ms": 2865.121709,
+          "residency_prepare_ms": 0.001458,
+          "import_ms": 2626.204208,
+          "native_call_ms": 2988.891833,
+          "output_wrap_ms": 0.441624,
+          "cpu_user_ms": 459.94499999994787,
+          "cpu_system_ms": 11358.205999999995,
+          "minor_faults": 635729,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 14723121152,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 19.960749894,
+              "gpu_ms": 105.396751314,
+              "host_wait_ms": 126.10575,
+              "host_total_ms": 126.143417
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 26.994792745,
+              "gpu_ms": 106.20912537,
+              "host_wait_ms": 133.64525,
+              "host_total_ms": 133.66075
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2237.741207704,
+              "gpu_ms": 367.327000946,
+              "host_wait_ms": 2605.309292,
+              "host_total_ms": 2605.317542
+            }
+          ],
+          "phase": 2,
+          "cycle": 2,
+          "immediate_peer": "duckdb",
+          "peer_ms": {
+            "duckdb": 13115.831083,
+            "pyarrow": 5900.289375
+          }
+        }
+      ],
+      "all_call_ms_including_peers": 46564.712293
+    },
+    {
+      "phase": 3,
+      "requested": false,
+      "toggle_ms": 0.03175,
+      "toggle_before": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 14723121152,
+        "enabled": 1,
+        "requested": 1
+      },
+      "toggle_after": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 14723121152,
+        "enabled": 0,
+        "requested": 0
+      },
+      "cycles": [
+        {
+          "wall_ms": 5520.001083,
+          "gpu_ms": 578.108249232,
+          "driver_ms": 2180.137373507,
+          "driver_to_gpu_ms": 0.57400018,
+          "host_wait_ms": 2759.512541,
+          "host_commit_ms": 0.042874999999999996,
+          "host_total_ms": 2759.557167,
+          "residency_prepare_ms": 0.001751,
+          "import_ms": 2470.694623,
+          "native_call_ms": 2884.849208,
+          "output_wrap_ms": 0.35395600000000005,
+          "cpu_user_ms": 427.56999999994605,
+          "cpu_system_ms": 10593.698999999986,
+          "minor_faults": 500132,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 14723121152,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 19.167665392,
+              "gpu_ms": 105.274874717,
+              "host_wait_ms": 124.824208,
+              "host_total_ms": 124.8445
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 28.424749151,
+              "gpu_ms": 105.719415471,
+              "host_wait_ms": 134.46575,
+              "host_total_ms": 134.479709
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2132.544958964,
+              "gpu_ms": 367.113959044,
+              "host_wait_ms": 2500.222583,
+              "host_total_ms": 2500.232958
+            }
+          ],
+          "phase": 3,
+          "cycle": 1,
+          "immediate_peer": "pyarrow",
+          "peer_ms": {
+            "duckdb": 12073.551791,
+            "pyarrow": 7756.540666
+          }
+        },
+        {
+          "wall_ms": 5590.747917,
+          "gpu_ms": 581.096582114,
+          "driver_ms": 2222.056332975,
+          "driver_to_gpu_ms": 0.296751038,
+          "host_wait_ms": 2804.255126,
+          "host_commit_ms": 0.047874,
+          "host_total_ms": 2804.303833,
+          "residency_prepare_ms": 0.000833,
+          "import_ms": 2493.513167,
+          "native_call_ms": 2931.194833,
+          "output_wrap_ms": 0.37720899999999996,
+          "cpu_user_ms": 452.40100000000893,
+          "cpu_system_ms": 10792.484999999971,
+          "minor_faults": 635183,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 14723121152,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 20.291374996,
+              "gpu_ms": 107.045166194,
+              "host_wait_ms": 127.871042,
+              "host_total_ms": 127.900375
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 26.039207354,
+              "gpu_ms": 105.92354089,
+              "host_wait_ms": 132.27575,
+              "host_total_ms": 132.286291
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2175.725750625,
+              "gpu_ms": 368.12787503,
+              "host_wait_ms": 2544.108334,
+              "host_total_ms": 2544.117167
+            }
+          ],
+          "phase": 3,
+          "cycle": 2,
+          "immediate_peer": "duckdb",
+          "peer_ms": {
+            "duckdb": 12822.113375,
+            "pyarrow": 5852.480541
+          }
+        }
+      ],
+      "all_call_ms_including_peers": 49615.435373
+    },
+    {
+      "phase": 4,
+      "requested": true,
+      "toggle_ms": 266.990458,
+      "toggle_before": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 14723121152,
+        "enabled": 0,
+        "requested": 0
+      },
+      "toggle_after": {
+        "allocation_count": 49,
+        "owned_capacity_bytes": 14723121152,
+        "set_allocated_bytes": 14723121152,
+        "enabled": 1,
+        "requested": 1
+      },
+      "cycles": [
+        {
+          "wall_ms": 5622.050959,
+          "gpu_ms": 578.032959253,
+          "driver_ms": 2216.338915751,
+          "driver_to_gpu_ms": 0.285124406,
+          "host_wait_ms": 2795.4262489999996,
+          "host_commit_ms": 0.045584,
+          "host_total_ms": 2795.473459,
+          "residency_prepare_ms": 0.0016259999999999998,
+          "import_ms": 2532.48104,
+          "native_call_ms": 2925.272833,
+          "output_wrap_ms": 0.347625,
+          "cpu_user_ms": 444.6260000001985,
+          "cpu_system_ms": 10872.366,
+          "minor_faults": 501714,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 14723121152,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 20.164374262,
+              "gpu_ms": 104.787332937,
+              "host_wait_ms": 125.441375,
+              "host_total_ms": 125.468417
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 29.935082421,
+              "gpu_ms": 106.062876061,
+              "host_wait_ms": 136.308666,
+              "host_total_ms": 136.320875
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2166.239459068,
+              "gpu_ms": 367.182750255,
+              "host_wait_ms": 2533.676208,
+              "host_total_ms": 2533.684167
+            }
+          ],
+          "phase": 4,
+          "cycle": 1,
+          "immediate_peer": "pyarrow",
+          "peer_ms": {
+            "duckdb": 11915.635166,
+            "pyarrow": 7922.373917
+          }
+        },
+        {
+          "wall_ms": 5784.326667,
+          "gpu_ms": 585.117164999,
+          "driver_ms": 2296.321708709,
+          "driver_to_gpu_ms": 0.543750822,
+          "host_wait_ms": 2882.866791,
+          "host_commit_ms": 0.048251,
+          "host_total_ms": 2882.9163750000002,
+          "residency_prepare_ms": 0.001333,
+          "import_ms": 2594.7385839999997,
+          "native_call_ms": 3021.326583,
+          "output_wrap_ms": 0.379042,
+          "cpu_user_ms": 458.5019999999531,
+          "cpu_system_ms": 11247.191999999985,
+          "minor_faults": 635778,
+          "major_faults": 0,
+          "native_allocations": 0,
+          "cached_reuses": 51,
+          "set_allocated_bytes": 14723121152,
+          "cached_bytes": 14723121152,
+          "per_batch": [
+            {
+              "first_kernel": "ma_lookup_build_dense",
+              "driver_ms": 19.523249939,
+              "gpu_ms": 105.429500341,
+              "host_wait_ms": 125.5205,
+              "host_total_ms": 125.552042
+            },
+            {
+              "first_kernel": "ma_inner_gather_count",
+              "driver_ms": 29.302082956,
+              "gpu_ms": 106.01054132,
+              "host_wait_ms": 135.642916,
+              "host_total_ms": 135.651916
+            },
+            {
+              "first_kernel": "ma_inner_gather_pack",
+              "driver_ms": 2247.496375814,
+              "gpu_ms": 373.677123338,
+              "host_wait_ms": 2621.703375,
+              "host_total_ms": 2621.712417
+            }
+          ],
+          "phase": 4,
+          "cycle": 2,
+          "immediate_peer": "duckdb",
+          "peer_ms": {
+            "duckdb": 14290.217709,
+            "pyarrow": 5798.344959
+          }
+        }
+      ],
+      "all_call_ms_including_peers": 51332.949377
+    }
+  ],
+  "all_on_off_statistics": {
+    "off": {
+      "wall_ms": {
+        "all_samples": [
+          5634.453458,
+          5770.643292,
+          5520.001083,
+          5590.747917
+        ],
+        "median": 5612.6006875,
+        "min": 5520.001083,
+        "max": 5770.643292
+      },
+      "gpu_ms": {
+        "all_samples": [
+          582.760497927,
+          578.219793737,
+          578.108249232,
+          581.096582114
+        ],
+        "median": 579.6581879255,
+        "min": 578.108249232,
+        "max": 582.760497927
+      },
+      "driver_ms": {
+        "all_samples": [
+          2217.787999659,
+          2224.1902500389997,
+          2180.137373507,
+          2222.056332975
+        ],
+        "median": 2219.922166317,
+        "min": 2180.137373507,
+        "max": 2224.1902500389997
+      },
+      "driver_to_gpu_ms": {
+        "all_samples": [
+          0.360209495,
+          0.278582796,
+          0.57400018,
+          0.296751038
+        ],
+        "median": 0.3284802665,
+        "min": 0.278582796,
+        "max": 0.57400018
+      },
+      "host_wait_ms": {
+        "all_samples": [
+          2801.7533320000002,
+          2803.5038750000003,
+          2759.512541,
+          2804.255126
+        ],
+        "median": 2802.6286035000003,
+        "min": 2759.512541,
+        "max": 2804.255126
+      },
+      "host_commit_ms": {
+        "all_samples": [
+          0.038668,
+          0.053416,
+          0.042874999999999996,
+          0.047874
+        ],
+        "median": 0.0453745,
+        "min": 0.038668,
+        "max": 0.053416
+      },
+      "host_total_ms": {
+        "all_samples": [
+          2801.7945,
+          2803.558416,
+          2759.557167,
+          2804.303833
+        ],
+        "median": 2802.676458,
+        "min": 2759.557167,
+        "max": 2804.303833
+      },
+      "residency_prepare_ms": {
+        "all_samples": [
+          0.0025,
+          0.0011250000000000001,
+          0.001751,
+          0.000833
+        ],
+        "median": 0.001438,
+        "min": 0.000833,
+        "max": 0.0025
+      },
+      "import_ms": {
+        "all_samples": [
+          2538.036834,
+          2660.163208,
+          2470.694623,
+          2493.513167
+        ],
+        "median": 2515.7750005,
+        "min": 2470.694623,
+        "max": 2660.163208
+      },
+      "native_call_ms": {
+        "all_samples": [
+          2929.667958,
+          2943.113417,
+          2884.849208,
+          2931.194833
+        ],
+        "median": 2930.4313955,
+        "min": 2884.849208,
+        "max": 2943.113417
+      },
+      "output_wrap_ms": {
+        "all_samples": [
+          0.3760800000000001,
+          0.40650100000000006,
+          0.35395600000000005,
+          0.37720899999999996
+        ],
+        "median": 0.37664450000000005,
+        "min": 0.35395600000000005,
+        "max": 0.40650100000000006
+      },
+      "cpu_user_ms": {
+        "all_samples": [
+          475.29700000001185,
+          463.07500000000346,
+          427.56999999994605,
+          452.40100000000893
+        ],
+        "median": 457.7380000000062,
+        "min": 427.56999999994605,
+        "max": 475.29700000001185
+      },
+      "cpu_system_ms": {
+        "all_samples": [
+          10931.096999999994,
+          11383.240000000002,
+          10593.698999999986,
+          10792.484999999971
+        ],
+        "median": 10861.790999999983,
+        "min": 10593.698999999986,
+        "max": 11383.240000000002
+      },
+      "minor_faults": {
+        "all_samples": [
+          501927,
+          635658,
+          500132,
+          635183
+        ],
+        "median": 568555.0,
+        "min": 500132,
+        "max": 635658
+      },
+      "major_faults": {
+        "all_samples": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "all_samples": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "all_samples": [
+          51,
+          51,
+          51,
+          51
+        ],
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "set_allocated_bytes": {
+        "all_samples": [
+          0,
+          0,
+          14723121152,
+          14723121152
+        ],
+        "median": 7361560576.0,
+        "min": 0,
+        "max": 14723121152
+      },
+      "cached_bytes": {
+        "all_samples": [
+          14723121152,
+          14723121152,
+          14723121152,
+          14723121152
+        ],
+        "median": 14723121152.0,
+        "min": 14723121152,
+        "max": 14723121152
+      }
+    },
+    "on": {
+      "wall_ms": {
+        "all_samples": [
+          5593.35625,
+          5786.183667,
+          5622.050959,
+          5784.326667
+        ],
+        "median": 5703.188813000001,
+        "min": 5593.35625,
+        "max": 5786.183667
+      },
+      "gpu_ms": {
+        "all_samples": [
+          586.737083271,
+          578.93287763,
+          578.032959253,
+          585.117164999
+        ],
+        "median": 582.0250213145,
+        "min": 578.032959253,
+        "max": 586.737083271
+      },
+      "driver_ms": {
+        "all_samples": [
+          2228.395456448,
+          2284.696750343,
+          2216.338915751,
+          2296.321708709
+        ],
+        "median": 2256.5461033955,
+        "min": 2216.338915751,
+        "max": 2296.321708709
+      },
+      "driver_to_gpu_ms": {
+        "all_samples": [
+          0.595001503,
+          0.29745698,
+          0.285124406,
+          0.543750822
+        ],
+        "median": 0.420603901,
+        "min": 0.285124406,
+        "max": 0.595001503
+      },
+      "host_wait_ms": {
+        "all_samples": [
+          2816.680459,
+          2865.060292,
+          2795.4262489999996,
+          2882.866791
+        ],
+        "median": 2840.8703755,
+        "min": 2795.4262489999996,
+        "max": 2882.866791
+      },
+      "host_commit_ms": {
+        "all_samples": [
+          0.043292,
+          0.059959,
+          0.045584,
+          0.048251
+        ],
+        "median": 0.0469175,
+        "min": 0.043292,
+        "max": 0.059959
+      },
+      "host_total_ms": {
+        "all_samples": [
+          2816.725209,
+          2865.121709,
+          2795.473459,
+          2882.9163750000002
+        ],
+        "median": 2840.923459,
+        "min": 2795.473459,
+        "max": 2882.9163750000002
+      },
+      "residency_prepare_ms": {
+        "all_samples": [
+          0.001458,
+          0.001458,
+          0.0016259999999999998,
+          0.001333
+        ],
+        "median": 0.001458,
+        "min": 0.001333,
+        "max": 0.0016259999999999998
+      },
+      "import_ms": {
+        "all_samples": [
+          2484.692042,
+          2626.204208,
+          2532.48104,
+          2594.7385839999997
+        ],
+        "median": 2563.6098119999997,
+        "min": 2484.692042,
+        "max": 2626.204208
+      },
+      "native_call_ms": {
+        "all_samples": [
+          2940.671917,
+          2988.891833,
+          2925.272833,
+          3021.326583
+        ],
+        "median": 2964.781875,
+        "min": 2925.272833,
+        "max": 3021.326583
+      },
+      "output_wrap_ms": {
+        "all_samples": [
+          0.47929299999999997,
+          0.441624,
+          0.347625,
+          0.379042
+        ],
+        "median": 0.410333,
+        "min": 0.347625,
+        "max": 0.47929299999999997
+      },
+      "cpu_user_ms": {
+        "all_samples": [
+          432.99100000001545,
+          459.94499999994787,
+          444.6260000001985,
+          458.5019999999531
+        ],
+        "median": 451.5640000000758,
+        "min": 432.99100000001545,
+        "max": 459.94499999994787
+      },
+      "cpu_system_ms": {
+        "all_samples": [
+          10656.025999999998,
+          11358.205999999995,
+          10872.366,
+          11247.191999999985
+        ],
+        "median": 11059.778999999991,
+        "min": 10656.025999999998,
+        "max": 11358.205999999995
+      },
+      "minor_faults": {
+        "all_samples": [
+          501651,
+          635729,
+          501714,
+          635778
+        ],
+        "median": 568721.5,
+        "min": 501651,
+        "max": 635778
+      },
+      "major_faults": {
+        "all_samples": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "all_samples": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "all_samples": [
+          51,
+          51,
+          51,
+          51
+        ],
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "set_allocated_bytes": {
+        "all_samples": [
+          14723121152,
+          14723121152,
+          14723121152,
+          14723121152
+        ],
+        "median": 14723121152.0,
+        "min": 14723121152,
+        "max": 14723121152
+      },
+      "cached_bytes": {
+        "all_samples": [
+          14723121152,
+          14723121152,
+          14723121152,
+          14723121152
+        ],
+        "median": 14723121152.0,
+        "min": 14723121152,
+        "max": 14723121152
+      }
+    }
+  },
+  "matched_predecessor_comparisons": [
+    {
+      "off_phase": 1,
+      "on_phase": 2,
+      "immediate_peer": "pyarrow",
+      "off_wall_ms": 5634.453458,
+      "on_wall_ms": 5593.35625,
+      "off_over_on_wall_ratio": 1.0073475041036408
+    },
+    {
+      "off_phase": 1,
+      "on_phase": 2,
+      "immediate_peer": "duckdb",
+      "off_wall_ms": 5770.643292,
+      "on_wall_ms": 5786.183667,
+      "off_over_on_wall_ratio": 0.9973142271496442
+    },
+    {
+      "off_phase": 3,
+      "on_phase": 4,
+      "immediate_peer": "pyarrow",
+      "off_wall_ms": 5520.001083,
+      "on_wall_ms": 5622.050959,
+      "off_over_on_wall_ratio": 0.981848283349934
+    },
+    {
+      "off_phase": 3,
+      "on_phase": 4,
+      "immediate_peer": "duckdb",
+      "off_wall_ms": 5590.747917,
+      "on_wall_ms": 5784.326667,
+      "off_over_on_wall_ratio": 0.9665339180955355
+    }
+  ],
+  "failed_attempt": {
+    "receipt_sha256": "bd7e2779c5b6dfbc7ce7d035ef6244ce712137dacfa7ffbafa2dfd23cd4e0677",
+    "script_sha256": "54e18139fc6085dd7e7c0d810549b968b6ffa8cd2c5112c9c137dbde4154227f",
+    "log_sha256": "7e4670bdaa06a6e03ccc6f739b22886c3807276ab9520a454427e653509d5c69",
+    "failure": "ResourceInUseException",
+    "validated_warmups": 1,
+    "included_in_final_statistics": false
+  },
+  "interpretation": "All four on and four off samples retained. Request state is advisory, and set allocatedSize is allocation accounting, not measured physical residency or RSS. Toggle costs are separate; setup can initialize the Metal device before its toggle timer. Compare full join wall time, not only host-wait movement.",
+  "large_files": "Recorded complete input/reference hash chains checked against canonical committed evidence; large bytes not reread"
+}

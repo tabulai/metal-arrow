@@ -1,0 +1,296 @@
+diff --git a/src/runtime/metal_compute.cpp b/src/runtime/metal_compute.cpp
+index 4a2baff..b51a48e 100644
+--- a/src/runtime/metal_compute.cpp
++++ b/src/runtime/metal_compute.cpp
+@@ -5,7 +5,11 @@
+ #include <dispatch/dispatch.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
+@@ -130,6 +134,7 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
+     encoder_->setBytes(params, bytes, 0);
+     for (size_t index = 0; index < count; ++index) encoder_->setBuffer(buffers[index].buffer, 0, index + 1);
+     encoder_->dispatchThreadgroups(MTL::Size(threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
++    if (first_kernel_.empty()) first_kernel_ = kernel;
+     ++dispatches_;
+ }
+ void Batch::use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
+@@ -145,13 +150,40 @@ void Batch::commit_and_wait() {
+     if (committed_) throw Error(MA_ESTATE, "GPU batch committed twice");
+     encoder_->endEncoding();
+     committed_ = true;
++    const auto preparation = std::chrono::steady_clock::now();
++    prepare_probe_residency();
+     const auto submitted = std::chrono::steady_clock::now();
+     command_->commit();
++    const auto committed = std::chrono::steady_clock::now();
+     command_->waitUntilCompleted();
++    const auto completed = std::chrono::steady_clock::now();
+     record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                                   std::chrono::steady_clock::now() - submitted).count()));
++                                   completed - submitted).count()));
+     const double seconds = command_->GPUEndTime() - command_->GPUStartTime();
+     record_gpu(context_, 0, 1, dispatches_, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
++    const char* trace = std::getenv("MA_PROBE_BATCH_TRACE");
++    if (trace && std::strcmp(trace, "1") == 0) {
++        static std::atomic<uint64_t> sequence{0};
++        const auto milliseconds = [](auto duration) {
++            return std::chrono::duration<double, std::milli>(duration).count();
++        };
++        const double kernel_start = command_->kernelStartTime();
++        const double kernel_end = command_->kernelEndTime();
++        const double gpu_start = command_->GPUStartTime();
++        const double gpu_end = command_->GPUEndTime();
++        std::fprintf(stderr, "MA_PROBE_BATCH {\"sequence\":%llu,\"pid\":%d,\"first_kernel\":\"%s\","
++            "\"dispatches\":%llu,\"status\":%lu,\"residency_prepare_ms\":%.9f,\"host_commit_ms\":%.9f,"
++            "\"host_wait_ms\":%.9f,\"host_total_ms\":%.9f,\"driver_ms\":%.9f,\"gpu_ms\":%.9f,"
++            "\"driver_to_gpu_ms\":%.9f,\"kernel_start_s\":%.9f,\"kernel_end_s\":%.9f,"
++            "\"gpu_start_s\":%.9f,\"gpu_end_s\":%.9f}\n",
++            static_cast<unsigned long long>(++sequence), static_cast<int>(::getpid()),
++            first_kernel_.c_str(), static_cast<unsigned long long>(dispatches_),
++            static_cast<unsigned long>(command_->status()), milliseconds(submitted - preparation),
++            milliseconds(committed - submitted), milliseconds(completed - committed),
++            milliseconds(completed - preparation), (kernel_end - kernel_start) * 1000,
++            (gpu_end - gpu_start) * 1000, (gpu_start - kernel_end) * 1000,
++            kernel_start, kernel_end, gpu_start, gpu_end);
++    }
+     if (command_->status() != MTL::CommandBufferStatusCompleted)
+         throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command_->error()));
+ }
+diff --git a/src/runtime/metal_compute.hpp b/src/runtime/metal_compute.hpp
+index a773faf..9a29f73 100644
+--- a/src/runtime/metal_compute.hpp
++++ b/src/runtime/metal_compute.hpp
+@@ -7,6 +7,7 @@
+ #include "ma/detail/storage.hpp"
+ 
+ #include <initializer_list>
++#include <string>
+ #include <type_traits>
+ #include <vector>
+ 
+@@ -78,6 +79,7 @@ private:
+     MTL::CommandBuffer* command_ = nullptr;
+     MTL::ComputeCommandEncoder* encoder_ = nullptr;
+     uint64_t dispatches_ = 0;
++    std::string first_kernel_;
+     bool committed_ = false;
+ };
+ } // namespace ma::detail::gpu
+diff --git a/src/runtime/metal_device.hpp b/src/runtime/metal_device.hpp
+index 6019a63..a836097 100644
+--- a/src/runtime/metal_device.hpp
++++ b/src/runtime/metal_device.hpp
+@@ -43,4 +43,8 @@ struct DeviceOwner {
+ 
+ // Creates the system default device on first use; MA_ENOTSUP without one.
+ const std::shared_ptr<DeviceOwner>& shared_device();
++
++// Isolated residency experiment: the first GPU submission honors the opt-in
++// environment setting. Explicit probe toggles can also request residency early.
++void prepare_probe_residency();
+ } // namespace ma::detail
+diff --git a/src/runtime/metal_storage.cpp b/src/runtime/metal_storage.cpp
+index 330ce1f..5628451 100644
+--- a/src/runtime/metal_storage.cpp
++++ b/src/runtime/metal_storage.cpp
+@@ -3,9 +3,14 @@
+ #include "metal_device.hpp"
+ #include <mach/mach.h>
+ #include <mach/mach_vm.h>
++#include <objc/runtime.h>
+ 
+ #include <limits>
++#include <cstdlib>
++#include <cstring>
+ #include <memory>
++#include <mutex>
++#include <unordered_map>
+ #include <utility>
+ #include <unistd.h>
+ 
+@@ -27,18 +32,165 @@ const std::shared_ptr<DeviceOwner>& shared_device() {
+ }
+ 
+ namespace {
++// Diagnostic only. The set records native allocations without taking a C++
++// owner reference: each BufferOwner removes its resource before releasing it.
++// A cached RawAllocation therefore retains its residency request, while trim,
++// eviction and the final exported-view release still end the resource lifetime.
++// Foreign/no-copy buffers never enter this registry. Metal's residency methods
++// are not thread safe; every operation on the set is serialized by mutex_.
++class ProbeResidency {
++public:
++    explicit ProbeResidency(std::shared_ptr<DeviceOwner> device) : device_(std::move(device)) {
++        const char* value = std::getenv("MA_PROBE_RESIDENCY");
++        enabled_ = value && std::strcmp(value, "1") == 0;
++    }
++    ~ProbeResidency() {
++        if (::getpid() != metal_process || !set_) return;
++        if (requested_) set_->endResidency();
++        set_->removeAllAllocations();
++        set_->commit();
++        set_->release();
++    }
++    void add(MTL::Buffer* buffer, uint64_t capacity) {
++        std::lock_guard lock(mutex_);
++        if (capacity > UINT64_MAX - owned_bytes_)
++            throw Error(MA_EOVERFLOW, "probe residency capacity overflow");
++        if (!owned_.emplace(buffer, capacity).second)
++            throw Error(MA_ESTATE, "probe residency registered a buffer twice");
++        owned_bytes_ += capacity;
++        if (set_) {
++            set_->addAllocation(buffer);
++            set_->commit();
++        }
++    }
++    void remove(MTL::Buffer* buffer) {
++        std::lock_guard lock(mutex_);
++        const auto found = owned_.find(buffer);
++        if (found == owned_.end()) return;
++        if (set_) {
++            set_->removeAllocation(buffer);
++            set_->commit();
++        }
++        owned_bytes_ -= found->second;
++        owned_.erase(found);
++    }
++    void prepare() {
++        std::lock_guard lock(mutex_);
++        if (enabled_ && !requested_) request_locked();
++    }
++    void toggle(bool enabled) {
++        std::lock_guard lock(mutex_);
++        if (enabled) {
++            request_locked();
++            enabled_ = true;
++        } else {
++            if (requested_) set_->endResidency();
++            requested_ = false;
++            enabled_ = false;
++        }
++    }
++    void info(uint64_t* count, uint64_t* owned_bytes, uint64_t* set_bytes,
++              uint32_t* enabled, uint32_t* requested) {
++        std::lock_guard lock(mutex_);
++        const auto actual_count = set_ ? set_->allocationCount() : owned_.size();
++        if (actual_count != owned_.size())
++            throw Error(MA_EBACKEND, "probe residency set lost an owned allocation");
++        *count = actual_count;
++        *owned_bytes = owned_bytes_;
++        *set_bytes = set_ ? set_->allocatedSize() : 0;
++        *enabled = enabled_;
++        *requested = requested_;
++    }
++
++private:
++    void request_locked() {
++        if (requested_) return;
++        if (!set_) {
++            if (!class_respondsToSelector(object_getClass(reinterpret_cast<id>(device_->device)),
++                    sel_registerName("newResidencySetWithDescriptor:error:")))
++                throw Error(MA_ENOTSUP, "probe residency requires the macOS 15 Metal residency API");
++            auto* descriptor = MTL::ResidencySetDescriptor::alloc()->init();
++            if (!descriptor) throw Error(MA_ENOTSUP, "Metal residency descriptor is unavailable");
++            descriptor->setInitialCapacity(owned_.size());
++            descriptor->setLabel(NS::String::string("Metal Arrow owned-storage probe", NS::UTF8StringEncoding));
++            NS::Error* error = nullptr;
++            set_ = device_->device->newResidencySet(descriptor, &error);
++            descriptor->release();
++            if (!set_) throw Error(MA_ENOTSUP, "Metal device cannot create the probe residency set");
++            for (const auto& entry : owned_) set_->addAllocation(entry.first);
++            set_->commit();
++        }
++        // Advisory request, not guaranteed pinning under memory pressure. Keep
++        // all existing encoder declarations and tracked-resource hazards.
++        set_->requestResidency();
++        requested_ = true;
++    }
++    std::shared_ptr<DeviceOwner> device_;
++    std::mutex mutex_;
++    std::unordered_map<MTL::Buffer*, uint64_t> owned_;
++    uint64_t owned_bytes_ = 0;
++    MTL::ResidencySet* set_ = nullptr;
++    bool enabled_ = false;
++    bool requested_ = false;
++};
++
++const std::shared_ptr<ProbeResidency>& probe_residency() {
++    require_original_process();
++    static const auto instance = std::make_shared<ProbeResidency>(shared_device());
++    return instance;
++}
++
+ struct BufferOwner {
+     std::shared_ptr<DeviceOwner> device;
++    std::shared_ptr<ProbeResidency> residency;
+     MTL::Buffer* buffer = nullptr;
++    bool registered = false;
+ 
+     ~BufferOwner() {
+-        if (::getpid() == metal_process && buffer) buffer->release();
++        if (::getpid() == metal_process && buffer) {
++            if (registered) residency->remove(buffer);
++            buffer->release();
++        }
+         // The shared device owner survives the buffer release and any static
+         // cache teardown; no Python object, callback or GIL is involved.
+     }
+ };
+ } // namespace
+ 
++void prepare_probe_residency() {
++    require_original_process();
++    probe_residency()->prepare();
++}
++
++// Deliberately not part of the supported public ABI: this detached build is a
++// paired diagnostic. All toggles are outside timed diagnostic calls; an env-only
++// opt-in waits until the first Batch so its initial request is inside warmup.
++extern "C" ma_status ma_probe_set_residency(int enabled) {
++    if (enabled != 0 && enabled != 1) return MA_EINVAL;
++    try {
++        require_original_process();
++        AutoreleasePool pool;
++        probe_residency()->toggle(enabled != 0);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (const std::bad_alloc&) { return MA_EOOM; }
++      catch (...) { return MA_EBACKEND; }
++}
++
++extern "C" ma_status ma_probe_residency_info(uint64_t* allocation_count, uint64_t* owned_capacity_bytes,
++        uint64_t* set_allocated_bytes, uint32_t* enabled, uint32_t* requested) {
++    if (!allocation_count || !owned_capacity_bytes || !set_allocated_bytes || !enabled || !requested)
++        return MA_EINVAL;
++    try {
++        require_original_process();
++        AutoreleasePool pool;
++        probe_residency()->info(allocation_count, owned_capacity_bytes, set_allocated_bytes, enabled, requested);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (const std::bad_alloc&) { return MA_EOOM; }
++      catch (...) { return MA_EBACKEND; }
++}
++
+ RawAllocation allocate_metal(uint64_t capacity) {
+     require_original_process();
+     if (!capacity) throw Error(MA_EINVAL, "Metal allocation capacity must be positive");
+@@ -70,6 +222,10 @@ RawAllocation allocate_metal(uint64_t capacity) {
+     if (owner->buffer->allocatedSize() > capacity)
+         throw Error(MA_EBACKEND, "Metal allocatedSize exceeds the reserved capacity");
+ 
++    owner->residency = probe_residency();
++    owner->residency->add(owner->buffer, capacity);
++    owner->registered = true;
++
+     return {owner, host, owner->buffer, owner->device->registry_id, capacity};
+ }
+ 

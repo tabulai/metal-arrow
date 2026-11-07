@@ -1,0 +1,2957 @@
+{
+  "query": "j2",
+  "tier": "10m",
+  "key": "id2",
+  "how": "inner",
+  "primary": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-joins-pandas-m1-ultra-2026-11-07/j2-10m.json",
+  "primary_sha256": "d9d4dba23a7e7372e96795cd99004bc55c360566176ba60420a3d996904ee869",
+  "fixture_manifest": "/private/tmp/metal-arrow-h2o-join-data/10m-manifest.json",
+  "fixture_manifest_sha256": "68bdc53c23328b03dac8d623cf3e5768460502baa6ff2cf89f5a0f42f4d3ff34",
+  "upstream_commit": "2f05a6fca95116ab65e9cf8af53f9dc144a8023f",
+  "inputs": {
+    "left": {
+      "path": "/private/tmp/metal-arrow-h2o-join-data/J1_1e7_NA_0_0.feather",
+      "sha256": "626fc6e84c18a13d2638873a3cacb81ffba6f1a9361054de2211f5c6a8ccce87",
+      "rows": 10000000
+    },
+    "right": {
+      "path": "/private/tmp/metal-arrow-h2o-join-data/J1_1e7_1e4_0_0.feather",
+      "sha256": "8586fa83c2c3647f39719c3440d49168ec3d036e774de5ae657eeac7825b97d6",
+      "rows": 10000
+    }
+  },
+  "input_rows": 10000000,
+  "right_rows": 10000,
+  "output_rows": 8998412,
+  "output_columns": [
+    "id1_x",
+    "id2",
+    "id3",
+    "id4_x",
+    "id5_x",
+    "id6",
+    "v1",
+    "id1_y",
+    "id4_y",
+    "id5_y",
+    "v2"
+  ],
+  "null_right_rows": 0,
+  "input_dtypes": {
+    "left": {
+      "id1": "int32",
+      "id2": "int32",
+      "id3": "int32",
+      "id4": "category",
+      "id5": "category",
+      "id6": "category",
+      "v1": "float64"
+    },
+    "right": {
+      "id1": "int32",
+      "id2": "int32",
+      "id4": "category",
+      "id5": "category",
+      "v2": "float64"
+    }
+  },
+  "polars_reference": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-oracles/j2-10m-polars-index.feather",
+  "reference_sha256": "b9307df5e49965ebee7c21421ca98e9f7886852081cea150534c52db737a51b2",
+  "reference_origin": "published-index",
+  "setup": {
+    "hash_left_ms": 265.839666,
+    "read_left_ms": 15.800959,
+    "pandas_left_ms": 6101.42125,
+    "hash_right_ms": 1.527958,
+    "read_right_ms": 0.181041,
+    "pandas_right_ms": 3.148625,
+    "reference_hash_ms": 44.096041,
+    "reference_read_ms": 2.773416,
+    "validation_index_ms": 250.484542,
+    "duckdb_connect_ms": 14.61525,
+    "duckdb_plan_prepare_ms": 1.52425,
+    "duckdb_plan_register_left_ms": 1.438292,
+    "duckdb_plan_register_right_ms": 0.578459
+  },
+  "python": "3.14.2",
+  "pandas": "3.0.5",
+  "numpy": "2.3.5",
+  "pyarrow": "23.0.0",
+  "duckdb": "2.0.0",
+  "polars": "1.40.0",
+  "expected_output_representation": {
+    "dtypes": {
+      "id1_x": "int32",
+      "id2": "int32",
+      "id3": "int32",
+      "id4_x": "category",
+      "id5_x": "category",
+      "id6": "category",
+      "v1": "float64",
+      "id1_y": "int32",
+      "id4_y": "category",
+      "id5_y": "category",
+      "v2": "float64"
+    },
+    "categorical_dictionaries_equal": {
+      "id4_x": true,
+      "id5_x": true,
+      "id6": true,
+      "id4_y": true,
+      "id5_y": true
+    }
+  },
+  "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+  "polars_oracle_threads": 20,
+  "pyarrow_threads": 20,
+  "memory_limit_setting": "51539607552",
+  "started_at_utc": "2026-11-07T20:03:37.108890+00:00",
+  "mode": "suite",
+  "arms": [
+    "metal",
+    "duckdb",
+    "pyarrow"
+  ],
+  "baseline_commit": "ad62b1549b498a5221629045035189865dd78062",
+  "baseline_receipt": {
+    "commit": "ad62b1549b498a5221629045035189865dd78062",
+    "path": "bench/results/h2o-merged-j5-joins-pandas-m1-ultra-2026-11-07/j2-10m.json",
+    "sha256": "e82c0bd42dccfda753c64d22ff5302a2adac5e89f40a4e8f0c612165cf712678"
+  },
+  "source_commit": "2036ba24fccc1c998a20a1fb73322fccbc2e7c3e",
+  "source": {
+    "metal": {
+      "checkout": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "commit": "2036ba24fccc1c998a20a1fb73322fccbc2e7c3e",
+      "python_files": 22,
+      "python_sha256": "860904742304089b4a54b3c7f6cca9087ab09a768e98da2bdf2a436a172f3aab",
+      "source_status": ""
+    }
+  },
+  "source_provenance": {
+    "metal": {
+      "source_commit": "2036ba24fccc1c998a20a1fb73322fccbc2e7c3e",
+      "checkout_head": "2036ba24fccc1c998a20a1fb73322fccbc2e7c3e",
+      "checkout": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "source_paths": [
+        "CMakeLists.txt",
+        "CMakePresets.json",
+        "cmake",
+        "include",
+        "src",
+        "python",
+        "tests",
+        "bench"
+      ],
+      "source_file_count": 281,
+      "source_sha256": "ddb8b9f632f6bb936c78cd37d41e5493744da1e7285b142f69c86aa296e7b838",
+      "files": {
+        "CMakeLists.txt": {
+          "git_blob": "655e8e83ae2a62206b7f7e4020ad64b0dee93dfa",
+          "sha256": "d34af5df8dc677e28006e202e61c0c5cdb54ac97e67c676785e054bcf6aad458"
+        },
+        "CMakePresets.json": {
+          "git_blob": "2a492ff780fc9fbcaa833c60dcb5eff708f06dd8",
+          "sha256": "6743eca2cec9a1125df331ff35e9a2385aa29c924f517fafdbd638242d62b085"
+        },
+        "bench/__init__.py": {
+          "git_blob": "f8daa22175d21ac569b4d8ab5447bc5fcac77e0e",
+          "sha256": "8d0ec530b60917435412a0061bb8a39e135723232d20d241c7ac666fa6a97588"
+        },
+        "bench/data/aviation/LICENSE.md": {
+          "git_blob": "833e2c54e717a516226ec0a9baaa26a5d6ab583c",
+          "sha256": "ff7e61f20032ea5ec2e47e76fd9e6f56ccc31fd480147e8da1a8dc0e3b2c2e89"
+        },
+        "bench/data/aviation/ODbL-1.0.txt": {
+          "git_blob": "c71596ff304d1e6cbdac17c0afd4b050407dcccc",
+          "sha256": "607680718977f6f6c9607972afd98f208573f19251315ed1362a8589b51beaf5"
+        },
+        "bench/data/aviation/airports.csv": {
+          "git_blob": "0bef06ced5ef3faa28a3f9bccdbbe3245593dc41",
+          "sha256": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e"
+        },
+        "bench/data/aviation/countries.geojson": {
+          "git_blob": "06d5848cf8e81386b820af7d2bcf9e6089878ce8",
+          "sha256": "d9cc29ac014ee33ccb365e6467f19c933867cad79ed6b3b8f1bf8af209de8e2d"
+        },
+        "bench/data/aviation/manifest.json": {
+          "git_blob": "c5872ee9e76dd6c3d0749fad71ed31f50edcbaa6",
+          "sha256": "bdd368ec85cbbac805eb80978d6b800543e341ac1f282414858783ab388af16c"
+        },
+        "bench/data/aviation/rebuild.py": {
+          "git_blob": "ba5796f06a5853101bb84c008cca295cb3432a60",
+          "sha256": "adc7ca5a9d6732ce1af093f64ac301b0878c0feceda7f3880a9bf0d8d5d55f3c"
+        },
+        "bench/data/aviation/routes.csv": {
+          "git_blob": "8605f5d18de2c00ee7355b71ed216abd8d965735",
+          "sha256": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+        },
+        "bench/h2o_arrow_top_two.py": {
+          "git_blob": "af4f6407adf3f27f79e0fb804bfc778be9c99354",
+          "sha256": "130e39752df4360f046615d392d4f4a3b91580423f6c30ce1d60420de61b0c84"
+        },
+        "bench/h2o_dt.R": {
+          "git_blob": "ce09b23aff5859909baae9d2ed501168cc0c384f",
+          "sha256": "ddfd31d9e7028b4310ed07b2057b0280b2449e3ab83b7952a31d412ad03ce499"
+        },
+        "bench/h2o_fused_output_check.py": {
+          "git_blob": "d987537781701e0a63d564875ec1a6c99e52999c",
+          "sha256": "7c4f24b6df0e363989e1250e881ecdfa9e1601b7470fd7a066c740284bbba699"
+        },
+        "bench/h2o_group_sum_replay.py": {
+          "git_blob": "7fd1f11960437767ea8961b7818cf63f4f66c286",
+          "sha256": "8ac173dc95c276e2a3dc8f8b9405ffca79c3eaa705b3e05dfaf8c4734f783843"
+        },
+        "bench/h2o_input.py": {
+          "git_blob": "35ac466a283092362959fa33688b0163f6592274",
+          "sha256": "82d17c151fc0de7ce0ffbf7ef87824320a5a4031d8d89d1500de3708b934833f"
+        },
+        "bench/h2o_join_allocation.py": {
+          "git_blob": "28dc50fad6e7de78c3eef132f6faf5c3d3375ca1",
+          "sha256": "89efbe2fd6164716293fcfc3166504f5c298868a0425166f4495ffe483a71764"
+        },
+        "bench/h2o_join_contract.py": {
+          "git_blob": "89726fb03f4ffb89f8adc867603b3a616214a18e",
+          "sha256": "784b813f71ff91d18534b7207e323adf40e5caf57cefb4c15444191e05f4993c"
+        },
+        "bench/h2o_join_input.py": {
+          "git_blob": "4def9dc9a11b5e6902eaa7f633f793b0dfb668e5",
+          "sha256": "a9ea128cb1bc3d4539bce37c31ecb1f71e320abee3654f1ccbb4c149dd81f514"
+        },
+        "bench/h2o_join_j5.py": {
+          "git_blob": "395975a26428f3ae11c6c692286e37953cb68e76",
+          "sha256": "6dabd13e408f26572c695e1b2324afdf29da6d260735280171ec0c680fb5acd4"
+        },
+        "bench/h2o_join_materialize.py": {
+          "git_blob": "2efc18417c01f0cf0b6df3ed9aa6617fe15b11a5",
+          "sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307"
+        },
+        "bench/h2o_join_merged.py": {
+          "git_blob": "580ea9b2d82a1987776098492e07290a5cf621f3",
+          "sha256": "5a420cef0645a5c5dee3829fe90bf30e5921ebaf089f2d99bc04d393da92a807"
+        },
+        "bench/h2o_join_native_pair.py": {
+          "git_blob": "c6dcf34fd69d41cea2e24296585935d6f6d25052",
+          "sha256": "3e6479b49d02e25e428eb2ef34dc39f0dd8d13be75950bb09313594f0953f4f1"
+        },
+        "bench/h2o_join_oracle.py": {
+          "git_blob": "a10f93d8831c9ba1d2f1642608ff7509223531d5",
+          "sha256": "5b286874e7de42d23486de7bd198a5aafde4d9d70b3bd3f70d849b97c5d339b4"
+        },
+        "bench/h2o_join_paired.py": {
+          "git_blob": "f70060b57ddb17b246f10fdd55b7fe180bbe4021",
+          "sha256": "a2f1bde5fffcd9845d84eedc25376dee869e0011b2f7773aabd8476b83ce7e53"
+        },
+        "bench/h2o_join_pandas.py": {
+          "git_blob": "462de2c5741b0bf74aec719a855291644421cfd3",
+          "sha256": "2c0c34f065e0a795757a69720cf7993246f0200de9fb97446b28d4fa9b93dcdd"
+        },
+        "bench/h2o_join_profile.py": {
+          "git_blob": "6868265fc7f5de2afa35abc361097bcd9d1fb301",
+          "sha256": "dfdc8af9b7452d13fecdab04da5542200c3834dd1847f86fd54da9c16bab7672"
+        },
+        "bench/h2o_join_replay.py": {
+          "git_blob": "d4d874366c0acc8e39e5a696d66a4fd7d09a61cb",
+          "sha256": "0dedac193fc39ec5f37e88513534b0701fce2eca3ddf283bb5ec311ae16a5972"
+        },
+        "bench/h2o_metal.py": {
+          "git_blob": "796037f2baee10e1b108b43e4890c7a4f3aec133",
+          "sha256": "e4907a78a696d3600fdf7e1a95b98a217225b1c2aab0887e0709e18e9c250693"
+        },
+        "bench/h2o_peers.py": {
+          "git_blob": "77624406001797c01c27823350a49f02b79118c4",
+          "sha256": "c2fb859e2780ca34c26167b2c5b14441da7a4a84d8be905f6fc16621f6b8f3eb"
+        },
+        "bench/h2o_q2_paired.py": {
+          "git_blob": "7defbba4c5d8d0cca425d2627abf3462cefee0d2",
+          "sha256": "cafb0adbd7b60481a7f180d6cc2edf31389a909526bc42c0044449c36982a2c9"
+        },
+        "bench/h2o_q2_pandas.py": {
+          "git_blob": "d690baebb03e13c6aff12edb5646e9fafb786086",
+          "sha256": "dba9796e81d046bfebd328b20dd218b687ac76fe4bf073b4c9e6f67d886c8c8b"
+        },
+        "bench/h2o_q2_q8_pandas_import.py": {
+          "git_blob": "55e0ccf0acfc08bf48e9f58e8739d7f3f9366b1d",
+          "sha256": "8cb4c2b3b3a3e00bb5798f152381ae03c3775b368b9e8eb41cbcf04449ed21e2"
+        },
+        "bench/h2o_q6_pandas.py": {
+          "git_blob": "520b8916967f309e740f0b75ff4d4dee00ae0b05",
+          "sha256": "6543a57b27290b6929cad6711a77cc0a74baa831e94570a9aa4a5418d86bfaf3"
+        },
+        "bench/h2o_q7_from_pandas.py": {
+          "git_blob": "c90f92e553c8c6d84c57df5c0a96ddb764c5121b",
+          "sha256": "92a5cb26d95b23fbd6fcd71715a973c775d8a88e925d13141dc8bda9adc39e92"
+        },
+        "bench/h2o_q7_import_paired.py": {
+          "git_blob": "350326595976c3437e322878132ea91cc55ba737",
+          "sha256": "3198c48d395e64f9d89723c95a8f0ab2487608587aaac421ccdc4be15d505806"
+        },
+        "bench/h2o_q7_paired.py": {
+          "git_blob": "93d0069c566b3cedefd75f0ba058d1ecc43c310a",
+          "sha256": "7825554b048eb26a125e5efc5ede48935a3856f04edffaebbce37ca8a38f0deb"
+        },
+        "bench/h2o_q8_paired.py": {
+          "git_blob": "073d4113484f29c9c7c2ff3da0a47a6719ffffdd",
+          "sha256": "51beeeb4c94d7dbe536413e7df135e1452679fd0399456ec9de0118f5e677696"
+        },
+        "bench/h2o_q8_warm.py": {
+          "git_blob": "bbeb96e847b2fd3cc4d3ebbe48a69bf98c2dd54d",
+          "sha256": "eb7e4d5d689479ab64f7d393ec36dbbcdc4a513f75c6824291f79a8ed33c2b09"
+        },
+        "bench/h2o_q9_pandas.py": {
+          "git_blob": "399f8a68fa09d5698da6778500967f75efbaf117",
+          "sha256": "0227d33fffd28998f978b0c2beea88483afa27c071c5177ed6ca426e20272e3f"
+        },
+        "bench/h2o_run.py": {
+          "git_blob": "d1b5485d6cd8960fd42895c87d9a00deddad07ef",
+          "sha256": "780453c88dd1084c497a15b98e51d1d8cf6364a99dd6c9c500161eb4a6ee4097"
+        },
+        "bench/h2o_suite_oracle.py": {
+          "git_blob": "cc0748382d6cb73d74ced5922a667ba929333746",
+          "sha256": "685a3a0cd66778076f89684146b64bdd4a1b5a9fb7029dce31ecd60f50b0aa84"
+        },
+        "bench/h2o_suite_pandas.py": {
+          "git_blob": "dcb232d6bbf2e65c6dd06aab20fe7f003d93b30e",
+          "sha256": "145a393affc5664d2697adf5301ac6aaf0352d24584502b89b04143304283047"
+        },
+        "bench/pandas_dropin/__init__.py": {
+          "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bench/pandas_dropin/p2.py": {
+          "git_blob": "ff1c5f8f8672f7817f3fc170c944ca52eab7df46",
+          "sha256": "76d73322f865d310a059514c283df95b0ee72b8f0c05ef4aac96c4672d114ab0"
+        },
+        "bench/pandas_dropin/p2_ablation_summary.py": {
+          "git_blob": "d8df0918f7b4d5b720f5189d16c42a56dc050fbc",
+          "sha256": "e84682321d6f17d4096f6a5c2293e9821ca48747100d611e32613887584acdbd"
+        },
+        "bench/pandas_dropin/p2_explicit.py": {
+          "git_blob": "dbcfd2fe49813a76e62acde1c82bd22e511519fb",
+          "sha256": "028212570345a331e86b801401a29ce4fd0e0ec8739c3749a65701ac1064bc14"
+        },
+        "bench/pandas_dropin/p2_fixture.py": {
+          "git_blob": "8fcc8b21cf0e5fc8770a6dc2c7d6d37b9ac85429",
+          "sha256": "20effdb8b989a558e20e13f718078f376393cd602cfc455f58d49158aadf3907"
+        },
+        "bench/pandas_dropin/p2_speedup.py": {
+          "git_blob": "03e77ab8e599388b4652195fe75dde06d4b6c3b5",
+          "sha256": "872653708335897770faf2bb90464ed8281ce0e3ca25a3799b8801bbb0987def"
+        },
+        "bench/pandas_dropin/p4_controls.py": {
+          "git_blob": "730087900a7407c28c9884e5db18de69744601ca",
+          "sha256": "970589a22d31f9f848b9f74508468aac49f7d253c186ea76cedddbb1ce70a2ee"
+        },
+        "bench/pandas_dropin/p4_gate.py": {
+          "git_blob": "9599f5ed0452ca132a3e2c7e555d8d6557e2206b",
+          "sha256": "aeaf47e3e18e36820a63002b6b31d6fe304e1ecaa4bd5982341f4c374e1ee3ee"
+        },
+        "bench/pandas_dropin/p4_matrix.sh": {
+          "git_blob": "ab9071c1e4b0e9714d2c4218c6a7184955978a32",
+          "sha256": "729fc48d2f381b594dfb9a0d67064224de8eb63c401ff307d2e86f6c1ff207a3"
+        },
+        "bench/pandas_dropin/pipeline.py": {
+          "git_blob": "b9c95cb3a92e5b51c3a4088e8ca5da4ac2364587",
+          "sha256": "f3e92a497476a21ebf7522028d7cb537bfc12b14fe9c1012e75ccbfe9c415388"
+        },
+        "bench/pandas_dropin/r4-staging.patch": {
+          "git_blob": "7a0057678d51a52b0df14a6e93e33b154b8757ec",
+          "sha256": "00287d7491e0b6cfc765e174c2d9083f28a2123c6992037b3a8fb4fb5fc9c971"
+        },
+        "bench/pandas_dropin/sweep.py": {
+          "git_blob": "856dbaf4da8b3b793f47ac361e1a5dcd8803d410",
+          "sha256": "b2cc523bca742f69431dd821108e75e6d9ad886db17905ac40cddcdfc41b372d"
+        },
+        "bench/polars_poc/__init__.py": {
+          "git_blob": "1efb3526a3b27f7606f3ddc98cd13cd1e21ee236",
+          "sha256": "2f8462c0f6644766ee854f150d6cabdd70216fc289b7a1ddb1062edd7193ca7a"
+        },
+        "bench/polars_poc/compare.py": {
+          "git_blob": "6e80bd8bd13ff90a2688787b067eef4306d1af47",
+          "sha256": "f85e96309dbfc321f70a0a8119a2ad9aa6cc14667e51d1767e91c8cae101c13f"
+        },
+        "bench/polars_poc/count_where.py": {
+          "git_blob": "8c54c78abbcf1c75e5dc2082bb44a7c109378b95",
+          "sha256": "f57c459d01ee543eee1bffd0bf4bf09f16c5a177f3f92cc35cc02e9eaeba8804"
+        },
+        "bench/polars_poc/filter_count.py": {
+          "git_blob": "8e0f92160c7fecafd1872de3aa661e3372e28544",
+          "sha256": "f6ac76d9a2ec6d2e97f5b9f2f9e9b095b6158d1fac50509627a7c900e8d5767e"
+        },
+        "bench/polars_poc/interleaved.py": {
+          "git_blob": "3a8281b8e991b56477ff199ce41ab916d1162151",
+          "sha256": "b787b75edf3b70a57350c5bc585a43b336c319ca182c22b115a13d161a120128"
+        },
+        "bench/polars_poc/predicate.py": {
+          "git_blob": "c13165988dfc5c07fa10a40c0eef969fdba91dab",
+          "sha256": "8857e9addf31d91a120a1884c2c6250b9888070732b74d248aa9febf78a06ede"
+        },
+        "bench/polars_poc/prepared_count_where.py": {
+          "git_blob": "d89ae5afe402ac013cf56540b2925fd172bb970c",
+          "sha256": "febe2201c414a13d45f51e75347012eaa2997dd08570e51234f68b62625c6397"
+        },
+        "bench/polars_poc/selection.py": {
+          "git_blob": "878ddaa35322460fa8249aa77ab52b0854e90b09",
+          "sha256": "26237b151df9d39e3640a6294e1541bd08bc82d50ebbff9a97f4023a9b876c4b"
+        },
+        "bench/polars_poc/zero_copy_count_where.py": {
+          "git_blob": "7c7e1f79e40bbde24983726c02a470d49ead7a5a",
+          "sha256": "ffd8cd65ab43a3014c3acc5053ce9d10c73151e15536265c54094a805e9fc72e"
+        },
+        "bench/s0/__init__.py": {
+          "git_blob": "1518a1bbd7d52ae6129435b2a7a6fb2654e88106",
+          "sha256": "fce7e9b10ec987a4a52e3ee7274701b364485a6a0d10f6d0b0f2b3cb0b1e8d5b"
+        },
+        "bench/s0/application_probe.py": {
+          "git_blob": "d3024540e83b89b6724e4ba522f6cd25d409a24e",
+          "sha256": "58ce555ca29dd07627a2d16726f4a71871d50ceeb718376037643ce966ed268f"
+        },
+        "bench/s0/arrow_compat.py": {
+          "git_blob": "39053815516b06d3630b7348fdca9682abf7ef07",
+          "sha256": "12f3beb4148b308a873f7867054e3d99ed742a0aaf02fa7637d9891470ffb0ec"
+        },
+        "bench/s0/build_graph.py": {
+          "git_blob": "12a81008ada4916086a6f2d436e588f6f7bd88b4",
+          "sha256": "c0553b2bf90587b7b5362db2890f674cf8cde42bb285e2dc6f1990c67f1ec2af"
+        },
+        "bench/s0/geo_probe.py": {
+          "git_blob": "5e14450ba6ce3774e0eea4098f0aea79840ad54b",
+          "sha256": "905299f999f82b353962debbb219a8124fc13e5482e43a39c9ff19998a1c866b"
+        },
+        "bench/s0/graph_probe.py": {
+          "git_blob": "0d97ed2a3914eabe26526cbc00f8b83bbbca2d5f",
+          "sha256": "bdfad214f52e241ad2de506fae6c51a08c100b96def88bb8144007b14dfc3c41"
+        },
+        "bench/s0/memory_probe.py": {
+          "git_blob": "a707ce64fcce993a9c9f6288020eafa1022c2f7d",
+          "sha256": "32c6b309c63631414ee645176ca0fd3483aeb93a6cad946090d96466298efa8a"
+        },
+        "bench/s0/mlx_probe.py": {
+          "git_blob": "d7a3f5c09754c92974533056c83ef98bf1353305",
+          "sha256": "18cbe33b76c435c793e601344276d3b6bbf993eaeee77f7769e92018d378c3b1"
+        },
+        "bench/s0/pandas_probe.py": {
+          "git_blob": "aa5624d9ecf9d7fe593a2489b82b2e71cfca0efe",
+          "sha256": "f1a50e1332e2626b26495834c4a0eb9b0f7a80078350370d2e9981d5fe2667e9"
+        },
+        "bench/s0/profile.py": {
+          "git_blob": "058fd8291a6905277d4b42b662d26ca01fb47108",
+          "sha256": "3563c2a64c91bfbeca9e599ef23be9e2efdaf66752bac5413bd1b6b2cbbfcc60"
+        },
+        "bench/s0/report.py": {
+          "git_blob": "f3d3536c30ac20d0a0630e0cd788693ffdd139cd",
+          "sha256": "40a86cab8bf313dc018e812c440de63e1e6e99199971eaa3c7ff39048e5b9171"
+        },
+        "bench/s0/run.py": {
+          "git_blob": "4ca93835fa231a19e7368c448c3cc6fb241ebd29",
+          "sha256": "10142c16e5bbe8cb133c7966697530ca8a6d93ffc26b39861b2849ae6ddb4746"
+        },
+        "bench/s1/compare.py": {
+          "git_blob": "caeecf31335a37687540d6981ae2378cfdd19b15",
+          "sha256": "b9769f914818fbc0b56c00c7cc64b548da70dcded046f270c9a2d056b0b4a3a3"
+        },
+        "bench/s1/compare_columns.py": {
+          "git_blob": "3090a8856b14e89acc73f51a70c3dc4d37f09293",
+          "sha256": "311ee19e9f279b54789f990a1599e8e7600ed8dfe39868a24796f3dbf4cfcec5"
+        },
+        "bench/s1/csr_build.py": {
+          "git_blob": "fdd632c30735c18e887e21463a1fd126d9547198",
+          "sha256": "98df026dfabb1fd6bffbc16ceac485f5787966e85b1a1bbd31fd9e1be1da4e6f"
+        },
+        "bench/s1/gpu_columns.py": {
+          "git_blob": "3a737b9271d0df9c83dca64bda9358d455791de2",
+          "sha256": "f0d60a40c78925bffd9259bcc5dd54319cc7c0f6ea34b70f9e99d559af20a434"
+        },
+        "bench/s1/gpu_primitives.py": {
+          "git_blob": "db413322278a8e6dd6e9ff53f8825176a89e13a4",
+          "sha256": "f0588d558e3283ac4ddd2ce7f0a4c8086141a416bb8b8c90e6f768e81174d186"
+        },
+        "bench/workloads/geospatial-geo1.json": {
+          "git_blob": "955f2a20f38215fc4b3d6137229f4b42fed48270",
+          "sha256": "22a3afa282320ac6a0dc5a5a8c28eabdfd7012ef1e3460fd5a5ff0a2c3faf857"
+        },
+        "bench/workloads/graph-g1.json": {
+          "git_blob": "0b1eae7cef67a5dfbb203c8e8ef0cbb949cb010d",
+          "sha256": "b6dd4842c99f22da427c0c39e578c45203e055bc056fcd19bea947ed5cf97b49"
+        },
+        "bench/workloads/pandas-p1.json": {
+          "git_blob": "837539671a31585fc1d4327523ba56f898a6d2f1",
+          "sha256": "422e91d99bf15491b57e16e78d0d2e662c877b1e82b5b783ee892bfaf59870de"
+        },
+        "bench/workloads/pandas-p2.json": {
+          "git_blob": "b376e2febfc531e9e36265b8a37fdcd841f44983",
+          "sha256": "339fcdf18c7dd1d833591f3b3a7194467559bcc4464629a67d152c1a37ca2b48"
+        },
+        "bench/workloads/s0-capabilities.json": {
+          "git_blob": "805ecf31c1975e5f28380907aad219aaf2b6cf95",
+          "sha256": "daaeef2aeeddb8ab7664c902a361f2458063ae9f9e3e8c03b980ec744619cd98"
+        },
+        "bench/workloads/s0-profile-policy.json": {
+          "git_blob": "b44b40904330cfe4d3a2091ad56703bee661f372",
+          "sha256": "2e85159482447029aa154445bb56cbf5a22b66984e871688882029cea1d385d6"
+        },
+        "cmake/EmbedMetallib.cmake": {
+          "git_blob": "e1b0556f0c76af110082bb8240a1ddcbd262f893",
+          "sha256": "788117f2202002f8bdff82cb7b2234b22b159674a3cab57c148297db084f2dba"
+        },
+        "include/ma.h": {
+          "git_blob": "60dab210a205ffd4e14d924ba876372799818694",
+          "sha256": "dde9d19ea4205ec50584bd3ac04a8dae87467f72a019dd8da4fc7194c2f00cd7"
+        },
+        "include/ma/arrow_c_abi.h": {
+          "git_blob": "f5e87d450c42b3db252d1fad5026e43888dab645",
+          "sha256": "f8d7cc1cdde88a96bec4c1a89e66e734b6234f10556ed234f94c6f58baf29757"
+        },
+        "include/ma/detail/arrow_schema.hpp": {
+          "git_blob": "450f12f509ddc5cc08a8535e78af28b2bf9ad673",
+          "sha256": "55f1654ae40f5c3b552cb7153aa0b672daba8b1378e62b9c2bbbf5869c79b9d7"
+        },
+        "include/ma/detail/backend.hpp": {
+          "git_blob": "8444a5bebfba5fdf35cc14f46bcc9e7e402d0d6a",
+          "sha256": "6cdc578d6b29a125763b17c4f399c6775172446b031cada26f7cb4d80d22f0bd"
+        },
+        "include/ma/detail/column.hpp": {
+          "git_blob": "f6e4e29460dcff966b36e6831871f6c11f164b5f",
+          "sha256": "ea6bac9891464c18c05fbbd95c69919a359589c565389a01c3713fb19fa5e166"
+        },
+        "include/ma/detail/correlation.hpp": {
+          "git_blob": "dd47a51484b2f496dd6e50e3a675b75af793cedd",
+          "sha256": "39e7df6433978d2c5e1a2b3506e9d3f8e5d28d65a8e93e4ba6fe028e3082ef33"
+        },
+        "include/ma/detail/cpu.hpp": {
+          "git_blob": "32464fd53eda51390b41bf4284a9a8f00c917deb",
+          "sha256": "fe9eff8142c8fc5c8809f1a3ea0830d4f71895653a0ffc472871653d9110851a"
+        },
+        "include/ma/detail/gpu.hpp": {
+          "git_blob": "d3ec70f85dba5426f4e61f1f4b444d581777ba7c",
+          "sha256": "d1d101cc8c14cb182eb5ebabe2a82226ddd6b74205110bc51270055b22359d0a"
+        },
+        "include/ma/detail/keys.hpp": {
+          "git_blob": "180bf3aa1aacb3176f565607aa19ccbcbb58eaf1",
+          "sha256": "903f68c6be376fdff7f1f7fb782421f61bc58c5f19d5e1cd27cb5f18986f3fce"
+        },
+        "include/ma/detail/options.hpp": {
+          "git_blob": "d2d9da85470cd44405c7c0f7264f8bcf15b6bc68",
+          "sha256": "9dc64af03b6c551251e20f98d5e69773d1eb181e5e287e9c6389826c6580cbfb"
+        },
+        "include/ma/detail/predicate_bins.hpp": {
+          "git_blob": "751c00cb33a562866e1d311dc66d7a5b72994a4d",
+          "sha256": "27f50f8a047b5f3600b464e3b80ff95625824acf57ba0366163ddaab911c89ef"
+        },
+        "include/ma/detail/relational_group.hpp": {
+          "git_blob": "1b63ec4534f7132dbd7ccce1a7477e27cf3a9054",
+          "sha256": "84ccbfbfda2179a7e7f55cb23845f9b1d4e3512f9d87904fa5a210dbd21a9e3d"
+        },
+        "include/ma/detail/relational_join.hpp": {
+          "git_blob": "61b7b65cf8a149a08d7fd947c53d08f469f7d25c",
+          "sha256": "566732e557577b93ae27cd864792b9f8c92e8a95d718e368760f9533c990a340"
+        },
+        "include/ma/detail/sort.hpp": {
+          "git_blob": "1ea9d83257dc0906bd6c9ec067b477908f5d8d29",
+          "sha256": "b8a7613966646b806c945837f85b3d4db2eeba4af2ea341ffa61d13a47f75798"
+        },
+        "include/ma/detail/storage.hpp": {
+          "git_blob": "b7d8a832a5a28f6a78d70af4e02a57338d4efaab",
+          "sha256": "f4e488467f83af7ac019b88673ccdb295f81852a4b0f34e46655a301f02ea39c"
+        },
+        "include/ma/detail/stream.hpp": {
+          "git_blob": "f086aba848056a4c3eb00094b9840ff7ce8ec6ba",
+          "sha256": "90691c544c43f9417de5b356510c85f6782469ef0bda22dc6cfdd26818caa658"
+        },
+        "include/ma/detail/views.hpp": {
+          "git_blob": "01cb3da6ecf964458079c55b25f0781b7ecad7a1",
+          "sha256": "869a91ac514a31fdcb43bf84b98354045cf0394394a63c82af56d2eb335128cf"
+        },
+        "include/ma_arrow.h": {
+          "git_blob": "5904cd27e0f53ebaf9b3430edf6015e7b3b15a92",
+          "sha256": "cb8e65c9069a01139ca449250dd28c9bac8755e8e31fbf9087fb0de95802a751"
+        },
+        "include/ma_policy.h": {
+          "git_blob": "1599ec3995c82aae33c525db29e3b650da8c1e67",
+          "sha256": "52131082b50fc8399c351aa40a9263d9dc65a9ab62c4ff2f8f560e00aa4aaa3c"
+        },
+        "include/ma_runtime.h": {
+          "git_blob": "badd17989aa6a77554c7d861a905668af41bc2d0",
+          "sha256": "b97137fe7917c1a4f0b46a0886fe0a9a00349dc352ab2cfa56294ad58474d9d1"
+        },
+        "python/metal_arrow/__init__.py": {
+          "git_blob": "34b40986111904c0e5d077e04ff7116883f7c040",
+          "sha256": "42504625fdb49837e2fec60c0575a92a2dafbba18d35838556a7001068dfd7a0"
+        },
+        "python/metal_arrow/_aggregate.py": {
+          "git_blob": "1087cd103d81a294339b86fa6ef8cfe34c3a6dde",
+          "sha256": "0f895b34a9b144f440a096cef9be1226097c0f36ddb42d655eb1c3085956401a"
+        },
+        "python/metal_arrow/_context.py": {
+          "git_blob": "463a0528d4d43eacbf10c911cf80bf2cff3c723a",
+          "sha256": "428a12b79f4754a80bc6caf8415d129041683a205dc8fbf5eafde304b3836c6d"
+        },
+        "python/metal_arrow/_correlation.py": {
+          "git_blob": "6074faa44587213ee49077ebc82121949e0ff1c3",
+          "sha256": "7aae58287389b9a18622ec3a5e87e7b5a348dac804874fb53d9ed18a33c4f220"
+        },
+        "python/metal_arrow/_ffi.py": {
+          "git_blob": "f26d200d708383febb1621ee17c1c06d0c94de09",
+          "sha256": "f568adb0a839b389df8d716c1a07dd44b170d53cad0c8aa8af59b7657c6e898a"
+        },
+        "python/metal_arrow/_fused_group.py": {
+          "git_blob": "c2492fab54ab4a7aeb260fe19a79d4372c5c2f94",
+          "sha256": "107e0cfca0062b03f654ee32a29d0c36e04a55312f54aa2295d8dc57dfc3fac0"
+        },
+        "python/metal_arrow/_join.py": {
+          "git_blob": "4b12488297657c79e7fd4037d7059223a2b666e1",
+          "sha256": "1da1ec731996d11b6772cc3bec63ce3bf16cff80cda9a9d3d5d80256c821d8ba"
+        },
+        "python/metal_arrow/_pandas_group.py": {
+          "git_blob": "567c3586021ebd0c0a98255d45ffa3d577952ecb",
+          "sha256": "87bcc6318c37ff5c941012c82ef47dc31a6b76667fe1e66420f0bafe34e900fa"
+        },
+        "python/metal_arrow/_pandas_segment.py": {
+          "git_blob": "2f8db43c810c7efcb786e5186dd0721686fae11e",
+          "sha256": "6187ecd1a593a1e397b1796f4676db064d3eef6c477cf7518f5ddc0722b347b1"
+        },
+        "python/metal_arrow/_pandas_sum.py": {
+          "git_blob": "bb0d7dccb8af4f9018aecb3390cbdeb92caad67b",
+          "sha256": "b25e02e344dc1b4259d151c67a07bd9b0d65eb03377ccf84ee1998fafc7f6155"
+        },
+        "python/metal_arrow/_pandas_top_two.py": {
+          "git_blob": "38cc73b44a0da7648467195e4cff227056222d2c",
+          "sha256": "194b94b2b869986dcd21aa5b22f238c2f25e0912a99d9690b4ba126e50402ccd"
+        },
+        "python/metal_arrow/_residency.py": {
+          "git_blob": "d7ded6d521a4c2425cd9a16a0e5db863e72defe8",
+          "sha256": "b457db4efd28b0fee9e3b94ed9ca2962aedfda7c911bfb141858fb94c3cd43a0"
+        },
+        "python/metal_arrow/_segment_native.py": {
+          "git_blob": "ee2c92a3df1c1979ad208eed831d0b13c0dfff51",
+          "sha256": "1cee9cbbee071c91538da3933fe29c22a24fe6467a485a4d230308865712612e"
+        },
+        "python/metal_arrow/pandas/__init__.py": {
+          "git_blob": "1dfb027c924a790e8e11febfe9fd81480f05bc7b",
+          "sha256": "9adb38e09dc511f235de4171cd3181fb4fed972e5bf6f5b913eb946b4882f434"
+        },
+        "python/metal_arrow/pandas/_frame_filter.py": {
+          "git_blob": "4588d25fc20754eb6d490205f69603a885551752",
+          "sha256": "7b8313c02fe40444aaf7b5d31083b644bf4fb81357fc3b360aec6db448469354"
+        },
+        "python/metal_arrow/pandas/_group_sum.py": {
+          "git_blob": "d7e37f798a81f15fef5814005692b004bd30aeb7",
+          "sha256": "eb1f5a52107ecadf649764efa480234357fdfd20dd9a827a0f89448496441ed5"
+        },
+        "python/metal_arrow/pandas/_left_join.py": {
+          "git_blob": "741c0aeab5ba126e46ece64ee7923fccd20da62a",
+          "sha256": "62747e4538b819160790c336285b37e8bdbb6d034f9b47f67c95422677cae7d9"
+        },
+        "python/metal_arrow/pandas/_patch.py": {
+          "git_blob": "c687f292ea8848c0deaaecbc5a59c607d7b7b1bc",
+          "sha256": "7c62eaa1f8557be58fedf80669cfd8414ec03564724f7055462a9431abe78e29"
+        },
+        "python/metal_arrow/pandas/_routing.py": {
+          "git_blob": "35e55f0e06da344c19d0ef6d18d15fb38e5cb9f0",
+          "sha256": "faeda72fbdc01fb8af6718aba4a7ef90c93dcb49389f6e3d8f5e57f6b1d67009"
+        },
+        "python/metal_arrow/pandas/thresholds.json": {
+          "git_blob": "9003f118e705491aa1f358bc17a70bd3d03d67c2",
+          "sha256": "ca9b060236b5fb96a1fd4ee9a84719c1e45956028160615061a21588a7fa38c1"
+        },
+        "python/metal_arrow/polars.py": {
+          "git_blob": "fc2be516b7fd52fc67c34768a06b520a7797f56f",
+          "sha256": "089023cc48b61e319ec031e39e38af00ce4a1fde7b51ba5f76b9f65f0b1a6a58"
+        },
+        "python/metal_arrow/primitives.py": {
+          "git_blob": "78e4c33f5e18a05603a5ee1c7c8e846a74c0b8f2",
+          "sha256": "bd8c1ceea5cf517d278b765cecdd16fbf9b3215e595247628315f4b5e60c9643"
+        },
+        "python/metal_arrow/relational.py": {
+          "git_blob": "fbd110b64ff6b88183b41866e08d31a6919eaa9a",
+          "sha256": "e502b268904627e5479da847d3b74e0fd4a4861a5771eb759f39e0392513482e"
+        },
+        "src/column/chunked.cpp": {
+          "git_blob": "7f832fe3242330231f14279916fda50ca75b2711",
+          "sha256": "f888cebc858652f6c29facb08953f1195497dd41003230fb4f120d76a943f89f"
+        },
+        "src/column/column.cpp": {
+          "git_blob": "9a97f320cb735dd5cecd0516a14b2e47be582ded",
+          "sha256": "a1db2cc5bb5dc9ef08dc5f86cf503e07b455191b972535b96fe11426750d1bff"
+        },
+        "src/column/encode.cpp": {
+          "git_blob": "701f5bf5b6cbc2c55bce309e07533b217e92b88a",
+          "sha256": "c3253b9b888a9799be9da41744e5e0503385ef34165d7e27457127b502f6fd4a"
+        },
+        "src/column/keys.cpp": {
+          "git_blob": "53c679359a72142444ad77236d9afa6fee987a11",
+          "sha256": "ed291bbf3c1cb2ab739e89c560d4345059882871a42769b85f2645e63e1b7b8c"
+        },
+        "src/column/predicate.cpp": {
+          "git_blob": "c9f6efe5eb2b8bf0329e623024c4db36cbeed616",
+          "sha256": "8565571f0d0e1381b200f9f8bba6cbc1137f0dbe7f8564480941e0196e56cdb3"
+        },
+        "src/column/relational_group.cpp": {
+          "git_blob": "0b24d5c7360153750eda9b88d2bc068387e600fe",
+          "sha256": "5fc2e6f826c9ca9b500aaadb7892863c42ad1c60851fc03f3adb29956d3f08d7"
+        },
+        "src/column/relational_join.cpp": {
+          "git_blob": "922aa9afc624bd83521214de124369d89f462d16",
+          "sha256": "8c6e090d5af67763b5528476e6291da3f012b91f1e1f929d782169656dad71ba"
+        },
+        "src/column/schema.cpp": {
+          "git_blob": "dcd0c8465cf308a734a294f3cbfe896970faa304",
+          "sha256": "08e68c26c7743eed2e6551902728fa84baa4c686ca9fa083d5b7075c35cfa431"
+        },
+        "src/column/selection.cpp": {
+          "git_blob": "7ef50354a0092bba69057da0766cd522f0e2a18d",
+          "sha256": "d02feb26534a43dfb836b96627d12fc43cc350aee931c7ad4f8a846d1dc6a68a"
+        },
+        "src/column/selection_internal.hpp": {
+          "git_blob": "fb5a4a1490c96f92f69c654c2814ad7dd0fe36e1",
+          "sha256": "8d71e0ae85ae45f2626e810721ec713ae3916a65ebacb04e79efcf82a3e1c7f5"
+        },
+        "src/column/sort.cpp": {
+          "git_blob": "1bb879bd7e81daa4e2b08eee7f357df821bf5c0c",
+          "sha256": "e355966521c8b0ae9960c9f0ec4fdf4f5f088c83398d59b57fec614d42fe2afb"
+        },
+        "src/column/table.cpp": {
+          "git_blob": "830b4ddf13c3e80b50034685de729f4ea40aa6cb",
+          "sha256": "3ffa989e7ed2d1691ae0f71709fb1bca3494efc576b007e927b2508db82a8d4c"
+        },
+        "src/cpu/construction.cpp": {
+          "git_blob": "6457533aaf6edc9ecc96d8bc418f5e18fb39c9f5",
+          "sha256": "4b70320e8b90b3bb7f646cbe2ea9da0b50552c5057938a663f001124d991bc72"
+        },
+        "src/cpu/primitives.cpp": {
+          "git_blob": "8909beb628a081071ceaf2cded7e3d9d1de25199",
+          "sha256": "437bf39e039bd69d00552363fe61e37095e3edacfb2879c3498a867397eab540"
+        },
+        "src/cpu/segment_stats.cpp": {
+          "git_blob": "480e27048f1f27021ad52dcc482f45226b722abf",
+          "sha256": "7206a5f728825d6a28ee7bf05bb78a4ba7e0abcad846e14096aa89d4c18c4565"
+        },
+        "src/cpu/sort.cpp": {
+          "git_blob": "6310898dd6a89408b43be8ea7f213a673ec70c12",
+          "sha256": "a37e9133b0927860623ba273a31e25f3660af60f492a92f796ae6bc8998fae3b"
+        },
+        "src/kernels/columns.metal": {
+          "git_blob": "7fbba3fcdb49e05400a4e0fb4c918817de0f2e19",
+          "sha256": "69f3af5162bb69c400655ca0ed7f08b2c7eda83620d462cbbecfbf81aa4967b9"
+        },
+        "src/kernels/construction.metal": {
+          "git_blob": "7029daed929d1116f71ec5f4b1eddf819e73c831",
+          "sha256": "b0f179b14def74038b8b48c6fe9f93d0ea06b39ee05652b9e59c6b07a2ff39d5"
+        },
+        "src/kernels/dense_group_reduce.h": {
+          "git_blob": "a46259d6574c35f004d9dcda3c93ef510f322253",
+          "sha256": "ed989ccbc5a2ba8b09a57e175f85bfb4237d79a16a2be90132a531602c2450c9"
+        },
+        "src/kernels/dense_group_reduce.metal": {
+          "git_blob": "b468e11351ccb68bbfbb727a27e5a18dca003b71",
+          "sha256": "071a6b756d6d755187cefe0b6a9ae685229947a40222ab2fd8c875a85dfc06e4"
+        },
+        "src/kernels/group_correlation.h": {
+          "git_blob": "f9d18b890055628329d04f6a9137508fbb64aa6a",
+          "sha256": "3b96ea51ceb31d732bfdc62e479d7affbc6670e03593566761cfe3744d718ff0"
+        },
+        "src/kernels/group_correlation.metal": {
+          "git_blob": "8ab1e2cf18f464ceef4c95b9577867a2f57bf15e",
+          "sha256": "a1976efedf1649e02780d9b1a07aa10567cd0a851a44c8d7dd94f2a7e4f23e9b"
+        },
+        "src/kernels/group_layout.h": {
+          "git_blob": "eaf8c2f91ddba80e03b7ba8eadf03150be33c9cb",
+          "sha256": "830ebbe14ede8cb72e43c79fb4dc96603d7938adab91931f49145ec7c5b091ff"
+        },
+        "src/kernels/group_layout.metal": {
+          "git_blob": "ffa6882351e75ab9ceee2a05df2f87e23b2ee6d3",
+          "sha256": "e59554c06421b8271532c74ec7afc7b8d181b12ea07f8e989e8d98faed6171b7"
+        },
+        "src/kernels/group_range.h": {
+          "git_blob": "9e888bf257dadce74a03d46a9f0c415eeb5aec40",
+          "sha256": "1dc309a0a21b5c3b7df5d6d1247978a640762e900ebef9d3ff196c9d06740515"
+        },
+        "src/kernels/group_range.metal": {
+          "git_blob": "92899ef1fa447c05f5a77febcfa25071e7815df4",
+          "sha256": "4c2054d76e705b8922cf7499d126d76f2b5cb351c6c2fca5571a7909808abe63"
+        },
+        "src/kernels/group_top2.h": {
+          "git_blob": "08c0405fb9f7de269c2e9cab0ae3dba60dc6fa54",
+          "sha256": "b768656c7b0dd6627de0f67ecd2657edb15d587b39674ecd5d701aabd6791077"
+        },
+        "src/kernels/group_top2.metal": {
+          "git_blob": "d1506cb868afb07a80077ee00b3f831afcb17e29",
+          "sha256": "7c53900e5d174a5f77b4353415d64bf8efd063eddd09b952230c89af27e72a7a"
+        },
+        "src/kernels/ma_kernels.h": {
+          "git_blob": "f310e4bf2f18a3130ed5fd486dd9a76999528432",
+          "sha256": "81769c55cff71c41181bcd93a31e996d37f1caa56e0d9ce26122c05a4003c9f4"
+        },
+        "src/kernels/ma_msl.h": {
+          "git_blob": "60872d868fd4cd1885522a7f70c77f50987edc66",
+          "sha256": "78d5f0d42c4572e4415347cd1631be9888960c4d301cc195e516892bdee07a35"
+        },
+        "src/kernels/ma_relational_join.h": {
+          "git_blob": "a0274bf54d870b81bacb0cd0cc991de32ce46249",
+          "sha256": "5f31664bb8c9200b21d709c933ad503b74ae5e4d5e17b1055bbcc11db7205dd1"
+        },
+        "src/kernels/permute.metal": {
+          "git_blob": "48284d542f155f8f067cb0e57c42dead93775669",
+          "sha256": "46d8475589cb8fbaa4d0149faa1d680d440cf9d762bb8da6901d40a26155ca26"
+        },
+        "src/kernels/predicate.metal": {
+          "git_blob": "2e4dac523fb52c7e7fde79c3594d9fa2eaec24e1",
+          "sha256": "9a7bad4d3d86df8f9a2786a8fad673d2feca0c97df9512de0fecf07d438f454c"
+        },
+        "src/kernels/radix.metal": {
+          "git_blob": "580540b1114384c29f24f2298c768590eeab21f2",
+          "sha256": "e900dfe5e7b85771c3ba3384eea813862b07beab9a4b76a0c34ac98a293ad082"
+        },
+        "src/kernels/relational_group.h": {
+          "git_blob": "ecc7ad095e36013f0ef911bac0410da6f6f20e9a",
+          "sha256": "5633ae39be6db762fee77571c0976f235ca058788219c9656c5274f1e51d1cc1"
+        },
+        "src/kernels/relational_group.metal": {
+          "git_blob": "d935843acd9527c3a761f5866e9cfdc10ed5a6a4",
+          "sha256": "03f3fdcc34f2e855739a0d0a5060c1b3e8ffbe93a5bea560420061b243bee1ba"
+        },
+        "src/kernels/relational_join.metal": {
+          "git_blob": "4b510d1c26bd9905b20ab74a04f2e64d9ee72334",
+          "sha256": "77aedc2774b236f741c8ecabe90e663d62e1039031908e2147cde718f0249145"
+        },
+        "src/kernels/scan.metal": {
+          "git_blob": "a87c73598753691b5f5cceca3bc8e4a90225bcb7",
+          "sha256": "1347fe0c8461c2d1850e4fb96776a0ec1733d9273c96101abe1e84a9f7cc6716"
+        },
+        "src/kernels/select.metal": {
+          "git_blob": "b3934eaad45063d2eb5c793e94960558a0e01f3e",
+          "sha256": "b2108cc7c59b998a41700454df1a86d17fd221ca7b0438ef52ee9bd143810e10"
+        },
+        "src/kernels/take.metal": {
+          "git_blob": "7d72c4f80eff49884ec65d010c22ada839daddbb",
+          "sha256": "a028735da009d33dcac692d23faacd72717a93d3a37cc93fc7ee7330e44dae5c"
+        },
+        "src/runtime/buffer_contract.cpp": {
+          "git_blob": "eb03662d961784ea102eca2a0edda335f18a580a",
+          "sha256": "ad7bcfe7da1f82bf9a9d042885edc86911d63dc1444b5ca12d4a23750432eae9"
+        },
+        "src/runtime/dense_group_float.hpp": {
+          "git_blob": "0aebc05a89fd73b8e5393f13f25c4523c60e4bca",
+          "sha256": "c1d9abcc1ce37ec02973b3d530e8f3beba07be7053879e60efff295462d44be9"
+        },
+        "src/runtime/dense_group_reduce.cpp": {
+          "git_blob": "971e51db6bb5bdba43dcb299988d9d4c2bdc5aee",
+          "sha256": "f66e7c91417f2497bf03b719ce994a33b77bd1e79bd68a6f91e1af1767d25753"
+        },
+        "src/runtime/gpu_columns.cpp": {
+          "git_blob": "f8fe04e930dd734093f7f2294866bfe8fc2367cf",
+          "sha256": "cc182d89804fdcc25285b7fed143f9d18347020765a9b0e5955c8e0309a84d51"
+        },
+        "src/runtime/gpu_construction.cpp": {
+          "git_blob": "9ca0c1c2c939b752420735922a870eb275a3c210",
+          "sha256": "1eeeb8aa0603469dbc3ec4e0a70b3e314f66b669052a07da648de9ada27e196e"
+        },
+        "src/runtime/gpu_filter_count.cpp": {
+          "git_blob": "057673fd39782df2209f610fcbff4943ba45da74",
+          "sha256": "81bf4971e33c1e7df9df5dfff595e28330e159e69b5a47eb95711a6f9be748bb"
+        },
+        "src/runtime/gpu_group_range.cpp": {
+          "git_blob": "1565c33ca3d66535f3c23e06cf024b3dcdb3132c",
+          "sha256": "4c95ee563976e2ff4a28b898851197005e359bee65d177412b17c48a00467aa3"
+        },
+        "src/runtime/gpu_group_top2.cpp": {
+          "git_blob": "cccb5f54457546a818d6771192cebf8c75c6036e",
+          "sha256": "3c67efcb3938a40fcbffd8734625f20a8870dbf7b911aef5559d02b61926717a"
+        },
+        "src/runtime/gpu_internal.hpp": {
+          "git_blob": "be32f96560e06c4ba8da986e2605b22306021546",
+          "sha256": "071f0e089e6a7ddf8f309de38c75d19c9e0f01b82bbe59311c1640ce2f08d270"
+        },
+        "src/runtime/gpu_primitives.cpp": {
+          "git_blob": "1f33bc9bd58f4d69cb4dfa3839df261c9a0f275b",
+          "sha256": "d99c3d656dc2b41eb92571f1568836f415f68a1bcbb01cc20a1ebda795e428ad"
+        },
+        "src/runtime/gpu_relational_group.cpp": {
+          "git_blob": "0a3b35691337c2dbe5f5c062a6d3f0c83d862113",
+          "sha256": "cca4b2a204e06a4bcb4543e0c33e208942338f1bcce12d1a8e1c381867dab753"
+        },
+        "src/runtime/gpu_relational_join.cpp": {
+          "git_blob": "81e33e10009dc27363992fdf01ad368bae71c7a3",
+          "sha256": "690a3618d3c3ee8ecb6e96939dbb360cd40eef4cbbe56d8bcc4e1e98418672a2"
+        },
+        "src/runtime/gpu_support.hpp": {
+          "git_blob": "c87df9cc33433236dc30fd19eb6ae957033918fe",
+          "sha256": "a7e8d5d46bd0cfa7aa9397305ca803fa098fd4e378f1bc452fc73224f0823a80"
+        },
+        "src/runtime/group_correlation.cpp": {
+          "git_blob": "8ac75120a8389f5fc5d2b03ae2194710ea5e1395",
+          "sha256": "3de3239cb6798ac072e0c73eec8147e19c4bea3729bb5e52d155ef300cc3e88a"
+        },
+        "src/runtime/group_layout.cpp": {
+          "git_blob": "5213ba75b3dbeb34d7f533f3182a49f2b2381765",
+          "sha256": "b79657cefbb1e67e09ebebfeedc7141e3cfb077528b0d8e78b346e5c76dc63d4"
+        },
+        "src/runtime/metal_compute.cpp": {
+          "git_blob": "4a2baff084006d8a05898257af514afb50a46db1",
+          "sha256": "03ad936e6910d3363304c3e4a212617246700dbcd58568a54091b2312d08a950"
+        },
+        "src/runtime/metal_compute.hpp": {
+          "git_blob": "a773faf3c7ea07c806d90f7d57e976803f73cdb6",
+          "sha256": "c6423f2eba82cb0680c32f712431a5d4ddf1aa9510a07da9f5c2234272acf069"
+        },
+        "src/runtime/metal_device.hpp": {
+          "git_blob": "6019a63fed2156a77dfbfd8233f5aaf9e2aee3b0",
+          "sha256": "7c64b3dc9794bd299836de6b8c3b5d52818cc2f982d3e67b9f972aabfc535db4"
+        },
+        "src/runtime/metal_disabled.cpp": {
+          "git_blob": "fe3f29b96fc19de39aae0f5d833108349f2994c9",
+          "sha256": "ab4dccf71378b472871782fdee5f1768fcfb7741105619b9ab4326ad62f3e940"
+        },
+        "src/runtime/metal_storage.cpp": {
+          "git_blob": "330ce1f2fc4ff31e0da1e74c1710627f70d9ad99",
+          "sha256": "af103e318a09baafbe3eb12ac4156f15b5d10a9ddabb80a6e95d4ae22b663907"
+        },
+        "src/runtime/pipeline_cache.hpp": {
+          "git_blob": "8e77e4c17ca10eca2aa2efa1b345c8a576239695",
+          "sha256": "4a09e05929809e4ddadbe71e602186516665435b0b0ea8014e1bad0d0fb9254e"
+        },
+        "src/runtime/storage.cpp": {
+          "git_blob": "27ba164c67da9ee6a8209ee7cd64462d21cd7609",
+          "sha256": "8b19e91fed11c9aeb11f9c9a37a9e2139a368980f84aa5fff3af3720c4f756ff"
+        },
+        "tests/mutation/run.py": {
+          "git_blob": "2f1094b7b6f5c17be3b1a64f58385871cda42ea4",
+          "sha256": "bd1c3ac37021b53679d5a073a27dcc830d9e5345aff72eb7c89268ea4bf78fc2"
+        },
+        "tests/mutation/seed.json": {
+          "git_blob": "7ee8d6e982953c9786196f67b68974edf9fcf005",
+          "sha256": "103ccb5eeedcf55f8cf0aada9948dcbe88028bec99abf9db38e431b24003e561"
+        },
+        "tests/mutation/x0.json": {
+          "git_blob": "6b72d3d5b301057e82dc92d7e9e65ef1ffb3a29d",
+          "sha256": "cde71a522b2370674265ee96471a50687526829992bf2fe5ee99b18cd2ecfb05"
+        },
+        "tests/native/abi_conformance_test.cpp": {
+          "git_blob": "ef1d02e51491b039d7a48bdc0e5c32f9ec0d3941",
+          "sha256": "f2a4530dfed7da6acd5d886d259b299559b1538bce47941ad62c72a54c7696c5"
+        },
+        "tests/native/abi_layout.c": {
+          "git_blob": "80a7cc2eaeb51554394dff12bd4dec59141327b7",
+          "sha256": "cf429b5df3426b237b24e436eb5af93514cffbf8ce076418da8f5c4a45fbe67c"
+        },
+        "tests/native/arrow_c_test.c": {
+          "git_blob": "d9121f4b89baf71da4b425cf5d08e5761340d03f",
+          "sha256": "c90c56c396e54d8e0799d09b54b71afc004465ab1064d16d1753dc03ecda19b9"
+        },
+        "tests/native/arrow_column_test.cpp": {
+          "git_blob": "6d70a2eacc146eb3293564c3006fcfff5658afb4",
+          "sha256": "bee0b3fcf2f6363f4d9decd420dc178fdf540e548f7a16d160c92915d78f4643"
+        },
+        "tests/native/arrow_schema_test.cpp": {
+          "git_blob": "214c37bffa375d83273a4d5761106ae4d390d717",
+          "sha256": "925172fec1da274d73effb4eb9bb3de2c939ce5454467b75630d80a241fed19a"
+        },
+        "tests/native/arrow_selection_test.cpp": {
+          "git_blob": "5755c5d58771bef0158a204962bd2726e4aabab0",
+          "sha256": "1e5b7e7de4cfbb3e8dca2f6e885ba599cdd9fcc9488a35a57c0c02d2a2ae7635"
+        },
+        "tests/native/arrow_stream_test.cpp": {
+          "git_blob": "bdfba1d85185e780b73a7a1cbe166bca3d4ccd62",
+          "sha256": "46ae0bd5503b57a0d0d490d2a8e9b094c20e8cd229ea0ef088b050c1834b9fe9"
+        },
+        "tests/native/arrow_table_test.cpp": {
+          "git_blob": "c8f4cd58688b5b4bc511268260fe576383c7fa26",
+          "sha256": "8cf75fb884c98a299c529c583c51b5829e1779c2f9c9cdb068d705de5c56ed16"
+        },
+        "tests/native/arrow_test_support.hpp": {
+          "git_blob": "f5f9e3ed89cc8bbcfb4aac7b7b85bf4cc7088cb0",
+          "sha256": "c3de9a025006cb90aa8408adc7126f877fb24ef3ccc39057432ee19991810ad3"
+        },
+        "tests/native/batch_guard_test.cpp": {
+          "git_blob": "a191520586e56d6630cfd7c464780619932ba901",
+          "sha256": "804f20b8e68ad79afe74f082b0823123e539cbb3a379564bb9a0316700959d8e"
+        },
+        "tests/native/batch_params_misuse.cpp": {
+          "git_blob": "58a9a32a528f5b20f746ca2db1ac797e4169d020",
+          "sha256": "f7bf32a5866e059dc0f19524c129d5189a4c8ba1b9b2d1389b6b5d578f9cec89"
+        },
+        "tests/native/buffer_cache_test.cpp": {
+          "git_blob": "9b545db0a5d9af3e1ebba65223c053de744235d1",
+          "sha256": "c9512dd218e059ed0eac264d7a49f2a7a59a5fe72bde32c09a848cb93e0b8394"
+        },
+        "tests/native/c_header_test.c": {
+          "git_blob": "f73a3430140b8f4d1fc4c4c52c31078963a44335",
+          "sha256": "ac6d1e43ca09f9df349e166ed3f798ddb3473e6960006faeb05ad3b6ebac7811"
+        },
+        "tests/native/column_data_support.hpp": {
+          "git_blob": "647b37f8e3dec284a6d56cd8a334fd30ef72ebb3",
+          "sha256": "39dfb7fa304781a7d676ac642f2762821aedd6d8d8e4b71530bd4c332bbd44a1"
+        },
+        "tests/native/construction_test.cpp": {
+          "git_blob": "e1cfcfe1c5b2103916ec809dfb1396409b47017a",
+          "sha256": "09ac087530961b15292b27641574fdad130ce010ecc92a0bb0d5e7d3dc3542e5"
+        },
+        "tests/native/contract_test.cpp": {
+          "git_blob": "fe672406558cadf34ef9670cc9b7cc600c3bd38e",
+          "sha256": "a3d0311ff74ab68d69919c6cf09c0ff79a24140038416882f1f8a07c4da241f3"
+        },
+        "tests/native/cpu_test.cpp": {
+          "git_blob": "cf091a17b798a1b799f6b548e867de7d982ad828",
+          "sha256": "ba10b040f6adcc87df1f34158c64fbf8643bb8cdccb76578d10b99885388d621"
+        },
+        "tests/native/encode_test.cpp": {
+          "git_blob": "aa0eff53c9629af42704d33be7cc1561a2cc3737",
+          "sha256": "720ab36f13b8c58f6b1e27792e22306ab898322f9eaba25f4022db688c194bc1"
+        },
+        "tests/native/gpu_columns_test.cpp": {
+          "git_blob": "e73ae81e3bbf99e8670ee5a28eea80ecebd8d625",
+          "sha256": "481e8ce1889a73479ca2347cf990d43121a1b9a9bd4be75f61d64c68b449ba68"
+        },
+        "tests/native/gpu_test.cpp": {
+          "git_blob": "89e8ee6570b3d5ece030530ba6edf0ed01753aa5",
+          "sha256": "a07743edf78d4f3635abc2c469649fd6d8f778394fc7e6568cedaa1aa14ef8d1"
+        },
+        "tests/native/inventory_violations.metal": {
+          "git_blob": "19106ac307b5ed29bc80311920800d225293c603",
+          "sha256": "c20228020bb4d303f3632157464395ef54f2447b496a32258b222761a35cbac8"
+        },
+        "tests/native/kernel_inventory_test.cpp": {
+          "git_blob": "2b71ca6c7a93d26e6d7edb92b6ab97ce97ccc7a1",
+          "sha256": "d96666d832e4177852ec57376b1b4d55ccd9a799e591e164284ad7a5cd9e623f"
+        },
+        "tests/native/metal_storage_test.cpp": {
+          "git_blob": "c5bd257a82428a30bbe8ca8b54e315af4478b999",
+          "sha256": "370518c819c24aa165cade1c73fe5f259d4c746be76eb82dc6c47d785010e854"
+        },
+        "tests/native/pipeline_cache_test.cpp": {
+          "git_blob": "d85b27bdafc800113969458f471f0f23dda88573",
+          "sha256": "ed4ecb77a07e300c491d163d19b4afb4fa32d14706acef139a25c58b0af78260"
+        },
+        "tests/native/route_harness.hpp": {
+          "git_blob": "8e1ed9caa338cb22c47615daeaf153b4dffeb05d",
+          "sha256": "7cfcd5d3e2071d34c263547ebc3540dc18fec47f6ac9bc95cccfbb69a572cf94"
+        },
+        "tests/native/runtime_c_test.c": {
+          "git_blob": "b9177e9e9190badb77fb32385c19f21ced783e2f",
+          "sha256": "d728e7d7b49c036b91211b490b9049a44691cdf3a3a6696530bba24ab24cf363"
+        },
+        "tests/native/sort_test.cpp": {
+          "git_blob": "bcde1ebf353df8d027f03aecd239f0edc0379f03",
+          "sha256": "ab666ae593806592984556f8067d10f7e92388949e24ad3bf4c48d1d08069c0e"
+        },
+        "tests/native/storage_test.cpp": {
+          "git_blob": "99495c2c227e7e266116b74f0395b3e5b59ef98e",
+          "sha256": "084f6a92dd1f8b7ad442b8f7a289941e8d2eb550e201c3700647b7c48dc968b7"
+        },
+        "tests/native/x0_tests.cmake": {
+          "git_blob": "42e2de1ec88a8d102174536c454248f2367ee39d",
+          "sha256": "2dfaf2710a63300c86191062b8291ea684c858d91086bc47b06faf6c69d5e267"
+        },
+        "tests/oracle/build_mg_oracle.sh": {
+          "git_blob": "14df0f2a1e09314de02da633350bfabb7679a5ca",
+          "sha256": "5c06366e1b4ac632f98646ba4e16401c743b2b0ad127ccb15cdd0021da402658"
+        },
+        "tests/oracle/mg_build_oracle.cpp": {
+          "git_blob": "2f3580f097d3e24e6da5bdba9bb08a1558aa764b",
+          "sha256": "d638d7b44fcdc16c2a88e798ef054b47c388cec1f841bccd1338155310cbbcad"
+        },
+        "tests/pandas/pandas_suite_plugin.py": {
+          "git_blob": "b77c9458255196445ae1fad69e6451d8a484d49b",
+          "sha256": "b3dab712d56c759c07c52330ba65103ca29eacf95feceb757706ab7d1893ad3d"
+        },
+        "tests/pandas/r4_pilot_test_support.py": {
+          "git_blob": "824bd09e9ed570132d8c38a81518c12f5b88414c",
+          "sha256": "6ac3fd78771189eda6c73efb483683b344b5195d86d60ec6c0252ba64e3a1771"
+        },
+        "tests/pandas/test_dropin.py": {
+          "git_blob": "45e7425fe2a15869fc7ee902cadb00a0ac791729",
+          "sha256": "427e9db2b9439efd9741701e10c36b00521d6f67b06443d19d679b18b8b935c9"
+        },
+        "tests/pandas/test_p2_fixture.py": {
+          "git_blob": "f8343f6854762c340c36349253ea5a92abb384a2",
+          "sha256": "5302ae9bf97f8ff445f7b41117b8909bc6f25b8cc6f5f0b581591efedb6efa4d"
+        },
+        "tests/pandas/test_p4_gate.py": {
+          "git_blob": "3f9f666251e99fc7ca273323d787fa084c95efa4",
+          "sha256": "029476900801de4a7efb704a584d3890b3ca18d351a4ab19cfb3e7ddaa8a1599"
+        },
+        "tests/pandas/test_r3_filter.py": {
+          "git_blob": "e0e4a65c2dbcd0e95ef8af3306671566e5630fa5",
+          "sha256": "b007ec9254eec5314057f99fc5f8970c055de9dce89c89e653b17c2d0656f0f0"
+        },
+        "tests/pandas/test_r3_group.py": {
+          "git_blob": "2c19adbabe9af63bb62c597015223bba45b8e166",
+          "sha256": "2381c2a4b8900c593e4e718b7130b150851c757c60841972c481b6ed11075399"
+        },
+        "tests/pandas/test_r3_join.py": {
+          "git_blob": "54811b79d5fa52c7dd53d1e8a8f1186494277f04",
+          "sha256": "803a1ce8382da351885a75a4dca6b823542b21fac4b7f341daca5f7158766af2"
+        },
+        "tests/pandas/test_r3_mutable_bitmaps.py": {
+          "git_blob": "210e3becf0c8e1e5a591052b8b39cbd59ad143a1",
+          "sha256": "d96731f92576610114630f90b6ddc6222b2cce6fc7b203e6ce7e6f0563b0e6d3"
+        },
+        "tests/pandas/test_r3_registration.py": {
+          "git_blob": "ebd6edb15067160b8a4d8e99903d1755d4a1836b",
+          "sha256": "b80756309892cae19edb28d7f9f4bfc714aec0af6a0ecf86f81f623af42cd6c6"
+        },
+        "tests/pandas/test_r4_admission.py": {
+          "git_blob": "7ea37904a485789cab9c7c29668af37ca2b1c2b4",
+          "sha256": "b20f69e30cd2be6d6624f38e6b2a2bd21f396757bd05a2ab08d4cead4692e3a1"
+        },
+        "tests/pandas/test_residency.py": {
+          "git_blob": "f817162bf414af4f997c8b04b52c1f57d6838a9b",
+          "sha256": "b0baf4444a28b04d341d8d726fa2750f4f76411a22dcdfe908bba77218c9615f"
+        },
+        "tests/polars/test_polars.py": {
+          "git_blob": "f99eeafe439e0d0af607ca66b2fe8be58a87e622",
+          "sha256": "8b77a97bfee95f80ba3ed13fea0b26e699198165285304f87d42916cf9739354"
+        },
+        "tests/s0/test_application_probe.py": {
+          "git_blob": "dd13bb60c808f3638373ea1b3f9d1054f9338383",
+          "sha256": "12c706eedb5ce1c1f55892dae9162b748272f296e8ac5221eb2788f568c5f47a"
+        },
+        "tests/s0/test_arrow_compat.py": {
+          "git_blob": "373c3230752a0c5f7ae6e752970163dedf18e33e",
+          "sha256": "51b64885cbd0d2481106827014d0ffc51f1a54152a768708f0ab66be61714f89"
+        },
+        "tests/s0/test_geo_probe.py": {
+          "git_blob": "f8a39700ff9427906411ff84e2f933a3356dbc1e",
+          "sha256": "b778ddd79423088e3f4cf9409ad6dd89bda9fd4e45ff470743052d37d95596dd"
+        },
+        "tests/s0/test_graph_probe.py": {
+          "git_blob": "ea5aceb1c1edb32df98ccd561d3dab7b77397159",
+          "sha256": "67fc1649521ecd6d9332edee9b996f5e50eaf22a3b70613dc32fa769d62ce52d"
+        },
+        "tests/s0/test_memory_probe.py": {
+          "git_blob": "6213335487e385f58796e45cb0a23f49aff0ccae",
+          "sha256": "8b96730a23772471d41075969b8bff40bac9ce59785d2c151ae448eb1e29d18c"
+        },
+        "tests/s0/test_mlx_probe.py": {
+          "git_blob": "de19e4c81ac49053a15e6effc6f7045f6434f95d",
+          "sha256": "0c8cf6739df5bb9bca1a35590999d55a168f6860bb1edc92a9ffb23c2ae03be7"
+        },
+        "tests/s0/test_pandas_probe.py": {
+          "git_blob": "d1fb8c1f6987a52a6eca89610645cdbcce23e7a1",
+          "sha256": "b38f3241e0cc8356eadd57f784dd97eb28600f0bc9e93b4ba68beb6871d96e90"
+        },
+        "tests/s0/test_profile.py": {
+          "git_blob": "d62f5c68c0c9e1d32adb023bee457f62fd2af1bc",
+          "sha256": "b4c40be49e3b56e5100dc1d76b3f21009120ec5cd583d729a4c6b02236557cf3"
+        },
+        "tests/s0/test_report.py": {
+          "git_blob": "535eef0157b3f2d9d0b50a479deccf91efcd7028",
+          "sha256": "ba31d3abe6b096dbfb4149519ad94a9b324c09ab78284ce41a26574f4db3452f"
+        },
+        "tests/s1/mg_composition.py": {
+          "git_blob": "42c7d57780908f18b9cfc0180cfd953df8900ccc",
+          "sha256": "aadc93d8644de1caec34db0b4a28f0f0842cc72f18c0d330e3f40d8b356f2ffa"
+        },
+        "tests/s1/test_abi_coverage.py": {
+          "git_blob": "12271f9d40bb1562e4feccddc06b9a902b7a0bee",
+          "sha256": "c59c7a5587aca07490539a3f55599d4d7cc3f55c179685c4ee864d9e28342fd6"
+        },
+        "tests/s1/test_bindings.py": {
+          "git_blob": "f1bdabf1a429564ee996c1bdca1f10981ddbb7e1",
+          "sha256": "349e6f3cb64f98ada1f499773b0ccff97057f38fc92d5dd2e540108a1bb63a92"
+        },
+        "tests/s1/test_fused_group_reductions.py": {
+          "git_blob": "a715fd7d7a2e022bb6f477824548296d59e6cf38",
+          "sha256": "909658847a023aeec93ec432dc344d6c3bc4c54b4904014062e7579a93d03dd6"
+        },
+        "tests/s1/test_group_aggregate.py": {
+          "git_blob": "5f2228566e88a277c2e9ee125f442d140920effa",
+          "sha256": "eed31cc091fcfd0f954da785ada8ff56a4e5de89aaed76ae507909feba289720"
+        },
+        "tests/s1/test_group_corr_squared.py": {
+          "git_blob": "3e572123a75d36bf4a59d812a4a143099cda9075",
+          "sha256": "718f62ff3e84f3665bdfff4777c6ed3081437567ad37134bd7ae58eb8dbde7f7"
+        },
+        "tests/s1/test_group_statistics.py": {
+          "git_blob": "60fa30bacd9176f4379ade5928fd58ac9b6feba8",
+          "sha256": "f9267b86488a7b8437d1b50db5993e387bc05c938cae7fd925016b3dbfacfd3b"
+        },
+        "tests/s1/test_h2o_join_benchmark.py": {
+          "git_blob": "4257aed55f527a76aa434266db63cb9610f381a4",
+          "sha256": "5dad468af88610d2ffefeae104ac77fddc6d710af18b94f4af1dac61b07b2392"
+        },
+        "tests/s1/test_join_unique.py": {
+          "git_blob": "404436664fe67d1c5513acfa1365c47be0d8d7a4",
+          "sha256": "7863d60dade233f860f47e495ae8fabd758bffffe8f468a800fc3de75403bae1"
+        },
+        "tests/s1/test_join_writable.py": {
+          "git_blob": "499ca63ea5a201548cecc81866f996aae2f0cc37",
+          "sha256": "f0da5ab0f47192c64b51d1c6da3061540e4a3ab3f43855ea3e630b979cbfb3eb"
+        },
+        "tests/s1/test_metal_graph_csr.py": {
+          "git_blob": "c9a8e5e1a533894609f58a90b13e325bf9e17b48",
+          "sha256": "93cb36a750b9fe59c114642e0e4a788eb7b16a8db8e44a29ca66a8c6ab646303"
+        },
+        "tests/s1/test_native_arrow.py": {
+          "git_blob": "f744726031068c8e952ad93acba89e09371b2d5f",
+          "sha256": "3d1cba72fdd4d4f896bd299452bca051e0a5d84795dde8a703447bde0d0e5285"
+        },
+        "tests/s1/test_native_construction.py": {
+          "git_blob": "b4d493795bbf1e1f108c8b3092e39b1c367bc251",
+          "sha256": "4b364c03db76dc4f77ef27c7d15ca67dd8a9ba2176b46be7ffd72664ced03aa9"
+        },
+        "tests/s1/test_native_cpu.py": {
+          "git_blob": "300bcf8728b026b49f754f7ae2420dc51a3fe816",
+          "sha256": "f13521c9d23f9ddca0a45758b1224eb1c9a0943c2d96fcb87be3451ce9725f2c"
+        },
+        "tests/s1/test_native_dense_group.py": {
+          "git_blob": "ccd5fe1aad0e72186b76a6bd6bbb24d0e5a05e0c",
+          "sha256": "62609c65f59bc3880cab035c8768639276624c0236ced0ad29a573bc983bba14"
+        },
+        "tests/s1/test_native_encode.py": {
+          "git_blob": "4606b7a16653c5718793a1bbb345688965d62738",
+          "sha256": "98559a6665882a8c7a7f928e473f5996cbb66210bed220bd8187c78c32455b73"
+        },
+        "tests/s1/test_native_fused_join.py": {
+          "git_blob": "718ebfa322d34da66173568f1a375b7a1195ec50",
+          "sha256": "cf1c40df792c583d1cd53be730708114643350f1092acd49250a722a323cae0e"
+        },
+        "tests/s1/test_native_gpu.py": {
+          "git_blob": "d9e8f10f0618f1486f8535c8cf791a442277370b",
+          "sha256": "ef82ae51e51e9e72b1b514db867f65bc3683bafb860d1d4c76ac38bfeffa29b7"
+        },
+        "tests/s1/test_native_gpu_columns.py": {
+          "git_blob": "36304c890daf529215d5c316d6a8363accb3eed2",
+          "sha256": "cf1e162061c468c6839561e23151987e78fe1b51d9dd4493b8145f706e6eb21b"
+        },
+        "tests/s1/test_native_group_correlation.py": {
+          "git_blob": "2a9d64f562648ae8a0bc2ca46638fecb9c916455",
+          "sha256": "65f5143ba2954fd906d94384eb772ed58a67f155d39aa8325c41747cc7b199ba"
+        },
+        "tests/s1/test_native_group_layout.py": {
+          "git_blob": "a48277d5876353c341e227a6f71d2514337c7470",
+          "sha256": "3d294ccf0771568a7efdc34de670eccf74914feedca676f6cc1fe95582e70023"
+        },
+        "tests/s1/test_native_relational_group.py": {
+          "git_blob": "dd259bce277a0e0e67de5cb3dcbb73ed8c89cca0",
+          "sha256": "bfa5d059073a79f001aae3f5029332be81b0713c6f657e1d03fae6f6ac927b5f"
+        },
+        "tests/s1/test_native_relational_join.py": {
+          "git_blob": "34530eac53ad90a96b0421089e52625e96b6d088",
+          "sha256": "40cbe03834989fd19404dc87102dccaaf4b41d5fa547ee74fe6d8190cfa4f17c"
+        },
+        "tests/s1/test_native_segment_stats.py": {
+          "git_blob": "7e1425ee52a58ad6eeb3db3d973bbd0d2e8bd6e7",
+          "sha256": "513eea011abfc655edb4583292a385cade149f0b2b59b7501eefc36d15290dc0"
+        },
+        "tests/s1/test_native_selection.py": {
+          "git_blob": "97260c844bcc12fe0f5aa6f6bed7861569aa8911",
+          "sha256": "f9cf5cd635cb2b9378a3f15c7bcd24a4b256efa00b4012902ae9c58c4341951c"
+        },
+        "tests/s1/test_native_sort.py": {
+          "git_blob": "f3d344923f60f0fb7b62eb706246a1f9f64a1331",
+          "sha256": "45dd0bf976c695ee0b02443595d833db13ebe71872ab4d9637bcfef11f2dc990"
+        },
+        "tests/s1/test_native_table.py": {
+          "git_blob": "b296d2728ae1aab54ae13c5472e81ba9fc1daa07",
+          "sha256": "c0da39c2fce65151eb5d736ac0b59d9c76f591e94093a8b364769eb3fc5297d4"
+        },
+        "tests/s1/test_pandas_gpu_examples.py": {
+          "git_blob": "c09d1d8c30749ec191d5d644b7c926a5d765da32",
+          "sha256": "772ba9d2aca64579cec3268cf2da95f4ab19a2121780da5f57cb821027e50eb2"
+        },
+        "tests/s1/test_pandas_group.py": {
+          "git_blob": "328e7e14bcdfca811590ac1f0d4431edd65148af",
+          "sha256": "2b48fe88408cc3b01d3eb91aca2f33d56efcb3833fd79441edee0ea125ee1e96"
+        },
+        "tests/s1/test_pandas_group_sum.py": {
+          "git_blob": "5eb537ca222182e30821397c5cbf91e69f9a8ec8",
+          "sha256": "ac7af02572330e8fd534e4752dd826516b878d0620ce8c2f21a2bf096dfc33ad"
+        },
+        "tests/s1/test_pandas_single_sum.py": {
+          "git_blob": "6e0cca16346f8dcf66a61152ff17dc0b17fbee6a",
+          "sha256": "fbc309c802f6aa94959461b8ff2cd0a429250d88e5b281d762148f19f780be16"
+        },
+        "tests/s1/test_pandas_top_two.py": {
+          "git_blob": "9fd5acae782094abe0cf71a0cbdadea6388c02ca",
+          "sha256": "d06624c1f8e0ae633c80c6570d92458e86616e8977d17375b6b8f61acba22545"
+        },
+        "tests/s1/test_relational_api.py": {
+          "git_blob": "9c87341d211eb7f5d3ed5f98025f913595f16e27",
+          "sha256": "80d00c19331241d3e244f56bc7e336fb7041259058e003d8b7946b1817e014dd"
+        }
+      },
+      "source_status": "",
+      "timed_implementation_matches_commit": true,
+      "policy": "Byte-identical committed Python/native/build/tests/benchmark sources; results excluded"
+    }
+  },
+  "native": {
+    "metal": {
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+      "library_sha256": "6431926e972a21553ab5526aec38b58b0d3be971ff503d36a49080b495fdb5ae",
+      "symbols": [
+        "ma_chunked_inner_gather_i32",
+        "ma_chunked_left_lookup_i32",
+        "ma_chunked_left_lookup_i64",
+        "ma_chunked_inner_gather_i32_writable",
+        "ma_writable_buffer_data",
+        "ma_writable_buffer_retain",
+        "ma_writable_buffer_release",
+        "ma_context_memory_info",
+        "ma_context_cache_limit",
+        "ma_context_execution_info"
+      ],
+      "context_setup_ms": 45.538583,
+      "bindings": {
+        "ma_chunked_inner_gather_i32": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_chunked_left_lookup_i32": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_chunked_left_lookup_i64": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_chunked_inner_gather_i32_writable": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_writable_buffer_data": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_writable_buffer_retain": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_writable_buffer_release": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_context_memory_info": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_context_cache_limit": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib",
+        "ma_context_execution_info": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/libmetalarrow.dylib"
+      },
+      "context_is_metal": true,
+      "build": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+        "CMAKE_OSX_ARCHITECTURES": "",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "MA_ENABLE_METAL": "ON",
+        "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294"
+      }
+    }
+  },
+  "allow_dirty": false,
+  "snapshot_contracts": {
+    "metal": {
+      "residency": {
+        "unregistered_imports": 12,
+        "imported_bytes": 270190000
+      },
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_dispatches": 6,
+        "gpu_command_buffers": 3
+      },
+      "derivation": {
+        "method": "Input row counts, original numeric dtypes and categorical code widths; no observed counters",
+        "route": "fused-inner-gather",
+        "join_key": "id2",
+        "normalized_key_bytes": 40040000,
+        "payload_columns": [
+          {
+            "side": "left",
+            "column": "id1",
+            "physical_dtype": "int32",
+            "rows": 10000000,
+            "bytes_per_row": 4,
+            "bytes": 40000000
+          },
+          {
+            "side": "left",
+            "column": "id2",
+            "physical_dtype": "int32",
+            "rows": 10000000,
+            "bytes_per_row": 4,
+            "bytes": 40000000
+          },
+          {
+            "side": "left",
+            "column": "id3",
+            "physical_dtype": "int32",
+            "rows": 10000000,
+            "bytes_per_row": 4,
+            "bytes": 40000000
+          },
+          {
+            "side": "left",
+            "column": "id4",
+            "physical_dtype": "int8",
+            "rows": 10000000,
+            "bytes_per_row": 1,
+            "bytes": 10000000
+          },
+          {
+            "side": "left",
+            "column": "id5",
+            "physical_dtype": "int16",
+            "rows": 10000000,
+            "bytes_per_row": 2,
+            "bytes": 20000000
+          },
+          {
+            "side": "left",
+            "column": "id6",
+            "physical_dtype": "int32",
+            "rows": 10000000,
+            "bytes_per_row": 4,
+            "bytes": 40000000
+          },
+          {
+            "side": "left",
+            "column": "v1",
+            "physical_dtype": "float64",
+            "rows": 10000000,
+            "bytes_per_row": 8,
+            "bytes": 80000000
+          },
+          {
+            "side": "right",
+            "column": "id1",
+            "physical_dtype": "int32",
+            "rows": 10000,
+            "bytes_per_row": 4,
+            "bytes": 40000
+          },
+          {
+            "side": "right",
+            "column": "id4",
+            "physical_dtype": "int8",
+            "rows": 10000,
+            "bytes_per_row": 1,
+            "bytes": 10000
+          },
+          {
+            "side": "right",
+            "column": "id5",
+            "physical_dtype": "int16",
+            "rows": 10000,
+            "bytes_per_row": 2,
+            "bytes": 20000
+          },
+          {
+            "side": "right",
+            "column": "v2",
+            "physical_dtype": "float64",
+            "rows": 10000,
+            "bytes_per_row": 8,
+            "bytes": 80000
+          }
+        ],
+        "payload_physical_bytes": 270150000,
+        "reuse_left_int32_key": true,
+        "deduplicated_left_key_bytes": 40000000,
+        "rhs_packing_eligible": false,
+        "packing_policy": "Inner join, RHS rows >= 2**20, output rows >= ceil(RHS rows/2), and at least 3 RHS payload columns; canonical run requires optional packing allocation to succeed",
+        "bytes_formula": "4*(left_rows+right_rows) + physical_payload_bytes - reused_left_key_bytes",
+        "receipt_file": "j2-10m.json",
+        "receipt_sha256": "d9d4dba23a7e7372e96795cd99004bc55c360566176ba60420a3d996904ee869",
+        "input_dtypes": {
+          "left": {
+            "id1": "int32",
+            "id2": "int32",
+            "id3": "int32",
+            "id4": "category",
+            "id5": "category",
+            "id6": "category",
+            "v1": "float64"
+          },
+          "right": {
+            "id1": "int32",
+            "id2": "int32",
+            "id4": "category",
+            "id5": "category",
+            "v2": "float64"
+          }
+        },
+        "category_code_dtypes": {
+          "left": {
+            "id4": "int8",
+            "id5": "int16",
+            "id6": "int32"
+          },
+          "right": {
+            "id4": "int8",
+            "id5": "int16"
+          }
+        }
+      }
+    }
+  },
+  "metal_contract_file": "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-allocation-native/metal-contract.json",
+  "metal_contract_sha256": "c49d37f8fd8dc9aba2f052410bcba55754ca628fec4e4c74472e3e3b9817a3ac",
+  "library_expected_sha256": "6431926e972a21553ab5526aec38b58b0d3be971ff503d36a49080b495fdb5ae",
+  "harness_sha256": "89efbe2fd6164716293fcfc3166504f5c298868a0425166f4495ffe483a71764",
+  "replay_source_sha256": "0dedac193fc39ec5f37e88513534b0701fce2eca3ddf283bb5ec311ae16a5972",
+  "peer_harness_sha256": "2c0c34f065e0a795757a69720cf7993246f0200de9fb97446b28d4fa9b93dcdd",
+  "helper_pins": {
+    "h2o_join_pandas.py": "2c0c34f065e0a795757a69720cf7993246f0200de9fb97446b28d4fa9b93dcdd",
+    "h2o_join_oracle.py": "5b286874e7de42d23486de7bd198a5aafde4d9d70b3bd3f70d849b97c5d339b4",
+    "h2o_join_materialize.py": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307",
+    "h2o_join_replay.py": "0dedac193fc39ec5f37e88513534b0701fce2eca3ddf283bb5ec311ae16a5972",
+    "h2o_run.py": "780453c88dd1084c497a15b98e51d1d8cf6364a99dd6c9c500161eb4a6ee4097",
+    "h2o_input.py": "82d17c151fc0de7ce0ffbf7ef87824320a5a4031d8d89d1500de3708b934833f",
+    "h2o_q7_import_paired.py": "3198c48d395e64f9d89723c95a8f0ab2487608587aaac421ccdc4be15d505806",
+    "h2o_join_j5.py": "6dabd13e408f26572c695e1b2324afdf29da6d260735280171ec0c680fb5acd4"
+  },
+  "materializer_source_sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307",
+  "materializer_policy": "Unchanged pinned peer adapter from merged ad62b15",
+  "oracle_source_sha256": "5b286874e7de42d23486de7bd198a5aafde4d9d70b3bd3f70d849b97c5d339b4",
+  "seed": 20261107,
+  "schedule": "All six seeded three-arm permutations",
+  "schedule_orders": [
+    [
+      "metal",
+      "pyarrow",
+      "duckdb"
+    ],
+    [
+      "duckdb",
+      "metal",
+      "pyarrow"
+    ],
+    [
+      "metal",
+      "duckdb",
+      "pyarrow"
+    ],
+    [
+      "pyarrow",
+      "duckdb",
+      "metal"
+    ],
+    [
+      "duckdb",
+      "pyarrow",
+      "metal"
+    ],
+    [
+      "pyarrow",
+      "metal",
+      "duckdb"
+    ]
+  ],
+  "schedule_balance": {
+    "per_arm_per_position": 2,
+    "per_ordered_within_round_adjacent_pair": 2
+  },
+  "warmup_calls_per_arm": 1,
+  "timed_calls_per_arm": 6,
+  "expected_full_validations": 21,
+  "timing": {
+    "metal": "Public join_unique from complete pandas inputs through an eager pandas result, including every per-call input snapshot, native operation and output construction",
+    "duckdb": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, registration of both numeric pandas frames, SQL join/full suffix projection, numeric .df(), and writable pandas categorical reconstruction from original dictionaries",
+    "pyarrow": "Within every timed call: public pandas views of all numeric/category-code columns, exact categorical key-label alignment, Table.from_pandas on both numeric frames, native Table.join with full payloads, numeric .to_pandas(), and writable pandas categorical reconstruction from original dictionaries"
+  },
+  "dtype_policy": "All engines return ordinary eager pandas results with categorical string columns, int32 numeric columns and float64 measures; missing right integers promote to float64/NaN. The explicit categorical join retains the left dictionary, unlike stock pandas with mismatched category domains.",
+  "validation": "Independent Polars key join to original left id3 and right row positions; verify every output payload and null mask against source rows and require complete unique left-id coverage. Order is not compared.",
+  "allocator_observation": "Cache state before record() (which collects garbage) and after its result is released; both observations outside the unchanged eager-call timer",
+  "warmups": {
+    "metal": {
+      "ms": 68.825458,
+      "counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 3,
+        "gpu_dispatches": 6,
+        "gpu_time_ns": 3550705,
+        "native_allocations": 41,
+        "cached_reuses": 3,
+        "host_wait_ns": 33273166,
+        "host_fill_bytes": 541512
+      },
+      "residency": {
+        "hits": 0,
+        "misses": 12,
+        "imported_bytes": 270190000,
+        "unregistered_imports": 12,
+        "native_hit_bytes": 0,
+        "registered": 0,
+        "evictions": 0
+      },
+      "native_memory_with_result": {
+        "owned_bytes": 377995264,
+        "cached_bytes": 276873216,
+        "total_bytes": 654868480,
+        "peak_bytes": 654868480
+      },
+      "validation_ms": 526.541709,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 8998412,
+        "columns_checked": 11,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6": true,
+          "id4_y": true,
+          "id5_y": true
+        },
+        "exact": true
+      },
+      "cache_before_record": {
+        "cache_limit_bytes": 12884901888,
+        "limit_bytes": 51539607552,
+        "owned_bytes": 0,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 0,
+        "external_bytes": 0,
+        "total_bytes": 0,
+        "peak_bytes": 0,
+        "allocation_count": 0
+      },
+      "cache_after_record": {
+        "cache_limit_bytes": 12884901888,
+        "limit_bytes": 51539607552,
+        "owned_bytes": 0,
+        "borrowed_bytes": 0,
+        "reserved_bytes": 0,
+        "cached_bytes": 654868480,
+        "external_bytes": 0,
+        "total_bytes": 654868480,
+        "peak_bytes": 654868480,
+        "allocation_count": 0
+      }
+    },
+    "duckdb": {
+      "ms": 326.916959,
+      "materialization": {
+        "route": "aligned-categorical-code-pandas",
+        "reconstructed_categories": [
+          "id4_x",
+          "id5_x",
+          "id6",
+          "id4_y",
+          "id5_y"
+        ],
+        "input_preparation_ms": 0.699917,
+        "registration_ms": 1.849333,
+        "query_and_fetch_ms": 307.384,
+        "pandas_assembly_ms": 16.965083
+      },
+      "validation_ms": 511.504875,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 8998412,
+        "columns_checked": 11,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6": true,
+          "id4_y": true,
+          "id5_y": true
+        },
+        "exact": true
+      }
+    },
+    "pyarrow": {
+      "ms": 189.760708,
+      "materialization": {
+        "route": "aligned-categorical-code-arrow",
+        "reconstructed_categories": [
+          "id4_x",
+          "id5_x",
+          "id6",
+          "id4_y",
+          "id5_y"
+        ],
+        "input_preparation_ms": 0.697792,
+        "arrow_conversion_ms": 24.106458,
+        "join_ms": 116.637583,
+        "numeric_to_pandas_ms": 31.183833,
+        "pandas_assembly_ms": 15.665375
+      },
+      "validation_ms": 506.87825,
+      "validation": {
+        "matches": "polars-index-reference-and-complete-source-payloads",
+        "rows": 8998412,
+        "columns_checked": 11,
+        "null_right_rows": 0,
+        "dtypes": {
+          "id1_x": "int32",
+          "id2": "int32",
+          "id3": "int32",
+          "id4_x": "category",
+          "id5_x": "category",
+          "id6": "category",
+          "v1": "float64",
+          "id1_y": "int32",
+          "id4_y": "category",
+          "id5_y": "category",
+          "v2": "float64"
+        },
+        "categorical_dictionaries_equal": {
+          "id4_x": true,
+          "id5_x": true,
+          "id6": true,
+          "id4_y": true,
+          "id5_y": true
+        },
+        "exact": true
+      }
+    }
+  },
+  "rounds": [
+    {
+      "order": [
+        "metal",
+        "pyarrow",
+        "duckdb"
+      ],
+      "arms": {
+        "metal": {
+          "ms": 48.585791,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 3545041,
+            "native_allocations": 0,
+            "cached_reuses": 44,
+            "host_wait_ns": 25906792,
+            "host_fill_bytes": 541512
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 12,
+            "imported_bytes": 270190000,
+            "unregistered_imports": 12,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 377995264,
+            "cached_bytes": 276873216,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128
+          },
+          "validation_ms": 541.201458,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          },
+          "cache_before_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 654868480,
+            "allocation_count": 0
+          },
+          "cache_after_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          }
+        },
+        "pyarrow": {
+          "ms": 139.116125,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.676,
+            "arrow_conversion_ms": 27.742041,
+            "join_ms": 63.476125,
+            "numeric_to_pandas_ms": 28.358167,
+            "pandas_assembly_ms": 17.043792
+          },
+          "validation_ms": 513.438958,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 347.854166,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.670292,
+            "registration_ms": 1.375958,
+            "query_and_fetch_ms": 321.660625,
+            "pandas_assembly_ms": 24.124667
+          },
+          "validation_ms": 520.1805,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "metal",
+        "pyarrow"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 281.896417,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.671334,
+            "registration_ms": 1.850959,
+            "query_and_fetch_ms": 258.785375,
+            "pandas_assembly_ms": 20.570583
+          },
+          "validation_ms": 514.56825,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "metal": {
+          "ms": 31.901459,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 3542166,
+            "native_allocations": 0,
+            "cached_reuses": 44,
+            "host_wait_ns": 15492917,
+            "host_fill_bytes": 541512
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 12,
+            "imported_bytes": 270190000,
+            "unregistered_imports": 12,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 377995264,
+            "cached_bytes": 276873216,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128
+          },
+          "validation_ms": 504.14875,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          },
+          "cache_before_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          },
+          "cache_after_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          }
+        },
+        "pyarrow": {
+          "ms": 123.656542,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.6635,
+            "arrow_conversion_ms": 27.939083,
+            "join_ms": 55.658209,
+            "numeric_to_pandas_ms": 27.932791,
+            "pandas_assembly_ms": 10.021583
+          },
+          "validation_ms": 506.877542,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "metal",
+        "duckdb",
+        "pyarrow"
+      ],
+      "arms": {
+        "metal": {
+          "ms": 15.37775,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 3547041,
+            "native_allocations": 0,
+            "cached_reuses": 44,
+            "host_wait_ns": 4792458,
+            "host_fill_bytes": 541512
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 12,
+            "imported_bytes": 270190000,
+            "unregistered_imports": 12,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 377995264,
+            "cached_bytes": 276873216,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128
+          },
+          "validation_ms": 502.991625,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          },
+          "cache_before_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          },
+          "cache_after_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          }
+        },
+        "duckdb": {
+          "ms": 295.225875,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.667833,
+            "registration_ms": 2.258333,
+            "query_and_fetch_ms": 271.847333,
+            "pandas_assembly_ms": 20.432166
+          },
+          "validation_ms": 519.404916,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 134.555792,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.689291,
+            "arrow_conversion_ms": 29.256625,
+            "join_ms": 57.588875,
+            "numeric_to_pandas_ms": 29.571833,
+            "pandas_assembly_ms": 15.921292
+          },
+          "validation_ms": 510.881375,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "duckdb",
+        "metal"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 107.065292,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.839666,
+            "arrow_conversion_ms": 23.014208,
+            "join_ms": 38.833458,
+            "numeric_to_pandas_ms": 27.608541,
+            "pandas_assembly_ms": 15.273375
+          },
+          "validation_ms": 510.087416,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "duckdb": {
+          "ms": 288.450292,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.680917,
+            "registration_ms": 1.69275,
+            "query_and_fetch_ms": 269.4505,
+            "pandas_assembly_ms": 16.60625
+          },
+          "validation_ms": 518.284417,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "metal": {
+          "ms": 31.224625,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 3548665,
+            "native_allocations": 0,
+            "cached_reuses": 44,
+            "host_wait_ns": 20059583,
+            "host_fill_bytes": 541512
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 12,
+            "imported_bytes": 270190000,
+            "unregistered_imports": 12,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 377995264,
+            "cached_bytes": 276873216,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128
+          },
+          "validation_ms": 507.339583,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          },
+          "cache_before_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          },
+          "cache_after_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "duckdb",
+        "pyarrow",
+        "metal"
+      ],
+      "arms": {
+        "duckdb": {
+          "ms": 293.094,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.624583,
+            "registration_ms": 1.98525,
+            "query_and_fetch_ms": 272.290584,
+            "pandas_assembly_ms": 18.17425
+          },
+          "validation_ms": 516.4235,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "pyarrow": {
+          "ms": 130.546916,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.682333,
+            "arrow_conversion_ms": 31.907916,
+            "join_ms": 52.328666,
+            "numeric_to_pandas_ms": 28.439458,
+            "pandas_assembly_ms": 15.352167
+          },
+          "validation_ms": 514.147166,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "metal": {
+          "ms": 42.056916,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 3547207,
+            "native_allocations": 0,
+            "cached_reuses": 44,
+            "host_wait_ns": 20743085,
+            "host_fill_bytes": 541512
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 12,
+            "imported_bytes": 270190000,
+            "unregistered_imports": 12,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 377995264,
+            "cached_bytes": 276873216,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128
+          },
+          "validation_ms": 538.151458,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          },
+          "cache_before_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          },
+          "cache_after_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          }
+        }
+      }
+    },
+    {
+      "order": [
+        "pyarrow",
+        "metal",
+        "duckdb"
+      ],
+      "arms": {
+        "pyarrow": {
+          "ms": 123.790416,
+          "materialization": {
+            "route": "aligned-categorical-code-arrow",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.631959,
+            "arrow_conversion_ms": 28.5245,
+            "join_ms": 53.751375,
+            "numeric_to_pandas_ms": 26.726833,
+            "pandas_assembly_ms": 12.475792
+          },
+          "validation_ms": 523.02325,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        },
+        "metal": {
+          "ms": 41.385834,
+          "counters": {
+            "gpu_operations": 1,
+            "gpu_command_buffers": 3,
+            "gpu_dispatches": 6,
+            "gpu_time_ns": 3546916,
+            "native_allocations": 0,
+            "cached_reuses": 44,
+            "host_wait_ns": 20634958,
+            "host_fill_bytes": 541512
+          },
+          "residency": {
+            "hits": 0,
+            "misses": 12,
+            "imported_bytes": 270190000,
+            "unregistered_imports": 12,
+            "native_hit_bytes": 0,
+            "registered": 0,
+            "evictions": 0
+          },
+          "native_memory_with_result": {
+            "owned_bytes": 377995264,
+            "cached_bytes": 276873216,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128
+          },
+          "validation_ms": 525.920584,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          },
+          "cache_before_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          },
+          "cache_after_record": {
+            "cache_limit_bytes": 12884901888,
+            "limit_bytes": 51539607552,
+            "owned_bytes": 0,
+            "borrowed_bytes": 0,
+            "reserved_bytes": 0,
+            "cached_bytes": 654868480,
+            "external_bytes": 0,
+            "total_bytes": 654868480,
+            "peak_bytes": 1032880128,
+            "allocation_count": 0
+          }
+        },
+        "duckdb": {
+          "ms": 279.567542,
+          "materialization": {
+            "route": "aligned-categorical-code-pandas",
+            "reconstructed_categories": [
+              "id4_x",
+              "id5_x",
+              "id6",
+              "id4_y",
+              "id5_y"
+            ],
+            "input_preparation_ms": 0.63525,
+            "registration_ms": 1.428875,
+            "query_and_fetch_ms": 258.852584,
+            "pandas_assembly_ms": 18.634458
+          },
+          "validation_ms": 527.708875,
+          "validation": {
+            "matches": "polars-index-reference-and-complete-source-payloads",
+            "rows": 8998412,
+            "columns_checked": 11,
+            "null_right_rows": 0,
+            "dtypes": {
+              "id1_x": "int32",
+              "id2": "int32",
+              "id3": "int32",
+              "id4_x": "category",
+              "id5_x": "category",
+              "id6": "category",
+              "v1": "float64",
+              "id1_y": "int32",
+              "id4_y": "category",
+              "id5_y": "category",
+              "v2": "float64"
+            },
+            "categorical_dictionaries_equal": {
+              "id4_x": true,
+              "id5_x": true,
+              "id6": true,
+              "id4_y": true,
+              "id5_y": true
+            },
+            "exact": true
+          }
+        }
+      }
+    }
+  ],
+  "duckdb_plan": "\u256d\u2500 Hash Join \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Join Type: INNER      \u2502\n\u2502 Conditions: id2 = id2 \u2502\n\u2502 ~10,000,000 rows      \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n            \u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u256d\u2500 Pandas Scan \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e  \u256d\u2500 Pandas Scan \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 Function: PANDAS_SCAN \u2502  \u2502 Function: PANDAS_SCAN \u2502\n\u2502 Projections: id1,     \u2502  \u2502 Projections: id1,     \u2502\n\u2502              id2,     \u2502  \u2502              id2,     \u2502\n\u2502              id3,     \u2502  \u2502              id4,     \u2502\n\u2502              id4,     \u2502  \u2502              id5, v2  \u2502\n\u2502              id5,     \u2502  \u2502 ~10,000 rows          \u2502\n\u2502              id6, v1  \u2502  \u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n\u2502 ~10,000,000 rows      \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n",
+  "duckdb_sql": "SELECT l.\"id1\" AS \"id1_x\", l.\"id2\" AS \"id2\", l.\"id3\" AS \"id3\", l.\"id4\" AS \"id4_x\", l.\"id5\" AS \"id5_x\", l.\"id6\" AS \"id6\", l.\"v1\" AS \"v1\", r.\"id1\" AS \"id1_y\", r.\"id4\" AS \"id4_y\", r.\"id5\" AS \"id5_y\", r.\"v2\" AS \"v2\" FROM h2o_join_left l INNER JOIN h2o_join_right r ON l.\"id2\" = r.\"id2\"",
+  "duckdb_threads": 20,
+  "runtime_module_mappings": {
+    "bench.h2o_group_sum_replay": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_group_sum_replay.py",
+      "sha256": "8ac173dc95c276e2a3dc8f8b9405ffca79c3eaa705b3e05dfaf8c4734f783843"
+    },
+    "bench.h2o_input": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_input.py",
+      "sha256": "82d17c151fc0de7ce0ffbf7ef87824320a5a4031d8d89d1500de3708b934833f"
+    },
+    "bench.h2o_join_j5": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_j5.py",
+      "sha256": "6dabd13e408f26572c695e1b2324afdf29da6d260735280171ec0c680fb5acd4"
+    },
+    "bench.h2o_join_materialize": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_materialize.py",
+      "sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307"
+    },
+    "bench.h2o_join_oracle": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_oracle.py",
+      "sha256": "5b286874e7de42d23486de7bd198a5aafde4d9d70b3bd3f70d849b97c5d339b4"
+    },
+    "bench.h2o_join_pandas": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_pandas.py",
+      "sha256": "2c0c34f065e0a795757a69720cf7993246f0200de9fb97446b28d4fa9b93dcdd"
+    },
+    "bench.h2o_join_replay": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_join_replay.py",
+      "sha256": "0dedac193fc39ec5f37e88513534b0701fce2eca3ddf283bb5ec311ae16a5972"
+    },
+    "bench.h2o_peers": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_peers.py",
+      "sha256": "c2fb859e2780ca34c26167b2c5b14441da7a4a84d8be905f6fc16621f6b8f3eb"
+    },
+    "bench.h2o_q2_paired": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_q2_paired.py",
+      "sha256": "cafb0adbd7b60481a7f180d6cc2edf31389a909526bc42c0044449c36982a2c9"
+    },
+    "bench.h2o_q6_pandas": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_q6_pandas.py",
+      "sha256": "6543a57b27290b6929cad6711a77cc0a74baa831e94570a9aa4a5418d86bfaf3"
+    },
+    "bench.h2o_q7_from_pandas": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_q7_from_pandas.py",
+      "sha256": "92a5cb26d95b23fbd6fcd71715a973c775d8a88e925d13141dc8bda9adc39e92"
+    },
+    "bench.h2o_q7_import_paired": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_q7_import_paired.py",
+      "sha256": "3198c48d395e64f9d89723c95a8f0ab2487608587aaac421ccdc4be15d505806"
+    },
+    "bench.h2o_q7_paired": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_q7_paired.py",
+      "sha256": "7825554b048eb26a125e5efc5ede48935a3856f04edffaebbce37ca8a38f0deb"
+    },
+    "bench.h2o_q8_paired": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_q8_paired.py",
+      "sha256": "51beeeb4c94d7dbe536413e7df135e1452679fd0399456ec9de0118f5e677696"
+    },
+    "bench.h2o_run": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/h2o_run.py",
+      "sha256": "780453c88dd1084c497a15b98e51d1d8cf6364a99dd6c9c500161eb4a6ee4097"
+    },
+    "metal_arrow": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/__init__.py",
+      "sha256": "42504625fdb49837e2fec60c0575a92a2dafbba18d35838556a7001068dfd7a0"
+    },
+    "metal_arrow._aggregate": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_aggregate.py",
+      "sha256": "0f895b34a9b144f440a096cef9be1226097c0f36ddb42d655eb1c3085956401a"
+    },
+    "metal_arrow._context": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_context.py",
+      "sha256": "428a12b79f4754a80bc6caf8415d129041683a205dc8fbf5eafde304b3836c6d"
+    },
+    "metal_arrow._correlation": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_correlation.py",
+      "sha256": "7aae58287389b9a18622ec3a5e87e7b5a348dac804874fb53d9ed18a33c4f220"
+    },
+    "metal_arrow._ffi": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_ffi.py",
+      "sha256": "f568adb0a839b389df8d716c1a07dd44b170d53cad0c8aa8af59b7657c6e898a"
+    },
+    "metal_arrow._fused_group": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_fused_group.py",
+      "sha256": "107e0cfca0062b03f654ee32a29d0c36e04a55312f54aa2295d8dc57dfc3fac0"
+    },
+    "metal_arrow._join": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_join.py",
+      "sha256": "1da1ec731996d11b6772cc3bec63ce3bf16cff80cda9a9d3d5d80256c821d8ba"
+    },
+    "metal_arrow._pandas_group": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_pandas_group.py",
+      "sha256": "87bcc6318c37ff5c941012c82ef47dc31a6b76667fe1e66420f0bafe34e900fa"
+    },
+    "metal_arrow._pandas_segment": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_pandas_segment.py",
+      "sha256": "6187ecd1a593a1e397b1796f4676db064d3eef6c477cf7518f5ddc0722b347b1"
+    },
+    "metal_arrow._residency": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_residency.py",
+      "sha256": "b457db4efd28b0fee9e3b94ed9ca2962aedfda7c911bfb141858fb94c3cd43a0"
+    },
+    "metal_arrow._segment_native": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/_segment_native.py",
+      "sha256": "1cee9cbbee071c91538da3933fe29c22a24fe6467a485a4d230308865712612e"
+    },
+    "metal_arrow.primitives": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/primitives.py",
+      "sha256": "bd8c1ceea5cf517d278b765cecdd16fbf9b3215e595247628315f4b5e60c9643"
+    },
+    "metal_arrow.relational": {
+      "path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python/metal_arrow/relational.py",
+      "sha256": "e502b268904627e5479da847d3b74e0fd4a4861a5771eb759f39e0392513482e"
+    }
+  },
+  "median_ms": {
+    "metal": 36.6436465,
+    "duckdb": 290.772146,
+    "pyarrow": 127.168666
+  },
+  "range_ms": {
+    "metal": {
+      "min": 15.37775,
+      "max": 48.585791
+    },
+    "duckdb": {
+      "min": 279.567542,
+      "max": 347.854166
+    },
+    "pyarrow": {
+      "min": 107.065292,
+      "max": 139.116125
+    }
+  },
+  "metal_paired_comparison": {
+    "duckdb": {
+      "wins": 6,
+      "median_peer_over_metal_ratio": 7.998030236959718,
+      "min_peer_over_metal_ratio": 6.7551506150631155,
+      "max_peer_over_metal_ratio": 19.198249093658042
+    },
+    "pyarrow": {
+      "wins": 6,
+      "median_peer_over_metal_ratio": 3.2664635291149624,
+      "min_peer_over_metal_ratio": 2.863308842702592,
+      "max_peer_over_metal_ratio": 8.750031181414705
+    }
+  },
+  "median_materialization_ms": {
+    "duckdb": {
+      "input_preparation_ms": 0.6690625,
+      "registration_ms": 1.7718544999999999,
+      "query_and_fetch_ms": 270.6489165,
+      "pandas_assembly_ms": 19.533312
+    },
+    "pyarrow": {
+      "input_preparation_ms": 0.6791665,
+      "arrow_conversion_ms": 28.2317915,
+      "join_ms": 54.704792,
+      "numeric_to_pandas_ms": 28.145479,
+      "pandas_assembly_ms": 15.312771
+    }
+  },
+  "completed_full_validations": 21,
+  "timed_sources_rechecked_at_completion": true,
+  "completed_at_utc": "2026-11-07T20:03:59.253173+00:00"
+}

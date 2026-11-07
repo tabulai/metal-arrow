@@ -617,25 +617,27 @@ The machine also ran background CPU jobs and desktop/media services during the m
 
 ## H2O join benchmarks on M1 Ultra
 
-The November 7, 2026 fresh rerun measured merged version `3b1588e` against DuckDB and PyArrow at 10M and 100M rows. Metal Arrow had the lowest median in **all ten cases** and finished first in **60 of 60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; every join returns all 9–13 result columns.
+The November 7, 2026 run measured bounded allocation-cache growth at `2036ba2` against DuckDB and PyArrow at 10M and 100M rows. Metal Arrow had the lowest median in **all ten cases** and finished first in **60 of 60 timed rounds**. Times are median wall-clock **milliseconds** from the same prepared pandas frames through complete pandas results. Bold marks each size's fastest engine; every join returns all 9–13 output columns.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
-| J1 | Small inner join on id1 | **26.47** | 247.59 | 117.91 | **237.75** | 2,284.79 | 1,051.08 |
-| J2 | Medium inner join on id2 | **37.40** | 284.12 | 131.98 | **477.46** | 3,489.96 | 1,454.57 |
-| J3 | Medium left join on id2 | **73.07** | 481.27 | 165.51 | **772.27** | 4,994.64 | 1,639.43 |
-| J4 | Medium inner join on categorical id5 | **36.89** | 307.22 | 144.97 | **517.95** | 3,486.30 | 1,249.06 |
-| J5 | Large inner join on id3 | **82.07** | 360.48 | 519.38 | **5,243.32** | 11,310.18 | 6,271.91 |
+| J1 | Small inner join on id1 | **28.56** | 252.29 | 120.83 | **264.48** | 2,326.97 | 1,058.83 |
+| J2 | Medium inner join on id2 | **36.64** | 290.77 | 127.17 | **480.25** | 3,456.47 | 1,371.45 |
+| J3 | Medium left join on id2 | **74.12** | 480.65 | 165.17 | **783.20** | 5,104.18 | 1,794.83 |
+| J4 | Medium inner join on categorical id5 | **41.26** | 308.68 | 140.41 | **542.96** | 3,627.45 | 1,580.19 |
+| J5 | Large inner join on id3 | **84.79** | 385.49 | 507.04 | **5,425.28** | 12,842.34 | 7,322.29 |
 
-The merged implementation transfers completed GPU output buffers directly into writable pandas storage for J1, J2, J4 and J5. Fresh input snapshots and categorical code validation remain inside timing. Retained pandas/NumPy views keep their native allocations alive and counted against the context memory limit. J3 retains its existing left-join path and pandas copy-on-write behavior.
+**J5 at 100M still has timing tails:** its three-engine median was **5.425 s**, with a **1.09–5.65 s** range, despite zero fresh native allocations and 51 cache reuses in every timed call. The separate paired before/after medians were **4.47 → 1.74 s (2.57×)**. The paired improvement does not establish that variability in the three-engine workload has been resolved.
 
-The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB memory. The environment used pandas 3.0.5, DuckDB 2.0.0 and PyArrow 23.0.0; both peers used 20 compute threads. Inputs are the unchanged, unsorted H2O fixtures with unique right keys, no missing source values and 90% shared key domains. String columns are pandas categoricals. The 100M cases return roughly 90M rows, or all 100M for J3.
+The automatic Metal buffer cache now grows from a quarter of the available context budget toward its observed recurring working set, capped at half. Explicit cache limits remain fixed; cached buffers stay budgeted and live pandas/NumPy outputs remain protected. Retaining the complete J5/100M working set uses about **3.00 GiB more idle native storage** (14.723 GB versus 11.498 GB); these are allocator charges, not measured RSS. The hard context budget is unchanged. The report records retained memory, fresh allocations and every timing range. In the separate paired J5 comparison, previous/current median ratios were **0.99× at 10M** and **2.57× at 100M**; ratios above 1 favor the new version.
 
-Timing includes input snapshots or conversion, categorical key alignment, registration, the full join and pandas output construction. File reads, preparing common pandas frames, creating contexts, garbage collection and validation are outside timing. Each engine ran one warmup and six timed calls per case, covering all six engine-order permutations. All **210 outputs** passed exact full-column, missing-value, dtype and categorical-dictionary checks.
+The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB memory. The environment used pandas 3.0.5, DuckDB 2.0.0 and PyArrow 23.0.0; both peers used 20 compute threads. Inputs are unchanged unsorted H2O fixtures with unique right keys, no missing source values and 90% shared key domains. String columns are pandas categoricals.
 
-Background CPU and desktop workloads remained active; the report retains every sample, range and host-load snapshot. This rerun changes no implementation. The earlier controlled J5 before/after comparison remains separate; differences between runs do not establish a code improvement or regression.
+Timing includes fresh input snapshots or conversion, key alignment, registration, joining and pandas output construction. File reads, common input preparation, context creation, garbage collection and validation are excluded. One warmup plus six timed calls per engine cover all six engine-order permutations. All **210 suite outputs** validated exactly; the paired J5 comparison adds **36 checked outputs**. The separate instrumented cache-cap diagnostic adds 12 checks and is excluded from benchmark medians. A separate instrumented residency prototype adds 27 checked outputs; it did not remove the long calls and is not included in production. [Rejected prototype and evidence](bench/results/h2o-j5-allocation-pandas-m1-ultra-2026-11-07/residency-diagnostic/README.md).
 
-[Merged-version results and replay](bench/results/h2o-merged-j5-joins-pandas-m1-ultra-2026-11-07/README.md) · [Previous optimization results](bench/results/h2o-j5-materialization-pandas-m1-ultra-2026-11-07/README.md) · [Earlier paired J5 comparison](bench/results/h2o-j5-materialization-pandas-m1-ultra-2026-11-07-paired/README.md)
+Background workloads remained active. The report separates paired implementation gains from historical run-to-run variation and preserves all samples. The serial cache diagnostic identifies allocation churn but does not establish the complete cause of the five-second tails that remain in the fresh full-suite run.
+
+[Current results, J5 variability and replay](bench/results/h2o-j5-allocation-pandas-m1-ultra-2026-11-07/README.md) · [Paired J5 comparison](bench/results/h2o-j5-allocation-pandas-m1-ultra-2026-11-07-paired/README.md) · [Previous merged run](bench/results/h2o-merged-j5-joins-pandas-m1-ultra-2026-11-07/README.md)
 
 ## Benchmarks against PyArrow
 

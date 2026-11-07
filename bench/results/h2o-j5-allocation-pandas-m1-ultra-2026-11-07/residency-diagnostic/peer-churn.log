@@ -1,0 +1,27 @@
+{"warmup": "metal", "ms": 3578.135917}
+Traceback (most recent call last):
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/../h2o-j5-residency-profile/peer_churn_probe.py", line 292, in <module>
+    main()
+    ~~~~^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/../h2o-j5-residency-profile/peer_churn_probe.py", line 251, in main
+    report['warmups'][arm] = sample(arm)
+                             ~~~~~~^^^^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/../h2o-j5-residency-profile/peer_churn_probe.py", line 204, in sample
+    return record(calls[arm], oracle, diagnostics=diagnostics[arm])
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-probe/bench/h2o_join_replay.py", line 205, in record
+    elapsed, answer = timed(call)
+                      ~~~~~^^^^^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-probe/bench/h2o_run.py", line 76, in timed
+    result = call()
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/../h2o-j5-residency-profile/peer_churn_probe.py", line 199, in <lambda>
+    'duckdb': lambda: duck_code_query(connection, left, right, 'id3', 'inner', sources, diagnostics['duckdb'], sql),
+                      ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-probe/bench/h2o_join_pandas.py", line 105, in duck_code_query
+    register_ms, _ = timed(register)
+                     ~~~~~^^^^^^^^^^
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-probe/bench/h2o_run.py", line 76, in timed
+    result = call()
+  File "/Users/tunguz/Programming/metal-arrow/.build/h2o-j5-residency-probe/bench/h2o_join_pandas.py", line 103, in register
+    connection.register("h2o_join_left", probe)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+_duckdb.ResourceInUseException: Resource In Use Error: connection has an unfinished result from execute(); call complete() or abort(), or fetch until a fetch returns no rows, before other work on this connection, or use a separate connection from cursor()

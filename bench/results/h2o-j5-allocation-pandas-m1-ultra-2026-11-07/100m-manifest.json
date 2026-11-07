@@ -1,0 +1,351 @@
+{
+  "tier": "100m",
+  "input_rows": 100000000,
+  "upstream_commit": "2f05a6fca95116ab65e9cf8af53f9dc144a8023f",
+  "generator": {
+    "path": "/private/tmp/metal-arrow-h2o-join-data/join-datagen.R",
+    "sha256": "d59ddc78df4d6114ccc784fa8a3f9678b1977cfd83680767357877fa062dab9d",
+    "command": [
+      "Rscript",
+      "--vanilla",
+      "/private/tmp/metal-arrow-h2o-join-data/join-datagen.R",
+      "1e8",
+      "0",
+      "0",
+      "0"
+    ],
+    "seed": 108,
+    "r_version": "R version 4.2.2 (2022-10-31)",
+    "data_table_version": "1.18.6.1",
+    "data_table_package": "/private/tmp/metal-arrow-h2o-data/rlib/data.table",
+    "data_table_binaries_sha256": {
+      "/private/tmp/metal-arrow-h2o-data/rlib/data.table/libs/data_table.so": "8fbac8f8a0204bb1a6512f10e10e4c60232d2120369c10535ca34a283f5b3622"
+    },
+    "rng_kind": "Mersenne-Twister,Inversion,Rejection",
+    "data_table_threads": 20,
+    "started_at_utc": "2026-11-07T11:43:39.725297+00:00",
+    "elapsed_seconds": 482.72198283299804,
+    "completed_at_utc": "2026-11-07T11:51:42.450341+00:00"
+  },
+  "query_definition": {
+    "path": "/private/tmp/metal-arrow-h2o-join-data/join-pandas.py",
+    "sha256": "ec3fe4c078288579ea6e5256705638d39a4d4ee5c3ad64cfa5d0dcf4f9d4e63d"
+  },
+  "tables": {
+    "small": {
+      "csv": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e2_0_0.csv",
+      "csv_sha256": "29c604a01bc1c12137c262c29d33a1a2823fdbc86f826cab4e18e4c7464fcdee",
+      "feather": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e2_0_0.feather",
+      "feather_sha256": "485db02c2e5878e57af1f8eb564a18678974cc204c0c249b99b6f1f965df82e9",
+      "rows": 100,
+      "record_batches": 1,
+      "columns": [
+        {
+          "name": "id1",
+          "type": "int32"
+        },
+        {
+          "name": "id4",
+          "type": "string"
+        },
+        {
+          "name": "v2",
+          "type": "double"
+        }
+      ],
+      "distinct_keys": {
+        "id1": 100
+      },
+      "key_ranges": {
+        "id1": [
+          1,
+          110
+        ]
+      },
+      "null_values": 0,
+      "string_keys_match_integer_keys": true,
+      "unique_join_key": "id1"
+    },
+    "medium": {
+      "csv": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e5_0_0.csv",
+      "csv_sha256": "3e347af9db27bd0321f63385144382136049df99a6e15ec718e15dea93aa9de8",
+      "feather": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e5_0_0.feather",
+      "feather_sha256": "3bb5253f9a99bd8645ae1b78b8df9bac9fb2d5669d66b310c06c45f16388d42b",
+      "rows": 100000,
+      "record_batches": 1,
+      "columns": [
+        {
+          "name": "id1",
+          "type": "int32"
+        },
+        {
+          "name": "id2",
+          "type": "int32"
+        },
+        {
+          "name": "id4",
+          "type": "string"
+        },
+        {
+          "name": "id5",
+          "type": "string"
+        },
+        {
+          "name": "v2",
+          "type": "double"
+        }
+      ],
+      "distinct_keys": {
+        "id1": 100,
+        "id2": 100000
+      },
+      "key_ranges": {
+        "id1": [
+          1,
+          110
+        ],
+        "id2": [
+          2,
+          110000
+        ]
+      },
+      "null_values": 0,
+      "string_keys_match_integer_keys": true,
+      "unique_join_key": "id2"
+    },
+    "big": {
+      "csv": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e8_0_0.csv",
+      "csv_sha256": "084ec682e0bfd1e4c8dbd4ed4fe4eb5e0915900f71554cf5fc38896a590f1962",
+      "feather": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_1e8_0_0.feather",
+      "feather_sha256": "7f2ccbce06e602dafc76ccde0a3de7cf9b159d9510ec1eb788fc6e593b73569d",
+      "rows": 100000000,
+      "record_batches": 78,
+      "columns": [
+        {
+          "name": "id1",
+          "type": "int32"
+        },
+        {
+          "name": "id2",
+          "type": "int32"
+        },
+        {
+          "name": "id3",
+          "type": "int32"
+        },
+        {
+          "name": "id4",
+          "type": "string"
+        },
+        {
+          "name": "id5",
+          "type": "string"
+        },
+        {
+          "name": "id6",
+          "type": "string"
+        },
+        {
+          "name": "v2",
+          "type": "double"
+        }
+      ],
+      "distinct_keys": {
+        "id1": 100,
+        "id2": 100000,
+        "id3": 100000000
+      },
+      "key_ranges": {
+        "id1": [
+          1,
+          110
+        ],
+        "id2": [
+          2,
+          110000
+        ],
+        "id3": [
+          1,
+          109999999
+        ]
+      },
+      "null_values": 0,
+      "string_keys_match_integer_keys": true,
+      "unique_join_key": "id3"
+    },
+    "left": {
+      "csv": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_NA_0_0.csv",
+      "csv_sha256": "444820b1a0168799584930599e1dee9145fc8d1033a3e2d0e753512b6bf53c30",
+      "feather": "/private/tmp/metal-arrow-h2o-join-data/J1_1e8_NA_0_0.feather",
+      "feather_sha256": "697cc63653513d423385eaafe76b25e4972554c04cd0de019f5c2ab10a554742",
+      "rows": 100000000,
+      "record_batches": 78,
+      "columns": [
+        {
+          "name": "id1",
+          "type": "int32"
+        },
+        {
+          "name": "id2",
+          "type": "int32"
+        },
+        {
+          "name": "id3",
+          "type": "int32"
+        },
+        {
+          "name": "id4",
+          "type": "string"
+        },
+        {
+          "name": "id5",
+          "type": "string"
+        },
+        {
+          "name": "id6",
+          "type": "string"
+        },
+        {
+          "name": "v1",
+          "type": "double"
+        }
+      ],
+      "distinct_keys": {
+        "id1": 100,
+        "id2": 100000,
+        "id3": 100000000
+      },
+      "key_ranges": {
+        "id1": [
+          1,
+          110
+        ],
+        "id2": [
+          1,
+          110000
+        ],
+        "id3": [
+          1,
+          110000000
+        ]
+      },
+      "null_values": 0,
+      "string_keys_match_integer_keys": true
+    }
+  },
+  "queries": {
+    "j1": {
+      "right": "small",
+      "key": "id1",
+      "how": "inner",
+      "matched_rows": 89997128,
+      "output_rows": 89997128,
+      "output_columns": [
+        "id1",
+        "id2",
+        "id3",
+        "id4_x",
+        "id5",
+        "id6",
+        "v1",
+        "id4_y",
+        "v2"
+      ],
+      "null_right_rows": 0
+    },
+    "j2": {
+      "right": "medium",
+      "key": "id2",
+      "how": "inner",
+      "matched_rows": 89995511,
+      "output_rows": 89995511,
+      "output_columns": [
+        "id1_x",
+        "id2",
+        "id3",
+        "id4_x",
+        "id5_x",
+        "id6",
+        "v1",
+        "id1_y",
+        "id4_y",
+        "id5_y",
+        "v2"
+      ],
+      "null_right_rows": 0
+    },
+    "j3": {
+      "right": "medium",
+      "key": "id2",
+      "how": "left",
+      "matched_rows": 89995511,
+      "output_rows": 100000000,
+      "output_columns": [
+        "id1_x",
+        "id2",
+        "id3",
+        "id4_x",
+        "id5_x",
+        "id6",
+        "v1",
+        "id1_y",
+        "id4_y",
+        "id5_y",
+        "v2"
+      ],
+      "null_right_rows": 10004489
+    },
+    "j4": {
+      "right": "medium",
+      "key": "id5",
+      "how": "inner",
+      "matched_rows": 89995511,
+      "output_rows": 89995511,
+      "output_columns": [
+        "id1_x",
+        "id2_x",
+        "id3",
+        "id4_x",
+        "id5",
+        "id6",
+        "v1",
+        "id1_y",
+        "id2_y",
+        "id4_y",
+        "v2"
+      ],
+      "null_right_rows": 0
+    },
+    "j5": {
+      "right": "big",
+      "key": "id3",
+      "how": "inner",
+      "matched_rows": 90000000,
+      "output_rows": 90000000,
+      "output_columns": [
+        "id1_x",
+        "id2_x",
+        "id3",
+        "id4_x",
+        "id5_x",
+        "id6_x",
+        "v1",
+        "id1_y",
+        "id2_y",
+        "id4_y",
+        "id5_y",
+        "id6_y",
+        "v2"
+      ],
+      "null_right_rows": 0
+    }
+  },
+  "common_distinct_keys": {
+    "id1": 90,
+    "id2": 90000,
+    "id3": 90000000
+  },
+  "pyarrow": "23.0.0",
+  "numpy": "2.3.5",
+  "elapsed_seconds": 560.4621837474406
+}
