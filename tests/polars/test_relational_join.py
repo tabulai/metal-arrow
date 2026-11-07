@@ -19,8 +19,10 @@ if find_spec("polars"):
     _STOCK_NULLS = "nulls_equal" if "nulls_equal" in inspect.signature(pl.DataFrame.join).parameters else "join_nulls"
 
 
-def stock(left, right, *, nulls_equal=False, **options):
-    return left.join(right, on="id", how="left", **{_STOCK_NULLS: nulls_equal}, **options)
+def stock(left, right, *, how="left", nulls_equal=False, **options):
+    if "maintain_order" in inspect.signature(pl.DataFrame.join).parameters:
+        options["maintain_order"] = "left"
+    return left.join(right, on="id", how=how, **{_STOCK_NULLS: nulls_equal}, **options)
 
 
 def frame(keys, payload_name):
@@ -166,6 +168,188 @@ class PolarsRelationalJoinTests(unittest.TestCase):
                 gc.collect()
                 self.assertEqual(first["region"].to_list(), [10, None, 30, None])
                 self.assertEqual(second["region"].to_list(), [None, 222, 444, None])
+
+    def test_new_modes_use_key_matches_not_payload_validity(self):
+        left = frame([2, 1, 2, 3, None, 5], "fact")
+        right = pl.DataFrame([pl.Series("id", [1, 2, None], dtype=pl.Int64),
+                              pl.Series("region", [None, 20, None], dtype=pl.Int64)])
+        for nulls_equal in (False, True):
+            matched = [0, 1, 2, 4] if nulls_equal else [0, 1, 2]
+            for how in ("inner", "semi", "anti"):
+                expected = stock(left, right, how=how, nulls_equal=nulls_equal).sort("fact")
+                self.assertEqual(expected["fact"].to_list(),
+                                 [i for i in range(6) if i not in matched] if how == "anti" else matched)
+                if how == "inner":
+                    self.assertIsNone(expected.filter(pl.col("id") == 1)["region"][0])
+                for route in self.routes:
+                    with self.subTest(how=how, nulls_equal=nulls_equal, route=route):
+                        before = self.context.counters()["gpu_dispatches"]
+                        with patch.object(pl.DataFrame, "join", side_effect=AssertionError("unexpected stock fallback")):
+                            result = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                        self.assertEqual(self.context.counters()["gpu_dispatches"] > before, route == "gpu")
+                        assert_frame_equal(result, expected, check_exact=True)
+
+    def test_new_modes_sparse_sliced_chunks_and_ignored_null_duplicates(self):
+        low, high = -(1 << 63), (1 << 63) - 1
+        for domain in ([0, 1, 2, 3], [low, high, 0, -3333333333]):
+            words = np.repeat(np.asarray(domain, dtype=np.int64), 2)
+            keys = pl.from_arrow(pa.Array.from_buffers(pa.int64(), len(words),
+                                                       [pa.py_buffer(b"\xaa"), pa.py_buffer(words)])).rename("id")
+            payload = pl.concat([pl.Series("region", [None, 1, 2], dtype=pl.Int64),
+                                 pl.Series("region", [None, 4, 5, 6, 7], dtype=pl.Int64)], rechunk=False)
+            right = pl.DataFrame([keys, payload])
+            left = pl.concat([frame([99, domain[2], None], "fact"),
+                              frame([domain[1], 44, domain[0], domain[3]], "fact")], rechunk=False).slice(1)
+            left = left.with_columns(pl.Series("fact", range(left.height), dtype=pl.Int64))
+            for how in ("inner", "semi", "anti"):
+                expected = stock(left, right, how=how).sort("fact")
+                for route in self.routes:
+                    with self.subTest(domain=domain, how=how, route=route):
+                        with patch.object(pl.DataFrame, "join", side_effect=AssertionError("unexpected stock fallback")):
+                            result = mp.join(left, right, "id", how=how, execution=route)
+                        assert_frame_equal(result, expected, check_exact=True)
+
+    def test_membership_ignores_right_payloads_and_suffix_collisions(self):
+        left = frame([3, None, 2, 3, 8], "value").with_columns(
+            pl.Series("value_right", ["a", "b", None, "d", "e"]),
+            pl.Series("nested", [[1], None, [], [2, 3], [4]], dtype=pl.List(pl.Int64)),
+        )
+        right = frame([2, 3, None], "value").with_columns(
+            pl.Series("opaque", [object(), object(), object()], dtype=pl.Object),
+        )
+        original_columns = pl.DataFrame.get_columns
+
+        def columns(frame):
+            if frame is right:
+                raise AssertionError("membership inspected right payload columns")
+            return original_columns(frame)
+
+        for how in ("semi", "anti"):
+            for nulls_equal in (False, True):
+                expected = stock(left, right, how=how, nulls_equal=nulls_equal)
+                for route in self.routes:
+                    with self.subTest(how=how, nulls_equal=nulls_equal, route=route):
+                        with patch.object(pl.DataFrame, "get_columns", columns), patch.object(
+                            pl.DataFrame, "join", side_effect=AssertionError("unexpected stock fallback")
+                        ):
+                            result = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                        self.assertEqual(result.schema, left.schema)
+                        assert_frame_equal(result, expected, check_exact=True)
+
+    def test_new_modes_empty_sides_and_key_only_inner(self):
+        for left_keys, right_keys in (([], []), ([], [1, None]), ([1, None, 1], []),
+                                      ([1, None, 1], [2]), ([None], [None])):
+            left = frame(left_keys, "fact")
+            for right in (frame(right_keys, "region"), frame(right_keys, "region").select("id")):
+                for how in ("inner", "semi", "anti"):
+                    for nulls_equal in (False, True):
+                        expected = stock(left, right, how=how, nulls_equal=nulls_equal).sort("fact")
+                        for route in self.routes:
+                            with self.subTest(left=left_keys, right=right_keys, how=how,
+                                              nulls_equal=nulls_equal, route=route):
+                                with patch.object(pl.DataFrame, "join", side_effect=AssertionError("unexpected stock fallback")):
+                                    result = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                                assert_frame_equal(result, expected, check_exact=True)
+
+    def test_new_modes_duplicate_fallback_is_left_stable_and_forced_routes_reject(self):
+        left = frame([7, None, 5, 7, 11], "fact").with_columns(
+            pl.lit(1).alias("__metal_arrow_left_order"),
+            pl.lit(2).alias("__metal_arrow_left_order_"),
+        )
+        for left in (left, left.head(0)):
+            for right_keys, nulls_equal in (([7, 5, 7], False), ([None, 5, None], True),
+                                           ([42, 42, 7], False)):
+                right = frame(right_keys, "region").with_columns(pl.lit(3).alias("__metal_arrow_left_order__"))
+                for how in ("inner", "semi", "anti"):
+                    expected = stock(left, right, how=how, nulls_equal=nulls_equal).sort("fact", maintain_order=True)
+                    for mode in (None, "auto"):
+                        with self.subTest(keys=right_keys, how=how, execution=mode):
+                            result = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=mode)
+                            assert_frame_equal(result, expected, check_exact=True)
+                    for route in self.routes:
+                        with self.subTest(keys=right_keys, how=how, execution=route):
+                            with patch.object(pl.DataFrame, "join", side_effect=AssertionError("forced stock fallback")):
+                                with self.assertRaises(NativeError) as error:
+                                    mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                            self.assertEqual(error.exception.status, _ffi.ENOTSUP)
+
+        # The helper name can also collide with a *generated* suffixed output,
+        # even when neither input contains that full name.
+        left = frame([7, 5, 7], "fact").with_columns(pl.lit(10).alias("__metal_arrow_left"))
+        right = frame([7, 7], "__metal_arrow_left")
+        expected = stock(left, right, how="inner", suffix="_order").sort("fact", maintain_order=True)
+        for mode in (None, "auto"):
+            result = mp.join(left, right, "id", how="inner", suffix="_order", execution=mode)
+            assert_frame_equal(result, expected, check_exact=True)
+
+    def test_new_modes_many_to_one_validation_uses_actual_join_kind(self):
+        for left_keys in ([], [1], [0, 1, 2, None, 0, -7, 999]):
+            left = frame(left_keys, "fact")
+            for right_keys in ([], [None], [0, 1, 2, None], [None, None], [42, 42], [1, 1, None]):
+                right = frame(right_keys, "region")
+                for how in ("inner", "semi", "anti"):
+                    for nulls_equal in (False, True):
+                        options = dict(how=how, validate="m:1", nulls_equal=nulls_equal)
+                        try:
+                            expected = stock(left, right, **options).sort("fact")
+                        except pl.exceptions.ComputeError as error:
+                            stock_error = str(error)
+                        else:
+                            stock_error = None
+                        for route in self.routes:
+                            with self.subTest(left=left_keys, right=right_keys, route=route, **options):
+                                if stock_error is None:
+                                    result = mp.join(left, right, "id", execution=route, **options)
+                                    assert_frame_equal(result, expected, check_exact=True)
+                                else:
+                                    with self.assertRaises(pl.exceptions.ComputeError) as rejected:
+                                        mp.join(left, right, "id", execution=route, **options)
+                                    self.assertEqual(str(rejected.exception), stock_error)
+
+    def test_inner_mixed_payloads_suffixes_and_error_precedence(self):
+        left = frame([3, 1, 3, None, 42], "fact")
+        right = frame([42, None, 3], "fact").with_columns(
+            pl.Series("label", ["found", "null key", None]),
+            pl.Series("nested", [[1], [], None], dtype=pl.List(pl.Int64)),
+        )
+        expected = stock(left, right, how="inner", nulls_equal=True, suffix="_dim").sort("fact")
+        for route in self.routes:
+            with self.subTest(route=route):
+                result = mp.join(left, right, "id", how="inner", nulls_equal=True, suffix="_dim", execution=route)
+                assert_frame_equal(result, expected, check_exact=True)
+        collision = left.with_columns(pl.col("fact").alias("fact_dim"))
+        for build in (right, pl.concat([right, right])):
+            for validate in ("m:m", "m:1"):
+                try:
+                    stock(collision, build, how="inner", validate=validate, suffix="_dim")
+                except (pl.exceptions.DuplicateError, pl.exceptions.ComputeError) as error:
+                    expected_type, expected_error = type(error), str(error)
+                else:
+                    self.fail("stock unexpectedly accepted a suffix collision")
+                with self.assertRaises(expected_type) as rejected:
+                    mp.join(collision, build, "id", how="inner", validate=validate, suffix="_dim")
+                self.assertEqual(str(rejected.exception), expected_error)
+
+    def test_new_modes_mutation_and_retained_results(self):
+        left = frame([1, 2, 3, None], "fact")
+        for how in ("inner", "semi", "anti"):
+            for route in self.routes:
+                keys = np.array([1, 2, 3], dtype=np.int64)
+                values = np.array([10, 20, 30], dtype=np.int64)
+                validity = bytearray([0b101])
+                key = pa.Array.from_buffers(pa.int64(), 3, [pa.py_buffer(validity), pa.py_buffer(keys)])
+                right = pl.DataFrame([pl.from_arrow(key).rename("id"), pl.Series("region", values, dtype=pl.Int64)])
+                with self.subTest(how=how, route=route):
+                    expected_first = stock(left, right, how=how).sort("fact")
+                    first = mp.join(left, right, "id", how=how, execution=route)
+                    keys[2], values[1], validity[0] = 99, 222, 0b110
+                    expected_second = stock(left, right, how=how).sort("fact")
+                    second = mp.join(left, right, "id", how=how, execution=route)
+                    del right
+                    _residency.clear()
+                    gc.collect()
+                    assert_frame_equal(first, expected_first, check_exact=True)
+                    assert_frame_equal(second, expected_second, check_exact=True)
 
 
 if __name__ == "__main__":

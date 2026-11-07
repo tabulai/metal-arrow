@@ -1,0 +1,30 @@
+{
+  "declared_utc": "2026-11-07T23:20:59.308188+00:00",
+  "scope": "same-name Int64 unique-right inner/semi/anti with host Polars materialization",
+  "retention": "semantic/ownership/fallback correctness; no new automatic routing or numeric speed gate",
+  "primary_blocks": 10,
+  "confirmation_blocks": 5,
+  "diagnostic_blocks": 3,
+  "fact_seed_primary": 20270210,
+  "fact_seed_confirmation": 20270211,
+  "schedule_seed": 20270212,
+  "versions": [
+    "1.3.0",
+    "1.44.2"
+  ],
+  "sizes": [
+    "1M",
+    "16M"
+  ],
+  "match_controls": [
+    10,
+    90
+  ],
+  "first_repeat_per_worker": true,
+  "timed_worker_count": 480,
+  "timed_output_count": 960,
+  "separate_gpu_replay_count": 12,
+  "ordering": "left source order; old stock inner ordinal creation/sort/drop included; unordered stock separate non-equivalent diagnostic",
+  "cpu_scope": "same Metal-capable prepare_polars context with execution=cpu; not CPU-only startup",
+  "performance_claims": "all regressions and paired outcomes reported; three-block CPU/control/ordering diagnostics descriptive"
+}

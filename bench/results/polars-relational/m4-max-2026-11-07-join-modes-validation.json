@@ -1,0 +1,5094 @@
+{
+  "completed_utc": "2026-11-07T23:25:09.153466+00:00",
+  "prototype_commit": "ab245a7a8405b99c267abb9922e5983d73bf0d6d",
+  "base_commit": "780f70589ff7919bd766638433795da6c90b6d83",
+  "pending": [],
+  "scope": "Add single same-named Int64-key inner/semi/anti joins by reusing existing native unique-right lookup positions and Polars stable filtering/gathering. Preserve existing left behavior, duplicate stock fallback, exact validation errors and source-order contract. No startup/native optimization.",
+  "source_sha256": {
+    "README.md": "224488a1e094d643fc9b65e91ee6453d042ecf5aea8f4873f9185b08a49671ca",
+    "bench/polars_relational/join_modes.py": "7cb866b6cd64ab588b0fb6bb0e6cf4130dd24996c53f275d4ea8145d2cc0ba41",
+    "bench/polars_relational/join_modes_fixture.py": "6b78c0018f21e3da0fe0f4186c75815992f93ccbae63997bbdbc8b8d28c2cdbb",
+    "docs/polars-relational-coverage.md": "c81cc33258c3f0378087944031bec276cccebf76f478fb90f8c64b251a387ddb",
+    "python/metal_arrow/_polars_join.py": "cdad61d8a4b9861298b91eaf37d2d0f529fd3070b2e6f8a1e7581eeb6dcf6324",
+    "tests/polars/test_relational_join.py": "b9a2c7e297eb10efa4b27367fda67d99b5ad7cfde47cbda19b40cbbe1c8789fe"
+  },
+  "committed_sources_match_validated": true,
+  "focused_join_checks": [
+    {
+      "backend": "metal",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-join-focused-metal-polars-min-venv.log",
+      "tests_run": 14,
+      "passed": 14,
+      "skipped": 0,
+      "log_sha256": "69b09c6bed528eda3d5c11b3e18845d6416e1a05c366707ec933f663931dc4cf"
+    },
+    {
+      "backend": "metal",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-join-focused-metal-polars-venv.log",
+      "tests_run": 14,
+      "passed": 14,
+      "skipped": 0,
+      "log_sha256": "bec2568ca410aac7dcecb8310979828780bfce9bde01b40ad8c26a1b6917d1ec"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-join-focused-cpu-polars-min-venv.log",
+      "tests_run": 14,
+      "passed": 14,
+      "skipped": 0,
+      "log_sha256": "9cfba07d64fd7f2506ed8157cdc98896aa4f9b1a33cd1e5b58eb59368c9124a2"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-join-focused-cpu-polars-venv.log",
+      "tests_run": 14,
+      "passed": 14,
+      "skipped": 0,
+      "log_sha256": "346c806ae053ab2e85649605149c4bee2286e23ed723d9d6e276d8111ee76364"
+    }
+  ],
+  "polars_matrix": [
+    {
+      "backend": "metal",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-polars-metal-polars-min-venv.log",
+      "tests_run": 111,
+      "passed": 111,
+      "skipped": 0,
+      "log_sha256": "43cf9b7263ea38662e9d895cb02dd92091b4ca48cd4768761954be9d866699cf"
+    },
+    {
+      "backend": "metal",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-polars-metal-polars-venv.log",
+      "tests_run": 111,
+      "passed": 111,
+      "skipped": 0,
+      "log_sha256": "be63fc5d597ee59f3f77e8bf037eabb3f9d88dbbe31afbc8eab3abc23b05d3f1"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-polars-cpu-polars-min-venv.log",
+      "tests_run": 96,
+      "passed": 79,
+      "skipped": 17,
+      "log_sha256": "63a17754e7fafe36d440957895fdf0962bbf05c01951bb0932b5a551180a7cf8"
+    },
+    {
+      "backend": "cpu",
+      "venv": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-polars-cpu-polars-venv.log",
+      "tests_run": 96,
+      "passed": 79,
+      "skipped": 17,
+      "log_sha256": "79998069870de6b3be085afe68a881053f2ed1b68950eaf26241d80a50f88e4a"
+    }
+  ],
+  "polars_matrix_note": "Full suites used the previous sp26 wheel for the unchanged archive-placement test. A subsequent test-only empty-left duplicate case passed in all four focused cells; production source remained unchanged. New jm27 wheel full-package and targeted placement checks passed separately on both versions.",
+  "full_matrix_archive_placement_wheel": "/Users/tunguz/Programming/metal-arrow/.build/sp26-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl",
+  "actual_new_wheel": {
+    "completed_utc": "2026-11-07T23:20:39.085867+00:00",
+    "wheel": "/Users/tunguz/Programming/metal-arrow/.build/jm27-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl",
+    "sha256": "dd1cd010ba463916ab75473a93aa75c2ab6dd5ed10c596c6daa0d2cce9a4aa44",
+    "package_python_matches_source": true,
+    "packaged_native_sha256": "87379f7386b6cb58793a46aa8db9330f4682a859af7f242ea5255f77a980dac1",
+    "packaged_archive_sha256": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+    "native_overrides_absent": true,
+    "records": [
+      {
+        "version": "polars-min-venv",
+        "returncode": 0,
+        "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-full-wheel-polars-min-venv.log"
+      },
+      {
+        "version": "polars-venv",
+        "returncode": 0,
+        "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-full-wheel-polars-venv.log"
+      }
+    ]
+  },
+  "new_wheel_placement": [
+    {
+      "version": "polars-min-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-wheel-placement-polars-min-venv.log",
+      "tests_run": 1,
+      "passed": 1,
+      "skipped": 0,
+      "log_sha256": "7e66131be9e75056cc787fa8f614b2470605d07a3286c18240b7440492e3f4a5"
+    },
+    {
+      "version": "polars-venv",
+      "returncode": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/jm27-wheel-placement-polars-venv.log",
+      "tests_run": 1,
+      "passed": 1,
+      "skipped": 0,
+      "log_sha256": "81e1d2fed29c33fed2c91b3543cee9581189572964bb85ffc5590aa4578ca765"
+    }
+  ],
+  "harness_smokes": {
+    "purpose": "Correctness and timer/receipt integration only; no performance claim",
+    "records": [
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-1m-50",
+        "how": "inner",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 19.381542,
+              "startup_api_ms": 11.432417,
+              "bounds_ns": {
+                "start": 1645616678829916,
+                "initialized": 1645616690262333,
+                "stop": 1645616698211458
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 216104960,
+                "footprint_bytes": 160023560,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 160023560
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 6.031666,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645616705920125,
+                "initialized": 1645616705920125,
+                "stop": 1645616711951791
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 236535808,
+                "footprint_bytes": 179536904,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 179536904
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-1m-50",
+        "how": "inner",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 30.032542,
+              "startup_api_ms": 10.423417,
+              "bounds_ns": {
+                "start": 1645617013067458,
+                "initialized": 1645617023490875,
+                "stop": 1645617043100000
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 307582,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 4689041,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 236584960,
+                "footprint_bytes": 344982584,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 344982584
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 3.820833,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645617050954083,
+                "initialized": 1645617050954083,
+                "stop": 1645617054774916
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 300164,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 1175458,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 254984192,
+                "footprint_bytes": 362464312,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 362464312
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-1m-50",
+        "how": "semi",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 16.3465,
+              "startup_api_ms": 10.344834,
+              "bounds_ns": {
+                "start": 1645617356926041,
+                "initialized": 1645617367270875,
+                "stop": 1645617373272541
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 204668928,
+                "footprint_bytes": 149046280,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 149046280
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 3.968667,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645617378852916,
+                "initialized": 1645617378852916,
+                "stop": 1645617382821583
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 220561408,
+                "footprint_bytes": 164004872,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 164004872
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-1m-50",
+        "how": "semi",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 27.214375,
+              "startup_api_ms": 10.322458,
+              "bounds_ns": {
+                "start": 1645617682627500,
+                "initialized": 1645617692949958,
+                "stop": 1645617709841875
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 462540,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 4697042,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 216973312,
+                "footprint_bytes": 334185504,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 334185504
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 2.260542,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645617715162041,
+                "initialized": 1645617715162041,
+                "stop": 1645617717422583
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 310124,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 1428708,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 224641024,
+                "footprint_bytes": 340935712,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 340935712
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-1m-50",
+        "how": "anti",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 16.293333,
+              "startup_api_ms": 10.335041,
+              "bounds_ns": {
+                "start": 1645618018179000,
+                "initialized": 1645618028514041,
+                "stop": 1645618034472333
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 204816384,
+                "footprint_bytes": 149177352,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 149177352
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 3.933084,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645618040362666,
+                "initialized": 1645618040362666,
+                "stop": 1645618044295750
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 219873280,
+                "footprint_bytes": 163283976,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 163283976
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-1m-50",
+        "how": "anti",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 27.297917,
+              "startup_api_ms": 10.580083,
+              "bounds_ns": {
+                "start": 1645618345600083,
+                "initialized": 1645618356180166,
+                "stop": 1645618372898000
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 304290,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 4097126,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 217399296,
+                "footprint_bytes": 334611512,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 334611512
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 2.224709,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645618378828541,
+                "initialized": 1645618378828541,
+                "stop": 1645618381053250
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 304998,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 1320541,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 222937088,
+                "footprint_bytes": 339231800,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 339231800
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-16m-50",
+        "how": "inner",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 128.800208,
+              "startup_api_ms": 10.3365,
+              "bounds_ns": {
+                "start": 1645618978008000,
+                "initialized": 1645618988344500,
+                "stop": 1645619106808208
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1369391104,
+                "footprint_bytes": 1213548272,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1313900320
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 109.216875,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645619228252041,
+                "initialized": 1645619228252041,
+                "stop": 1645619337468916
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1384366080,
+                "footprint_bytes": 1227556616,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1327925048
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-16m-50",
+        "how": "inner",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 102.521042,
+              "startup_api_ms": 10.637042,
+              "bounds_ns": {
+                "start": 1645620211251458,
+                "initialized": 1645620221888500,
+                "stop": 1645620313772500
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 5261331,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 14052250,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1393491968,
+                "footprint_bytes": 1402177384,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1502513024
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 62.2215,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645620432542791,
+                "initialized": 1645620432542791,
+                "stop": 1645620494764291
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4788832,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 5725791,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1407434752,
+                "footprint_bytes": 1415186304,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1515521968
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-16m-50",
+        "how": "semi",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 87.213416,
+              "startup_api_ms": 10.618041,
+              "bounds_ns": {
+                "start": 1645621380497125,
+                "initialized": 1645621391115166,
+                "stop": 1645621467710541
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1199587328,
+                "footprint_bytes": 1144456920,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1144456920
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 63.262084,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645621549879291,
+                "initialized": 1645621549879291,
+                "stop": 1645621613141375
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1337196544,
+                "footprint_bytes": 1156564720,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1281197904
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-16m-50",
+        "how": "semi",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 57.361875,
+              "startup_api_ms": 10.612666,
+              "bounds_ns": {
+                "start": 1645622450071125,
+                "initialized": 1645622460683791,
+                "stop": 1645622507433000
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4494289,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 12598126,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1089519616,
+                "footprint_bytes": 1333020328,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1333020328
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 20.213584,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645622590418666,
+                "initialized": 1645622590418666,
+                "stop": 1645622610632250
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4426248,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 5814500,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1100333056,
+                "footprint_bytes": 1342899880,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1342899880
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-16m-50",
+        "how": "anti",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 95.124292,
+              "startup_api_ms": 10.736292,
+              "bounds_ns": {
+                "start": 1645623456509166,
+                "initialized": 1645623467245458,
+                "stop": 1645623551633458
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1203601408,
+                "footprint_bytes": 1148438208,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1148438208
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 62.80625,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645623641789750,
+                "initialized": 1645623641789750,
+                "stop": 1645623704596000
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1217658880,
+                "footprint_bytes": 1161561816,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1161561816
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-min-venv",
+        "case": "primary-16m-50",
+        "how": "anti",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 55.471166,
+              "startup_api_ms": 10.546375,
+              "bounds_ns": {
+                "start": 1645624555967625,
+                "initialized": 1645624566514000,
+                "stop": 1645624611438791
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4593332,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 13622417,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1093091328,
+                "footprint_bytes": 1336608472,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1336608472
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 22.318625,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645624699868250,
+                "initialized": 1645624699868250,
+                "stop": 1645624722186875
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 5199206,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 6054000,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1105412096,
+                "footprint_bytes": 1347978968,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1347978968
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-1m-50",
+        "how": "inner",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 19.938,
+              "startup_api_ms": 10.11775,
+              "bounds_ns": {
+                "start": 1645625284228833,
+                "initialized": 1645625294346583,
+                "stop": 1645625304166833
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 225935360,
+                "footprint_bytes": 167003264,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 167003264
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 5.722459,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645625312854916,
+                "initialized": 1645625312854916,
+                "stop": 1645625318577375
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 242188288,
+                "footprint_bytes": 182338688,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 182338688
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-1m-50",
+        "how": "inner",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 31.522334,
+              "startup_api_ms": 10.426959,
+              "bounds_ns": {
+                "start": 1645625634669291,
+                "initialized": 1645625645096250,
+                "stop": 1645625666191625
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 311290,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 4578209,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 246579200,
+                "footprint_bytes": 352175352,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 352175352
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 3.767416,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645625673963875,
+                "initialized": 1645625673963875,
+                "stop": 1645625677731291
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 587999,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 1059208,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "region": {
+                    "sha256": "ed0b853fd89e49c7a7449dcacd021de8f3933d0c3968b2f3af7467629ec6bc77",
+                    "null_count": 18018,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 16935690,
+              "memory": {
+                "lifetime_peak_rss_bytes": 264994816,
+                "footprint_bytes": 369673464,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 369673464
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-1m-50",
+        "how": "semi",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 17.431541,
+              "startup_api_ms": 9.925375,
+              "bounds_ns": {
+                "start": 1645625996345125,
+                "initialized": 1645626006270500,
+                "stop": 1645626013776666
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 214827008,
+                "footprint_bytes": 156288176,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 156288176
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 3.902834,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645626019202166,
+                "initialized": 1645626019202166,
+                "stop": 1645626023105000
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 226443264,
+                "footprint_bytes": 166986928,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 166986928
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-1m-50",
+        "how": "semi",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 28.56725,
+              "startup_api_ms": 10.232,
+              "bounds_ns": {
+                "start": 1645626341794625,
+                "initialized": 1645626352026625,
+                "stop": 1645626370361875
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 304540,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 4617083,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 227606528,
+                "footprint_bytes": 341902488,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 341902488
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 2.30475,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645626375830916,
+                "initialized": 1645626375830916,
+                "stop": 1645626378135666
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 451874,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 1207041,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 523110,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "be0d554fe70a9d53f92a51e2cf70f008c04f8b76ceec80b741c8438be0517848",
+                    "null_count": 0,
+                    "rows": 523110
+                  },
+                  "amount": {
+                    "sha256": "77da374aa0dcf6201b57d0fad1e0263a4c20ae9b7693a9c71f65180c65786e8b",
+                    "null_count": 16843,
+                    "rows": 523110
+                  },
+                  "row_id": {
+                    "sha256": "38dc5b7802f39c748f6157de332577152994e002d07feab8ae8422237fe30d1b",
+                    "null_count": 0,
+                    "rows": 523110
+                  }
+                }
+              },
+              "output_estimated_bytes": 12685421,
+              "memory": {
+                "lifetime_peak_rss_bytes": 241385472,
+                "footprint_bytes": 354747568,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 354747568
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-1m-50",
+        "how": "anti",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 18.268875,
+              "startup_api_ms": 10.410708,
+              "bounds_ns": {
+                "start": 1645626696931250,
+                "initialized": 1645626707341958,
+                "stop": 1645626715200125
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 215089152,
+                "footprint_bytes": 156517552,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 156517552
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 3.988458,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645626721006833,
+                "initialized": 1645626721006833,
+                "stop": 1645626724995291
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 227065856,
+                "footprint_bytes": 167560368,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 167560368
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-1m-50",
+        "how": "anti",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 29.787666,
+              "startup_api_ms": 10.324,
+              "bounds_ns": {
+                "start": 1645627037758500,
+                "initialized": 1645627048082500,
+                "stop": 1645627067546166
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 307249,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 4903124,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 227622912,
+                "footprint_bytes": 341935304,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 341935304
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 1.931875,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645627073274208,
+                "initialized": 1645627073274208,
+                "stop": 1645627075206083
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 316581,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 1105583,
+                "host_fill_bytes": 737278,
+                "input_copy_bytes": 9568258
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 525466,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "3fd4b5baa5b99396eee310375e5d61ece1cc2d0d71851d6bdc9ace1506bda607",
+                    "null_count": 4081,
+                    "rows": 525466
+                  },
+                  "amount": {
+                    "sha256": "62afa005d5bab69c636114c01b94338c0d4cc0fb99369ebef6035acecf3d7eba",
+                    "null_count": 16983,
+                    "rows": 525466
+                  },
+                  "row_id": {
+                    "sha256": "2ac1f11728580970cf5c52f1d2e0564bdac22513ab7e681ac3e4cd1370ee848a",
+                    "null_count": 0,
+                    "rows": 525466
+                  }
+                }
+              },
+              "output_estimated_bytes": 12742554,
+              "memory": {
+                "lifetime_peak_rss_bytes": 233373696,
+                "footprint_bytes": 346719432,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 346719432
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 1048576,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "77c9015560f6479423bfaa9a62aace1af812be7b3fe8b27ef7954d5f08045ca2",
+                  "null_count": 4081,
+                  "rows": 1048576
+                },
+                "amount": {
+                  "sha256": "ab941fe5f48bd98dc2a371905cb6f3037da8c417f9f070a45ca0660c90f131fc",
+                  "null_count": 33826,
+                  "rows": 1048576
+                },
+                "row_id": {
+                  "sha256": "a78cee677876b925402c15818acd3fc020a47754d9d1c26688914ea09070f8d0",
+                  "null_count": 0,
+                  "rows": 1048576
+                }
+              }
+            },
+            "right": {
+              "rows": 131072,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "23712b06a6cbb9e296c0e1075961e9fcfbb56b77205213b8bca6bc8a091e43d9",
+                  "null_count": 0,
+                  "rows": 131072
+                },
+                "region": {
+                  "sha256": "38f911739477ab031866c64f2b012a49a4ab7b6539a07ca4ed61c0fd7a6d6605",
+                  "null_count": 4520,
+                  "rows": 131072
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-16m-50",
+        "how": "inner",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 142.882375,
+              "startup_api_ms": 10.507583,
+              "bounds_ns": {
+                "start": 1645627698197708,
+                "initialized": 1645627708705291,
+                "stop": 1645627841080083
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1379794944,
+                "footprint_bytes": 1221101488,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1321437152
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 111.575042,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645627960658166,
+                "initialized": 1645627960658166,
+                "stop": 1645628072233208
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1395720192,
+                "footprint_bytes": 1236125640,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1336477688
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-16m-50",
+        "how": "inner",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 112.56025,
+              "startup_api_ms": 10.766792,
+              "bounds_ns": {
+                "start": 1645628965036041,
+                "initialized": 1645628975802833,
+                "stop": 1645629077596291
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4843373,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 13640209,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1403731968,
+                "footprint_bytes": 1409533968,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1509886016
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 74.236417,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645629202422666,
+                "initialized": 1645629202422666,
+                "stop": 1645629276659083
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4640208,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 5543000,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ],
+                  [
+                    "region",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "region": {
+                    "sha256": "56829d7af02df1a4a9b417a8df17850be49a211a2da4d7245e1c88f3ecd9da26",
+                    "null_count": 287527,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 270583487,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1417576448,
+                "footprint_bytes": 1422477328,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1522829376
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-16m-50",
+        "how": "semi",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 90.938583,
+              "startup_api_ms": 10.573375,
+              "bounds_ns": {
+                "start": 1645630173501333,
+                "initialized": 1645630184074708,
+                "stop": 1645630264439916
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1209581568,
+                "footprint_bytes": 1151518544,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1151518544
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 64.740458,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645630347611458,
+                "initialized": 1645630347611458,
+                "stop": 1645630412351916
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1221672960,
+                "footprint_bytes": 1162692456,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1162692456
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-16m-50",
+        "how": "semi",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 56.667917,
+              "startup_api_ms": 10.439334,
+              "bounds_ns": {
+                "start": 1645631267945916,
+                "initialized": 1645631278385250,
+                "stop": 1645631324613833
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4776831,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 13985624,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1099366400,
+                "footprint_bytes": 1340016536,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1340016536
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 21.250125,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645631406246583,
+                "initialized": 1645631406246583,
+                "stop": 1645631427496708
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4423749,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 5241708,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8357791,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "c986788c3f920fdde6e692969f44e80eba05a2a4a549cadcd01a4064985dfadb",
+                    "null_count": 0,
+                    "rows": 8357791
+                  },
+                  "amount": {
+                    "sha256": "00f86285453388721a6e0539cdab8f7cb26d420a053a8a0904937c4884b10777",
+                    "null_count": 269420,
+                    "rows": 8357791
+                  },
+                  "row_id": {
+                    "sha256": "d8a8020099ec285f681aeb8494b48821e80a5e094e8e589d9889ab63ba17cd96",
+                    "null_count": 0,
+                    "rows": 8357791
+                  }
+                }
+              },
+              "output_estimated_bytes": 202676435,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1111523328,
+                "footprint_bytes": 1351223192,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1351223192
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-16m-50",
+        "how": "anti",
+        "engine": "cpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 91.141542,
+              "startup_api_ms": 10.529792,
+              "bounds_ns": {
+                "start": 1645632285739958,
+                "initialized": 1645632296269750,
+                "stop": 1645632376881500
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 14,
+                "cached_reuses": 0,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1213448192,
+                "footprint_bytes": 1155385216,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1155385216
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 64.5625,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645632467437916,
+                "initialized": 1645632467437916,
+                "stop": 1645632532000416
+              },
+              "native_counters": {
+                "gpu_operations": 0,
+                "gpu_command_buffers": 0,
+                "gpu_dispatches": 0,
+                "gpu_time_ns": 0,
+                "native_allocations": 0,
+                "cached_reuses": 14,
+                "host_wait_ns": 0,
+                "host_fill_bytes": 131070,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1227014144,
+                "footprint_bytes": 1168017304,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1168017304
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      },
+      {
+        "wheel": "polars-venv",
+        "case": "primary-16m-50",
+        "how": "anti",
+        "engine": "gpu",
+        "returncode": 0,
+        "result": {
+          "measurements": [
+            {
+              "regime": "first",
+              "total_ms": 55.793875,
+              "startup_api_ms": 10.634416,
+              "bounds_ns": {
+                "start": 1645633403498125,
+                "initialized": 1645633414132541,
+                "stop": 1645633459292000
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 4379707,
+                "native_allocations": 18,
+                "cached_reuses": 1,
+                "host_wait_ns": 12117125,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1103577088,
+                "footprint_bytes": 1344161664,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1344161664
+              }
+            },
+            {
+              "regime": "repeat",
+              "total_ms": 17.731167,
+              "startup_api_ms": 0.0,
+              "bounds_ns": {
+                "start": 1645633548659916,
+                "initialized": 1645633548659916,
+                "stop": 1645633566391083
+              },
+              "native_counters": {
+                "gpu_operations": 1,
+                "gpu_command_buffers": 3,
+                "gpu_dispatches": 3,
+                "gpu_time_ns": 3659373,
+                "native_allocations": 0,
+                "cached_reuses": 19,
+                "host_wait_ns": 4547582,
+                "host_fill_bytes": 8601598,
+                "input_copy_bytes": 153092098
+              },
+              "order_policy": "adapter_left_order",
+              "output": {
+                "rows": 8419425,
+                "schema": [
+                  [
+                    "id",
+                    "Int64"
+                  ],
+                  [
+                    "amount",
+                    "Int64"
+                  ],
+                  [
+                    "row_id",
+                    "Int64"
+                  ]
+                ],
+                "columns": {
+                  "id": {
+                    "sha256": "8b37ff22bc3d43fb869214c314e871a97b397fdaa1dada8680946638b46c17c9",
+                    "null_count": 65281,
+                    "rows": 8419425
+                  },
+                  "amount": {
+                    "sha256": "c88a4426aa8ad549ef3ff0021392c9b8fe7162a6061a44134fbe6c710c998b0e",
+                    "null_count": 271781,
+                    "rows": 8419425
+                  },
+                  "row_id": {
+                    "sha256": "935efe2201c3dd6d27271f39e44fcac352b111d266890c3786a4b621ae37d078",
+                    "null_count": 0,
+                    "rows": 8419425
+                  }
+                }
+              },
+              "output_estimated_bytes": 204171059,
+              "memory": {
+                "lifetime_peak_rss_bytes": 1116143616,
+                "footprint_bytes": 1355794304,
+                "wired_bytes": 0,
+                "lifetime_peak_footprint_bytes": 1355794304
+              }
+            }
+          ],
+          "verified_input_hashes": {
+            "left": {
+              "rows": 16777216,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "amount",
+                  "Int64"
+                ],
+                [
+                  "row_id",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "053866db245b748a7044a8f083f111b6927dc96d1ca85d665ee55a58ffd1fd8e",
+                  "null_count": 65281,
+                  "rows": 16777216
+                },
+                "amount": {
+                  "sha256": "0e6ff36627409a789fca61a767fd1a35ea3153aadaa4d01da3414314eefd5ba5",
+                  "null_count": 541201,
+                  "rows": 16777216
+                },
+                "row_id": {
+                  "sha256": "a083dc749ad3f1f731613fac95eea8fb5331cacfd29ca490caa24d937d87cc3b",
+                  "null_count": 0,
+                  "rows": 16777216
+                }
+              }
+            },
+            "right": {
+              "rows": 2097152,
+              "schema": [
+                [
+                  "id",
+                  "Int64"
+                ],
+                [
+                  "region",
+                  "Int64"
+                ]
+              ],
+              "columns": {
+                "id": {
+                  "sha256": "8e3ef7064db2fdc0a5f63b12e925d52b0e7294f1906a4a17b2e51313b5c8e107",
+                  "null_count": 0,
+                  "rows": 2097152
+                },
+                "region": {
+                  "sha256": "f2c84a3d8d48772ed07e2630e285358fc773b6f6422c538f24578a25ccce5cc0",
+                  "null_count": 72316,
+                  "rows": 2097152
+                }
+              }
+            }
+          },
+          "native_library": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+        }
+      }
+    ]
+  },
+  "native_unchanged_from_pr26": true,
+  "native_equivalence_receipt": "/Users/tunguz/Programming/metal-arrow/.build/jm27-native-equivalence.json",
+  "native_test_note": "No fresh native CTest claimed; native inputs and shared PR24-origin core/archive are unchanged. CPU tests reuse the existing sa-cpu core. The equivalence proof pins the common core to PR24 and verifies unchanged native inputs through PR26 and this candidate.",
+  "shared_metal_core": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib",
+  "shared_metal_core_sha256": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+  "reused_cpu_core": "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib",
+  "artifacts_sha256": {
+    "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib": "b48dad2fd0b7e50e87b9f6a954dd185133c70572a5698bc24899e2590fd7d220",
+    "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/metal_arrow_pipelines.metalarc": "0d4fb791a0e8a8d83ae6ed063bb17a3c3a33c80a4c9c597ba8f4eeb136304d96",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/libmetalarrow.dylib": "e4ece0b6b36955e7b4ba5a47ea7cd465d105ad6d988dd22be4a2fbc2daa67049",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-wheel-dist/metal_arrow-0.1.0.dev0-py3-none-macosx_26_0_arm64.whl": "dd1cd010ba463916ab75473a93aa75c2ab6dd5ed10c596c6daa0d2cce9a4aa44",
+    "/Users/tunguz/Programming/metal-arrow/.build/so-reference-build.json": "629bfe94ca1195dadab17b720f3ca6c24890921c0f106987e0725e1bb9c148cb",
+    "/Users/tunguz/Programming/metal-arrow/.build/sa-cpu/build-receipt.json": "29902c082ccb160334d34af3a3ad25100db7862b8e61e97f9920d8efea2b2d22",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-full-wheel-smoke.json": "0468b28e60d146c905b33ee4e5ec02faf64ef07566c5ae217594bde0a6612d10",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-wheel-placement.json": "31b7d07475e0eabdd4bfcbbb5e7aa80a139e0a87dde9e31f12f03afb94c819fd",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-join-focused.json": "af041d5fc997a51f2ac38fdd7a85cc6f8b885392bfd86eee51b35555d80e86d1",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-polars-checks.json": "9e328290b72ac50cc7cd452906997dd84e9d7025117a4ceacb33e07b006061f0",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-semantics.json.gz": "0fff14fac1b772f15000e48e6697337450ee5cd6dcc86b45eefe6cd66d05d56b",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-semantics-extra.json.gz": "c45dd44212e0fd17c1543681e06af0a2169963c590edc05144c69d35b475ec59",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-semantics-summary.json": "aa44f9a9aebecba5422024d68b5a4b5348817558fc023de98b25b0322e8a2f3d",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-wheel-build.log": "b73ff5ab0650b5a6da8a196552d4f74186a748e41576443e10f3873ef4281bdd",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-native-equivalence.json": "474405d03954b355ddebe81d4a9358f60afbcd16af32eb3b584d9963953a770e",
+    "/Users/tunguz/Programming/metal-arrow/.build/jm27-harness-smokes.json": "901f29b98dcf81a99ef0d1464e6011730dc4a71befb03737d76a70bb0bbfff65"
+  },
+  "primary_21_tracked_35_untracked_unchanged": true,
+  "limitations": "Native lookup still requires unique matchable right keys, including unused keys. Duplicate builds delegate for default/auto and reject forced CPU/GPU even for semi/anti. Polars materializes/filter/gathers outputs on host. One same-named Int64 key only; no native duplicate membership/expansion, composite keys or lazy integration."
+}
