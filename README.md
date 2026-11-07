@@ -45,8 +45,10 @@ configuration (`cmake --preset metal`) plus sanitizer and CPU-only trees:
 When Apple's `metal-tt` is available, Metal builds also precompile the dense
 relational lookup and fused aggregation pipelines. The optional
 `metal_arrow_pipelines.metalarc` stays beside the native library and is included
-in wheels. It loads on the first use of either pipeline; missing or incompatible
-entries use the embedded Metal library's runtime compiler. Set
+in wheels. It loads on first use of a dense relational route; missing or incompatible
+entries use the embedded Metal library's runtime compiler. Preparing a nonempty
+dimension initializes the queue, library and archive concurrently and joins
+that work before proceeding. Set
 `-DMA_ENABLE_PIPELINE_ARCHIVE=OFF` to disable it. The archive targets the selected
 SDK version by default, independently of the library's macOS deployment target;
 `MA_PIPELINE_ARCHIVE_TARGET` overrides that archive version. Archive performance
@@ -252,8 +254,13 @@ the dimension to take effect. The context manager releases the snapshot and
 index after the last query. On systems with one GPU, Metal startup selects the
 enumerated device directly. Preparation also packs each dimension column into
 an owned snapshot, with a per-chunk fallback when needed.
+The first device initialization overlaps three read-only macOS setup calls
+with device discovery, joining every worker before publishing the device.
+The native library initializes only the Metal bindings used by the runtime
+and its optional residency/timing integrations.
 [Startup and preparation break-even against PR #14](bench/results/polars-relational/m4-max-2026-11-07-startup-preparation.md).
 [Pipeline startup break-even against PR #15, including archive loading](bench/results/polars-relational/m4-max-2026-11-07-pipeline-startup.md).
+[Context startup and preparation comparison against PR #16 and stock Polars](bench/results/polars-relational/m4-max-2026-11-07-context-startup.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python

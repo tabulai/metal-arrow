@@ -125,14 +125,14 @@ if(MA_ENABLE_METAL)
       message(STATUS "metal-tt unavailable; retaining runtime Metal pipeline compilation")
     endif()
   endif()
-  target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
+  target_sources(macore PRIVATE src/runtime/metal_bindings.cpp src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
     src/runtime/gpu_filter_count.cpp src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
     ${MA_METALLIB_C})
   # Third-party headers: their pedantic warnings are not ours.
   target_include_directories(macore SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
   target_compile_options(macore PRIVATE -fblocks)
-  target_link_libraries(macore PRIVATE "-framework Metal" "-framework Foundation")
+  target_link_libraries(macore PRIVATE "-framework Metal" "-framework Foundation" "-framework CoreFoundation")
 else()
   target_sources(macore PRIVATE src/runtime/metal_disabled.cpp)
 endif()

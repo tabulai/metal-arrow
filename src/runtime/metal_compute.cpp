@@ -11,8 +11,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 extern "C" {
@@ -39,6 +41,36 @@ std::string describe(NS::Error* error) {
     const char* bytes = text ? text->utf8String() : nullptr;
     return bytes ? bytes : "no Metal error description";
 }
+
+bool archived_kernel(const char* name) {
+    return name && (std::strcmp(name, "ma_lookup_build_dense") == 0 ||
+                    std::strcmp(name, "ma_star_i64_dense") == 0);
+}
+
+class InitializationTask {
+    std::thread worker_;
+
+public:
+    template<class Work>
+    InitializationTask(Work work, std::exception_ptr& failure) {
+        auto run = [work, &failure]() noexcept {
+            try {
+                AutoreleasePool pool;
+                work();
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        };
+        try {
+            worker_ = std::thread(run);
+        } catch (...) {
+            run();
+        }
+    }
+    ~InitializationTask() {
+        if (worker_.joinable()) worker_.join();
+    }
+};
 
 #ifdef MA_HAS_PIPELINE_ARCHIVE
 MTL::BinaryArchive* load_pipeline_archive(MTL::Device* device) {
@@ -78,20 +110,44 @@ struct Runtime {
 };
 
 // Created on the first GPU route: CPU execution never initializes Metal.
-Runtime& runtime() {
+Runtime& runtime(const char* first_kernel = nullptr) {
     require_original_process();
-    static const std::unique_ptr<Runtime> instance = [] {
+    static const std::unique_ptr<Runtime> instance = [first_kernel] {
         AutoreleasePool pool;
         auto result = std::make_unique<Runtime>();
         result->device = shared_device();
-        result->queue = result->device->device->newCommandQueue();
-        if (!result->queue) throw Error(MA_EBACKEND, "Metal command queue creation failed");
-        dispatch_data_t data = dispatch_data_create(ma_metallib_data, ma_metallib_size, nullptr,
-                                                    DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-        NS::Error* error = nullptr;
-        result->library = result->device->device->newLibrary(data, &error);
-        dispatch_release(data);
-        if (!result->library) throw Error(MA_EBACKEND, "embedded Metal library failed to load: " + describe(error));
+        auto queue = [&] {
+            result->queue = result->device->device->newCommandQueue();
+            if (!result->queue) throw Error(MA_EBACKEND, "Metal command queue creation failed");
+        };
+        auto library = [&] {
+            dispatch_data_t data = dispatch_data_create(ma_metallib_data, ma_metallib_size, nullptr,
+                                                        DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+            NS::Error* error = nullptr;
+            result->library = result->device->device->newLibrary(data, &error);
+            dispatch_release(data);
+            if (!result->library)
+                throw Error(MA_EBACKEND, "embedded Metal library failed to load: " + describe(error));
+        };
+        if (archived_kernel(first_kernel)) {
+            std::exception_ptr queue_failure, archive_failure;
+            {
+                InitializationTask queue_task(queue, queue_failure);
+#ifdef MA_HAS_PIPELINE_ARCHIVE
+                InitializationTask archive_task([&] {
+                    std::call_once(result->archive_once, [&] {
+                        result->archive = load_pipeline_archive(result->device->device);
+                    });
+                }, archive_failure);
+#endif
+                library();
+            }
+            if (queue_failure) std::rethrow_exception(queue_failure);
+            if (archive_failure) std::rethrow_exception(archive_failure);
+        } else {
+            queue();
+            library();
+        }
         return result;
     }();
     return *instance;
@@ -111,7 +167,7 @@ MTL::ComputePipelineState* pipeline(const char* name) {
     PipelinePtr<MTL::ComputePipelineState> result;
     MTL::BinaryArchive* archive = nullptr;
 #ifdef MA_HAS_PIPELINE_ARCHIVE
-    if (std::strcmp(name, "ma_lookup_build_dense") == 0 || std::strcmp(name, "ma_star_i64_dense") == 0) {
+    if (archived_kernel(name)) {
         // Other GPU routes never open the optional relational archive. The
         // once flag publishes both successful loads and misses to concurrent
         // callers; only participating callers read the shared archive field.
@@ -146,7 +202,7 @@ MTL::ComputePipelineState* pipeline(const char* name) {
 }
 } // namespace
 
-void require_runtime() { runtime(); }
+void require_runtime(const char* first_kernel) { runtime(first_kernel); }
 
 uint64_t address(const ma_buffer* buffer, ma_context* context) {
     const auto view = device_view(buffer, context);

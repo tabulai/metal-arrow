@@ -1,6 +1,6 @@
 #pragma once
-// The process-wide Metal device shared by storage and compute. Only
-// metal_storage.cpp defines the metal-cpp implementation macros.
+// The process-wide Metal device shared by storage and compute.
+// metal_bindings.cpp defines the used metal-cpp metadata bindings.
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
 #include "ma/detail/backend.hpp"

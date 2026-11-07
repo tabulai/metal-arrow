@@ -1,21 +1,64 @@
-#define NS_PRIVATE_IMPLEMENTATION
-#define MTL_PRIVATE_IMPLEMENTATION
 #include "metal_device.hpp"
+#include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <semaphore>
+#include <thread>
 #include <utility>
 #include <unistd.h>
 
 namespace ma::detail {
 namespace {
 std::binary_semaphore parallel_copy_slot{1};
+
+// Metal's first device enumeration reads these independent Foundation caches
+// while opening the driver. Overlap their read-only initialization with that
+// call; none of their values is used to select or configure the Metal device.
+// This is optional work: a failed worker allocation leaves enumeration intact.
+class DeviceStartupTasks {
+    std::array<std::thread, 3> workers_;
+
+public:
+    DeviceStartupTasks() noexcept {
+        for (size_t index = 0; index < workers_.size(); ++index) {
+            try {
+                workers_[index] = std::thread([index] {
+                    try {
+                        AutoreleasePool pool;
+                        if (index == 0) {
+                            if (auto bundle = CFBundleGetMainBundle())
+                                (void)CFBundleGetLocalInfoDictionary(bundle);
+                        } else if (index == 1) {
+                            if (auto languages = CFPreferencesCopyAppValue(CFSTR("AppleLanguages"),
+                                                                         kCFPreferencesCurrentApplication))
+                                CFRelease(languages);
+                        } else {
+                            char path[4096];
+                            (void)::confstr(_CS_DARWIN_USER_CACHE_DIR, path, sizeof(path));
+                        }
+                    } catch (...) {
+                        // Warmup is best effort; the actual device operation
+                        // below still reports every Metal error to its caller.
+                    }
+                });
+            } catch (...) {
+                break;
+            }
+        }
+    }
+
+    ~DeviceStartupTasks() {
+        for (auto& worker : workers_)
+            if (worker.joinable()) worker.join();
+    }
+};
 } // namespace
 
 void copy_metal_key_values(uint8_t* destination, const void* source, size_t bytes) {
@@ -76,6 +119,7 @@ void copy_metal_snapshot_values(uint8_t* destination, const SnapshotSpan* spans,
 const std::shared_ptr<DeviceOwner>& shared_device() {
     require_original_process();
     static const auto owner = [] {
+        DeviceStartupTasks startup;
         auto result = std::make_shared<DeviceOwner>();
         // Apple Silicon has one GPU. Enumerating it avoids the display-device
         // selection performed by CreateSystemDefaultDevice on a cold process.
