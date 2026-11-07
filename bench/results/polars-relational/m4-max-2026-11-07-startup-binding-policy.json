@@ -1,0 +1,75 @@
+{
+  "declared_utc": "2026-11-07T22:31:05.026260+00:00",
+  "declared_before_candidate_screening_and_formal_measurements": true,
+  "reference_commit": "f72d1096440319a5d683dacf19b0ab498be3a372",
+  "reference_mode": "Exact PR25 public metal_arrow.prepare_polars, executed using its original reference-tree prepared/profile worker; not a benchmark-only prototype or ordinary synchronous default.",
+  "candidate_scope": "Further reduce the supported opt-in prepare_polars overhead while preserving native ownership, cleanup, fallback, selected-library lifetime and compatibility. Final optimization mechanism is selected before the bounded screen; all work remains inside the complete startup clock.",
+  "retention_checks": {
+    "strictly_lower_uninstrumented_1m_startup_ms_median": [
+      "1m/1.3.0",
+      "1m/1.44.2",
+      "1m-confirmation/1.3.0",
+      "1m-confirmation/1.44.2"
+    ],
+    "all_safety_correctness_tests_pass": true,
+    "ownership_cleanup_fallback_contract_preserved": true
+  },
+  "decision_rule": "All four strict full-precision startup median comparisons and safety/compatibility checks must pass. No numeric tolerance, post-hoc retuning or selected-schedule exclusions. Otherwise retain the tested PR25 API behavior and preserve the rejected prototype evidence.",
+  "first_result_policy": "No first-result or query non-regression gate. A small startup change may be less than dimension/query variation. Report all eight first-result and final-prefix cells, all 96 cumulative-prefix rows, every regression and paired win vector; never describe this rule as whole-query non-regression.",
+  "other_startup_policy": "Report all four 16M startup comparisons and confirmation behavior; the four 1M primary/confirmation startup checks decide retention.",
+  "reliable_three_frame_requirement": "At least 90 percent matched-block wins versus stock at frame three and every later measured prefix, separately in all four 1M version/schedule cells. Apply identical rule to PR25. Empirical frequency, not a confidence bound; no improved-reliability claim unless supported by data.",
+  "timing_scope": "Uninstrumented startup begins before root/API imports and includes core load, native begin, caller adapter import, typed FFI preparation, wait/join/disposal and final shared-context publication. Cumulative timings also include dimension preparation, fresh fact snapshots, GPU submission/wait and ordered materialization. No startup-owned work outside clocks.",
+  "diagnostic_scope": "Complete profile startup/cold walls and nested private helper spans are diagnostic only; they cannot replace uninstrumented startup_ms. Moving typed work into an overlapped interval is counted in complete wall, never omitted or subtracted twice.",
+  "schedules": {
+    "1m": {
+      "size": "1M",
+      "frames": 16,
+      "blocks": 20,
+      "schedule_seed": 20270202,
+      "fact_seed": 20270130
+    },
+    "16m": {
+      "size": "16M",
+      "frames": 8,
+      "blocks": 20,
+      "schedule_seed": 20270203,
+      "fact_seed": 20270130
+    },
+    "1m-confirmation": {
+      "size": "1M",
+      "frames": 16,
+      "blocks": 10,
+      "schedule_seed": 20270204,
+      "fact_seed": 20270131
+    },
+    "16m-confirmation": {
+      "size": "16M",
+      "frames": 8,
+      "blocks": 10,
+      "schedule_seed": 20270205,
+      "fact_seed": 20270131
+    }
+  },
+  "phase": {
+    "blocks": 3,
+    "frames": 2,
+    "schedule_seed": 20270206,
+    "fact_seed": 20270130
+  },
+  "screen": {
+    "blocks": 6,
+    "frames": 2,
+    "sizes": [
+      "1M"
+    ],
+    "schedule_seed": 20270127,
+    "fact_seed": 20270120,
+    "notes": "Previously exercised PR25 facts only. One bounded paired candidate screen; no held-out fact/schedule tuning."
+  },
+  "versions": [
+    "1.3.0",
+    "1.44.2"
+  ],
+  "threads": 16,
+  "approval": "Root accepted the analogous four strict 1M uninstrumented startup median checks and fresh seeds before candidate screening. Safety/ownership contract checks remain mandatory; first-result and 16M performance remain fully disclosed separate outcomes."
+}
