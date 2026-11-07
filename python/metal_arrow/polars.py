@@ -287,25 +287,27 @@ def _star_outputs(region):
     return {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
 
 
-def _snapshot_fact(context, resources, column):
+def _snapshot_column(context, resources, column, *, copy_always=False):
     try:
         handle, copied = context.snapshot_i64_for_gpu(column)
     except ma.NativeError as error:
-        # Exact native exports can reuse storage. The per-chunk importer also
-        # works when a single coalesced allocation exceeds the available budget.
-        if error.status in (_ffi.ENOTSUP, _ffi.EOOM):
-            return _acquire(context, resources, column, execution=_ffi.GPU)
-        raise
+        if error.status not in (_ffi.ENOTSUP, _ffi.EOOM):
+            raise
+        # Prepared dimensions must isolate recognized native exports too.
+        # Per-chunk snapshots also fit when a packed column needs more capacity.
+        handle, copied = _residency.acquire(context, column, execution=_ffi.GPU, copy_always=copy_always)
+    else:
+        # This private counter measures fact imports in the cold query harness.
+        _residency.record_import(copied, direct_snapshot=not copy_always)
     resources.callback(context.release, "chunked", handle)
-    _residency.record_import(copied, direct_snapshot=True)
-    return handle
+    return handle, copied
 
 
 def _star_handles(context, resources, columns, *, import_mode="snapshot", immutable_owner=None, snapshot_facts=False):
     allocations = _integer_witnesses(context, import_mode, immutable_owner)
     if not allocations:
         if snapshot_facts and hasattr(context.lib, "ma_chunked_snapshot_i64_for_gpu"):
-            return [_snapshot_fact(context, resources, pa.chunked_array(column)) for column in columns]
+            return [_snapshot_column(context, resources, pa.chunked_array(column))[0] for column in columns]
         return [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
 
     handles = []
@@ -364,9 +366,12 @@ class PreparedDimension:
             inputs = []
             self._copied_bytes = 0
             for column in columns:
-                handle, copied = _residency.acquire(context, pa.chunked_array(column), execution=_ffi.GPU,
-                                                     copy_always=True)
-                resources.callback(context.release, "chunked", handle)
+                arrow = pa.chunked_array(column)
+                if hasattr(context.lib, "ma_chunked_snapshot_i64_for_gpu"):
+                    handle, copied = _snapshot_column(context, resources, arrow, copy_always=True)
+                else:
+                    handle, copied = _residency.acquire(context, arrow, execution=_ffi.GPU, copy_always=True)
+                    resources.callback(context.release, "chunked", handle)
                 inputs.append(handle)
                 self._copied_bytes += copied
             prepared = c.c_void_p()

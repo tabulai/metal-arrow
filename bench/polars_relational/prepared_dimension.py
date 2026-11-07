@@ -53,7 +53,7 @@ def check_fact_receipts(mode, facts, dim, sample, counters):
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
-    elif mode == "direct_snapshot":
+    elif mode in ("direct_snapshot", "pr14"):
         counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
@@ -235,7 +235,7 @@ def run(args):
     env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
     env.pop("PYTHONPATH", None)
     if args.fact_import == "direct":
-        candidate, reference = "direct_snapshot", "pr13"
+        candidate, reference = "direct_snapshot", args.reference_label
     elif args.fact_import:
         candidate, reference = "zero_copy", "pr12"
     else:
@@ -304,8 +304,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--size", choices=("smoke", "1M", "16M", "64M"), default="16M")
     parser.add_argument("--fact-import", choices=("immutable", "freeze", "direct"),
-                        help="direct compares ordinary mutable snapshots with PR #13 and stock. "
+                        help="direct compares ordinary mutable snapshots with the labeled reference and stock. "
                              "immutable and freeze compare strict fact zero-copy with PR #12 and stock.")
+    parser.add_argument("--reference-label", choices=("pr13", "pr14"), default="pr13",
+                        help="reference build for the direct-snapshot comparison")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)
     parser.add_argument("--threads", type=int, default=16)

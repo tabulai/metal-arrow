@@ -1,0 +1,244 @@
+"""Diagnose cold adapter startup and dimension preparation in fresh processes.
+
+These instrumented phase timings are diagnostic. Use prepared_dimension.py for
+unmodified, end-to-end comparison timings. Inputs are generated before timing;
+oracle computation and result validation happen in separate processes or after
+all measured work. Every sample starts with an unimported adapter and library.
+"""
+import argparse
+from contextlib import ExitStack
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import subprocess
+import sys
+from time import perf_counter_ns
+from unittest.mock import patch
+
+from bench.polars_relational.baseline import MANIFEST, ROOT, native_counters, source_hashes
+from bench.polars_relational.prepared_dimension import child, provenance
+
+MODULE = "bench.polars_relational.startup_profile"
+
+
+def profile(job):
+    from bench.polars_relational import fixture
+
+    facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
+    if "metal_arrow" in sys.modules:
+        raise RuntimeError("profiling requires a fresh adapter")
+    start = perf_counter_ns()
+    import metal_arrow.polars as adapter
+    from metal_arrow import _ffi, _residency
+    from metal_arrow._context import Context, get_context
+    imported = perf_counter_ns()
+    if Path(adapter.__file__).resolve().parents[1] != Path(os.environ["PYTHONPATH"]):
+        raise AssertionError("worker loaded the wrong adapter")
+
+    calls, column_samples, queries, results = [], [], [], []
+    phase = "context"
+    probe_depth = 0
+    context = None
+    original_load = _ffi.load
+    original_cdll = _ffi.c.CDLL
+    original_columns = adapter._star_columns
+
+    def measured(name, function, *, counters=False):
+        def call(*args, **kwargs):
+            before = native_counters() if counters else None
+            begin = perf_counter_ns()
+            result = function(*args, **kwargs)
+            end = perf_counter_ns()
+            record = {"name": name, "phase": phase, "probe": bool(probe_depth), "ms": (end - begin) / 1e6}
+            if counters:
+                after = native_counters()
+                record["native_counters"] = {k: after[k] - before[k] for k in after}
+            calls.append(record)
+            return result
+        return call
+
+    with ExitStack() as patches:
+        def load(*args, **kwargs):
+            lib = original_load(*args, **kwargs)
+            for name in ("ma_context_create", "ma_buffer_zeros", "ma_prepare_dimension_i64"):
+                if hasattr(lib, name):
+                    patches.enter_context(patch.object(lib, name, measured(name, getattr(lib, name), counters=name == "ma_prepare_dimension_i64")))
+            return lib
+
+        if hasattr(Context, "_metal_allocates"):
+            original_probe = Context._metal_allocates
+            def probe(*args, **kwargs):
+                nonlocal probe_depth
+                probe_depth += 1
+                try:
+                    return measured("metal_allocation_probe", original_probe)(*args, **kwargs)
+                finally:
+                    probe_depth -= 1
+            patches.enter_context(patch.object(Context, "_metal_allocates", probe))
+        patches.enter_context(patch.object(_ffi.c, "CDLL", measured("cdll_load", original_cdll)))
+        patches.enter_context(patch.object(_ffi, "load", measured("ffi_load", load)))
+
+        # The iterator brackets each complete adapter import, including the
+        # Polars-to-Arrow export and native validation/snapshot, in both versions.
+        def columns(*args, **kwargs):
+            source_columns = original_columns(*args, **kwargs)
+            def timed_columns():
+                for col in source_columns:
+                    before = native_counters()
+                    packed_before = _residency.stats.get("direct_snapshot_imports", 0)
+                    begin = perf_counter_ns()
+                    yield col
+                    end = perf_counter_ns()
+                    after = native_counters()
+                    column_samples.append({"name": col.name, "phase": phase, "ms": (end - begin) / 1e6,
+                        "direct_imports": _residency.stats.get("direct_snapshot_imports", 0) - packed_before,
+                        "native_counters": {k: after[k] - before[k] for k in after}})
+            return timed_columns()
+        patches.enter_context(patch.object(adapter, "_star_columns", columns))
+        context_start = perf_counter_ns()
+        context = get_context()
+        initialized = perf_counter_ns()
+        if not context.metal:
+            raise AssertionError("expected a Metal context")
+        phase = "dimension"
+        before_dimension = native_counters()
+        dimension_start = perf_counter_ns()
+        handle = adapter.prepare_dimension(dim)
+        prepared = perf_counter_ns()
+        after_dimension = native_counters()
+        dimension_columns = list(column_samples)
+        if [s["name"] for s in dimension_columns] != ["customer_id", "region_id"]:
+            raise AssertionError("expected two dimension snapshots")
+        if (handle.copied_bytes != dim.height * 16 or
+                sum(c["native_counters"]["input_copy_bytes"] for c in dimension_columns) != handle.copied_bytes):
+            raise AssertionError("dimension snapshot receipt differs from fixture")
+        with handle:
+            for index, fact in enumerate(facts):
+                phase = "first_query" if index == 0 else "later_query"
+                column_samples.clear()
+                before = native_counters()
+                start_query = perf_counter_ns()
+                frame = handle.fused_star_agg(fact)
+                returned = perf_counter_ns()
+                results.append(frame.sort("region_id", nulls_last=True))
+                finished = perf_counter_ns()
+                after = native_counters()
+                if index == 0:
+                    cold_finished = finished
+                if [s["name"] for s in column_samples] != ["customer_id", "amount"]:
+                    raise AssertionError("expected two fact snapshots")
+                for col in column_samples:
+                    source = fact[col["name"]]
+                    chunks = [source] if col["direct_imports"] else source.get_chunks()
+                    payload = sum(len(chunk) * 8 + ((len(chunk) + 7) // 8 if chunk.null_count() else 0) for chunk in chunks)
+                    if col["native_counters"]["input_copy_bytes"] != payload:
+                        raise AssertionError("fact snapshot boundaries missed a copy")
+                import_ms = sum(s["ms"] for s in column_samples)
+                queries.append({"columns": list(column_samples), "fact_import_ms": import_ms,
+                    "other_fused_ms": (returned - start_query) / 1e6 - import_ms,
+                    "sort_ms": (finished - returned) / 1e6, "total_query_ms": (finished - start_query) / 1e6,
+                    "native_counters": {k: after[k] - before[k] for k in after}})
+
+    fixture.assert_disjoint_facts(facts)
+    for result, rows, query in zip(results, job["expected_rows"], queries, strict=True):
+        oracle = fixture.Oracle({}, list(map(tuple, rows)), [], "")
+        query["verified_star_sha256"] = oracle.verify("star", result)["output_sha256"]
+    adapter_import = (imported - start) / 1e6
+    context_ms = (initialized - context_start) / 1e6
+    dimension_ms = (prepared - dimension_start) / 1e6
+    return {"adapter_import_ms": adapter_import, "context_ms": context_ms,
+            "dimension_ms": dimension_ms, "dimension_copy_bytes": handle.copied_bytes,
+            "dimension_columns": dimension_columns,
+            "dimension_native_counters": {k: after_dimension[k] - before_dimension[k] for k in after_dimension},
+            "native_calls": calls, "queries": queries,
+            "cold_wall_ms": (cold_finished - start) / 1e6,
+            "cold_phase_sum_ms": adapter_import + context_ms + dimension_ms + queries[0]["total_query_ms"],
+            "profiler_setup_ms": (context_start - imported) / 1e6}
+
+
+def run(args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("POLARS_", "MA_"))}
+    env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
+    env.pop("PYTHONPATH", None)
+    builds = {name: (Path(tree).resolve(strict=True), Path(lib).resolve(strict=True)) for name, tree, lib in args.build}
+    if len(builds) != len(args.build):
+        raise ValueError("duplicate build name")
+    pythons, versions = {}, {}
+    for exe in args.python:
+        python = os.path.abspath(exe)
+        metadata = child(python, env, "--environment")
+        version = metadata["polars"]
+        if version in pythons or metadata["threads"] != args.threads:
+            raise ValueError("duplicate Polars version or incorrect thread count")
+        pythons[version], versions[version] = python, metadata
+        for tree, _ in builds.values():
+            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                            str(tree / "python/metal_arrow")], env=env, check=True)
+    source = source_hashes(json.loads(MANIFEST.read_text()))
+    for path in (Path(__file__), Path(__file__).with_name("prepared_dimension.py")):
+        source[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    report = {"utc_start": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(), "threads": args.threads,
+              "batches": args.batches, "blocks": args.blocks, "fact_seed": args.fact_seed, "schedule_seed": args.seed,
+              "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold phase sum includes adapter import, context, dimension and first sorted query. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
+              "versions": versions, "builds": {k: provenance(*v) for k, v in builds.items()},
+              "source_sha256": source, "samples": []}
+    oracle = {size: child(next(iter(pythons.values())), env, "--oracle",
+                          {"size": size, "batches": args.batches, "fact_seed": args.fact_seed}) for size in args.sizes}
+    report["oracle_star_sha256"] = {size: [record["output_sha256"]["star"] for record in bank]
+                                    for size, bank in oracle.items()}
+    rng = random.Random(args.seed)
+    for block in range(1, args.blocks + 1):
+        jobs = list(itertools.product(args.sizes, pythons, builds))
+        rng.shuffle(jobs)
+        for size, version, build in jobs:
+            tree, lib = builds[build]
+            job = {"size": size, "batches": args.batches, "fact_seed": args.fact_seed,
+                   "expected_rows": [record["star_rows"] for record in oracle[size]]}
+            proc = subprocess.run([pythons[version], "-B", "-m", MODULE, "--worker"],
+                                  env={**env, "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(lib)},
+                                  cwd=ROOT, input=json.dumps(job), text=True, capture_output=True)
+            if proc.returncode:
+                raise RuntimeError(proc.stderr)
+            sample = {"block": block, "size": size, "version": version, "build": build, **json.loads(proc.stdout)}
+            report["samples"].append(sample)
+            calls = {c["name"]: c["ms"] for c in sample["native_calls"] if not c["probe"] or c["name"] == "metal_allocation_probe"}
+            print(json.dumps({k: sample[k] for k in ("block", "size", "version", "build", "adapter_import_ms", "context_ms", "dimension_ms", "cold_phase_sum_ms")} | {"calls": calls, "first_query_ms": sample["queries"][0]["total_query_ms"]}), file=sys.stderr, flush=True)
+    if {k: provenance(*v) for k, v in builds.items()} != report["builds"]:
+        raise RuntimeError("adapter or native binary changed during profiling")
+    for path, digest in report["source_sha256"].items():
+        if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
+            raise RuntimeError(f"profiling source changed during the run: {path}")
+    report["utc_end"] = datetime.now(timezone.utc).isoformat()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(report, indent=2) + "\n").encode()
+    args.out.write_bytes(gzip.compress(data, mtime=0) if args.out.suffix == ".gz" else data)
+
+
+def main():
+    if sys.argv[1:] == ["--worker"]:
+        print(json.dumps(profile(json.load(sys.stdin))))
+        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--python", required=True, action="append")
+    parser.add_argument("--build", required=True, nargs=3, action="append", metavar=("NAME", "TREE", "LIBRARY"))
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--sizes", nargs="+", choices=("1M", "16M", "smoke"), default=["1M", "16M"])
+    parser.add_argument("--batches", type=int, default=2)
+    parser.add_argument("--blocks", type=int, default=3)
+    parser.add_argument("--threads", type=int, default=16)
+    parser.add_argument("--fact-seed", type=int, default=20261108)
+    parser.add_argument("--seed", type=int, default=20261115)
+    args = parser.parse_args()
+    if min(args.batches, args.blocks, args.threads) < 1:
+        parser.error("batches, blocks and threads must be positive")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

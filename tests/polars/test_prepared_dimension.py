@@ -16,7 +16,7 @@ if find_spec("polars"):
     from polars.testing import assert_frame_equal
     import pyarrow as pa
 
-    from metal_arrow import NativeError, _ffi, polars as mp
+    from metal_arrow import NativeError, _ffi, _residency, polars as mp
     from metal_arrow._context import Context, get_context
     from test_fused_star import frames, stock
 
@@ -45,7 +45,9 @@ class PreparedDimensionTests(unittest.TestCase):
              patch.object(ctx.lib, "ma_prepare_dimension_i64", wraps=ctx.lib.ma_prepare_dimension_i64) as builds:
             with mp.prepare_dimension(dim, on="id", region="area") as prepared:
                 self.assertEqual(prepared.copied_bytes, 3 * 16 + 1)
-                self.assertEqual([call.args[0].to_pylist() for call in imports.call_args_list], [[2, 0, 1], [None, 0, 1]])
+                dimension_imports = snapshots if hasattr(ctx.lib, "ma_chunked_snapshot_i64_for_gpu") else imports
+                self.assertEqual([call.args[0].to_pylist() for call in dimension_imports.call_args_list],
+                                 [[2, 0, 1], [None, 0, 1]])
                 for threshold in (0, 1, 5):
                     imports.reset_mock()
                     snapshots.reset_mock()
@@ -116,6 +118,52 @@ class PreparedDimensionTests(unittest.TestCase):
                 c.c_int64.from_address(buffer.address + chunk.offset * 8).value = new_value
             self.assertEqual(dim.rows(), [(99, 77), (1, 22)])
             self.assertEqual(prepared.fused_star_agg(fact).rows(), [(11, 1, 1, 3), (22, 1, 1, 5)])
+
+    def test_bulk_dimension_fallback_preserves_private_copies_and_fact_counter(self):
+        self.require_metal()
+        if not hasattr(self.context.lib, "ma_chunked_snapshot_i64_for_gpu"):
+            self.skipTest("requires the bulk snapshot importer")
+        rows = 524_290
+        region = pl.concat([
+            pl.Series("region_id", [None, 3], dtype=pl.Int64),
+            pl.Series("region_id", np.ones(rows - 2, dtype=np.int64)),
+        ], rechunk=False)
+        dim = pl.DataFrame([pl.Series("customer_id", np.arange(rows, dtype=np.int64)), region])
+        fact, _ = frames([0, 1, rows - 1, rows], [2, 3, 5, 7], [], [])
+        expected = stock(fact, dim)
+        context = self.context
+        with context.lock, self.assertRaises(NativeError) as rejected:
+            context.snapshot_i64_for_gpu(pa.chunked_array(region))
+        self.assertEqual(rejected.exception.status, _ffi.ENOTSUP)
+        before = dict(_residency.stats)
+        with patch.object(context, "import_array", wraps=context.import_array) as fallback:
+            with mp.prepare_dimension(dim) as prepared:
+                self.assertEqual(prepared.copied_bytes, rows * 16 + 1)
+                self.assertEqual(_residency.stats["imported_bytes"] - before["imported_bytes"], rows * 16 + 1)
+                self.assertEqual(_residency.stats["direct_snapshot_imports"], before["direct_snapshot_imports"])
+                self.assertEqual([len(call.args[0]) for call in fallback.call_args_list], [2, rows - 2])
+                self.assertTrue(all(call.kwargs["copy_always"] for call in fallback.call_args_list))
+                assert_frame_equal(prepared.fused_star_agg(fact), expected, check_exact=True)
+
+    def test_old_library_dimension_snapshot_compatibility(self):
+        self.require_metal()
+        fact, dim = frames([0, 1, None], [3, 5, 7], [0, 1], [11, None])
+        expected = stock(fact, dim)
+        context, lib = self.context, self.context.lib
+
+        class OldLibrary:
+            def __getattr__(self, name):
+                if name == "ma_chunked_snapshot_i64_for_gpu":
+                    raise AttributeError(name)
+                return getattr(lib, name)
+
+        with patch.object(context, "lib", OldLibrary()), \
+             patch.object(context, "import_array", wraps=context.import_array) as imports:
+            with mp.prepare_dimension(dim) as prepared:
+                self.assertEqual(prepared.copied_bytes, 33)
+                self.assertEqual(len(imports.call_args_list), 2)
+                self.assertTrue(all(call.kwargs["copy_always"] for call in imports.call_args_list))
+                assert_frame_equal(prepared.fused_star_agg(fact), expected, check_exact=True)
 
     def test_closed_context_fork_guard_gc_and_idempotent_release(self):
         self.require_metal()
