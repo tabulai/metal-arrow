@@ -18,8 +18,7 @@ import pyarrow as pa
 import metal_arrow as ma
 from . import _ffi, _residency
 from ._context import get_context
-from ._polars_group import Aggregate, _run_group_stats, group_agg
-from ._polars_join import join
+from ._polars_group_stats import _run_group_stats
 from .relational import _acquire, _native
 
 
@@ -670,3 +669,25 @@ def prepare_count_where(values, column, *, execution=None, import_mode="snapshot
     """
     return PreparedCountWhere(values, column, execution=execution, import_mode=import_mode,
                               immutable_owner=immutable_owner)
+
+
+# Keep optional relational APIs lazy for callers of the prepared fused path.
+# Returning the original objects preserves signatures, identity and pickling.
+def __getattr__(name):
+    if name in ("Aggregate", "group_agg"):
+        from ._polars_group import Aggregate, group_agg
+        globals().update(Aggregate=Aggregate, group_agg=group_agg)
+        return globals()[name]
+    if name == "join":
+        from ._polars_join import join
+        globals()[name] = join
+        return join
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | {"Aggregate", "group_agg", "join"})
+
+
+# Preserve the names previously available through import *.
+__all__ = [name for name in globals() if not name.startswith("_")] + ["Aggregate", "group_agg", "join"]

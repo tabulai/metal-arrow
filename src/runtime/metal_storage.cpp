@@ -23,7 +23,7 @@ std::binary_semaphore parallel_copy_slot{1};
 // call; none of their values is used to select or configure the Metal device.
 // This is optional work: a failed worker allocation leaves enumeration intact.
 class DeviceStartupTasks {
-    std::array<std::thread, 3> workers_;
+    std::array<std::thread, 4> workers_;
 
 public:
     DeviceStartupTasks() noexcept {
@@ -39,9 +39,34 @@ public:
                             if (auto languages = CFPreferencesCopyAppValue(CFSTR("AppleLanguages"),
                                                                          kCFPreferencesCurrentApplication))
                                 CFRelease(languages);
-                        } else {
+                        } else if (index == 2) {
                             char path[4096];
                             (void)::confstr(_CS_DARWIN_USER_CACHE_DIR, path, sizeof(path));
+                        } else {
+                            // IOSurface also queries application properties on
+                            // the main bundle URL. Initialize LaunchServices'
+                            // read-only metadata on a private URL object, so its
+                            // resource-property cache is not shared by callers.
+                            if (auto bundle = CFBundleGetMainBundle()) {
+                                if (auto bundle_url = CFBundleCopyBundleURL(bundle)) {
+                                    auto path = CFURLCopyFileSystemPath(bundle_url, kCFURLPOSIXPathStyle);
+                                    CFRelease(bundle_url);
+                                    if (path) {
+                                        auto url = CFURLCreateWithFileSystemPath(nullptr, path,
+                                            kCFURLPOSIXPathStyle, true);
+                                        CFRelease(path);
+                                        if (url) {
+                                            CFTypeRef value = nullptr;
+                                            CFErrorRef error = nullptr;
+                                            (void)CFURLCopyResourcePropertyForKey(url, kCFURLIsApplicationKey,
+                                                &value, &error);
+                                            if (value) CFRelease(value);
+                                            if (error) CFRelease(error);
+                                            CFRelease(url);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } catch (...) {
                         // Warmup is best effort; the actual device operation

@@ -1,4 +1,4 @@
-"""Every exported ma_ function is bound by metal_arrow._ffi.load(), with the
+"""Every exported ma_ function is typed on access through metal_arrow._ffi.load(), with the
 argument count, argument types and result type of its prototype in the public
 headers (include/ma.h, include/ma_runtime.h, include/ma_arrow.h), and every
 struct those prototypes use has a ctypes layout identical to the C one.
@@ -162,7 +162,7 @@ class ABICoverageTests(unittest.TestCase):
     def test_every_export_is_bound(self):
         exports = self.require_exports()
         unbound = sorted(name for name in exports - set(ALLOWLIST) if getattr(self.lib, name).argtypes is None)
-        self.assertEqual(unbound, [], "exports _ffi.load() leaves without argtypes")
+        self.assertEqual(unbound, [], "exports _ffi.load() returns without argtypes")
         for name in sorted(exports - set(ALLOWLIST)):
             if self.headers.prototypes.get(name, ("",))[0] == "void":  # retain/release
                 self.assertIsNone(getattr(self.lib, name).restype, name)

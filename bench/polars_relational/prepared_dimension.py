@@ -53,7 +53,7 @@ def check_fact_receipts(mode, facts, dim, sample, counters):
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
-    elif mode in ("direct_snapshot", "pr14", "pr15", "pr16"):
+    elif mode in ("direct_snapshot", "pr14", "pr15", "pr16", "pr17"):
         counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
@@ -317,7 +317,7 @@ def main():
     parser.add_argument("--fact-import", choices=("immutable", "freeze", "direct"),
                         help="direct compares ordinary mutable snapshots with the labeled reference and stock. "
                              "immutable and freeze compare strict fact zero-copy with PR #12 and stock.")
-    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15", "pr16"), default="pr13",
+    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15", "pr16", "pr17"), default="pr13",
                         help="reference build for the direct-snapshot comparison")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)
