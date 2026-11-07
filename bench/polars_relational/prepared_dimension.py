@@ -53,7 +53,7 @@ def check_fact_receipts(mode, facts, dim, sample, counters):
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
-    elif mode in ("direct_snapshot", "pr14"):
+    elif mode in ("direct_snapshot", "pr14", "pr15"):
         counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
@@ -222,10 +222,16 @@ def summarize(samples, batches, reference="pr11", candidate="prepared"):
 
 
 def provenance(tree, library):
-    return {"git_head": subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip(),
+    result = {"git_head": subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip(),
             "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
             "adapter_sha256": {str(p.relative_to(tree)): hashlib.sha256(p.read_bytes()).hexdigest()
                                for p in sorted((tree / "python/metal_arrow").glob("*.py"))}}
+    archive = library.with_name("metal_arrow_pipelines.metalarc")
+    if archive.is_file():
+        payload = archive.read_bytes()
+        result["pipeline_archive"] = {"file": archive.name, "size_bytes": len(payload),
+                                      "sha256": hashlib.sha256(payload).hexdigest()}
+    return result
 
 
 def run(args):
@@ -284,6 +290,11 @@ def run(args):
     report["summary"] = summarize(report["samples"], args.batches, reference, candidate)
     if not args.fact_import:
         report["retained_memory"] = {v: child(p, envs["prepared"], "--memory", base) for v, p in pythons.items()}
+    if {m: provenance(t, libs[m]) for m, t in roots.items()} != report["native_builds"]:
+        raise RuntimeError("adapter, native binary or pipeline archive changed during benchmarking")
+    for path, digest in sources.items():
+        if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
+            raise RuntimeError(f"benchmark source changed during the run: {path}")
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
     data = (json.dumps(report, indent=2) + "\n").encode()
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -306,7 +317,7 @@ def main():
     parser.add_argument("--fact-import", choices=("immutable", "freeze", "direct"),
                         help="direct compares ordinary mutable snapshots with the labeled reference and stock. "
                              "immutable and freeze compare strict fact zero-copy with PR #12 and stock.")
-    parser.add_argument("--reference-label", choices=("pr13", "pr14"), default="pr13",
+    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15"), default="pr13",
                         help="reference build for the direct-snapshot comparison")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)

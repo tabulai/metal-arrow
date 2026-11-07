@@ -42,6 +42,16 @@ builds without other repositories. `CMakePresets.json` names the same
 configuration (`cmake --preset metal`) plus sanitizer and CPU-only trees:
 `metal-asan-ubsan`, `metal-tsan`, `cpu-only` and `cpu-asan-ubsan`.
 
+When Apple's `metal-tt` is available, Metal builds also precompile the dense
+relational lookup and fused aggregation pipelines. The optional
+`metal_arrow_pipelines.metalarc` stays beside the native library and is included
+in wheels. It loads on the first use of either pipeline; missing or incompatible
+entries use the embedded Metal library's runtime compiler. Set
+`-DMA_ENABLE_PIPELINE_ARCHIVE=OFF` to disable it. The archive targets the selected
+SDK version by default, independently of the library's macOS deployment target;
+`MA_PIPELINE_ARCHIVE_TARGET` overrides that archive version. Archive performance
+depends on compatibility with the device and driver.
+
 ```sh
 cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON
 cmake --build .build/s1 -j 6
