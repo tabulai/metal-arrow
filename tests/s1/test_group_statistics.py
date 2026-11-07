@@ -1,9 +1,11 @@
 """Public exact grouped median and sample standard deviation across pandas and Arrow."""
 import math
+from contextlib import nullcontext
 from pathlib import Path
 from statistics import stdev
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -140,6 +142,43 @@ class GroupStatisticsTest(unittest.TestCase):
                     answer = ma.group_aggregate(table, "k", {"only": ("k", op)}, execution=route)
                     self.assertEqual(answer["k"].to_pylist(), [1, 2, 3])
                     self.assertEqual(answer["only"].to_pylist(), expected)
+
+    def test_dense_pair_layout_and_late_keys(self):
+        n = 9007
+        i = np.arange(n, dtype=np.int32)
+        plan = {"med": ("v", "median"), "sd": ("v", "std")}
+        # The direct layout estimates domains from a prefix then validates all
+        # rows. A later key can need a larger dense domain or the generic path.
+        cases = (("dense", 1), ("integer payload", 1), ("late larger bound", 2),
+                 ("negative in prefix", 0), ("sparse in prefix", 0), ("late negative", 1))
+        for case, expected_calls in cases:
+            k0, k1 = 1 + i // 3 % 7, i * 3 % 5
+            k0[-4:] = 0  # First appearances after the prefix, within its domain.
+            if case == "late larger bound":
+                k1[-3:] = 30
+            elif case == "negative in prefix":
+                k0[5] = -2
+            elif case == "sparse in prefix":
+                k0[5] = 1 << 28
+            elif case == "late negative":
+                k1[-3:] = -9
+            v = i % 29 - 11
+            if case != "integer payload":
+                v = v.astype(np.float64)
+                v[::31] = np.nan  # The first row still defines the group's order.
+            frame = pd.DataFrame({"a": k0, "b": k1, "v": v})
+            expected = frame.groupby(["a", "b"], sort=False, as_index=False).agg(**plan)
+            for route in routes():
+                with self.subTest(case=case, route=route):
+                    lib = ma.get_context().lib
+                    sym = "ma_group_layout_codes2"
+                    probe = (patch.object(lib, sym, wraps=getattr(lib, sym))
+                             if route == "gpu" and hasattr(lib, sym) else nullcontext())
+                    with probe as observed:
+                        result = ma.group_aggregate(frame, ["a", "b"], plan, execution=route, output="pandas")
+                    pd.testing.assert_frame_equal(result, expected, rtol=1e-13, atol=1e-14)
+                    if observed is not None:
+                        self.assertEqual(observed.call_count, expected_calls)
 
 
 if __name__ == "__main__":

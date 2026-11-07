@@ -224,10 +224,13 @@ compares Q1, Q4 and Q5 with the previous kernels. The
 [H2O benchmark results](#h2o-group-by-benchmarks-on-m1-ultra)
 compare these pandas operations with DuckDB and PyArrow.
 
-For `median` and `std`, Metal can group the keys on the GPU. A native CPU
-reducer works on groups in parallel and computes both statistics from the
-same observations. The median averages the two middle values for even
-counts. Both operations skip nulls and NaNs and return float64. A group with
+For two dense nonnegative int32 keys, Metal packs each pair and moves its
+measure through a stable GPU radix sort. The native CPU reducer then reads
+contiguous values for each group. Other key layouts can supply a sorted
+array of row positions to the same reducer. It works on groups in parallel
+and computes both statistics from the same observations. The median averages
+the two middle values for even counts. Both operations skip nulls and NaNs
+and return float64. A group with
 no observations has a null median, and `std` requires at least two
 observations because it uses the sample denominator (`n - 1`).
 

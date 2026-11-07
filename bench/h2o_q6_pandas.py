@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 from statistics import median
+from unittest.mock import patch
 
 import duckdb
 import metal_arrow as ma
@@ -38,6 +39,7 @@ INPUT = [*KEYS, "v3"]
 OUTPUT = [*KEYS, "v3_median", "v3_std"]
 SPEC = {"v3_median": ("v3", "median"), "v3_std": ("v3", "std")}
 SYMBOL = "ma_cpu_segment_median_stddev"
+LAYOUT = "ma_group_layout_codes2"
 SQL = """SELECT id4, id5, median(v3) AS v3_median, stddev_samp(v3) AS v3_std
 FROM h2o_q6 GROUP BY id4, id5"""
 PRIOR = ROOT / "bench/results/h2o-merged-m1-ultra-2026-11-06"
@@ -180,9 +182,10 @@ def main():
     pa.set_cpu_count(THREADS)
     setup = {}
     setup["metal_context_ms"], ctx = timed(ma.get_context)
-    fn = getattr(ctx.lib, SYMBOL)
-    if not ctx.metal or not fn.argtypes or loaded_library(fn) != library:
-        raise ValueError(f"Q6 requires a Metal context with {SYMBOL} bound in the selected native library")
+    for symbol in (SYMBOL, LAYOUT):
+        fn = getattr(ctx.lib, symbol)
+        if not ctx.metal or not fn.argtypes or loaded_library(fn) != library:
+            raise ValueError(f"Q6 requires a Metal context with {symbol} bound in the selected native library")
     setup["read_feather_ms"], source = timed(lambda: feather.read_table(path, columns=INPUT, memory_map=True))
     if source.schema.types != [pa.int32(), pa.int32(), pa.float64()] or len(source) != prior["input_rows"]:
         raise ValueError("Unexpected canonical fixture dimensions or types")
@@ -202,7 +205,8 @@ def main():
               "polars_reference": oracle_path.name, "reference_sha256": sha256(oracle_path), "polars": pl.__version__,
               "polars_oracle_threads": pl.thread_pool_size(), **versions, "platform": platform.platform(),
               "python_source": python_identity(ROOT), "harness_sha256": sha256(Path(__file__)), "library": str(library),
-              "library_sha256": sha256(library), "build": build_info(library), "native_segment_symbol": SYMBOL, "memory_limit_setting": os.getenv("MA_MEMORY_LIMIT"),
+              "library_sha256": sha256(library), "build": build_info(library), "native_segment_symbol": SYMBOL,
+              "native_layout_symbol": LAYOUT, "memory_limit_setting": os.getenv("MA_MEMORY_LIMIT"),
               "pyarrow_threads": pa.cpu_count(), "arrow_quantile_workers": nworkers, "duckdb_threads": THREADS,
               "seed": args.seed, "cycles": args.cycles, "setup": setup, "duckdb_sql": SQL,
               "timing": {"metal": "Public group_aggregate with GPU grouping, native CPU median/std finisher and pandas output",
@@ -225,7 +229,11 @@ def main():
                      "duckdb": lambda: con.execute(SQL).df(), "pyarrow": lambda: arrow_query(frame, workers if nworkers > 1 else None)}
             save()
             for name, call in calls.items():
-                report["warmups"][name] = sample(name, call, ctx, expected, len(frame))
+                if name == "metal":
+                    with patch("metal_arrow._aggregate._group_order", side_effect=AssertionError("unexpected fallback")):
+                        report["warmups"][name] = sample(name, call, ctx, expected, len(frame))
+                else:
+                    report["warmups"][name] = sample(name, call, ctx, expected, len(frame))
                 print(f"warm-up {name}: {report['warmups'][name]['ms']:.2f} ms", flush=True)
                 save()
             for order in orders(args.cycles, args.seed, calls):
@@ -233,6 +241,11 @@ def main():
                 report["rounds"].append({"order": order, "arms": data})
                 for name in order:
                     data[name] = sample(name, calls[name], ctx, expected, len(frame))
+                    if name == "metal":
+                        warm = report["warmups"][name]["counters"]
+                        if any(data[name]["counters"][k] != warm[k] for k in ("gpu_operations", "gpu_dispatches",
+                                                                               "gpu_command_buffers")):
+                            raise AssertionError("GPU work differed from the verified dense-layout warm-up")
                     save()
                 print("  ".join(f"{name} {data[name]['ms']:.2f} ms" for name in order), flush=True)
         report["median_ms"] = {name: median(r["arms"][name]["ms"] for r in report["rounds"]) for name in calls}

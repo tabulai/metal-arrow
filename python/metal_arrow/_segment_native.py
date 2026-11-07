@@ -5,6 +5,7 @@ import numpy as np
 import pyarrow as pa
 
 from . import _ffi as f, primitives
+from ._context import execution_route
 
 
 def retain_values(context, chunked, lifetime):
@@ -50,8 +51,9 @@ def segment_statistics(call, column, buffer, bounds, positions, restore, request
         view = call.view(values, valid)
     results = {op: f.FixedWidthResult() for op in requested}
     outputs = [c.byref(results[op]) if op in results else None for op in ("median", "std")]
-    call.check(call.lib.ma_cpu_segment_median_stddev(call.handle, c.byref(bounds), c.byref(positions),
-                                                     c.byref(view), f.CPU, *outputs))
+    order = c.byref(positions) if positions is not None else None
+    call.check(call.lib.ma_cpu_segment_median_stddev(call.handle, c.byref(bounds), order, c.byref(view),
+                                                     f.CPU, *outputs))
     for result in results.values():
         call.keep(result.values, result.validity)
     arrays = {}
@@ -60,6 +62,50 @@ def segment_statistics(call, column, buffer, bounds, positions, restore, request
         valid = call.read_validity(result.validity, result.length)
         arrays[op] = pa.array(values, mask=None if valid is None else ~valid[restore])
     return arrays
+
+
+def two_key_statistics(context, execution, keys, physical, measure, column, requested, specs, buffers):
+    """Keep dense key pairs and their measure together through the Metal radix passes."""
+    native = getattr(context.lib, "ma_group_layout_codes2", None)
+    if native is None or not context.metal or execution_route(context, execution) != f.GPU:
+        return None
+    rows = len(column)
+    if rows < 8192 or any(k.type != pa.int32() for k in physical):
+        return None
+    if not all(buffers.get(name) for name in (*keys, measure)):
+        return None
+
+    # A full scan is only needed if the kernel rejects the prefix estimate.
+    # Viewing signed keys as unsigned also sends negatives to the general path.
+    codes = [k.to_numpy().view(np.uint32) for k in physical]
+    bounds = [int(k[:1024].max()) + 1 for k in codes]
+    limit = min(1 << 20, rows)
+    if bounds[0] * bounds[1] > limit:
+        return None
+    views = [_view(buffers[k], rows, 4) for k in keys]
+    views.append(_view(buffers[measure], rows, column.type.bit_width // 8))
+    values, offsets, first = c.c_void_p(), c.c_void_p(), c.c_void_p()
+    with primitives._Call(context, execution) as call:
+        def layout(cards):
+            return native(call.handle, *(c.byref(v) for v in views), *cards, call.mode,
+                          c.byref(values), c.byref(offsets), c.byref(first))
+
+        status = layout(bounds)
+        if status == f.EINVAL:
+            exact = [int(k.max()) + 1 for k in codes]
+            if exact[0] * exact[1] > limit:
+                return None
+            if exact != bounds:
+                status = layout(exact)
+        if status == f.ENOTSUP:
+            return None
+        call.check(status)
+        call.keep(values.value, offsets.value, first.value)
+        representatives = call.read(first, np.uint32)
+        restore = np.argsort(representatives, kind="stable")
+        segments = _view(offsets.value, len(representatives) + 1, 8)
+        results = segment_statistics(call, column, values.value, segments, None, restore, requested)
+        return representatives[restore], [results[op] for _, op in specs.values()]
 
 
 def single_reductions(context, execution, key, key_name, snapshots, specs, buffers):

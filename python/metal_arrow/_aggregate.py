@@ -11,7 +11,7 @@ from . import _ffi as f, _residency, primitives
 from ._context import NativeError, execution_route, get_context
 from ._pandas_segment import project_pandas
 from ._fused_group import fused_reductions
-from ._segment_native import retain_values, segment_statistics, single_reductions
+from ._segment_native import retain_values, segment_statistics, single_reductions, two_key_statistics
 from .relational import _category_codes, _index, _table
 
 
@@ -194,6 +194,14 @@ def _result_key(source_type, physical, labels, representatives):
     return pc.take(labels, selected)
 
 
+def _result_keys(source, keys, key_data, representatives):
+    arrays = [_result_key(source.schema.field(name).type, col, labels, representatives)
+              for name, (col, labels) in zip(keys, key_data)]
+    fields = [source.schema.field(name).with_type(array.type).with_nullable(False)
+              for name, array in zip(keys, arrays)]
+    return arrays, fields
+
+
 def _singleton_result(array, representatives, op):
     if op == "std":
         return pa.nulls(len(array) if representatives is None else len(representatives), type=pa.float64())
@@ -250,6 +258,7 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
     for name, op in specs.values():
         if op in ("median", "std"):
             stats.setdefault(name, set()).add(op)
+    paired_stats = len(keys) == 2 and len(stats) == 1 and all(op in ("median", "std") for _, op in specs.values())
     measures = list(dict.fromkeys(name for name, _ in specs.values()))
     projected = project_pandas(table, keys, measures)
     source = projected if projected is not None else _table(table)
@@ -267,7 +276,7 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
         buffers = {}
 
         def capture(name):
-            if (len(keys) == 1 or name in stats) and hasattr(context.lib, "ma_column_get_values_buffer"):
+            if (len(keys) == 1 or paired_stats or name in stats) and hasattr(context.lib, "ma_column_get_values_buffer"):
                 def retain(chunked):
                     buffers[name] = retain_values(context, chunked, lifetime)
                 return retain
@@ -284,14 +293,16 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
             direct = fused_reductions(*args)
             if direct is None:
                 direct = single_reductions(*args)
+        elif paired_stats:
+            name, requested = next(iter(stats.items()))
+            direct = two_key_statistics(context, execution, keys, physical, name, snapshots[name],
+                                        requested, specs, buffers)
         if direct is not None:
             representatives, aggregates = direct
-            name = keys[0]
-            group = _result_key(selected[name].type, *key_data[0], representatives)
-            fields = [source.schema.field(name).with_type(group.type).with_nullable(False)]
-            fields.extend(pa.field(out, array.type, nullable=op == "mean")
+            groups, fields = _result_keys(source, keys, key_data, representatives)
+            fields.extend(pa.field(out, array.type, nullable=op in ("mean", "median", "std"))
                           for (out, (_, op)), array in zip(specs.items(), aggregates))
-            return _finish(source, fields, [group, *aggregates], output)
+            return _finish(source, fields, [*groups, *aggregates], output)
         valid = None
         for column in physical:
             if column.null_count:
@@ -309,10 +320,7 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
             restore = np.argsort(first, kind="stable")
             representatives = first[restore]
             counts = np.diff(offsets).astype(np.int64)[restore]
-        arrays = [_result_key(selected[name].type, col, labels, representatives)
-                  for name, (col, labels) in zip(keys, key_data)]
-        fields = [source.schema.field(name).with_type(array.type).with_nullable(False)
-                  for name, array in zip(keys, arrays)]
+        arrays, fields = _result_keys(source, keys, key_data, representatives)
         statistics = {}
         if stats and order is not None:
             with primitives._Call(context, "cpu") as groups:

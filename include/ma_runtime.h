@@ -356,6 +356,19 @@ ma_status ma_cpu_segment_median_stddev(ma_context*, const ma_fixed_width_view* o
                                       const ma_fixed_width_view* positions, const ma_fixed_width_view* values,
                                       ma_execution, ma_fixed_width_result* median, ma_fixed_width_result* stddev);
 
+/* Stable GPU grouping of 4/8-byte payloads by two nonnegative int32 codes.
+ * Inputs have equal lengths < 2^32, no validity, and element-aligned offsets.
+ * Both domains are positive, with product <= 2^20. Every key must be in its
+ * declared domain; payload bits (including NaNs) move unchanged. In ascending
+ * tuple order, return the reordered payload, G+1 uint64 segment offsets and G
+ * uint32 first source rows for the observed groups. Empty input yields [0]
+ * offsets. The three output handles must be distinct. Forced GPU execution
+ * on Metal is required. CPU/AUTO and unsupported domains return MA_ENOTSUP. */
+ma_status ma_group_layout_codes2(ma_context*, const ma_fixed_width_view* key0, const ma_fixed_width_view* key1,
+                                const ma_fixed_width_view* values, uint32_t cardinality0, uint32_t cardinality1,
+                                ma_execution, ma_buffer** ordered_values, ma_buffer** offsets,
+                                ma_buffer** representatives);
+
 /* One slot per nonnegative group code. For an observed group, first is its
  * zero-based first source row. Vacant slots have zero in every field. */
 typedef struct ma_group_reduce_slot {
