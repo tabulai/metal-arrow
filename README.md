@@ -260,6 +260,7 @@ The native library initializes only the Metal bindings used by the runtime
 and its optional residency/timing integrations.
 [Startup and preparation break-even against PR #14](bench/results/polars-relational/m4-max-2026-11-07-startup-preparation.md).
 [Pipeline startup break-even against PR #15, including archive loading](bench/results/polars-relational/m4-max-2026-11-07-pipeline-startup.md).
+[Context startup and preparation comparison against PR #16 and stock Polars](bench/results/polars-relational/m4-max-2026-11-07-context-startup.md).
 [Measured break-even on fresh fact frames](bench/results/polars-relational/m4-max-2026-11-06-prepared-dimension.md).
 
 ```python
