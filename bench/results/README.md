@@ -26,6 +26,9 @@ against PR #13 and stock on both Polars versions.
 The [startup and preparation benchmark](polars-relational/m4-max-2026-11-07-startup-preparation.md)
 profiles cold device selection and dimension import, then measures crossover
 against PR #14 and stock with the full cold cost on both versions.
+The [pipeline startup benchmark](polars-relational/m4-max-2026-11-07-pipeline-startup.md)
+measures build-time pipeline archives against PR #15 and stock, including archive loading,
+first-use compilation or fallback, and every fresh fact import on both versions.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline

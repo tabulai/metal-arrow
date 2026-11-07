@@ -180,6 +180,18 @@ def run(args):
         for tree, _ in builds.values():
             subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
                             str(tree / "python/metal_arrow")], env=env, check=True)
+    trace_manifests = {}
+    trace_manifest_hashes = {}
+    for name, filename in args.trace_manifest or []:
+        if name not in builds or name in trace_manifests:
+            raise ValueError("trace manifest must name one distinct configured build")
+        manifest_path = Path(filename).resolve(strict=True)
+        data = manifest_path.read_bytes()
+        manifest = json.loads(data)
+        if manifest["library_sha256"] != hashlib.sha256(builds[name][1].read_bytes()).hexdigest():
+            raise ValueError("trace manifest and library checksum differ")
+        trace_manifests[name] = manifest
+        trace_manifest_hashes[manifest_path] = hashlib.sha256(data).hexdigest()
     source = source_hashes(json.loads(MANIFEST.read_text()))
     for path in (Path(__file__), Path(__file__).with_name("prepared_dimension.py")):
         source[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -188,6 +200,8 @@ def run(args):
               "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold phase sum includes adapter import, context, dimension and first sorted query. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
               "versions": versions, "builds": {k: provenance(*v) for k, v in builds.items()},
               "source_sha256": source, "samples": []}
+    if trace_manifests:
+        report["native_trace_builds"] = trace_manifests
     oracle = {size: child(next(iter(pythons.values())), env, "--oracle",
                           {"size": size, "batches": args.batches, "fact_seed": args.fact_seed}) for size in args.sizes}
     report["oracle_star_sha256"] = {size: [record["output_sha256"]["star"] for record in bank]
@@ -206,6 +220,14 @@ def run(args):
             if proc.returncode:
                 raise RuntimeError(proc.stderr)
             sample = {"block": block, "size": size, "version": version, "build": build, **json.loads(proc.stdout)}
+            traces = [json.loads(line[len("PI_TRACE "):]) for line in proc.stderr.splitlines()
+                      if line.startswith("PI_TRACE ")]
+            if build in trace_manifests:
+                if not traces or any(t["elapsed_ns"] < 0 for t in traces):
+                    raise RuntimeError("instrumented worker did not produce valid native trace events")
+                sample["native_trace"] = traces
+            elif traces:
+                raise RuntimeError("native trace build needs a source manifest")
             report["samples"].append(sample)
             calls = {c["name"]: c["ms"] for c in sample["native_calls"] if not c["probe"] or c["name"] == "metal_allocation_probe"}
             print(json.dumps({k: sample[k] for k in ("block", "size", "version", "build", "adapter_import_ms", "context_ms", "dimension_ms", "cold_phase_sum_ms")} | {"calls": calls, "first_query_ms": sample["queries"][0]["total_query_ms"]}), file=sys.stderr, flush=True)
@@ -214,6 +236,9 @@ def run(args):
     for path, digest in report["source_sha256"].items():
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"profiling source changed during the run: {path}")
+    for path, digest in trace_manifest_hashes.items():
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise RuntimeError("native trace manifest changed during profiling")
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(report, indent=2) + "\n").encode()
@@ -227,6 +252,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True, action="append")
     parser.add_argument("--build", required=True, nargs=3, action="append", metavar=("NAME", "TREE", "LIBRARY"))
+    parser.add_argument("--trace-manifest", nargs=2, action="append", metavar=("BUILD", "MANIFEST"),
+                        help="archive the scratch native instrumentation provenance and its stderr events")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--sizes", nargs="+", choices=("1M", "16M", "smoke"), default=["1M", "16M"])
     parser.add_argument("--batches", type=int, default=2)

@@ -14,6 +14,8 @@ target_include_directories(ma_contract PUBLIC include)
 set_target_properties(ma_contract PROPERTIES POSITION_INDEPENDENT_CODE ON)
 find_package(Threads REQUIRED)
 option(MA_ENABLE_METAL "Enable lazy shared Metal storage in the native core" OFF)
+option(MA_ENABLE_PIPELINE_ARCHIVE "Precompile selected Metal pipelines when metal-tt is available" ON)
+set(MA_PIPELINE_ARCHIVE_TARGET "" CACHE STRING "Archive macOS version; empty uses the selected SDK version")
 # Vendored Apple metal-cpp headers (third_party/metal-cpp/PINNED_VERSION.md).
 set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/metal-cpp"
   CACHE PATH "metal-cpp header directory")
@@ -78,6 +80,51 @@ if(MA_ENABLE_METAL)
     DEPENDS ${MA_METALLIB} cmake/EmbedMetallib.cmake
     COMMENT "Embedding metal_arrow.metallib"
     VERBATIM)
+  # These default compute descriptors match the runtime's two dense relational
+  # pipelines. Build native GPU binaries offline, never by executing a query.
+  # apple7 selects Apple Silicon architectures supported by the archive target
+  # and toolchain. Match the SDK: a current driver may reject native binaries
+  # compiled for an older target, even when the function hashes match. This
+  # does not change the library's deployment target; archive misses use the IR.
+  if(MA_ENABLE_PIPELINE_ARCHIVE)
+    execute_process(COMMAND ${XCRUN} -sdk macosx -find metal-tt
+      RESULT_VARIABLE _ma_metal_tt_status OUTPUT_QUIET ERROR_QUIET)
+    if(_ma_metal_tt_status EQUAL 0)
+      set(_ma_archive_target "${MA_PIPELINE_ARCHIVE_TARGET}")
+      if(NOT _ma_archive_target)
+        execute_process(COMMAND ${XCRUN} -sdk macosx --show-sdk-version
+          OUTPUT_VARIABLE _ma_archive_target OUTPUT_STRIP_TRAILING_WHITESPACE
+          COMMAND_ERROR_IS_FATAL ANY)
+      endif()
+      if(NOT _ma_archive_target MATCHES "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$")
+        message(FATAL_ERROR "MA_PIPELINE_ARCHIVE_TARGET must be a macOS version, such as 26.4")
+      endif()
+      message(STATUS "Precompiling Metal pipelines for macOS ${_ma_archive_target} Apple-family7+ GPUs")
+      set(MA_PIPELINE_ARCHIVE ${CMAKE_CURRENT_BINARY_DIR}/kernels/metal_arrow_pipelines.metalarc)
+      add_custom_command(OUTPUT ${MA_PIPELINE_ARCHIVE}
+        COMMAND ${XCRUN} -sdk macosx metal-tt
+                -target air64-apple-macos${_ma_archive_target} -gpu-family apple7 -compress-resources
+                -L ${CMAKE_CURRENT_BINARY_DIR}/kernels
+                ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json
+                -o ${MA_PIPELINE_ARCHIVE}
+        DEPENDS ${MA_METALLIB} cmake/RelationalPipelines.mtlp-json
+        COMMENT "Precompiling relational Metal pipelines"
+        VERBATIM)
+      add_custom_target(ma_pipeline_archive DEPENDS ${MA_PIPELINE_ARCHIVE})
+      add_dependencies(macore ma_pipeline_archive)
+      target_compile_definitions(macore PRIVATE MA_HAS_PIPELINE_ARCHIVE=1)
+      # The loader uses the dylib's sibling path, including custom output
+      # directories and multi-config builds. A changed archive must recopy even
+      # when no C++ source changed, so it is also a link dependency.
+      set_property(TARGET macore APPEND PROPERTY LINK_DEPENDS ${MA_PIPELINE_ARCHIVE})
+      add_custom_command(TARGET macore POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MA_PIPELINE_ARCHIVE}
+                $<TARGET_FILE_DIR:macore>/metal_arrow_pipelines.metalarc
+        VERBATIM)
+    else()
+      message(STATUS "metal-tt unavailable; retaining runtime Metal pipeline compilation")
+    endif()
+  endif()
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
     src/runtime/gpu_filter_count.cpp src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
@@ -219,4 +266,7 @@ endif()
 # metal_arrow package, where metal_arrow._ffi looks for it first.
 if(SKBUILD)
   install(TARGETS macore LIBRARY DESTINATION metal_arrow/lib COMPONENT python)
+  if(MA_PIPELINE_ARCHIVE)
+    install(FILES ${MA_PIPELINE_ARCHIVE} DESTINATION metal_arrow/lib COMPONENT python)
+  endif()
 endif()

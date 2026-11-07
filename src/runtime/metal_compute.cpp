@@ -3,9 +3,14 @@
 #include "../kernels/ma_kernels.h"
 
 #include <dispatch/dispatch.h>
+#ifdef MA_HAS_PIPELINE_ARCHIVE
+#include <dlfcn.h>
+#include <filesystem>
+#endif
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -35,16 +40,38 @@ std::string describe(NS::Error* error) {
     return bytes ? bytes : "no Metal error description";
 }
 
+#ifdef MA_HAS_PIPELINE_ARCHIVE
+MTL::BinaryArchive* load_pipeline_archive(MTL::Device* device) {
+    Dl_info location{};
+    if (!dladdr(ma_metallib_data, &location) || !location.dli_fname) return nullptr;
+    const auto path = std::filesystem::path(location.dli_fname).parent_path() / "metal_arrow_pipelines.metalarc";
+    std::error_code status;
+    if (!std::filesystem::is_regular_file(path, status)) return nullptr;
+    auto descriptor = NS::TransferPtr(MTL::BinaryArchiveDescriptor::alloc()->init());
+    if (!descriptor) return nullptr;
+    descriptor->setUrl(NS::URL::fileURLWithPath(NS::String::string(path.c_str(), NS::UTF8StringEncoding)));
+    NS::Error* error = nullptr;
+    // Archives are an optional build artifact. A missing architecture, older
+    // driver or unreadable file falls back to the embedded portable library.
+    return device->newBinaryArchive(descriptor.get(), &error);
+}
+#endif
+
 struct Runtime {
     std::shared_ptr<DeviceOwner> device;
     MTL::CommandQueue* queue = nullptr;
     MTL::Library* library = nullptr;
+    MTL::BinaryArchive* archive = nullptr;
+#ifdef MA_HAS_PIPELINE_ARCHIVE
+    std::once_flag archive_once;
+#endif
     std::mutex mutex;
     std::unordered_map<std::string, MTL::ComputePipelineState*> pipelines;
 
     ~Runtime() {
         if (::getpid() != metal_process) return; // never enter inherited Metal state
         for (auto& entry : pipelines) entry.second->release();
+        if (archive) archive->release();
         if (library) library->release();
         if (queue) queue->release();
     }
@@ -78,11 +105,37 @@ MTL::ComputePipelineState* pipeline(const char* name) {
         if (found != state.pipelines.end()) return found->second;
     }
     AutoreleasePool pool;
-    MTL::Function* function = state.library->newFunction(NS::String::string(name, NS::UTF8StringEncoding));
+    auto function = NS::TransferPtr(state.library->newFunction(NS::String::string(name, NS::UTF8StringEncoding)));
     if (!function) throw Error(MA_EBACKEND, std::string("Metal kernel is missing: ") + name);
     NS::Error* error = nullptr;
-    PipelinePtr<MTL::ComputePipelineState> result(state.device->device->newComputePipelineState(function, &error));
-    function->release();
+    PipelinePtr<MTL::ComputePipelineState> result;
+    MTL::BinaryArchive* archive = nullptr;
+#ifdef MA_HAS_PIPELINE_ARCHIVE
+    if (std::strcmp(name, "ma_lookup_build_dense") == 0 || std::strcmp(name, "ma_star_i64_dense") == 0) {
+        // Other GPU routes never open the optional relational archive. The
+        // once flag publishes both successful loads and misses to concurrent
+        // callers; only participating callers read the shared archive field.
+        std::call_once(state.archive_once, [&] {
+            state.archive = load_pipeline_archive(state.device->device);
+        });
+        archive = state.archive;
+    }
+#endif
+    if (archive) {
+        auto descriptor = NS::TransferPtr(MTL::ComputePipelineDescriptor::alloc()->init());
+        if (descriptor) {
+            descriptor->setComputeFunction(function.get());
+            descriptor->setBinaryArchives(NS::Array::array(archive));
+            // Require a matching precompiled entry. A miss takes the existing
+            // function-based path, including its full error and device checks.
+            result.reset(state.device->device->newComputePipelineState(
+                descriptor.get(), MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &error));
+        }
+    }
+    if (!result) {
+        error = nullptr;
+        result.reset(state.device->device->newComputePipelineState(function.get(), &error));
+    }
     if (!result) throw Error(MA_EBACKEND, std::string("Metal pipeline creation failed for ") + name + ": " + describe(error));
     // Ballot ranking and every threadgroup layout assume 32-lane SIMD groups
     // in 256-thread threadgroups.
