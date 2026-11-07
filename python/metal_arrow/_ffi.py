@@ -321,6 +321,8 @@ def load(path=None):
         signatures["ma_table_filter_where"] = [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_left_lookup_i64"):
         signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
+    if hasattr(lib, "ma_chunked_left_lookup_i32"):
+        signatures["ma_chunked_left_lookup_i32"] = [v, v, v, c.c_uint32, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_left_gather_i64"):
         signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_group_sum_i64"):

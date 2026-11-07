@@ -143,6 +143,24 @@ matches a single null. An unmatched key yields null right-side payloads.
 Repeated right keys raise `NativeError` with status `MA_ENOTSUP`. Payload
 names must be distinct and right-side payloads must support native take.
 
+For pandas frames with an int32, int64 or string key, use `join_unique`
+to return the complete inner or left join. String categoricals may use
+different dictionaries on each side.
+
+```python
+joined = ma.join_unique(left, right, on="id2", how="inner",
+                        suffixes=("_x", "_y"), execution="gpu", output="pandas")
+```
+
+The right key must be unique, including at most one null. Null keys match,
+and left joins fill unmatched right payloads with missing values. Results
+follow left row order, retain the left key once and suffix overlapping
+payload names. Categories keep their source dictionaries. Each call takes
+fresh snapshots of both keys, computes matches on Metal, then gathers
+the payloads with pandas or Arrow on the CPU. A pandas left join can share
+left payload blocks through copy-on-write. Arrow tables and streams are
+also accepted, and `output="arrow"` is the default.
+
 The single-key grouped sum takes one int64 key and one int64 value. It drops null keys,
 emits groups in first-observed order and sums valid values, yielding zero
 for an observed group whose values are all null. Its default `overflow="checked"`

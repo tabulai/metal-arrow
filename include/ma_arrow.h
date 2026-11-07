@@ -256,6 +256,17 @@ ma_status ma_table_filter_where(ma_context*, const ma_table*, int64_t column,
 ma_status ma_chunked_left_lookup_i64(ma_context*, const ma_chunked_column* probe,
                                      const ma_chunked_column* build, ma_execution, ma_column** out);
 
+/* Dense-domain int32 version of the unique lookup, with the same nullable
+ * int64 positions and null-key equality. All non-null build keys must be in
+ * [0, cardinality); probes outside it are unmatched. cardinality must be
+ * positive and at most 2*build_rows+1. Unsupported domains, including a build
+ * key outside the declared range, return MA_ENOTSUP without output. Both
+ * routes require fewer than 2^32 rows per side and check all build keys,
+ * even with no probe rows. Duplicate build keys also return MA_ENOTSUP. */
+ma_status ma_chunked_left_lookup_i32(ma_context*, const ma_chunked_column* probe,
+                                     const ma_chunked_column* build, uint32_t cardinality,
+                                     ma_execution, ma_column** out);
+
 /* Unique left lookup with one int64 payload aligned by row to build. Returns
  * an unnamed nullable int64 column in probe order. Unmatched rows and null
  * payloads produce nulls. The same full-build uniqueness and null-key rules

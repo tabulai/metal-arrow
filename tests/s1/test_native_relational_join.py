@@ -15,9 +15,9 @@ from test_native_gpu import ExecutionInfo
 from test_native_selection import AUTO, CPU, EINVAL, ENOTSUP, EOOM, GPU, NativeSelectionCase
 
 
-def chunked_keys(values, boundaries):
+def chunked_keys(values, boundaries, dtype=pa.int64()):
     # Keep a nonzero input offset on both sides of each (possibly empty) cut.
-    data = pa.array([42, *values, -42], type=pa.int64())
+    data = pa.array([42, *values, -42], type=dtype)
     cuts = [0, *boundaries, len(values)]
     return pa.chunked_array([data.slice(1 + begin, end - begin) for begin, end in zip(cuts, cuts[1:])])
 
@@ -28,6 +28,9 @@ class NativeLeftLookupTests(NativeSelectionCase):
         super().setUpClass()
         cls.lib.ma_chunked_left_lookup_i64.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, c.c_int, c.POINTER(c.c_void_p)]
         cls.lib.ma_chunked_left_lookup_i64.restype = c.c_int
+        cls.lib.ma_chunked_left_lookup_i32.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, c.c_uint32,
+                                                       c.c_int, c.POINTER(c.c_void_p)]
+        cls.lib.ma_chunked_left_lookup_i32.restype = c.c_int
         cls.lib.ma_chunked_left_gather_i64.argtypes = [
             c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p, c.c_int, c.POINTER(c.c_void_p)]
         cls.lib.ma_chunked_left_gather_i64.restype = c.c_int
@@ -39,9 +42,9 @@ class NativeLeftLookupTests(NativeSelectionCase):
         self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
         return info.gpu_dispatches
 
-    def check_lookup(self, probe, build):
-        lhs = self.import_chunked(probe, pa.field("probe", pa.int64()))
-        rhs = self.import_chunked(build, pa.field("build", pa.int64()))
+    def check_lookup(self, probe, build, cardinality=None):
+        lhs = self.import_chunked(probe, pa.field("probe", probe.type))
+        rhs = self.import_chunked(build, pa.field("build", build.type))
         right = build.to_pylist()
         mapping = {key: i for i, key in enumerate(right)}
         expect = [mapping.get(key) for key in probe.to_pylist()]
@@ -52,7 +55,10 @@ class NativeLeftLookupTests(NativeSelectionCase):
             with self.subTest(route=route):
                 before = self.dispatches()
                 out = c.c_void_p(17)
-                status = self.lib.ma_chunked_left_lookup_i64(self.context, lhs, rhs, route, c.byref(out))
+                if cardinality is None:
+                    status = self.lib.ma_chunked_left_lookup_i64(self.context, lhs, rhs, route, c.byref(out))
+                else:
+                    status = self.lib.ma_chunked_left_lookup_i32(self.context, lhs, rhs, cardinality, route, c.byref(out))
                 if len(mapping) != len(right):
                     self.assertEqual(status, ENOTSUP)
                     self.assertEqual(out.value, 17)
@@ -68,6 +74,69 @@ class NativeLeftLookupTests(NativeSelectionCase):
                 validity, values = result.buffers()
                 self.assertEqual(None if validity is None else validity.to_pybytes(), expected_bitmap)
                 self.assertEqual(b"" if values is None else values.to_pybytes(), expected_values)
+
+    def test_int32_holes_chunks_nulls_and_outside_probes(self):
+        for left, right, cardinality in (
+                ([6, 1, None, -1, 2**31-1, -2**31, 0, 2, None], [6, None, 0, 2], 7),
+                ([None, 0, 1, -1], [], 1), ([], [], 1),
+                ([], [0, None, 0], 7), ([None, 1], [None, 1, None], 7)):
+            self.check_lookup(chunked_keys(left, [0, 0, len(left)//2], pa.int32()),
+                              chunked_keys(right, [0, 0, len(right)//2], pa.int32()), cardinality)
+        rng = random.Random(834)
+        right = list(range(1, 5501))
+        rng.shuffle(right)
+        right = right[:5000]
+        left = [None if i % 101 == 0 else rng.randrange(-2, 5505) for i in range(16641)]
+        self.check_lookup(chunked_keys(left, [1, 1, 8191], pa.int32()),
+                          chunked_keys(right, [256, 256, 4099], pa.int32()), 5501)
+
+    def test_int32_domain_rejection_and_argument_sentinels(self):
+        field = pa.field("key", pa.int32())
+        probe = self.import_chunked(chunked_keys([], [], pa.int32()), field)
+        in_range = self.import_chunked(chunked_keys([0, 1], [], pa.int32()), field)
+        routes = (CPU, AUTO, GPU) if self.storage_kind == 2 else (CPU, AUTO)
+        for values in ([0, -1], [0, 5], [0, 1, 99]):
+            build = self.import_chunked(chunked_keys(values, [1, 1], pa.int32()), field)
+            for route in routes:
+                out = c.c_void_p(17)
+                status = self.lib.ma_chunked_left_lookup_i32(self.context, probe, build, 5, route, c.byref(out))
+                self.assertEqual(status, ENOTSUP)
+                self.assertEqual(out.value, 17)
+                self.assertEqual(self.diagnostic(), "int32 build key outside declared dense domain")
+        wide = self.import_chunked(chunked_keys([0], []), pa.field("key", pa.int64()))
+        for left, right, cardinality, route, status in (
+                (probe, in_range, 0, CPU, ENOTSUP), (probe, in_range, 6, CPU, ENOTSUP),
+                (probe, in_range, 2**32-1, CPU, ENOTSUP), (wide, in_range, 5, CPU, ENOTSUP),
+                (probe, wide, 1, CPU, ENOTSUP), (None, in_range, 5, CPU, EINVAL),
+                (probe, in_range, 5, 99, EINVAL)):
+            out = c.c_void_p(17)
+            self.assertEqual(self.lib.ma_chunked_left_lookup_i32(self.context, left, right, cardinality,
+                                                                route, c.byref(out)), status)
+            self.assertEqual(out.value, 17)
+        if self.storage_kind != 2:
+            out = c.c_void_p(17)
+            self.assertEqual(self.lib.ma_chunked_left_lookup_i32(self.context, probe, in_range, 5,
+                                                                GPU, c.byref(out)), ENOTSUP)
+            self.assertEqual(out.value, 17)
+
+    def test_int32_budget_failure_releases_work(self):
+        field = pa.field("key", pa.int32())
+        probe = chunked_keys([0, None, 2] * 8192, [], pa.int32())
+        build = chunked_keys([0, 1, 2], [], pa.int32())
+        self.import_chunked(probe, field)
+        self.import_chunked(build, field)
+        budget = self.memory().owned + len(probe) * 4
+        self.context = self.new_context(budget)
+        lhs, rhs = self.import_chunked(probe, field), self.import_chunked(build, field)
+        before = self.memory().owned
+        for route in ((CPU, GPU) if self.storage_kind == 2 else (CPU,)):
+            out = c.c_void_p(17)
+            self.assertEqual(self.lib.ma_chunked_left_lookup_i32(self.context, lhs, rhs, 7, route,
+                                                                c.byref(out)), EOOM)
+            self.assertEqual(out.value, 17)
+            self.assertEqual(self.memory().owned, before)
+            self.assertEqual(self.memory().reserved, 0)
+            self.assertEqual(self.memory().scratch, 0)
 
     def test_left_gather_values_validity_and_duplicates(self):
         gather = self.lib.ma_chunked_left_gather_i64

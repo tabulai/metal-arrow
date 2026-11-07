@@ -13,14 +13,15 @@
 struct MALeftLookupParams {
     ma_u64 probe_rows;
     ma_u64 build_rows;
+    ma_u64 dense_slots;
     ma_u32 probe_chunks;
     ma_u32 build_chunks;
     ma_u32 null_row_plus_one; // zero when build has no null
     ma_u32 sorted;            // 0: uint32 dense slots, 1: uint64 sorted positions
     ma_u32 payload_chunks;
-    ma_u32 reserved;
+    ma_u32 key_width;
 };
 #ifndef __METAL_VERSION__
-static_assert(sizeof(MALeftLookupParams) == 40);
+static_assert(sizeof(MALeftLookupParams) == 48);
 #endif
 #endif

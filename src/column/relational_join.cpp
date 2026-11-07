@@ -32,7 +32,12 @@ void visit_keys(ma_context* context, const Rows& rows, Visitor visit) {
     }
 }
 
-int64_t load_key(const uint8_t* values, uint64_t index) {
+int64_t load_key(const uint8_t* values, uint64_t index, uint32_t width = 8) {
+    if (width == 4) {
+        int32_t key;
+        std::memcpy(&key, values + sizeof(key) * index, sizeof(key));
+        return key;
+    }
     int64_t key;
     std::memcpy(&key, values + sizeof(key) * index, sizeof(key));
     return key;
@@ -79,7 +84,8 @@ std::optional<DenseRange> dense_range(ma_context* context, const Rows& build) {
 }
 
 template<class Find>
-gpu::LookupBuffers probe_index(ma_context* context, const Rows& probe, int64_t null_row, Find find) {
+gpu::LookupBuffers probe_index(ma_context* context, const Rows& probe, int64_t null_row, Find find,
+                               uint32_t width = 8) {
     gpu::LookupBuffers result;
     const uint64_t rows = probe.length();
     if (!rows) return result;
@@ -88,7 +94,7 @@ gpu::LookupBuffers probe_index(ma_context* context, const Rows& probe, int64_t n
     visit_keys(context, probe, [&](uint64_t start, uint64_t n, const uint8_t* values, const uint8_t* validity) {
         uint64_t missing = 0;
         for (uint64_t i = 0; i < n; ++i) {
-            const int64_t match = validity && !cpu::bit(validity, i) ? null_row : find(load_key(values, i));
+            const int64_t match = validity && !cpu::bit(validity, i) ? null_row : find(load_key(values, i, width));
             positions[start + i] = match;
             missing += match < 0;
         }
@@ -161,7 +167,64 @@ gpu::LookupBuffers cpu_lookup(ma_context* context, const Rows& probe, const Rows
         return found != end && found->key == key ? found->row : -1;
     });
 }
+
+gpu::LookupBuffers cpu_lookup_i32(ma_context* context, const Rows& probe, const Rows& build, uint32_t cardinality) {
+    Scratch<uint32_t> slots(context, cardinality);
+    int64_t null_row = -1;
+    bool duplicate = false, out_of_range = false;
+    visit_keys(context, build, [&](uint64_t start, uint64_t n, const uint8_t* values, const uint8_t* validity) {
+        for (uint64_t i = 0; i < n; ++i) {
+            if (validity && !cpu::bit(validity, i)) {
+                duplicate |= null_row >= 0;
+                null_row = static_cast<int64_t>(start + i);
+                continue;
+            }
+            const auto key = static_cast<uint32_t>(load_key(values, i, 4));
+            if (key >= cardinality) {
+                out_of_range = true;
+                continue;
+            }
+            auto& slot = slots[key];
+            duplicate |= slot != 0;
+            slot = static_cast<uint32_t>(start + i + 1);
+        }
+    });
+    if (duplicate) throw Error(MA_ENOTSUP, gpu::duplicate_lookup_key);
+    if (out_of_range) throw Error(MA_ENOTSUP, gpu::bounded_lookup_key);
+    return probe_index(context, probe, null_row, [&](int64_t key) -> int64_t {
+        return key >= 0 && static_cast<uint64_t>(key) < cardinality ? static_cast<int64_t>(slots[key]) - 1 : -1;
+    }, 4);
+}
 } // namespace
+
+extern "C" ma_status ma_chunked_left_lookup_i32(ma_context* context, const ma_chunked_column* probe,
+                                               const ma_chunked_column* build, uint32_t cardinality,
+                                               ma_execution execution, ma_column** out) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "left lookup output pointer is null");
+        const bool on_gpu = cpu::gpu_route(execution);
+        const auto left = chunked_data(probe, context), right = chunked_data(build, context);
+        for (const auto* column : {&left, &right}) {
+            const auto& type = *column->schema;
+            if (type.format != "i" || type.dictionary || extension(type))
+                throw Error(MA_ENOTSUP, "dense left lookup requires plain int32 keys");
+        }
+        const uint64_t left_rows = left.offsets->back(), right_rows = right.offsets->back();
+        if (left_rows > UINT32_MAX || right_rows > UINT32_MAX)
+            throw Error(MA_ENOTSUP, "dense left lookup supports fewer than 2^32 rows per side");
+        if (!cardinality || uint64_t(cardinality) > 2 * right_rows + 1)
+            throw Error(MA_ENOTSUP, "dense left lookup cardinality must be in [1, 2*build_rows+1]");
+        auto result = on_gpu ? gpu::left_lookup_i32(context, left, right, cardinality)
+                             : cpu_lookup_i32(context, rows_of(left), rows_of(right), cardinality);
+        Schema type;
+        type.format = "l";
+        type.layout = {LayoutKind::Fixed, sizeof(int64_t)};
+        auto array = result_array(context, result_schema(type, ARROW_FLAG_NULLABLE), left_rows, result.nulls,
+                                  std::move(result.validity), std::move(result.values));
+        *out = make_column(context, std::move(array)).release();
+    });
+}
 
 extern "C" ma_status ma_chunked_left_lookup_i64(ma_context* context, const ma_chunked_column* probe,
                                                const ma_chunked_column* build, ma_execution execution,

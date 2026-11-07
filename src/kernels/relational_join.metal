@@ -2,9 +2,13 @@
 #include "ma_relational_join.h"
 
 // Imported arrays start at row zero within each chunk's logical buffers.
-inline long ma_lookup_value(device const MAChunk* chunks, uint count, ulong row) {
+inline long ma_lookup_load(ma_address values, ulong row, uint width) {
+    return width == 4 ? long(((device const int*)values)[row]) : ((device const long*)values)[row];
+}
+
+inline long ma_lookup_value(device const MAChunk* chunks, uint count, ulong row, uint width) {
     device const MAChunk& chunk = chunks[ma_find(chunks, count, row)];
-    return ((device const long*)chunk.values)[row - chunk.first];
+    return ma_lookup_load(chunk.values, row - chunk.first, width);
 }
 
 // An in-range int64 key owns one slot. Any second claim is a duplicate,
@@ -23,8 +27,8 @@ kernel void ma_lookup_build_dense(constant MALeftLookupParams& p [[buffer(0)]],
             if (atomic_exchange_explicit(state + 1, row + 1, memory_order_relaxed))
                 flags = MA_GPU_ERROR_REPEAT;
         } else {
-            const long key = ((device const long*)chunk.values)[local];
-            if (key < 0 || ulong(key) >= p.build_rows) flags = MA_GPU_ERROR_RANGE;
+            const long key = ma_lookup_load(chunk.values, local, p.key_width);
+            if (key < 0 || ulong(key) >= p.dense_slots) flags = MA_GPU_ERROR_RANGE;
             else if (atomic_exchange_explicit(dense + key, row + 1, memory_order_relaxed))
                 flags = MA_GPU_ERROR_REPEAT;
         }
@@ -40,7 +44,8 @@ kernel void ma_lookup_check_sorted(constant MALeftLookupParams& p [[buffer(0)]],
                                    device const ulong* order [[buffer(2)]],
                                    device atomic_uint* state [[buffer(3)]], uint row [[thread_position_in_grid]]) {
     if (row > 0 && row < p.build_rows - (p.null_row_plus_one != 0) &&
-        ma_lookup_value(keys, p.build_chunks, order[row]) == ma_lookup_value(keys, p.build_chunks, order[row-1]))
+        ma_lookup_value(keys, p.build_chunks, order[row], p.key_width) ==
+        ma_lookup_value(keys, p.build_chunks, order[row-1], p.key_width))
         atomic_fetch_or_explicit(state, MA_GPU_ERROR_REPEAT, memory_order_relaxed);
 }
 
@@ -50,10 +55,10 @@ inline long ma_lookup_sorted(constant MALeftLookupParams& p, device const MAChun
     uint low = 0, high = count;
     while (low < high) {
         const uint mid = low + (high - low) / 2;
-        if (ma_lookup_value(build, p.build_chunks, order[mid]) < key) low = mid + 1;
+        if (ma_lookup_value(build, p.build_chunks, order[mid], p.key_width) < key) low = mid + 1;
         else high = mid;
     }
-    if (low < count && ma_lookup_value(build, p.build_chunks, order[low]) == key) return long(order[low]);
+    if (low < count && ma_lookup_value(build, p.build_chunks, order[low], p.key_width) == key) return long(order[low]);
     return -1;
 }
 
@@ -62,9 +67,9 @@ inline long ma_lookup_match(constant MALeftLookupParams& p, device const MAChunk
     device const MAChunk& chunk = probe[ma_find(probe, p.probe_chunks, row)];
     const ulong local = row - chunk.first;
     if (chunk.validity && !ma_bit(chunk.validity, local)) return long(p.null_row_plus_one) - 1;
-    const long key = ((device const long*)chunk.values)[local];
+    const long key = ma_lookup_load(chunk.values, local, p.key_width);
     if (p.sorted) return ma_lookup_sorted(p, build, (device const ulong*)index, key);
-    return key >= 0 && ulong(key) < p.build_rows ? long(index[key]) - 1 : -1;
+    return key >= 0 && ulong(key) < p.dense_slots ? long(index[key]) - 1 : -1;
 }
 
 kernel void ma_lookup_probe(constant MALeftLookupParams& p [[buffer(0)]],

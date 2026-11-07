@@ -17,6 +17,7 @@ namespace {
 [[noreturn]] void disabled() { throw Error(MA_ENOTSUP, "GPU execution is disabled in this build"); }
 } // namespace
 LookupBuffers left_lookup_i64(ma_context*, const ChunkedView&, const ChunkedView&, const ChunkedView*) { disabled(); }
+LookupBuffers left_lookup_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t) { disabled(); }
 relational::GroupOutput group_sum_codes_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t) {
     disabled();
 }
