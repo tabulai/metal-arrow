@@ -2,8 +2,9 @@
 ``include/ma_runtime.h``, ``include/ma_arrow.h``).
 
 These are the package's struct layouts and function signatures, used by the
-explicit API, ``metal_arrow.primitives`` and the pandas drop-in. Every exported
-``ma_`` function is bound by ``load()``; tests/s1/test_abi_coverage.py checks
+explicit API, ``metal_arrow.primitives`` and the pandas drop-in. Every declared
+``ma_`` function is bound before first access through ``load()``'s library;
+tests/s1/test_abi_coverage.py checks
 that, every argument type against the header prototypes and every struct
 layout. Some tests and benchmarks keep private copies (docs/s1/abi-conventions.md).
 """
@@ -220,8 +221,7 @@ def library_path():
     raise OSError("libmetalarrow.dylib not found; install metal-arrow, build .build/s1 or set MA_LIBRARY")
 
 
-def load(path=None):
-    lib = c.CDLL(str(path or library_path()))
+def _signatures():
     p, v = c.POINTER, c.c_void_p
     signatures = {
         "ma_context_create": [p(Options), p(v)],
@@ -300,50 +300,49 @@ def load(path=None):
         "ma_chunked_dictionary_decode": [v, v, c.c_int, p(v)],
         "ma_table_dictionary_decode": [v, v, p(c.c_int64), c.c_int64, c.c_int, p(v)],
     }
-    # Selection benchmarks also load archived libraries from earlier prototypes.
-    if hasattr(lib, "ma_column_import_for_execution"):
-        signatures["ma_column_import_for_execution"] = [v, p(ArrowArray), p(ArrowSchema), v, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_snapshot_i64_for_gpu"):
-        signatures["ma_chunked_snapshot_i64_for_gpu"] = [v, p(ArrowSchema), p(ArrowArray), c.c_int64, p(v),
-                                                          p(c.c_uint64)]
-    if hasattr(lib, "ma_column_import_integer_nocopy"):
-        signatures["ma_column_import_integer_nocopy"] = [v, p(ArrowArray), p(ArrowSchema),
-                                                         v, c.c_uint64, v, c.c_uint64, p(v)]
-    if hasattr(lib, "ma_table_filter_where"):
-        signatures["ma_table_filter_where"] = [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_left_lookup_i64"):
-        signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_left_gather_i64"):
-        signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_left_lookup_i64_with_options"):
-        signatures["ma_chunked_left_lookup_i64_with_options"] = [v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_left_gather_i64_with_options"):
-        signatures["ma_chunked_left_gather_i64_with_options"] = [v, v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
-    if hasattr(lib, "ma_prepare_dimension_i64"):
-        signatures["ma_prepare_dimension_i64"] = [v, v, v, p(v)]
-    if hasattr(lib, "ma_chunked_fused_star_prepared_i64"):
-        signatures["ma_chunked_fused_star_prepared_i64"] = [v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
-    if hasattr(lib, "ma_chunked_fused_star_i64"):
-        signatures["ma_chunked_fused_star_i64"] = [v, v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
-    if hasattr(lib, "ma_chunked_group_stats_i64"):
-        signatures["ma_chunked_group_stats_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v), p(v), p(v)]
-    if hasattr(lib, "ma_chunked_group_sum_i64"):
-        signatures["ma_chunked_group_sum_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v)]
-    if hasattr(lib, "ma_chunked_filter_count"):
-        signatures["ma_chunked_filter_count"] = [v, v, c.c_int, p(c.c_uint64)]
-    if hasattr(lib, "ma_chunked_count_where"):
-        signatures["ma_chunked_count_where"] = [v, v, p(PredicateOptions), c.c_int, p(c.c_uint64)]
-    if hasattr(lib, "ma_chunked_count_where_many"):
-        signatures["ma_chunked_count_where_many"] = [v, v, p(p(PredicateOptions)), c.c_int64, c.c_int, p(c.c_uint64)]
-    for name, arguments in signatures.items():
-        function = getattr(lib, name)
-        function.argtypes, function.restype = arguments, c.c_int
+    # Keep signatures for optional entries without resolving them at load time.
+    # An absent symbol in an older library still raises AttributeError on access.
+    signatures["ma_column_import_for_execution"] = [v, p(ArrowArray), p(ArrowSchema), v, c.c_int, p(v)]
+    signatures["ma_chunked_snapshot_i64_for_gpu"] = [v, p(ArrowSchema), p(ArrowArray), c.c_int64, p(v),
+                                                      p(c.c_uint64)]
+    signatures["ma_column_import_integer_nocopy"] = [v, p(ArrowArray), p(ArrowSchema),
+                                                     v, c.c_uint64, v, c.c_uint64, p(v)]
+    signatures["ma_table_filter_where"] = [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)]
+    signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
+    signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
+    signatures["ma_chunked_left_lookup_i64_with_options"] = [v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
+    signatures["ma_chunked_left_gather_i64_with_options"] = [v, v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
+    signatures["ma_prepare_dimension_i64"] = [v, v, v, p(v)]
+    signatures["ma_chunked_fused_star_prepared_i64"] = [v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
+    signatures["ma_chunked_fused_star_i64"] = [v, v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
+    signatures["ma_chunked_group_stats_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v), p(v), p(v)]
+    signatures["ma_chunked_group_sum_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v)]
+    signatures["ma_chunked_filter_count"] = [v, v, c.c_int, p(c.c_uint64)]
+    signatures["ma_chunked_count_where"] = [v, v, p(PredicateOptions), c.c_int, p(c.c_uint64)]
+    signatures["ma_chunked_count_where_many"] = [v, v, p(p(PredicateOptions)), c.c_int64, c.c_int, p(c.c_uint64)]
+    result = {name: (arguments, c.c_int) for name, arguments in signatures.items()}
     for name in ("ma_context_release", "ma_column_release", "ma_chunked_release", "ma_table_release",
                  "ma_column_retain", "ma_chunked_retain", "ma_table_retain",
-                 "ma_context_retain", "ma_buffer_retain", "ma_buffer_release"):
-        function = getattr(lib, name)
-        function.argtypes, function.restype = [v], None
-    if hasattr(lib, "ma_prepared_dimension_release"):
-        lib.ma_prepared_dimension_release.argtypes, lib.ma_prepared_dimension_release.restype = [v], None
-    lib.ma_status_message.argtypes, lib.ma_status_message.restype = [c.c_int], c.c_char_p
-    return lib
+                 "ma_context_retain", "ma_buffer_retain", "ma_buffer_release", "ma_prepared_dimension_release"):
+        result[name] = ([v], None)
+    result["ma_status_message"] = ([c.c_int], c.c_char_p)
+    return result
+
+
+class _Library(c.CDLL):
+    """Bind each available C entry point before returning or caching it."""
+
+    def __init__(self, path, signatures):
+        self._ma_signatures = signatures
+        super().__init__(path)
+
+    def __getitem__(self, name):
+        signature = self._ma_signatures.get(name)
+        function = super().__getitem__(name)
+        if signature is not None:
+            function.argtypes, function.restype = signature
+        return function
+
+
+def load(path=None):
+    return _Library(str(path or library_path()), _signatures())

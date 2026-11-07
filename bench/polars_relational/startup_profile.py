@@ -46,7 +46,11 @@ def profile(job):
     probe_depth = 0
     context = None
     original_load = _ffi.load
-    original_cdll = _ffi.c.CDLL
+    # Lazy symbol binding uses a CDLL subclass; patch its module reference so
+    # the constructor remains visible without changing the subclass behavior.
+    loader_owner = _ffi if hasattr(_ffi, "_Library") else _ffi.c
+    loader_name = "_Library" if hasattr(_ffi, "_Library") else "CDLL"
+    original_cdll = getattr(loader_owner, loader_name)
     original_columns = adapter._star_columns
 
     def measured(name, function, *, counters=False):
@@ -55,7 +59,8 @@ def profile(job):
             begin = perf_counter_ns()
             result = function(*args, **kwargs)
             end = perf_counter_ns()
-            record = {"name": name, "phase": phase, "probe": bool(probe_depth), "ms": (end - begin) / 1e6}
+            record = {"name": name, "phase": phase, "probe": bool(probe_depth),
+                      "start_ns": begin, "end_ns": end, "ms": (end - begin) / 1e6}
             if counters:
                 after = native_counters()
                 record["native_counters"] = {k: after[k] - before[k] for k in after}
@@ -81,7 +86,7 @@ def profile(job):
                 finally:
                     probe_depth -= 1
             patches.enter_context(patch.object(Context, "_metal_allocates", probe))
-        patches.enter_context(patch.object(_ffi.c, "CDLL", measured("cdll_load", original_cdll)))
+        patches.enter_context(patch.object(loader_owner, loader_name, measured("cdll_load", original_cdll)))
         patches.enter_context(patch.object(_ffi, "load", measured("ffi_load", load)))
 
         # The iterator brackets each complete adapter import, including the
@@ -96,7 +101,8 @@ def profile(job):
                     yield col
                     end = perf_counter_ns()
                     after = native_counters()
-                    column_samples.append({"name": col.name, "phase": phase, "ms": (end - begin) / 1e6,
+                    column_samples.append({"name": col.name, "phase": phase,
+                        "start_ns": begin, "end_ns": end, "ms": (end - begin) / 1e6,
                         "direct_imports": _residency.stats.get("direct_snapshot_imports", 0) - packed_before,
                         "native_counters": {k: after[k] - before[k] for k in after}})
             return timed_columns()
@@ -141,6 +147,7 @@ def profile(job):
                         raise AssertionError("fact snapshot boundaries missed a copy")
                 import_ms = sum(s["ms"] for s in column_samples)
                 queries.append({"columns": list(column_samples), "fact_import_ms": import_ms,
+                    "start_ns": start_query, "returned_ns": returned, "end_ns": finished,
                     "other_fused_ms": (returned - start_query) / 1e6 - import_ms,
                     "sort_ms": (finished - returned) / 1e6, "total_query_ms": (finished - start_query) / 1e6,
                     "native_counters": {k: after[k] - before[k] for k in after}})
@@ -152,13 +159,21 @@ def profile(job):
     adapter_import = (imported - start) / 1e6
     context_ms = (initialized - context_start) / 1e6
     dimension_ms = (prepared - dimension_start) / 1e6
+    phase_sum = adapter_import + context_ms + dimension_ms + queries[0]["total_query_ms"]
+    cold_wall = (cold_finished - start) / 1e6
     return {"adapter_import_ms": adapter_import, "context_ms": context_ms,
             "dimension_ms": dimension_ms, "dimension_copy_bytes": handle.copied_bytes,
             "dimension_columns": dimension_columns,
             "dimension_native_counters": {k: after_dimension[k] - before_dimension[k] for k in after_dimension},
             "native_calls": calls, "queries": queries,
-            "cold_wall_ms": (cold_finished - start) / 1e6,
-            "cold_phase_sum_ms": adapter_import + context_ms + dimension_ms + queries[0]["total_query_ms"],
+            # Keep wall time alongside the partitioned phases: asynchronous
+            # initialization can progress during diagnostic instrumentation gaps.
+            "cold_wall_ms": cold_wall, "cold_phase_sum_ms": phase_sum,
+            "cold_instrumentation_gap_ms": cold_wall - phase_sum,
+            "phase_boundaries_ns": {"adapter_import_start": start, "adapter_import_end": imported,
+                "context_start": context_start, "context_end": initialized,
+                "dimension_start": dimension_start, "dimension_end": prepared,
+                "first_query_start": queries[0]["start_ns"], "first_query_end": cold_finished},
             "profiler_setup_ms": (context_start - imported) / 1e6}
 
 
@@ -197,7 +212,7 @@ def run(args):
         source[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     report = {"utc_start": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(), "threads": args.threads,
               "batches": args.batches, "blocks": args.blocks, "fact_seed": args.fact_seed, "schedule_seed": args.seed,
-              "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold phase sum includes adapter import, context, dimension and first sorted query. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
+              "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold wall includes adapter import, context, dimension and first sorted query plus diagnostic instrumentation gaps. The phase sum excludes those gaps and must not stand in for wall time when asynchronous work overlaps them. Absolute monotonic boundaries include all startup and joins. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
               "versions": versions, "builds": {k: provenance(*v) for k, v in builds.items()},
               "source_sha256": source, "samples": []}
     if trace_manifests:

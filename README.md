@@ -254,10 +254,14 @@ the dimension to take effect. The context manager releases the snapshot and
 index after the last query. On systems with one GPU, Metal startup selects the
 enumerated device directly. Preparation also packs each dimension column into
 an owned snapshot, with a per-chunk fallback when needed.
-The first device initialization overlaps three read-only macOS setup calls
-with device discovery, joining every worker before publishing the device.
+The first device initialization overlaps four read-only macOS setup calls,
+including application metadata, with device discovery. Every worker joins
+before the device is published.
 The native library initializes only the Metal bindings used by the runtime
 and its optional residency/timing integrations.
+Python resolves native functions with their declared signatures on first
+access. Standalone Polars join and group APIs load when requested, while
+retaining their original public objects and signatures.
 [Startup and preparation break-even against PR #14](bench/results/polars-relational/m4-max-2026-11-07-startup-preparation.md).
 [Pipeline startup break-even against PR #15, including archive loading](bench/results/polars-relational/m4-max-2026-11-07-pipeline-startup.md).
 [Context startup and preparation comparison against PR #16 and stock Polars](bench/results/polars-relational/m4-max-2026-11-07-context-startup.md).
