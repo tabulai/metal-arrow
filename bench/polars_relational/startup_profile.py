@@ -22,18 +22,29 @@ from time import perf_counter_ns
 from unittest.mock import patch
 
 from bench.polars_relational.baseline import MANIFEST, ROOT, native_counters, source_hashes
-from bench.polars_relational.prepared_dimension import child, provenance
+from bench.polars_relational.prepared_dimension import (
+    bootstrap_provenance, bootstrap_sources, check_bootstrap_receipt, child, provenance,
+)
 
 MODULE = "bench.polars_relational.startup_profile"
 
 
 def profile(job):
+    with ExitStack() as bootstrap_scopes:
+        return _profile(job, bootstrap_scopes)
+
+
+def _profile(job, bootstrap_scopes):
     from bench.polars_relational import fixture
 
     facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
     if "metal_arrow" in sys.modules:
         raise RuntimeError("profiling requires a fresh adapter")
+    bootstrap_receipt = None
     start = perf_counter_ns()
+    if job.get("bootstrap_library"):
+        from bench.polars_relational.bootstrap import bootstrap_context
+        bootstrap_receipt = bootstrap_scopes.enter_context(bootstrap_context(job["bootstrap_library"]))
     import metal_arrow.polars as adapter
     from metal_arrow import _ffi, _residency
     from metal_arrow._context import Context, get_context
@@ -109,6 +120,7 @@ def profile(job):
         patches.enter_context(patch.object(adapter, "_star_columns", columns))
         context_start = perf_counter_ns()
         context = get_context()
+        bootstrap_scopes.close()
         initialized = perf_counter_ns()
         if not context.metal:
             raise AssertionError("expected a Metal context")
@@ -161,11 +173,17 @@ def profile(job):
     dimension_ms = (prepared - dimension_start) / 1e6
     phase_sum = adapter_import + context_ms + dimension_ms + queries[0]["total_query_ms"]
     cold_wall = (cold_finished - start) / 1e6
+    # Optional experiment diagnostics are read only after all timed work. Never
+    # import a bootstrap module here: its loading belongs inside Context.
+    if bootstrap_receipt is not None:
+        check_bootstrap_receipt(bootstrap_receipt)
+    else:
+        bootstrap_receipt = getattr(sys.modules.get("metal_arrow._bootstrap_probe"), "last_status", None)
     return {"adapter_import_ms": adapter_import, "context_ms": context_ms,
             "dimension_ms": dimension_ms, "dimension_copy_bytes": handle.copied_bytes,
             "dimension_columns": dimension_columns,
             "dimension_native_counters": {k: after_dimension[k] - before_dimension[k] for k in after_dimension},
-            "native_calls": calls, "queries": queries,
+            "native_calls": calls, "queries": queries, "bootstrap_receipt": bootstrap_receipt,
             # Keep wall time alongside the partitioned phases: asynchronous
             # initialization can progress during diagnostic instrumentation gaps.
             "cold_wall_ms": cold_wall, "cold_phase_sum_ms": phase_sum,
@@ -184,6 +202,18 @@ def run(args):
     builds = {name: (Path(tree).resolve(strict=True), Path(lib).resolve(strict=True)) for name, tree, lib in args.build}
     if len(builds) != len(args.build):
         raise ValueError("duplicate build name")
+    bootstraps = {}
+    for name, path in args.bootstrap_library or []:
+        if name not in builds or name in bootstraps:
+            raise ValueError("bootstrap must name one distinct configured build")
+        bootstraps[name] = Path(path).resolve(strict=True)
+    build_env = {name: {} for name in builds}
+    for name, key, value in args.build_env or []:
+        if name not in builds or key in ("PYTHONPATH", "MA_LIBRARY") or key.startswith("POLARS_"):
+            raise ValueError("build environment must name a configured build and preserve its Python/library/thread selection")
+        if key in build_env[name]:
+            raise ValueError("duplicate build environment variable")
+        build_env[name][key] = value
     pythons, versions = {}, {}
     for exe in args.python:
         python = os.path.abspath(exe)
@@ -195,6 +225,9 @@ def run(args):
         for tree, _ in builds.values():
             subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
                             str(tree / "python/metal_arrow")], env=env, check=True)
+        if bootstraps:
+            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                            str(Path(__file__).with_name("bootstrap.py"))], env=env, check=True)
     trace_manifests = {}
     trace_manifest_hashes = {}
     for name, filename in args.trace_manifest or []:
@@ -210,11 +243,17 @@ def run(args):
     source = source_hashes(json.loads(MANIFEST.read_text()))
     for path in (Path(__file__), Path(__file__).with_name("prepared_dimension.py")):
         source[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if bootstraps:
+        source.update(bootstrap_sources())
     report = {"utc_start": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(), "threads": args.threads,
               "batches": args.batches, "blocks": args.blocks, "fact_seed": args.fact_seed, "schedule_seed": args.seed,
+              "worker_timeout_seconds": args.worker_timeout,
+              "build_environment": build_env,
               "notes": "Fresh-process instrumented diagnostics; fixture generation excluded; cold wall includes adapter import, context, dimension and first sorted query plus diagnostic instrumentation gaps. The phase sum excludes those gaps and must not stand in for wall time when asynchronous work overlaps them. Absolute monotonic boundaries include all startup and joins. CDLL is nested in ffi_load, allocation is nested in probe, native prepare is nested in dimension. Baseline OS/Metal caches are not evicted.",
               "versions": versions, "builds": {k: provenance(*v) for k, v in builds.items()},
               "source_sha256": source, "samples": []}
+    if bootstraps:
+        report["bootstrap_builds"] = {name: bootstrap_provenance(path) for name, path in bootstraps.items()}
     if trace_manifests:
         report["native_trace_builds"] = trace_manifests
     oracle = {size: child(next(iter(pythons.values())), env, "--oracle",
@@ -229,9 +268,12 @@ def run(args):
             tree, lib = builds[build]
             job = {"size": size, "batches": args.batches, "fact_seed": args.fact_seed,
                    "expected_rows": [record["star_rows"] for record in oracle[size]]}
+            if build in bootstraps:
+                job["bootstrap_library"] = str(bootstraps[build])
             proc = subprocess.run([pythons[version], "-B", "-m", MODULE, "--worker"],
-                                  env={**env, "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(lib)},
-                                  cwd=ROOT, input=json.dumps(job), text=True, capture_output=True)
+                                  env={**env, **build_env[build], "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(lib)},
+                                  cwd=ROOT, input=json.dumps(job), text=True, capture_output=True,
+                                  timeout=args.worker_timeout)
             if proc.returncode:
                 raise RuntimeError(proc.stderr)
             sample = {"block": block, "size": size, "version": version, "build": build, **json.loads(proc.stdout)}
@@ -248,6 +290,8 @@ def run(args):
             print(json.dumps({k: sample[k] for k in ("block", "size", "version", "build", "adapter_import_ms", "context_ms", "dimension_ms", "cold_phase_sum_ms")} | {"calls": calls, "first_query_ms": sample["queries"][0]["total_query_ms"]}), file=sys.stderr, flush=True)
     if {k: provenance(*v) for k, v in builds.items()} != report["builds"]:
         raise RuntimeError("adapter or native binary changed during profiling")
+    if bootstraps and {name: bootstrap_provenance(path) for name, path in bootstraps.items()} != report["bootstrap_builds"]:
+        raise RuntimeError("bootstrap companion or build receipt changed during profiling")
     for path, digest in report["source_sha256"].items():
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"profiling source changed during the run: {path}")
@@ -267,6 +311,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True, action="append")
     parser.add_argument("--build", required=True, nargs=3, action="append", metavar=("NAME", "TREE", "LIBRARY"))
+    parser.add_argument("--bootstrap-library", nargs=2, action="append", metavar=("BUILD", "LIBRARY"),
+                        help="explicit benchmark-only companion for one configured build")
+    parser.add_argument("--build-env", nargs=3, action="append", metavar=("BUILD", "VARIABLE", "VALUE"),
+                        help="explicit per-build diagnostic environment, recorded in the output")
     parser.add_argument("--trace-manifest", nargs=2, action="append", metavar=("BUILD", "MANIFEST"),
                         help="archive the scratch native instrumentation provenance and its stderr events")
     parser.add_argument("--out", required=True, type=Path)
@@ -276,9 +324,13 @@ def main():
     parser.add_argument("--threads", type=int, default=16)
     parser.add_argument("--fact-seed", type=int, default=20261108)
     parser.add_argument("--seed", type=int, default=20261115)
+    parser.add_argument("--worker-timeout", type=float, default=120.0,
+                        help="maximum seconds for each diagnostic worker process")
     args = parser.parse_args()
     if min(args.batches, args.blocks, args.threads) < 1:
         parser.error("batches, blocks and threads must be positive")
+    if not 0 < args.worker_timeout < float("inf"):
+        parser.error("worker timeout must be positive and finite")
     run(args)
 
 

@@ -53,7 +53,7 @@ def check_fact_receipts(mode, facts, dim, sample, counters):
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["fact_zero_copy_bytes"] != payload_bytes:
             raise AssertionError(f"unexpected zero-copy fact receipt: {counters}")
-    elif mode in ("direct_snapshot", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20"):
+    elif mode in ("direct_snapshot", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20", "pr21"):
         counters["direct_snapshot_imports"] = _residency.stats["direct_snapshot_imports"]
         counters["fact_zero_copy_bytes"] = _residency.stats["zero_copy_bytes"]
         if counters["direct_snapshot_imports"] != 2 * len(facts) or counters["fact_zero_copy_bytes"] != 0:
@@ -92,8 +92,17 @@ def worker(job):
         raise RuntimeError("adapter imported before timed interval")
     results, marks, freeze_ms, frozen_sizes = [], [], [], []
     handle = None
+    bootstrap_receipt = None
     start = perf_counter_ns()
-    if mode != "stock":
+    if job.get("bootstrap_library"):
+        if mode != "direct_snapshot":
+            raise AssertionError("bootstrap is restricted to the explicit direct-snapshot candidate")
+        from bench.polars_relational.bootstrap import bootstrap_context
+        with bootstrap_context(job["bootstrap_library"]) as bootstrap_receipt:
+            import metal_arrow.polars as adapter
+            from metal_arrow._context import get_context
+            get_context()
+    elif mode != "stock":
         import metal_arrow.polars as adapter
         from metal_arrow._context import get_context
         get_context()
@@ -124,6 +133,10 @@ def worker(job):
     sample = {"startup_ms": (initialized - start) / 1e6, "prepare_ms": (ready - initialized) / 1e6,
               "cumulative_ms": [(end - start) / 1e6 for end in marks],
               "query_ms": [(end - begin) / 1e6 for begin, end in zip([ready, *marks[:-1]], marks)]}
+    if bootstrap_receipt is not None:
+        check_bootstrap_receipt(bootstrap_receipt)
+        sample["bootstrap_receipt"] = bootstrap_receipt
+        sample["startup_boundaries_ns"] = {"start": start, "initialized": initialized}
     if freeze_ms:
         sample.update(freeze_ms=freeze_ms, staged_owner_bytes=frozen_sizes)
     if fact_import == "immutable":
@@ -194,7 +207,7 @@ def retained_memory(job):
 
 def child(python, env, action, job=None):
     proc = subprocess.run([python, "-B", "-m", MODULE, action], cwd=ROOT, env=env,
-                          input=json.dumps(job), text=True, capture_output=True)
+                          input=json.dumps(job), text=True, capture_output=True, timeout=120)
     if proc.returncode:
         raise RuntimeError(f"{python} {action} {job.get('mode', '') if job else ''} failed\n{proc.stderr}")
     return json.loads(proc.stdout)
@@ -221,6 +234,39 @@ def summarize(samples, batches, reference="pr11", candidate="prepared"):
     return result
 
 
+def check_bootstrap_receipt(receipt):
+    records = receipt["initializations"]
+    if len(records) != 1:
+        raise AssertionError("expected one bootstrap initialization")
+    record = records[0]
+    if not (record["started"] and record["begin_status"] == 0 and
+            record["wait_status"] == 0 and record["released"]):
+        raise AssertionError("bootstrap did not complete successfully")
+    policy = record["policy"]
+    if not (policy["status"] == 0 and policy["requested_qos"] == policy["actual_qos"] and
+            policy["requested_relative"] == policy["actual_relative"]):
+        raise AssertionError("bootstrap worker policy differs from the caller")
+
+
+def bootstrap_sources():
+    paths = [ROOT / "bench/polars_relational/bootstrap.py"]
+    directory = ROOT / "bench/polars_relational/bootstrap_native"
+    paths.extend(p for p in directory.rglob("*")
+                 if p.is_file() and (p.suffix in (".m", ".h", ".py") or p.name == "CMakeLists.txt"))
+    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
+
+
+def library_receipt(library):
+    path = library.with_name("build-receipt.json")
+    data = path.read_bytes()
+    return {"sha256": hashlib.sha256(data).hexdigest(), "text": data.decode(), "data": json.loads(data)}
+
+
+def bootstrap_provenance(library):
+    return {"library": str(library), "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+            "size_bytes": library.stat().st_size, "build_receipt": library_receipt(library)}
+
+
 def provenance(tree, library):
     result = {"git_head": subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip(),
             "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
@@ -231,12 +277,17 @@ def provenance(tree, library):
         payload = archive.read_bytes()
         result["pipeline_archive"] = {"file": archive.name, "size_bytes": len(payload),
                                       "sha256": hashlib.sha256(payload).hexdigest()}
+    if library.with_name("build-receipt.json").is_file():
+        result["library_origin_receipt"] = library_receipt(library)
     return result
 
 
 def run(args):
     if min(args.blocks, args.batches, args.threads) < 1:
         raise ValueError("blocks, batches and threads must be positive")
+    if args.bootstrap_library and args.fact_import != "direct":
+        raise ValueError("bootstrap requires the direct-snapshot comparison")
+    bootstrap_library = args.bootstrap_library.resolve(strict=True) if args.bootstrap_library else None
     env = {k: v for k, v in os.environ.items() if not k.startswith(("POLARS_", "MA_"))}
     env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
     env.pop("PYTHONPATH", None)
@@ -253,6 +304,8 @@ def run(args):
     base = {"size": args.size, "batches": args.batches, "fact_seed": args.fact_seed}
     sources = source_hashes(json.loads(MANIFEST.read_text()))
     sources[str(Path(__file__).relative_to(ROOT))] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if bootstrap_library:
+        sources.update(bootstrap_sources())
     if args.fact_import:
         base["fact_import"] = args.fact_import
     if args.fact_import in ("immutable", "freeze"):
@@ -262,6 +315,8 @@ def run(args):
               "utc_start": datetime.now(timezone.utc).isoformat(), "schedule_seed": args.seed,
               "source_sha256": sources, "native_builds": {m: provenance(t, libs[m]) for m, t in roots.items()},
               "versions": {}, "samples": []}
+    if bootstrap_library:
+        report["bootstrap_builds"] = {candidate: bootstrap_provenance(bootstrap_library)}
     pythons = {}
     for exe in args.python:
         python = os.path.abspath(exe)
@@ -274,6 +329,9 @@ def run(args):
         for tree in roots.values():
             subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
                             str(tree / "python/metal_arrow")], env=env, check=True)
+        if bootstrap_library:
+            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                            str(Path(__file__).with_name("bootstrap.py"))], env=env, check=True)
         bank = child(python, env, "--oracle", base)
         if report.setdefault("oracle", bank) != bank:
             raise AssertionError("oracle or inputs differ between wheels")
@@ -284,7 +342,10 @@ def run(args):
         jobs = list(itertools.product(pythons, ("stock", reference, candidate)))
         rng.shuffle(jobs)
         for version, mode in jobs:
-            sample = child(pythons[version], envs[mode], "--worker", {**base, "mode": mode, "expected_rows": rows})
+            job = {**base, "mode": mode, "expected_rows": rows}
+            if mode == candidate and bootstrap_library:
+                job["bootstrap_library"] = str(bootstrap_library)
+            sample = child(pythons[version], envs[mode], "--worker", job)
             report["samples"].append({"block": block, "version": version, "mode": mode, **sample})
         print(f"Verified block {block}/{args.blocks}", file=sys.stderr, flush=True)
     report["summary"] = summarize(report["samples"], args.batches, reference, candidate)
@@ -292,6 +353,8 @@ def run(args):
         report["retained_memory"] = {v: child(p, envs["prepared"], "--memory", base) for v, p in pythons.items()}
     if {m: provenance(t, libs[m]) for m, t in roots.items()} != report["native_builds"]:
         raise RuntimeError("adapter, native binary or pipeline archive changed during benchmarking")
+    if bootstrap_library and bootstrap_provenance(bootstrap_library) != report["bootstrap_builds"][candidate]:
+        raise RuntimeError("bootstrap companion or build receipt changed during benchmarking")
     for path, digest in sources.items():
         if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
             raise RuntimeError(f"benchmark source changed during the run: {path}")
@@ -312,12 +375,14 @@ def main():
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--reference-tree", type=Path, required=True)
     parser.add_argument("--reference-library", type=Path, required=True)
+    parser.add_argument("--bootstrap-library", type=Path,
+                        help="explicit benchmark-only companion for the direct-snapshot candidate")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--size", choices=("smoke", "1M", "16M", "64M"), default="16M")
     parser.add_argument("--fact-import", choices=("immutable", "freeze", "direct"),
                         help="direct compares ordinary mutable snapshots with the labeled reference and stock. "
                              "immutable and freeze compare strict fact zero-copy with PR #12 and stock.")
-    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20"), default="pr13",
+    parser.add_argument("--reference-label", choices=("pr13", "pr14", "pr15", "pr16", "pr17", "pr18", "pr19", "pr20", "pr21"), default="pr13",
                         help="reference build for the direct-snapshot comparison")
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--blocks", type=int, default=20)
