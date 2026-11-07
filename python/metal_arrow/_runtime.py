@@ -12,16 +12,16 @@ class Options(c.Structure):
 # Keep the established public ctypes declaration's introspection/pickle name.
 Options.__module__ = "metal_arrow._ffi"
 
-_PACKAGE_LIB = Path(__file__).resolve().parent / "lib" / "libmetalarrow.dylib"
-_CHECKOUT_LIB = Path(__file__).resolve().parents[2] / ".build" / "s1" / "libmetalarrow.dylib"
-
-
 def library_path():
     """MA_LIBRARY (or the older MA_S1_LIBRARY), then the installed copy, then a checkout build."""
     for variable in ("MA_LIBRARY", "MA_S1_LIBRARY"):
         if os.environ.get(variable):
             return Path(os.environ[variable])
-    for candidate in (_PACKAGE_LIB, _CHECKOUT_LIB):
+    # Explicit overrides need neither fallback path resolution nor filesystem
+    # probes. Resolve once only when searching the package and checkout.
+    source = Path(__file__).resolve()
+    for candidate in (source.parent / "lib" / "libmetalarrow.dylib",
+                      source.parents[2] / ".build" / "s1" / "libmetalarrow.dylib"):
         if candidate.exists():
             return candidate
     raise OSError("libmetalarrow.dylib not found; install metal-arrow, build .build/s1 or set MA_LIBRARY")

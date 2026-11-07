@@ -335,6 +335,13 @@ class _Library(c.CDLL):
         return function
 
 
+# Diagnostic callers may wrap the constructor; keep its underlying type for
+# recognizing a previously prepared owner without depending on that wrapper.
+_LibraryType = _Library
+
+
 def load(path=None, *, _library=None):
+    if path is None and isinstance(_library, _LibraryType):
+        return _library
     selected = path or (_library._name if _library is not None else library_path())
     return _Library(str(selected), _signatures(), owner=_library)

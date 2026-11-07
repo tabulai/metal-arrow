@@ -1,0 +1,76 @@
+{
+  "candidate_commit": "4dc999b06bc2f48150278c902c1afd5b6f9db8ce",
+  "reference_commit": "05d5bdc341edc759c588707f8138db1fd1ead14e",
+  "utc": "2026-11-07T21:53:28.803065+00:00",
+  "records": [
+    {
+      "wheel": "polars-min-venv",
+      "build": "pr24",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,json\nfrom metal_arrow import prepare_polars\nadapter,context=prepare_polars()\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name}))\n"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-min-venv",
+      "build": "candidate",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-overhead",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-min-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,json\nfrom metal_arrow import prepare_polars\nadapter,context=prepare_polars()\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name}))\n"
+      ],
+      "result": {
+        "polars": "1.3.0",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-overhead/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "pr24",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,json\nfrom metal_arrow import prepare_polars\nadapter,context=prepare_polars()\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name}))\n"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-api/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+      },
+      "stderr": ""
+    },
+    {
+      "wheel": "polars-venv",
+      "build": "candidate",
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-overhead",
+      "command": [
+        "/Users/tunguz/Programming/metal-arrow/.build/polars-venv/bin/python",
+        "-B",
+        "-c",
+        "import numpy,pyarrow,polars,json\nfrom metal_arrow import prepare_polars\nadapter,context=prepare_polars()\nassert context.metal\nprint(json.dumps({'polars':polars.__version__,'adapter':adapter.__file__,'core':context.lib._name}))\n"
+      ],
+      "result": {
+        "polars": "1.44.2",
+        "adapter": "/Users/tunguz/Programming/metal-arrow/.build/polars-startup-overhead/python/metal_arrow/polars.py",
+        "core": "/Users/tunguz/Programming/metal-arrow/.build/so-ref-metal/libmetalarrow.dylib"
+      },
+      "stderr": ""
+    }
+  ],
+  "note": "Four symmetric fresh-process public-API cases, both wheels and both adapters, same exact PR24 native core/archive. First-ever OS validation excluded symmetrically. Profiles reuse the ordinary core."
+}

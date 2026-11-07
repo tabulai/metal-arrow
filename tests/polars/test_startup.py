@@ -72,6 +72,67 @@ class PolarsStartupTests(unittest.TestCase):
             assert not s._pending_releases
         ''')
 
+    def test_binding_precedes_wait_without_publishing_shared_context(self):
+        self.script('''
+            from metal_arrow import prepare_polars
+            from metal_arrow import _startup as s
+            events, prepared = [], []
+            binding, waiting, publishing = s._prepare_library, s._wait_probe, s._shared_context
+            def bind(library):
+                from metal_arrow import _context as contexts
+                assert contexts._context is None
+                assert s._pending_releases
+                typed = binding(library)
+                assert typed._ma_owner is library and typed._handle == library._handle
+                assert contexts._context is None
+                events.append("binding")
+                prepared.append(typed)
+                return typed
+            def wait(*args):
+                from metal_arrow import _context as contexts
+                assert events == ["binding"] and contexts._context is None
+                events.append("wait")
+                return waiting(*args)
+            def publish(library, ready):
+                assert library is prepared[0] and not s._pending_releases
+                assert events in (["binding"], ["binding", "wait"])
+                context = publishing(library, ready)
+                assert context.lib is library
+                events.append("published")
+                return context
+            s._prepare_library, s._wait_probe, s._shared_context = bind, wait, publish
+            assert prepare_polars()[1].handle
+            assert events[-1] == "published"
+        ''')
+
+    def test_binding_error_and_real_sigint_release_probe_before_retry(self):
+        for failure in ("error", "signal"):
+            with self.subTest(failure=failure):
+                self.script('''
+                    from metal_arrow import prepare_polars
+                    from metal_arrow import _startup as s
+                    original = s._prepare_library
+                    def interrupted(library):
+                        result = original(library)
+                        from metal_arrow import _context as contexts
+                        assert contexts._context is None
+                        assert s._pending_releases
+                        if FAILURE == "signal":
+                            os.kill(os.getpid(), signal.SIGINT)
+                        raise MemoryError("injected typed metadata failure")
+                    s._prepare_library = interrupted
+                    try:
+                        prepare_polars()
+                        raise AssertionError("binding failure did not propagate")
+                    except (KeyboardInterrupt, MemoryError) as error:
+                        assert isinstance(error, KeyboardInterrupt if FAILURE == "signal" else MemoryError)
+                    assert not s._pending_releases
+                    from metal_arrow import _context as contexts
+                    assert contexts._context is None
+                    s._prepare_library = original
+                    assert prepare_polars()[1].handle
+                '''.replace('FAILURE', repr(failure)))
+
     def test_existing_context_survives_adapter_failure_and_reentry_rejects(self):
         self.script('''
             from metal_arrow import get_context, prepare_polars
@@ -412,6 +473,9 @@ class PolarsStartupTests(unittest.TestCase):
                             os.kill(os.getpid(), signal.SIGINT)
                     def load(path=None, **keywords):
                         library = original_load(path, **keywords)
+                        if getattr(library, "_startup_test_wrapped", False):
+                            return library
+                        library._startup_test_wrapped = True
                         if not hasattr(library, "ma_buffer_release_slot"):
                             return library
                         allocate = library.ma_buffer_zeros

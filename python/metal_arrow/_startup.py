@@ -73,6 +73,13 @@ def _import_adapter():
     return importlib.import_module("metal_arrow.polars")
 
 
+def _prepare_library(library):
+    # Building typed metadata is independent of the probe. Do it while its
+    # native owner is still registered; no Context is created or published.
+    module = importlib.import_module("metal_arrow._ffi")
+    return module.load(_library=library)
+
+
 def _shared_context(library, metal_ready):
     module = importlib.import_module("metal_arrow._context")
     return module._get_context(library=library, metal_ready=metal_ready)
@@ -133,6 +140,7 @@ def prepare_polars():
                         raise RuntimeError("native startup returned no ownership token")
                 adapter = _import_adapter()
                 _check_process()
+                prepared_library = _prepare_library(library)
                 if slot.value:
                     status = _wait_probe(library, slot)
                     if status == 7:
@@ -148,7 +156,7 @@ def prepare_polars():
                 elif os.getpid() == pid:
                     _pending_releases.remove(owner)
             _check_process()
-            return adapter, _shared_context(library, ready)
+            return adapter, _shared_context(prepared_library, ready)
         finally:
             if os.getpid() == pid:
                 _active = False

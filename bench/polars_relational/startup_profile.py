@@ -130,8 +130,11 @@ def _profile(job, bootstrap_scopes):
                     startup_api_calls.append(record)
                     return result
                 return call
-            for name in ("_load_library", "_begin_probe", "_import_adapter", "_wait_probe",
-                         "_release_probe", "_shared_context"):
+            helper_names = ["_load_library", "_begin_probe", "_import_adapter", "_wait_probe",
+                            "_release_probe", "_shared_context"]
+            if hasattr(_startup, "_prepare_library"):
+                helper_names.append("_prepare_library")
+            for name in helper_names:
                 patches.enter_context(patch.object(_startup, name, startup_call(name, getattr(_startup, name))))
             setup_end = perf_counter_ns()
             profiler_setup_ms += (setup_end - setup_start) / 1e6
@@ -294,8 +297,8 @@ def run(args):
     reference_workers = set(args.reference_worker or [])
     if not startup_apis <= builds.keys() or not reference_workers <= builds.keys():
         raise ValueError("startup API/reference worker must name configured builds")
-    if startup_apis & (preparations.keys() | reference_workers):
-        raise ValueError("public startup API cannot share a preparation/reference-worker build")
+    if startup_apis & preparations.keys():
+        raise ValueError("public startup API cannot share a preparation build")
     bootstraps = {}
     for name, path in args.bootstrap_library or []:
         if name not in builds or name in bootstraps:
