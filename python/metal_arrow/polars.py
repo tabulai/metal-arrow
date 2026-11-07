@@ -16,7 +16,7 @@ import polars as pl
 import pyarrow as pa
 
 import metal_arrow as ma
-from . import _ffi
+from . import _ffi, _residency
 from ._context import get_context
 from ._polars_group import Aggregate, _run_group_stats, group_agg
 from ._polars_join import join
@@ -269,6 +269,28 @@ def _predicate_options(dtype, op, value):
                                  c.c_uint64(scalar).value)
 
 
+def _star_columns(frame, key, value):
+    if not isinstance(frame, pl.DataFrame):
+        raise TypeError("star inputs must be eager Polars DataFrames")
+    if not isinstance(key, str) or not isinstance(value, str):
+        raise TypeError("on, amount and region must be column names")
+    columns = (frame.get_column(key), frame.get_column(value))
+    for column in columns:
+        if column.dtype != pl.Int64:
+            raise TypeError(f"column {column.name!r} must have Polars Int64 dtype")
+    return columns
+
+
+def _star_outputs(region):
+    if region in ("rows", "valid", "revenue"):
+        raise pl.exceptions.DuplicateError(f"duplicate output column {region!r}")
+    return {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
+
+
+def _star_handles(context, resources, columns):
+    return [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
+
+
 def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="region_id", threshold=0):
     """Filter fact rows by amount > threshold, left join their region and group on Metal.
 
@@ -279,26 +301,104 @@ def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="regi
     in first-selected-row order. Counts use Polars' index dtype and Int64
     revenue wraps on overflow. Only the four input columns are imported.
     """
-    if not isinstance(fact, pl.DataFrame) or not isinstance(dim, pl.DataFrame):
-        raise TypeError("fact and dim must be eager Polars DataFrames")
-    if not all(isinstance(name, str) for name in (on, amount, region)):
-        raise TypeError("on, amount and region must be column names")
-    if region in ("rows", "valid", "revenue"):
-        raise pl.exceptions.DuplicateError(f"duplicate output column {region!r}")
+    columns = (*_star_columns(fact, on, amount), *_star_columns(dim, on, region))
+    outputs = _star_outputs(region)
     threshold = _integer_scalar(pl.Int64, threshold)
-    columns = (fact.get_column(on), fact.get_column(amount), dim.get_column(on), dim.get_column(region))
-    for column in columns:
-        if column.dtype != pl.Int64:
-            raise TypeError(f"column {column.name!r} must have Polars Int64 dtype")
-
     context = get_context()
     if not context.metal:
         raise ma.NativeError(_ffi.ENOTSUP, "fused_star_agg requires a Metal context")
     native = _native(context, "ma_chunked_fused_star_i64")
-    outputs = {region: "key", "rows": "len", "valid": "count", "revenue": "sum"}
     with context.lock, ExitStack() as resources:
-        handles = [_acquire(context, resources, pa.chunked_array(column), execution=_ffi.GPU) for column in columns]
+        handles = _star_handles(context, resources, columns)
         return _run_group_stats(context, resources, native, (*handles, threshold), outputs)
+
+
+class PreparedDimension:
+    """A private snapshot of two Int64 dimension columns and their validated Metal lookup.
+
+    A handle serves multiple fact frames in its creating process. Use a with
+    block or close() to release it. Changes to the source dimension are visible
+    only to subsequently prepared handles.
+    """
+
+    def __init__(self, dim, *, on="customer_id", region="region_id"):
+        columns = _star_columns(dim, on, region)
+        self._outputs = _star_outputs(region)
+        self._on = on
+        self._context = context = get_context()
+        if not context.metal:
+            raise ma.NativeError(_ffi.ENOTSUP, "prepare_dimension requires a Metal context")
+        prepare = _native(context, "ma_prepare_dimension_i64")
+        self._query = _native(context, "ma_chunked_fused_star_prepared_i64")
+        _native(context, "ma_prepared_dimension_release")
+        with context.lock, ExitStack() as resources:
+            if context.handle is None:
+                raise RuntimeError("cannot prepare a dimension in a closed context")
+            inputs = []
+            self._copied_bytes = 0
+            for column in columns:
+                handle, copied = _residency.acquire(context, pa.chunked_array(column), execution=_ffi.GPU,
+                                                     copy_always=True)
+                resources.callback(context.release, "chunked", handle)
+                inputs.append(handle)
+                self._copied_bytes += copied
+            prepared = c.c_void_p()
+            context.check(prepare(context.handle, *inputs, c.byref(prepared)))
+            self._handle = prepared.value
+            try:
+                self._finalizer = finalize(self, _release_prepared, context, "prepared_dimension", self._handle)
+            except BaseException:
+                context.release("prepared_dimension", self._handle)
+                raise
+
+    @property
+    def copied_bytes(self):
+        """Logical bytes copied into the two private dimension columns."""
+        return self._copied_bytes
+
+    def _check_open(self):
+        if self._context.pid != os.getpid():
+            raise RuntimeError("cannot use a prepared dimension in another process")
+        if not self._finalizer.alive or self._context.handle is None:
+            raise RuntimeError("prepared dimension is closed")
+        if get_context() is not self._context:
+            raise RuntimeError("prepared dimension belongs to another context")
+
+    def fused_star_agg(self, fact, *, amount="amount", threshold=0):
+        """Run the fused star query on new fact rows using this dimension's key and region names."""
+        self._check_open()
+        columns = _star_columns(fact, self._on, amount)
+        threshold = _integer_scalar(pl.Int64, threshold)
+        context = self._context
+        with context.lock, ExitStack() as resources:
+            self._check_open()
+            handles = _star_handles(context, resources, columns)
+            return _run_group_stats(context, resources, self._query, (*handles, self._handle, threshold), self._outputs)
+
+    def close(self):
+        """Release the prepared lookup and snapshots. Repeated calls are safe."""
+        self._finalizer()
+
+    def __enter__(self):
+        self._check_open()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def __reduce__(self):
+        raise TypeError("a prepared dimension cannot be copied or pickled")
+
+
+def prepare_dimension(dim, *, on="customer_id", region="region_id"):
+    """Prepare a unique-key dimension once for repeated Metal fused star queries.
+
+    Null dimension keys never match. Duplicate non-null keys fail preparation.
+    Only the named Int64 columns are imported. Each subsequent call to
+    dimension.fused_star_agg(fact, amount=..., threshold=...) imports just the
+    fact key and amount. Group ordering, null handling and sums match fused_star_agg.
+    """
+    return PreparedDimension(dim, on=on, region=region)
 
 
 def filter_where(values, column, op, value, *, execution=None):
@@ -334,13 +434,13 @@ def count_where(values, column, op, value, *, execution=None):
     return _count_chunked(key, "count_where", execution, c.byref(options))
 
 
-def _release_prepared_key(context, handle):
+def _release_prepared(context, kind, handle):
     # A child process must neither touch the parent's GPU nor acquire a lock
-    # that another thread might have held at fork. The native column retains
-    # its own context reference until release, even after Context.close().
+    # that another thread might have held at fork. The native handle keeps
+    # its context alive until release, even after Context.close().
     if context.pid == os.getpid():
         with context.lock:
-            context.release("chunked", handle)
+            context.release(kind, handle)
 
 
 def _witnessed_buffer(buffer, offset, length, owners):
@@ -428,7 +528,7 @@ class PreparedCountWhere:
             self._handle, self._copied_bytes, self._zero_copy_bytes = _import_prepared_key(
                 context, arrow_key, import_mode, immutable_owner)
             try:
-                self._finalizer = finalize(self, _release_prepared_key, context, self._handle)
+                self._finalizer = finalize(self, _release_prepared, context, "chunked", self._handle)
             except BaseException:
                 context.release("chunked", self._handle)
                 raise

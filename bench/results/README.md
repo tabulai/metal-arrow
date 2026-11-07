@@ -14,6 +14,9 @@ intermediate frames. It reports first-use input import, repeated latency and pea
 The [fused input-import benchmark](polars-relational/m4-max-2026-11-06-fused-import.md)
 measures copying ordinary mutable inputs into reused Metal buffers and checks repeat wins
 against both earlier Metal paths and stock Polars.
+The [prepared dimension benchmark](polars-relational/m4-max-2026-11-06-prepared-dimension.md)
+measures how many fresh fact frames amortize one dimension snapshot and index,
+including startup and preparation, against PR #11 and stock Polars.
 
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline

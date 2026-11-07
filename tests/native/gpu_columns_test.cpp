@@ -16,6 +16,7 @@
 #include <random>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/wait.h>
 
 namespace {
 std::mt19937_64 rng(20261022);
@@ -1533,6 +1534,32 @@ void large_integer_snapshot(ma_context* ctx) {
     check_large_integer_snapshot(ctx, true);
 }
 
+void prepared_dimension_fork_guard(ma_context* ctx) {
+    Fixture type("l", 0, {nullptr, nullptr});
+    ma_chunked_column* empty = nullptr;
+    CHECK(ma_chunked_create(ctx, &type.schema, nullptr, 0, &empty) == MA_OK);
+    ma_prepared_dimension* dimension = nullptr;
+    CHECK(ma_prepare_dimension_i64(ctx, empty, empty, &dimension) == MA_OK);
+    ma_chunked_release(empty);
+    const auto child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        alarm(5);
+        // A new context avoids the inherited-context guard and exercises the
+        // prepared handle's own PID guard before touching any Metal resource.
+        auto* fresh = gpu_context(MA_BUFFER_CPU);
+        ma_column* outputs[4]{};
+        CHECK(ma_chunked_fused_star_prepared_i64(fresh, nullptr, nullptr, dimension, 0,
+                                                 outputs, outputs+1, outputs+2, outputs+3) == MA_ESTATE);
+        ma_prepared_dimension_release(dimension);
+        ma_context_release(fresh);
+        _exit(0);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    ma_prepared_dimension_release(dimension);
+}
+
 void immutable_integer_import() {
     auto* ctx = gpu_context();
     const size_t page = static_cast<size_t>(getpagesize());
@@ -1631,6 +1658,7 @@ int main() {
     predicate_count_budget();
     large_integer_snapshot(ctx);
     immutable_integer_import();
+    prepared_dimension_fork_guard(ctx);
     ma_context_release(ctx);
     std::printf("Column GPU routes matched the native CPU routes in %llu comparisons\n",
                 static_cast<unsigned long long>(comparisons));

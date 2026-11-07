@@ -11,6 +11,7 @@ extern "C" {
 typedef struct ma_column ma_column;
 typedef struct ma_chunked_column ma_chunked_column;
 typedef struct ma_table ma_table;
+typedef struct ma_prepared_dimension ma_prepared_dimension;
 #define MA_ARROW_ABI_VERSION 1u
 #define MA_ARROW_MAX_CHUNKS 1048576u
 
@@ -327,6 +328,24 @@ ma_status ma_chunked_fused_star_i64(ma_context*, const ma_chunked_column* fact_k
                                     const ma_chunked_column* region, int64_t threshold,
                                     ma_column** group_keys, ma_column** row_counts,
                                     ma_column** valid_counts, ma_column** sums);
+/* Build the fused star's Metal dimension index once, checking all non-null
+ * keys for uniqueness at preparation. The returned handle retains both input
+ * columns and their context. Their data and validity buffers must remain
+ * immutable through release, including any exported or borrowed aliases. For
+ * a source that may later change, import its columns with MA_COPY_ALWAYS
+ * before preparation. Index storage is charged to the context for the lifetime
+ * of the handle. Failure leaves *out untouched. */
+ma_status ma_prepare_dimension_i64(ma_context*, const ma_chunked_column* dim_keys,
+                                   const ma_chunked_column* region, ma_prepared_dimension** out);
+void ma_prepared_dimension_release(ma_prepared_dimension*);
+/* Run ma_chunked_fused_star_i64 against the retained dimension with the same
+ * semantics and output order. The facts and prepared handle must belong to the
+ * calling context and process. The handle can be reused across queries, even
+ * after a failed call. The caller must keep it alive throughout each call. */
+ma_status ma_chunked_fused_star_prepared_i64(ma_context*, const ma_chunked_column* fact_keys,
+                                             const ma_chunked_column* amount, const ma_prepared_dimension*,
+                                             int64_t threshold, ma_column** group_keys, ma_column** row_counts,
+                                             ma_column** valid_counts, ma_column** sums);
 /* Count valid key rows satisfying the same integer comparison. Only the key
  * column is needed; empty inputs return zero. Output is published on success.
  * The forced GPU route supports fewer than 2^32 rows. */

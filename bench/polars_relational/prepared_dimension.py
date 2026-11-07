@@ -1,0 +1,237 @@
+"""Measure cumulative time for successive fresh fact frames sharing one dimension."""
+import argparse
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import platform
+import random
+from statistics import median
+import subprocess
+import sys
+from time import perf_counter_ns
+
+from bench.polars_relational.baseline import MANIFEST, ROOT, environment, native_counters, source_hashes
+
+MODULE = "bench.polars_relational.prepared_dimension"
+MODES = ("stock", "pr11", "prepared")
+
+
+def oracle_bank(job):
+    from bench.polars_relational import fixture
+
+    facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
+    fixture.assert_disjoint_facts(facts)
+    bank = []
+    for i, fact in enumerate(facts):
+        oracle = fixture.build_oracle(job["size"], fact, dim, frozen=i == 0)
+        bank.append({**oracle.summary(), "star_rows": oracle.star_rows})
+    if len({r["input_sha256"]["fact"]["customer_id"] for r in bank}) != len(bank):
+        raise AssertionError("fact sequences must have distinct inputs")
+    return bank
+
+
+def worker(job):
+    from bench.polars_relational import fixture, queries
+
+    facts, dim = fixture.make_fact_sequence(job["size"], job["batches"], job["fact_seed"])
+    mode = job["mode"]
+    if "metal_arrow" in sys.modules:
+        raise RuntimeError("adapter imported before timed interval")
+    results, marks = [], []
+    handle = None
+    start = perf_counter_ns()
+    if mode != "stock":
+        import metal_arrow.polars as adapter
+        from metal_arrow._context import get_context
+        get_context()
+    initialized = perf_counter_ns()
+    if mode == "prepared":
+        handle = adapter.prepare_dimension(dim)
+    ready = perf_counter_ns()
+    for fact in facts:
+        if mode == "stock":
+            result = queries.run_stock(fact, dim, "star", "lazy")
+        elif mode == "pr11":
+            result = adapter.fused_star_agg(fact, dim).sort("region_id", nulls_last=True)
+        else:
+            result = handle.fused_star_agg(fact).sort("region_id", nulls_last=True)
+        results.append(result)
+        marks.append(perf_counter_ns())
+
+    sample = {"startup_ms": (initialized - start) / 1e6, "prepare_ms": (ready - initialized) / 1e6,
+              "cumulative_ms": [(end - start) / 1e6 for end in marks],
+              "query_ms": [(end - begin) / 1e6 for begin, end in zip([ready, *marks[:-1]], marks)]}
+    if handle is not None:
+        sample["dimension_copy_bytes"] = handle.copied_bytes
+        before_close = perf_counter_ns()
+        handle.close()
+        sample["close_ms"] = (perf_counter_ns() - before_close) / 1e6
+    if mode == "stock":
+        if "metal_arrow" in sys.modules:
+            raise AssertionError("stock process loaded the adapter")
+    else:
+        if Path(adapter.__file__).resolve().parents[1] != Path(os.environ["PYTHONPATH"]):
+            raise AssertionError("worker loaded the wrong adapter")
+        counters = native_counters()
+        n = len(facts)
+        expected_dispatches = n + 1 if mode == "prepared" else 2 * n
+        if counters["gpu_dispatches"] != expected_dispatches:
+            raise AssertionError(f"unexpected dispatch count: {counters}")
+        if job["size"] == "16M":
+            expected_bytes = 270_532_610 * n + 33_554_432 * (1 if mode == "prepared" else n)
+            if counters["input_copy_bytes"] != expected_bytes:
+                raise AssertionError(f"unexpected input copy: {counters}")
+        sample["native_counters"] = counters
+
+    fixture.assert_disjoint_facts(facts)
+    verified = []
+    for rows, frame in zip(job["expected_rows"], results, strict=True):
+        oracle = fixture.Oracle({}, list(map(tuple, rows)), [], "")
+        verified.append(oracle.verify("star", frame)["output_sha256"])
+    sample["verified_star_sha256"] = verified
+    return sample
+
+
+def retained_memory(job):
+    """Separate worker so allocation diagnostics never run between timed queries."""
+    import ctypes as c
+    from bench.polars_relational import fixture
+    import metal_arrow.polars as adapter
+    from metal_arrow import _ffi
+    from metal_arrow._context import get_context
+
+    fact, dim = fixture.make_frames(job["size"])
+    ctx = get_context()
+
+    def snapshot():
+        info = _ffi.MemoryInfo(c.sizeof(_ffi.MemoryInfo), 1)
+        ctx.check(ctx.lib.ma_context_memory_info(ctx.handle, c.byref(info)))
+        return {name: getattr(info, name) for name in ("owned_bytes", "cached_bytes", "total_bytes", "peak_bytes")}
+
+    samples = {"before": snapshot()}
+    with adapter.prepare_dimension(dim) as handle:
+        samples["prepared"] = snapshot()
+        samples["prepare_counters"] = native_counters()
+        result = handle.fused_star_agg(fact).sort("region_id", nulls_last=True)
+        samples["query_counters"] = native_counters()
+        del result
+    samples["closed"] = snapshot()
+    if samples["before"]["owned_bytes"] != samples["closed"]["owned_bytes"]:
+        raise AssertionError("prepared dimension or result leaked live owned bytes")
+    return samples
+
+
+def child(python, env, action, job=None):
+    proc = subprocess.run([python, "-B", "-m", MODULE, action], cwd=ROOT, env=env,
+                          input=json.dumps(job), text=True, capture_output=True)
+    if proc.returncode:
+        raise RuntimeError(f"{python} {action} {job.get('mode', '') if job else ''} failed\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+def summarize(samples, batches):
+    versions = sorted({r["version"] for r in samples})
+    result = {}
+    for version in versions:
+        by_mode = {mode: sorted((s for s in samples if s["mode"] == mode and s["version"] == version),
+                                key=lambda s: s["block"]) for mode in MODES}
+        prefixes = []
+        for i in range(batches):
+            times = {mode: [s["cumulative_ms"][i] for s in rows] for mode, rows in by_mode.items()}
+            wins = {ref: sum(a < b for a, b in zip(times["prepared"], times[ref], strict=True))
+                    for ref in ("stock", "pr11")}
+            prefixes.append({"queries": i + 1, "median_ms": {m: median(v) for m, v in times.items()},
+                             "prepared_wins": wins})
+        break_even = {}
+        for ref in ("stock", "pr11"):
+            faster = [p["median_ms"]["prepared"] < p["median_ms"][ref] for p in prefixes]
+            break_even[ref] = next((i + 1 for i in range(batches) if all(faster[i:])), None)
+        result[version] = {"prefixes": prefixes, "sustained_median_break_even": break_even}
+    return result
+
+
+def provenance(tree, library):
+    return {"git_head": subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip(),
+            "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+            "adapter_sha256": {str(p.relative_to(tree)): hashlib.sha256(p.read_bytes()).hexdigest()
+                               for p in sorted((tree / "python/metal_arrow").glob("*.py"))}}
+
+
+def run(args):
+    if min(args.blocks, args.batches, args.threads) < 1:
+        raise ValueError("blocks, batches and threads must be positive")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("POLARS_", "MA_"))}
+    env.update(POLARS_MAX_THREADS=str(args.threads), PYTHONNOUSERSITE="1")
+    env.pop("PYTHONPATH", None)
+    roots = {"prepared": ROOT, "pr11": args.reference_tree.resolve(strict=True)}
+    libs = {"prepared": args.library.resolve(strict=True), "pr11": args.reference_library.resolve(strict=True)}
+    envs = {"stock": env, **{m: {**env, "PYTHONPATH": str(tree / "python"), "MA_LIBRARY": str(libs[m])}
+                             for m, tree in roots.items()}}
+    base = {"size": args.size, "batches": args.batches, "fact_seed": args.fact_seed}
+    sources = source_hashes(json.loads(MANIFEST.read_text()))
+    sources[str(Path(__file__).relative_to(ROOT))] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    report = {**base, "blocks": args.blocks, "host": args.host, "platform": platform.platform(),
+              "utc_start": datetime.now(timezone.utc).isoformat(), "schedule_seed": args.seed,
+              "source_sha256": sources, "native_builds": {m: provenance(t, libs[m]) for m, t in roots.items()},
+              "versions": {}, "samples": []}
+    pythons = {}
+    for exe in args.python:
+        python = os.path.abspath(exe)
+        info = child(python, env, "--environment")
+        version = info["polars"]
+        if version in pythons or info["threads"] != args.threads:
+            raise ValueError("duplicate Polars version or incorrect thread count")
+        pythons[version] = python
+        report["versions"][version] = info
+        for tree in roots.values():
+            subprocess.run([python, "-m", "compileall", "-q", "-f", "--invalidation-mode", "timestamp",
+                            str(tree / "python/metal_arrow")], env=env, check=True)
+        bank = child(python, env, "--oracle", base)
+        if report.setdefault("oracle", bank) != bank:
+            raise AssertionError("oracle or inputs differ between wheels")
+
+    rng = random.Random(args.seed)
+    rows = [r["star_rows"] for r in report["oracle"]]
+    for block in range(1, args.blocks + 1):
+        jobs = list(itertools.product(pythons, MODES))
+        rng.shuffle(jobs)
+        for version, mode in jobs:
+            sample = child(pythons[version], envs[mode], "--worker", {**base, "mode": mode, "expected_rows": rows})
+            report["samples"].append({"block": block, "version": version, "mode": mode, **sample})
+        print(f"Verified block {block}/{args.blocks}", file=sys.stderr, flush=True)
+    report["summary"] = summarize(report["samples"], args.batches)
+    report["retained_memory"] = {v: child(p, envs["prepared"], "--memory", base) for v, p in pythons.items()}
+    report["utc_end"] = datetime.now(timezone.utc).isoformat()
+    data = (json.dumps(report, indent=2) + "\n").encode()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(gzip.compress(data, mtime=0) if args.out.suffix == ".gz" else data)
+
+
+def main():
+    actions = {"--environment": lambda _: environment(), "--oracle": oracle_bank,
+               "--worker": worker, "--memory": retained_memory}
+    if len(sys.argv) == 2 and sys.argv[1] in actions:
+        print(json.dumps(actions[sys.argv[1]](json.load(sys.stdin))))
+        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--python", action="append", required=True)
+    parser.add_argument("--library", type=Path, required=True)
+    parser.add_argument("--reference-tree", type=Path, required=True)
+    parser.add_argument("--reference-library", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--size", choices=("smoke", "1M", "16M", "64M"), default="16M")
+    parser.add_argument("--batches", type=int, default=8)
+    parser.add_argument("--blocks", type=int, default=20)
+    parser.add_argument("--threads", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=20261106)
+    parser.add_argument("--fact-seed", type=int, default=20261108)
+    parser.add_argument("--host", default=platform.node())
+    run(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()
