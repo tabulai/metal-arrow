@@ -18,7 +18,7 @@ _lock = threading.RLock()
 _entries = OrderedDict()  # (context, object id) -> (weak reference, native handle, logical bytes)
 _bytes = 0
 stats = {"hits": 0, "misses": 0, "imported_bytes": 0, "unregistered_imports": 0,
-         "native_hit_bytes": 0, "registered": 0, "evictions": 0}
+         "native_hit_bytes": 0, "zero_copy_bytes": 0, "registered": 0, "evictions": 0}
 
 
 def _budget():
@@ -74,11 +74,17 @@ def acquire(context, chunked, *, execution=None, copy_always=False):
     else:
         snapshot = partial(context.import_array, execution=execution, copy_always=copy_always)
         handle, copied = context.import_chunked(chunked, import_array=snapshot)
+    record_import(copied)
+    return handle, copied
+
+
+def record_import(copied, borrowed=0):
+    """Count a successful column import and its logical copied and witnessed bytes."""
     with _lock:
         stats["misses"] += 1
         stats["unregistered_imports"] += 1
         stats["imported_bytes"] += copied
-    return handle, copied
+        stats["zero_copy_bytes"] += borrowed
 
 
 def export(context, handle, pa_type):
