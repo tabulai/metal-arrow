@@ -340,6 +340,22 @@ ma_status ma_cpu_segment_reduce(ma_context*, const ma_fixed_width_view* offsets,
                                 const ma_segment_reduce_options*, ma_execution,
                                 ma_fixed_width_result* out);
 
+/* Native CPU finisher for a grouped row order. offsets and optional positions
+ * are unsigned 4/8-byte views without validity. Each nondecreasing offset
+ * pair selects positions in [begin,end); NULL positions selects source rows
+ * directly. Only positions in this interval must index a source row; rows may
+ * repeat. Source width 4 denotes int32, width 8 denotes float64. Nulls and
+ * NaNs are skipped. At least one distinct output is required, both float64.
+ * Median is null with no observations; its even case averages the two middle
+ * values, with negative zero ordered before positive zero. Sample stddev uses
+ * n-1 and is null for fewer than two observations. An infinite observation
+ * in a defined stddev or opposite infinities in a median midpoint produce a
+ * valid quiet NaN. Missing outputs have zero payload. Only CPU/AUTO execute
+ * the finisher; callers may compute the positions and offsets on the GPU. */
+ma_status ma_cpu_segment_median_stddev(ma_context*, const ma_fixed_width_view* offsets,
+                                      const ma_fixed_width_view* positions, const ma_fixed_width_view* values,
+                                      ma_execution, ma_fixed_width_result* median, ma_fixed_width_result* stddev);
+
 /* One slot per nonnegative group code. For an observed group, first is its
  * zero-based first source row. Vacant slots have zero in every field. */
 typedef struct ma_group_reduce_slot {

@@ -198,13 +198,16 @@ Arrow output. The [Q2 and Q8 import benchmark](bench/results/h2o-q2-q8-pandas-m1
 compares the pandas conversion paths before and after this change.
 
 For one categorical key and an int32 measure, `group_sum` also accepts a
-single column name. Use `group_aggregate` to request several sums, means or
-row counts in one call and share the grouping work across measures.
+single column name. Use `group_aggregate` to share grouping work across
+sums, means, row counts, medians and sample standard deviations.
 
 ```python
 totals = ma.group_sum(frame, "id1", "v1", execution="gpu", output="pandas")
 summary = ma.group_aggregate(frame, "id3", {"v1": ("v1", "sum"), "v3": ("v3", "mean")},
                              execution="gpu", output="pandas")
+q6 = ma.group_aggregate(frame, ["id4", "id5"],
+                        {"v3_median": ("v3", "median"), "v3_std": ("v3", "std")},
+                        execution="gpu", output="pandas")
 ```
 
 For multiple keys, pass their names as a list. Each call snapshots the selected
@@ -218,8 +221,15 @@ sizes, and first-row positions together. The CPU adds each group’s float64
 values using the same 64-position blocks and pairwise tree as the segmented
 reducer. The [paired fusion benchmark](bench/results/h2o-fused-q1-q4-q5-m1-ultra-2026-11-06/README.md)
 compares Q1, Q4 and Q5 with the previous kernels. The
-[full H2O results on the merged version](#h2o-group-by-benchmarks-on-m1-ultra)
-cover all eight supported group-by queries.
+[H2O benchmark results](#h2o-group-by-benchmarks-on-m1-ultra)
+compare these pandas operations with DuckDB and PyArrow.
+
+For `median` and `std`, Metal can group the keys on the GPU. A native CPU
+reducer works on groups in parallel and computes both statistics from the
+same observations. The median averages the two middle values for even
+counts. Both operations skip nulls and NaNs and return float64. A group with
+no observations has a null median, and `std` requires at least two
+observations because it uses the sample denominator (`n - 1`).
 
 For H2O Q7, compute the maximum of one int32 column minus the minimum of
 another in a single pass over the rows:

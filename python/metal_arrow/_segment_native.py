@@ -38,6 +38,30 @@ def _gather(call, values, order):
     return _out(call, call.lib.ma_cpu_gather, c.byref(values), c.byref(order))
 
 
+def segment_statistics(call, column, buffer, bounds, positions, restore, requested):
+    """Compute both statistics over the same groups and detached measure."""
+    width = column.type.bit_width // 8
+    if buffer:
+        view = _view(buffer, len(column), width)
+    else:
+        dtype = np.dtype(column.type.to_pandas_dtype())
+        values = np.frombuffer(column.buffers()[1], dtype, count=len(column), offset=column.offset * width)
+        valid = column.is_valid().to_numpy(zero_copy_only=False) if column.null_count else None
+        view = call.view(values, valid)
+    results = {op: f.FixedWidthResult() for op in requested}
+    outputs = [c.byref(results[op]) if op in results else None for op in ("median", "std")]
+    call.check(call.lib.ma_cpu_segment_median_stddev(call.handle, c.byref(bounds), c.byref(positions),
+                                                     c.byref(view), f.CPU, *outputs))
+    for result in results.values():
+        call.keep(result.values, result.validity)
+    arrays = {}
+    for op, result in results.items():
+        values = call.read(result.values, np.float64)[restore]
+        valid = call.read_validity(result.validity, result.length)
+        arrays[op] = pa.array(values, mask=None if valid is None else ~valid[restore])
+    return arrays
+
+
 def single_reductions(context, execution, key, key_name, snapshots, specs, buffers):
     """Return first representatives and aggregate arrays for a non-null fixed-width key."""
     n = len(key)

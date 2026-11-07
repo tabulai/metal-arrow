@@ -296,6 +296,9 @@ def load(path=None):
         "ma_table_dictionary_decode": [v, v, p(c.c_int64), c.c_int64, c.c_int, p(v)],
     }
     # Selection benchmarks also load archived libraries from earlier prototypes.
+    if hasattr(lib, "ma_cpu_segment_median_stddev"):
+        signatures["ma_cpu_segment_median_stddev"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
+                                                     c.c_int, p(FixedWidthResult), p(FixedWidthResult)]
     if hasattr(lib, "ma_group_reduce_i32x2_f64"):
         signatures["ma_group_reduce_i32x2_f64"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
                                                     p(FixedWidthView), c.c_uint32, c.c_int, p(v)]

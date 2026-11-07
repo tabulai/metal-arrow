@@ -1,4 +1,4 @@
-"""Grouped sum, mean and size over stable, fixed-width native sort permutations."""
+"""Grouped reductions over stable, fixed-width native sort permutations."""
 import ctypes as c
 from collections.abc import Mapping
 from contextlib import ExitStack
@@ -11,7 +11,7 @@ from . import _ffi as f, _residency, primitives
 from ._context import NativeError, execution_route, get_context
 from ._pandas_segment import project_pandas
 from ._fused_group import fused_reductions
-from ._segment_native import retain_values, single_reductions
+from ._segment_native import retain_values, segment_statistics, single_reductions
 from .relational import _category_codes, _index, _table
 
 
@@ -24,8 +24,8 @@ def _spec(by, aggregates):
     specs = {}
     for name, pair in aggregates.items():
         if (not isinstance(name, str) or name in keys or not isinstance(pair, (tuple, list)) or len(pair) != 2
-                or not isinstance(pair[0], str) or pair[1] not in ("sum", "mean", "size")):
-            raise ValueError("each aggregate needs a distinct output name and a (column, sum/mean/size) pair")
+                or not isinstance(pair[0], str) or pair[1] not in ("sum", "mean", "size", "median", "std")):
+            raise ValueError("each aggregate needs a distinct output name and a (column, sum/mean/size/median/std) pair")
         specs[name] = tuple(pair)
     return keys, specs
 
@@ -195,6 +195,8 @@ def _result_key(source_type, physical, labels, representatives):
 
 
 def _singleton_result(array, representatives, op):
+    if op == "std":
+        return pa.nulls(len(array) if representatives is None else len(representatives), type=pa.float64())
     values = _take(array, representatives)
     if values.type == pa.float64():
         missing = pc.is_nan(values)
@@ -225,20 +227,29 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
     """Aggregate observed key tuples in first-appearance order.
 
     Supply a key name or list of names and a mapping from output names to
-    (column, "sum"/"mean"/"size") pairs. Keys may be signed int32, strings
-    or string dictionaries. Measures are int32 or float64. Drop rows with a
-    missing key; skip nulls and NaNs independently in sums and means. Size
-    counts rows. An all-missing sum is zero and an all-missing mean is null.
-    Integer sums widen to int64 and means return float64. Both routes support
-    fewer than 2**32 rows. For dense nonnegative int32 keys, Metal can fuse
+    (column, operation) pairs. Operations are sum, mean, size, median and std.
+    Keys may be signed int32, strings or string dictionaries. Measures are
+    int32 or float64. Rows with a missing key are dropped. Reductions skip
+    nulls and NaNs independently. Size counts all rows in the group.
+    An all-missing sum is zero and an all-missing mean is null.
+    Median is exact, averaging the middle pair for even counts. Std is the
+    sample standard deviation (ddof=1), null for fewer than two observations.
+    All-missing medians are null. Median, std and mean return float64.
+    Integer sums widen to int64. Both routes support fewer than 2**32 rows.
+    For dense nonnegative int32 keys, Metal can fuse
     the counts and two int32 sums when a float64 sum or mean is also needed.
-    The CPU combines float64 values in their original positional reduction
-    tree. Other layouts use the segmented path. Choose output="pandas" for a
+    Float64 sums use the original positional reduction tree on the CPU.
+    The CPU gathers each group's observations once for median and std.
+    Choose output="pandas" for a
     DataFrame or keep the default Arrow Table.
     """
     if output not in ("arrow", "pandas"):
         raise ValueError("output must be 'arrow' or 'pandas'")
     keys, specs = _spec(by, aggregates)
+    stats = {}
+    for name, op in specs.values():
+        if op in ("median", "std"):
+            stats.setdefault(name, set()).add(op)
     measures = list(dict.fromkeys(name for name, _ in specs.values()))
     projected = project_pandas(table, keys, measures)
     source = projected if projected is not None else _table(table)
@@ -250,11 +261,13 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
             raise TypeError("measures must be int32 or float64")
     context = get_context()
     execution_route(context, execution)
+    if stats and not hasattr(context.lib, "ma_cpu_segment_median_stddev"):
+        raise NativeError(f.ENOTSUP, "grouped median and std require a native library with segment statistics")
     with context.lock, ExitStack() as lifetime:
         buffers = {}
 
         def capture(name):
-            if len(keys) == 1 and hasattr(context.lib, "ma_column_get_values_buffer"):
+            if (len(keys) == 1 or name in stats) and hasattr(context.lib, "ma_column_get_values_buffer"):
                 def retain(chunked):
                     buffers[name] = retain_values(context, chunked, lifetime)
                 return retain
@@ -266,7 +279,7 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
                      else _snapshot(context, selected[name], capture(name)) for name in measures}
         physical = [column for column, _ in key_data]
         direct = None
-        if len(keys) == 1:
+        if len(keys) == 1 and not stats:
             args = (context, execution, physical[0], keys[0], snapshots, specs, buffers)
             direct = fused_reductions(*args)
             if direct is None:
@@ -300,12 +313,22 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
                   for name, (col, labels) in zip(keys, key_data)]
         fields = [source.schema.field(name).with_type(array.type).with_nullable(False)
                   for name, array in zip(keys, arrays)]
+        statistics = {}
+        if stats and order is not None:
+            with primitives._Call(context, "cpu") as groups:
+                bounds, positions = groups.view(offsets), groups.view(order)
+                for name, requested in stats.items():
+                    with primitives._Call(context, "cpu") as measure:
+                        statistics[name] = segment_statistics(measure, _one(snapshots[name]), buffers.get(name),
+                                                              bounds, positions, restore, requested)
         reduced = {}
         for out, (name, op) in specs.items():
             if op == "size":
                 result = pa.array(counts)
             elif order is None:
                 result = _singleton_result(_one(snapshots[name]), representatives, op)
+            elif op in ("median", "std"):
+                result = statistics[name][op]
             else:
                 if name not in reduced:
                     reduced[name] = _reduce(_one(snapshots[name]), order, offsets, restore, counts, context, execution)
@@ -317,7 +340,7 @@ def group_aggregate(table, by, aggregates, *, execution=None, output="arrow"):
                     np.divide(sums, n, out=means, where=n != 0)
                     result = pa.array(means, mask=n == 0)
             arrays.append(result)
-            fields.append(pa.field(out, result.type, nullable=op == "mean"))
+            fields.append(pa.field(out, result.type, nullable=op in ("mean", "median", "std")))
     return _finish(source, fields, arrays, output)
 
 

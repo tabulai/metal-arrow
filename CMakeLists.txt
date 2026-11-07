@@ -27,7 +27,7 @@ endif()
 add_library(macore SHARED src/runtime/storage.cpp src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
   src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
   src/column/selection.cpp src/column/predicate.cpp src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
-  src/runtime/dense_group_reduce.cpp
+  src/runtime/dense_group_reduce.cpp src/cpu/segment_stats.cpp
   src/column/encode.cpp src/column/relational_join.cpp src/column/relational_group.cpp)
 add_library(metal_arrow::core ALIAS macore)
 set_target_properties(macore PROPERTIES OUTPUT_NAME metalarrow)
