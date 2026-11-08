@@ -449,6 +449,71 @@ static ma_column_info chunk_info(ma_chunked_column* collection, int64_t index) {
     ma_column_release(chunk);
     return result;
 }
+static void counted_stream_import_contract() {
+    auto* ctx = context();
+    for (bool empty : {false, true}) {
+        Producer producer;
+        if (!empty) producer.chunks = {{}, {1, 2}, {}, {3}, {}};
+        auto input = stream(producer);
+        ma_chunked_column* result = nullptr;
+        uint64_t copied = 0xabcdef;
+        CHECK(ma_chunked_import_stream_with_copy_count(ctx, &input, nullptr, &result, &copied) == MA_OK);
+        CHECK(copied == (empty ? 0u : 24u));
+        CHECK(info(result).num_chunks == (empty ? 0 : 5));
+        CHECK(producer.array_releases == (empty ? 0 : 5) && producer.schema_releases == 1);
+        CHECK(input.release && producer.stream_releases == 0);
+        uint64_t summed = 0;
+        for (int64_t i = 0; i < info(result).num_chunks; ++i) summed += chunk_info(result, i).copied_bytes;
+        CHECK(copied == summed);
+        input.release(&input);
+        ma_chunked_release(result);
+        CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).reserved_bytes == 0);
+    }
+    // Invalid output locations fail before touching the producer.
+    Producer invalid;
+    invalid.chunks = {{1}};
+    auto input = stream(invalid);
+    auto* unchanged = reinterpret_cast<ma_chunked_column*>(uintptr_t(1));
+    uint64_t count = 0xabcdef;
+    CHECK(ma_chunked_import_stream_with_copy_count(ctx, &input, nullptr, nullptr, &count) == MA_EINVAL);
+    CHECK(ma_chunked_import_stream_with_copy_count(ctx, &input, nullptr, &unchanged, nullptr) == MA_EINVAL);
+    CHECK(ma_chunked_import_stream_with_copy_count(ctx, &input, nullptr, &unchanged,
+        reinterpret_cast<uint64_t*>(&unchanged)) == MA_EINVAL);
+    CHECK(unchanged == reinterpret_cast<ma_chunked_column*>(uintptr_t(1)) && count == 0xabcdef);
+    CHECK(invalid.schema_calls == 0 && invalid.next_calls == 0);
+    input.release(&input);
+
+    // Even after an earlier chunk copied successfully, neither output changes.
+    for (int failure = 0; failure < 5; ++failure) {
+        Producer producer;
+        producer.chunks = {{1, 2}, {}, {3, 4}};
+        auto source = stream(producer);
+        auto limits = options(10, 10);
+        ma_status expected = MA_EOOM;
+        if (failure == 0) limits.max_rows = 3;
+        else if (failure == 1) limits.max_chunks = 1;
+        else if (failure == 2) { producer.fail_next_at = 1; expected = MA_EBACKEND; }
+        else if (failure == 3) { producer.fail_schema = 1; expected = MA_EBACKEND; }
+        else { limits.reserved[0] = 1; expected = MA_EINVAL; }
+        CHECK(ma_chunked_import_stream_with_copy_count(ctx, &source, &limits, &unchanged, &count) == expected);
+        CHECK(unchanged == reinterpret_cast<ma_chunked_column*>(uintptr_t(1)) && count == 0xabcdef);
+        CHECK(source.release && producer.stream_releases == 0);
+        CHECK(producer.array_releases == static_cast<int>(producer.cursor));
+        CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).reserved_bytes == 0);
+        source.release(&source);
+    }
+    ma_context_release(ctx);
+    auto* tight = context(1);
+    Producer budget;
+    budget.chunks = {{1, 2}};
+    auto limited = stream(budget);
+    CHECK(ma_chunked_import_stream_with_copy_count(tight, &limited, nullptr, &unchanged, &count) == MA_EOOM);
+    CHECK(unchanged == reinterpret_cast<ma_chunked_column*>(uintptr_t(1)) && count == 0xabcdef);
+    CHECK(budget.array_releases == 1 && budget.schema_releases == 1 && !budget.stream_releases);
+    CHECK(memory(tight).owned_bytes == 0 && memory(tight).reserved_bytes == 0);
+    limited.release(&limited);
+    ma_context_release(tight);
+}
 // Each chunk of an exported stream is recognized on its own: the context's own
 // exports come back without copies (also under NEVER); another context copies.
 static void own_stream_reimport_is_zero_copy() {
@@ -464,13 +529,16 @@ static void own_stream_reimport_is_zero_copy() {
     schema.release(&schema);
     for (auto* chunk : chunks) ma_column_release(chunk);
     const auto before = memory(ctx);
-    for (const uint32_t policy : {MA_COPY_AUTO, MA_COPY_NEVER}) {
+    for (const bool counted : {false, true}) for (const uint32_t policy : {MA_COPY_AUTO, MA_COPY_NEVER}) {
         ArrowArrayStream exported{};
         CHECK(ma_chunked_export_stream(collection, &exported) == MA_OK);
         auto limits = options(10, 10);
         limits.copy_policy = policy;
         ma_chunked_column* again = nullptr;
-        CHECK(ma_chunked_import_stream(ctx, &exported, &limits, &again) == MA_OK);
+        uint64_t copied = 0xabcdef;
+        CHECK((counted ? ma_chunked_import_stream_with_copy_count(ctx, &exported, &limits, &again, &copied)
+                       : ma_chunked_import_stream(ctx, &exported, &limits, &again)) == MA_OK);
+        CHECK(copied == (counted ? 0u : 0xabcdefu));
         exported.release(&exported);
         CHECK(info(again).length == 4 && info(again).num_chunks == 3);
         for (int64_t index = 0; index < 3; ++index) CHECK(chunk_info(again, index).copied_bytes == 0);
@@ -499,7 +567,9 @@ static void own_stream_reimport_is_zero_copy() {
     CHECK(ma_chunked_export_stream(collection, &exported) == MA_OK);
     limits.copy_policy = MA_COPY_AUTO;
     ma_chunked_column* copied = nullptr;
-    CHECK(ma_chunked_import_stream(other, &exported, &limits, &copied) == MA_OK);
+    uint64_t copied_bytes = 0;
+    CHECK(ma_chunked_import_stream_with_copy_count(other, &exported, &limits, &copied, &copied_bytes) == MA_OK);
+    CHECK(copied_bytes == 32);
     exported.release(&exported);
     CHECK(chunk_info(copied, 0).copied_bytes == 24 && chunk_info(copied, 2).copied_bytes == 8);
     ma_chunked_release(copied);
@@ -514,6 +584,7 @@ int main() {
     strict_schema_and_zero_chunks();
     stream_snapshot_and_limits();
     failure_cleanup_and_error_lifetime();
+    counted_stream_import_contract();
     own_stream_reimport_is_zero_copy();
     cumulative_overflow_and_fork();
     std::puts("S1 chunk collections and Arrow streams: ownership, empties, bounds, rollback and fork guards passed");

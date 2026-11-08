@@ -224,4 +224,22 @@ ma_status ma_chunked_import_stream(ma_context* context, ArrowArrayStream* stream
         *out = ma::detail::import_stream_chunks(context, stream, options, false).release();
     });
 }
+ma_status ma_chunked_import_stream_with_copy_count(ma_context* context, ArrowArrayStream* stream,
+                                   const ma_arrow_import_options* options, ma_chunked_column** out,
+                                   uint64_t* copied_bytes) {
+    return ma::detail::api(context, [&] {
+        if (!out || !copied_bytes || static_cast<void*>(out) == static_cast<void*>(copied_bytes))
+            throw Error(MA_EINVAL, "stream import requires distinct output locations");
+        auto result = ma::detail::import_stream_chunks(context, stream, options, false);
+        uint64_t total = 0;
+        for (const auto& chunk : result->chunks) {
+            if (chunk->copied_bytes > std::numeric_limits<uint64_t>::max() - total)
+                throw Error(MA_EOVERFLOW, "stream copied byte count exceeds uint64");
+            total += chunk->copied_bytes;
+        }
+        // No fallible work remains: publish the accounting and owner together.
+        *copied_bytes = total;
+        *out = result.release();
+    });
+}
 } // extern C

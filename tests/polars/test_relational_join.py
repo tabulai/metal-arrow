@@ -493,6 +493,201 @@ class PolarsRelationalJoinTests(unittest.TestCase):
                 self.assertTrue(all(inputs))
                 assert_frame_equal(mp.join(left, right, "id", how="semi", execution=route), expected, check_exact=True)
 
+    def test_membership_stream_bypasses_python_chunk_imports_and_counts_copies(self):
+        import ctypes as c
+        from metal_arrow import _polars_join as joins
+        native = self.context.lib.ma_chunked_import_stream_with_copy_count
+        left = pl.concat([frame([99, 1, None], "fact"), frame([2, 1, 3], "fact")], rechunk=False).slice(1)
+        right = pl.concat([frame([99, 1, None], "region"), frame([1, 3, None], "region")], rechunk=False).slice(1)
+        self.assertGreater(left["id"].n_chunks(), 1)
+        for route in (None, "auto", *self.routes):
+            for how in ("semi", "anti"):
+                expected = stock(left, right, how=how, nulls_equal=True)
+                copied = []
+
+                def counted(*args):
+                    status = native(*args)
+                    if status == _ffi.OK:
+                        copied.append(c.cast(args[-1], c.POINTER(c.c_uint64)).contents.value)
+                    return status
+
+                before = dict(_residency.stats)
+                with self.subTest(route=route, how=how), \
+                        patch.object(self.context.lib, "ma_chunked_import_stream_with_copy_count", side_effect=counted), \
+                        patch.object(self.context, "import_chunked", side_effect=AssertionError("Python chunk import")), \
+                        patch.object(joins.pa, "chunked_array", side_effect=AssertionError("PyArrow key conversion")):
+                    result = mp.join(left, right, "id", how=how, nulls_equal=True, execution=route)
+                assert_frame_equal(result, expected, check_exact=True)
+                self.assertEqual(len(copied), 2)
+                self.assertTrue(all(copied))
+                self.assertEqual(_residency.stats["imported_bytes"] - before["imported_bytes"], sum(copied))
+                self.assertEqual(_residency.stats["unregistered_imports"] - before["unregistered_imports"], 2)
+        self.assertEqual(native.argtypes, [c.c_void_p, c.POINTER(_ffi.ArrowArrayStream),
+                                          c.POINTER(_ffi.ArrowImportOptions), c.POINTER(c.c_void_p),
+                                          c.POINTER(c.c_uint64)])
+
+    def test_membership_stream_optional_export_and_protocol_fallback(self):
+        from contextlib import ExitStack
+        from metal_arrow import _polars_join as joins
+        library = self.context.lib
+
+        class OlderLibrary:
+            def __getattr__(self, name):
+                if name == "ma_chunked_import_stream_with_copy_count":
+                    raise AttributeError(name)
+                return getattr(library, name)
+
+        left, right = frame([1, None, 2, 1], "fact"), frame([1, None, 1], "region")
+        for route in (None, "auto", *self.routes):
+            expected = stock(left, right, how="semi", nulls_equal=True)
+            with self.subTest(route=route), patch.object(self.context, "lib", OlderLibrary()), \
+                    patch.object(self.context, "import_chunked", wraps=self.context.import_chunked) as imported:
+                result = mp.join(left, right, "id", how="semi", nulls_equal=True, execution=route)
+            assert_frame_equal(result, expected, check_exact=True)
+            self.assertEqual(imported.call_count, 2)
+
+        class ProtocolLess:
+            def __iter__(self):
+                return iter([pa.array([1, None], pa.int64()), pa.array([3], pa.int64())])
+
+        with self.context.lock, ExitStack() as resources, \
+                patch.object(self.context, "import_chunked", wraps=self.context.import_chunked) as imported:
+            handle = joins._acquire_key_stream(self.context, resources, ProtocolLess())
+            self.assertEqual(self.context.export_chunked(handle).to_pylist(), [1, None, 3])
+            self.assertEqual(imported.call_count, 1)
+
+    def test_membership_stream_releases_first_and_second_published_inputs_on_interrupt(self):
+        import ctypes as c
+        from metal_arrow import _polars_join as joins
+        native = self.context.lib.ma_chunked_import_stream_with_copy_count
+        left, right = frame([1, 2, None, 1], "fact"), frame([1, 1, None], "region")
+        expected = stock(left, right, how="semi")
+        for stop_after in (1, 2):
+            for route in self.routes:
+                published = []
+
+                def interrupted(*args):
+                    status = native(*args)
+                    self.assertEqual(status, _ffi.OK)
+                    published.append(c.cast(args[-2], c.POINTER(c.c_void_p)).contents.value)
+                    if len(published) == stop_after:
+                        raise KeyboardInterrupt
+                    return status
+
+                with self.subTest(stop_after=stop_after, route=route), \
+                        patch.object(self.context.lib, "ma_chunked_import_stream_with_copy_count", side_effect=interrupted), \
+                        patch.object(self.context, "release", wraps=self.context.release) as releases, \
+                        patch.object(joins, "_native", return_value=lambda *args: self.fail("membership dispatched")):
+                    with self.assertRaises(KeyboardInterrupt):
+                        mp.join(left, right, "id", how="semi", execution=route)
+                actual = [call.args[1] for call in releases.call_args_list
+                          if call.args[0] == "chunked" and call.args[1]]
+                self.assertEqual(actual, list(reversed(published)))
+                self.assertEqual(len(published), stop_after)
+                assert_frame_equal(mp.join(left, right, "id", how="semi", execution=route), expected, check_exact=True)
+
+    def test_membership_stream_error_and_accounting_failure_release_inputs(self):
+        import ctypes as c
+        from metal_arrow import _polars_join as joins
+        native = self.context.lib.ma_chunked_import_stream_with_copy_count
+        left, right = frame([1, 2, None], "fact"), frame([1, 1], "region")
+        published = []
+        calls = []
+
+        def fail_second(*args):
+            calls.append(1)
+            if len(calls) == 2:
+                return _ffi.EINVAL
+            status = native(*args)
+            self.assertEqual(status, _ffi.OK)
+            published.append(c.cast(args[-2], c.POINTER(c.c_void_p)).contents.value)
+            return status
+
+        with patch.object(self.context.lib, "ma_chunked_import_stream_with_copy_count", side_effect=fail_second), \
+                patch.object(self.context, "release", wraps=self.context.release) as releases, \
+                patch.object(joins, "_native", return_value=lambda *args: self.fail("membership dispatched")):
+            with self.assertRaises(NativeError) as error:
+                mp.join(left, right, "id", how="semi", execution="cpu")
+        self.assertEqual(error.exception.status, _ffi.EINVAL)
+        self.assertEqual([call.args[1] for call in releases.call_args_list
+                          if call.args[0] == "chunked" and call.args[1]], published)
+        with patch.object(_residency, "record_import", side_effect=KeyboardInterrupt), \
+                patch.object(self.context, "release", wraps=self.context.release) as releases:
+            with self.assertRaises(KeyboardInterrupt):
+                mp.join(left, right, "id", how="semi", execution="cpu")
+        self.assertEqual(sum(call.args[0] == "chunked" and bool(call.args[1])
+                             for call in releases.call_args_list), 1)
+        assert_frame_equal(mp.join(left, right, "id", how="semi", execution="cpu"),
+                           stock(left, right, how="semi"), check_exact=True)
+
+    def test_membership_stream_capsule_owns_release_on_success_and_failure(self):
+        import ctypes as c
+        from contextlib import ExitStack
+        from metal_arrow import _polars_join as joins
+        native = self.context.lib.ma_chunked_import_stream_with_copy_count
+        column = pl.Series("id", [1, None, 1], dtype=pl.Int64)
+        release_type = c.CFUNCTYPE(None, c.POINTER(_ffi.ArrowArrayStream))
+        for fail in (False, True):
+            released, callbacks = [], []
+
+            class Producer:
+                def __arrow_c_stream__(self, requested_schema):
+                    self_requested.append(requested_schema)
+                    capsule = column.__arrow_c_stream__(requested_schema)
+                    stream = c.cast(joins._capsule_pointer(capsule, joins._STREAM_CAPSULE),
+                                    c.POINTER(_ffi.ArrowArrayStream))
+                    original = release_type(stream.contents.release)
+
+                    @release_type
+                    def release(pointer):
+                        released.append(1)
+                        original(pointer)
+
+                    callbacks.append(release)
+                    stream.contents.release = c.cast(release, c.c_void_p).value
+                    return capsule
+
+            def import_stream(*args):
+                self.assertEqual(released, [])
+                self.assertTrue(args[1].contents.release)
+                return _ffi.EINVAL if fail else native(*args)
+
+            self_requested = []
+            with self.subTest(fail=fail), self.context.lock, ExitStack() as resources, \
+                    patch.object(self.context.lib, "ma_chunked_import_stream_with_copy_count", side_effect=import_stream):
+                if fail:
+                    try:
+                        joins._acquire_key_stream(self.context, resources, Producer())
+                    except NativeError as error:
+                        retained_error = error
+                    else:
+                        self.fail("stream import unexpectedly succeeded")
+                    self.assertIsNotNone(retained_error.__traceback__)
+                else:
+                    handle = joins._acquire_key_stream(self.context, resources, Producer())
+                    self.assertEqual(self.context.export_chunked(handle).to_pylist(), [1, None, 1])
+                self.assertEqual(released, [1])
+                self.assertEqual(self_requested, [None])
+
+    def test_membership_stream_retains_native_exports_and_handles_empty_chunks(self):
+        from contextlib import ExitStack
+        from metal_arrow import _polars_join as joins
+        for chunks in (([],), ([1, None], [], [3, 1])):
+            arrow = pa.chunked_array([pa.array(chunk, pa.int64()) for chunk in chunks])
+            original, _ = self.context.import_chunked(arrow)
+            try:
+                exported = self.context.export_chunked(original)
+                column = pl.from_arrow(exported, rechunk=False).rename("id")
+            finally:
+                self.context.release("chunked", original)
+            before = _residency.stats["imported_bytes"]
+            with self.subTest(chunks=chunks), self.context.lock, ExitStack() as resources:
+                retained = joins._acquire_key_stream(self.context, resources, column)
+                self.assertEqual(_residency.stats["imported_bytes"], before)
+                del exported, column
+                gc.collect()
+                self.assertTrue(self.context.export_chunked(retained).equals(arrow))
+
 
 if __name__ == "__main__":
     unittest.main()
