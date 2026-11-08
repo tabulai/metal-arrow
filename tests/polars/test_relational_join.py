@@ -493,6 +493,66 @@ class PolarsRelationalJoinTests(unittest.TestCase):
                 self.assertTrue(all(inputs))
                 assert_frame_equal(mp.join(left, right, "id", how="semi", execution=route), expected, check_exact=True)
 
+    def test_membership_import_hint_matches_query_route(self):
+        left = frame([1, 2, None, 1], "fact")
+        right = frame([1, 1, None], "region")
+        library = self.context.lib
+        for route in (None, "auto", *self.routes):
+            with self.subTest(route=route):
+                before = dict(_residency.stats)
+                with patch.object(library, "ma_column_import_for_execution",
+                                  wraps=library.ma_column_import_for_execution) as hinted, \
+                        patch.object(library, "ma_column_import", wraps=library.ma_column_import) as ordinary:
+                    result = mp.join(left, right, "id", how="semi", execution=route)
+                assert_frame_equal(result, stock(left, right, how="semi"), check_exact=True)
+                gpu = self.context.metal and route in (None, "gpu")
+                if gpu:
+                    self.assertEqual(hinted.call_count, 2)
+                    self.assertTrue(all(call.args[-2] == _ffi.GPU for call in hinted.call_args_list))
+                    ordinary.assert_not_called()
+                else:
+                    hinted.assert_not_called()
+                    self.assertEqual(ordinary.call_count, 2)
+                self.assertEqual(_residency.stats["misses"] - before["misses"], 2)
+                self.assertGreater(_residency.stats["imported_bytes"] - before["imported_bytes"], 0)
+
+    def test_membership_import_hint_is_optional_and_retains_native_exports(self):
+        library = self.context.lib
+
+        class OlderLibrary:
+            def __getattr__(self, name):
+                if name == "ma_column_import_for_execution":
+                    raise AttributeError(name)
+                return getattr(library, name)
+
+        left = frame([1, 2, None, 1], "fact")
+        handle, _ = self.context.import_chunked(pa.chunked_array([[1, 1, None]], type=pa.int64()))
+        try:
+            exported = self.context.export_chunked(handle)
+        finally:
+            self.context.release("chunked", handle)
+        native_right = pl.from_arrow(exported).rename("id").to_frame()
+        ordinary_right = frame([1, 1, None], "region")
+        for right in (ordinary_right, native_right):
+            for how in ("semi", "anti"):
+                for nulls_equal in (False, True):
+                    for route in self.routes:
+                        with self.subTest(native_export=right is native_right, how=how,
+                                          nulls_equal=nulls_equal, route=route):
+                            expected = stock(left, right, how=how, nulls_equal=nulls_equal)
+                            with patch.object(self.context, "lib", OlderLibrary()):
+                                result = mp.join(left, right, "id", how=how,
+                                                 nulls_equal=nulls_equal, execution=route)
+                            assert_frame_equal(result, expected, check_exact=True)
+        # The execution-aware importer also retains recognized exports, so only
+        # the ordinary left keys need copying on the normal membership route.
+        if self.context.metal:
+            before = _residency.stats["imported_bytes"]
+            result = mp.join(left, native_right, "id", how="semi", execution="gpu")
+            copied = _residency.stats["imported_bytes"] - before
+            self.assertEqual(copied, left.height * 8 + 1)
+            assert_frame_equal(result, stock(left, native_right, how="semi"), check_exact=True)
+
 
 if __name__ == "__main__":
     unittest.main()

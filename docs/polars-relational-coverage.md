@@ -46,6 +46,11 @@ packed Boolean membership mask directly in native CPU or Metal code and use
 Polars to filter the left frame; anti inverts that mask. Mixed and nested
 payloads therefore need not have a GPU-native scatter implementation. This is
 GPU key lookup with host materialization, not an entirely GPU-resident join.
+GPU semi/anti imports pass the execution hint through to the existing integer
+snapshot importer. Large reused value buffers can use its parallel copier.
+Mutable values and validity are copied anew on each call, with chunk layouts
+and native-export retention preserved. CPU and AUTO import behavior is
+unchanged; this optimization does not add a prepared-key cache.
 
 For left/inner joins, default/`auto` execution delegates duplicate builds to
 stock Polars for the correct expanded multiplicity. Forced execution rejects

@@ -77,7 +77,11 @@ def _membership(probe, build, nulls_equal, execution):
         raise NativeError(f.ENOTSUP, "a GPU join requires a Metal context")
     options = f.LeftJoinOptions(c.sizeof(f.LeftJoinOptions), f.ARROW_ABI_VERSION, nulls_equal, 0)
     with context.lock, ExitStack() as resources:
-        inputs = [_acquire(context, resources, pa.chunked_array(column)) for column in (probe, build)]
+        # GPU imports can parallel-copy large cached value buffers. CPU and
+        # AUTO retain the general import path; chunk boundaries stay unchanged.
+        inputs = [_acquire(context, resources, pa.chunked_array(column),
+                           execution=f.GPU if route == f.GPU else None)
+                  for column in (probe, build)]
         result = c.c_void_p()
         # Capture the out-slot before calling: cleanup also owns a result
         # published just before an interruption at the ctypes return boundary.

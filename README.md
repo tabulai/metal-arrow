@@ -209,6 +209,10 @@ produces a packed Boolean membership mask, accepting duplicate right keys and
 repeated nulls under the requested null policy. Polars filters the left frame
 with that mask (inverted for anti). These modes require a membership-capable
 native core and report unsupported with an older core that lacks the export.
+The GPU route passes its execution hint to the key importer, enabling the
+existing parallel copier for large, reused value buffers. Mutable inputs are
+still copied on every call; chunk layouts and native-export retention are
+preserved. CPU and AUTO import behavior is unchanged.
 Inner joins gather right payloads and filter left rows with Polars after native
 lookup. Duplicate left/inner builds still need stock fallback. Older Polars
 inner fallback uses a temporary left ordinal and stable sort to preserve order.
