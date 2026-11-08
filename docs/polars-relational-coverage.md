@@ -97,6 +97,12 @@ includes startup and imports against PR #27 and stock, with unique-key, null-equ
 and sparse-key controls. Native duplicate support expands coverage; some small
 and sparse workloads remain slower, including unique-key repeat regressions
 against PR #27 on Polars 1.44.2.
+The [subsequent import/filter investigation](../bench/results/polars-relational/m4-max-2026-11-07-membership-import.md)
+did not qualify a fix for that regression. It preserves the exact PR #28
+runtime, including native duplicate-key membership. The import prototype's
+16M gains did not offset failed 1M and duplicate guards; direct per-column
+materialization also lost at 16M. This round adds benchmark evidence, not
+relational coverage or an adopted performance change.
 
 See the [join implementation](../python/metal_arrow/_polars_join.py),
 [grouped API](../python/metal_arrow/_polars_group.py),

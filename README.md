@@ -227,6 +227,12 @@ high-match current-version inner joins can also lose on repeats.
 compare complete first-use and repeat calls against PR #27 and stock Polars.
 The main duplicate workloads improve over PR #27, and 16M cases beat stock;
 1M first use, sparse cases and some unique-key repeats retain documented losses.
+The [1M regression investigation](bench/results/polars-relational/m4-max-2026-11-07-membership-import.md)
+retains PR #28's implementation and duplicate support. GPU-aware imports
+improved 16M repeats but failed the predeclared 1M and duplicate-performance
+checks; direct per-column filtering was also rejected. The 1M regression
+remains unresolved, and the report separates GC-sensitive second-call results
+from steady batches instead of claiming a general throughput gain.
 
 ## Polars grouped aggregation (experimental)
 

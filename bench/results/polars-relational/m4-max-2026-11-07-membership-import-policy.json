@@ -1,0 +1,111 @@
+{
+  "declared_utc": "2026-11-08T02:06:35.562452+00:00",
+  "declared_before_candidate_timing": true,
+  "scope": "Restore current-Polars1M unique semi/anti repeat performance while retaining duplicate-tolerant membership",
+  "reference_commit": "8a02a5fc1bcfd6d7d0d75b2d4ecd0821071eb683",
+  "anchor_commit": "a8f5f543f05b390e569e8a317d31e1b1f9b7664e",
+  "primary_blocks": 6,
+  "confirmation_blocks": 3,
+  "control_blocks": 3,
+  "primary_seed": 20270220,
+  "confirmation_seed": 20270301,
+  "schedule_seed": 20270302,
+  "profiling_seed": 20270221,
+  "versions": [
+    "1.3.0",
+    "1.44.2"
+  ],
+  "sizes": [
+    "1M",
+    "16M"
+  ],
+  "modes": [
+    "semi",
+    "anti"
+  ],
+  "main_cases": [
+    "unique-right",
+    "dense-factor4-duplicates"
+  ],
+  "main_nulls_equal": false,
+  "controls": [
+    {
+      "sizes": [
+        "1M",
+        "16M"
+      ],
+      "duplicate_factor": 4,
+      "domain": "dense",
+      "nulls_equal": true
+    },
+    {
+      "sizes": [
+        "1M"
+      ],
+      "duplicate_factor": 16,
+      "domain": "dense",
+      "nulls_equal": false
+    },
+    {
+      "sizes": [
+        "1M"
+      ],
+      "duplicate_factor": 4,
+      "domain": "sparse",
+      "nulls_equal": false
+    }
+  ],
+  "main_arms": [
+    "stock",
+    "pr28",
+    "candidate"
+  ],
+  "pr27_anchor": "Unique1M, both versions/modes, all6primary+3confirmation blocks; secondary restoration reference",
+  "fresh_timing_workers": 612,
+  "timed_first_repeat_outputs": 1224,
+  "separate_warm_replays": 32,
+  "retention": {
+    "functional": "All semantic, ownership and required native/back-end compatibility checks pass; duplicate support remains native and unchanged",
+    "unique_target": {
+      "version": "1.44.2",
+      "size": "1M",
+      "schedules": [
+        "primary",
+        "confirmation"
+      ],
+      "modes": [
+        "semi",
+        "anti"
+      ],
+      "cells": 4,
+      "call": "repeat",
+      "candidate_vs_pr28": "candidate_median <= 0.90 * pr28_median",
+      "candidate_vs_pr27": "candidate_median <= pr27_median + max(0.10 * pr27_median, 0.15 ms)",
+      "comparison": "Full-precision matched marginal medians; both target conditions must pass in every cell"
+    },
+    "duplicate_preservation": {
+      "sizes": [
+        "1M",
+        "16M"
+      ],
+      "versions": [
+        "1.3.0",
+        "1.44.2"
+      ],
+      "schedules": [
+        "primary",
+        "confirmation"
+      ],
+      "modes": [
+        "semi",
+        "anti"
+      ],
+      "cells": 16,
+      "call": "repeat",
+      "candidate_vs_pr28": "candidate_median <= pr28_median + max(0.05 * pr28_median, 0.20 ms)"
+    },
+    "qualification": "Retain the performance fix only if the functional checks, all4unique target cells under both conditions, and all16duplicate guards pass"
+  },
+  "cost_scope": "First native clock before public prepare_polars import through imports, lazy join resolution, native work/wait and full host materialization; repeats reimport/rebuild from ordinary frames",
+  "reporting": "All first-use, stock, controls and other-unique regressions, paired wins/differences, exact PR28/PR27/native provenance; no new automatic routing policy or hidden retuning"
+}

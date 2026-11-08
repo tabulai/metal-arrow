@@ -1,5 +1,14 @@
 # Recorded evidence
 
+The [1M semi/anti regression investigation](polars-relational/m4-max-2026-11-07-membership-import.md)
+compares complete first-use and repeat calls with exact PR #28 and stock Polars
+on both versions, with PR #27 unique-key anchors. The import-only prototype
+fails all four restoration targets and two duplicate guards despite faster
+16M repeats. A direct per-column filter prototype is also rejected. PR #28's
+runtime and duplicate support are retained; the 1M regression remains unresolved.
+The report includes the failed candidates and distinguishes GC-sensitive
+second-call measurements from the separate steady batches.
+
 The [native duplicate-key semi/anti comparison](polars-relational/m4-max-2026-11-07-duplicate-membership.md)
 includes startup, input copies and complete materialization against exact PR #27
 and stock Polars on both versions. Main duplicate cases beat PR #27 in every
