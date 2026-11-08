@@ -1,0 +1,462 @@
+{
+  "passed": true,
+  "auditor_sha256": "a8a9709e040a08a300bff66ddf307b426c6b9b3dc214ec0307229206ad835a25",
+  "run_sha256": "5f423ab4574fda682dbe7724a9ee2895886bbf7741e9d2bc3855e9803dbf5035",
+  "candidate_commit": "b63bddbe0f9d8051184801a98fb2dd49804af0a8",
+  "baseline_commit": "c865a2beb6a2ecfc2cfd066379331bac29c68672",
+  "library_sha256": "f7ae2b7251d4715e13ab2986da4eb778609897ed55104720f17666edb32a3f26",
+  "metallib_sha256": "a81962de7e14510e62905467d735f153e15b720f9e6339e90ddfa3a4fdf7a0ba",
+  "qualification_checks_sha256": "e07fa750a123252a1a02e08dc585121e1a8d6320a3a403b68a4ceea89ceb83e4",
+  "qualification": {
+    "source_snapshot_sha256": "6a16a69e686538530e79b8e925425941cf6ee323315cab5eb806b036adee86ba",
+    "qualification_runner_sha256": "5bcd17a7ff05f56c24543ee91f70c5011eb4b26c5071ba1a0dd17113f0a7ee26",
+    "checks_sha256": "e07fa750a123252a1a02e08dc585121e1a8d6320a3a403b68a4ceea89ceb83e4",
+    "build_source_sha256": "81f642e6c7efdc6fbcbf7b6227d64e6db8166dbf4c5f8a85236c1cb03a679344",
+    "cpu_build_source_sha256": "74befd25a803a60c4253f5cc6cab998fff83b877cebc904dee895269db399c78",
+    "checks": {
+      "ctest-metal": {
+        "scope": "all configured CTest tests",
+        "tests_run": 45,
+        "tests_passed": 45,
+        "tests_skipped": 0,
+        "library_sha256": "f7ae2b7251d4715e13ab2986da4eb778609897ed55104720f17666edb32a3f26",
+        "log": "ctest-metal.log",
+        "log_sha256": "368bb394d5c56ec4a9c07dd4e1e5c683f01a5d6c7ce4575f35585bfbd1547ae5"
+      },
+      "ctest-cpu": {
+        "scope": "all configured CTest tests",
+        "tests_run": 23,
+        "tests_passed": 23,
+        "tests_skipped": 0,
+        "library_sha256": "66db91b4badb0859efd048a210c5818187d42a103a229e1a9393dc4781346cbe",
+        "log": "cpu/ctest-cpu.log",
+        "log_sha256": "2e3ec1aa9095d40384f63edf3bfc901aa302964bfe904ccf1cdb35ef554ccd67"
+      },
+      "s1-metal": {
+        "scope": "unittest discovery: tests/s1",
+        "tests_run": 338,
+        "tests_passed": 336,
+        "tests_skipped": 2,
+        "library_sha256": "f7ae2b7251d4715e13ab2986da4eb778609897ed55104720f17666edb32a3f26",
+        "log": "s1-metal.log",
+        "log_sha256": "4005085e9db235ab23fc5120d6fc37cb8cafe60b19c8eff4e26c260dba0c4073"
+      },
+      "s1-cpu": {
+        "scope": "unittest discovery: tests/s1",
+        "tests_run": 334,
+        "tests_passed": 273,
+        "tests_skipped": 61,
+        "library_sha256": "66db91b4badb0859efd048a210c5818187d42a103a229e1a9393dc4781346cbe",
+        "log": "cpu/s1-cpu.log",
+        "log_sha256": "f9a3e1644c340d4dfb346ca612e5e92443b2cf299710b12f8bc967b57c8e8595"
+      },
+      "pandas-metal": {
+        "scope": "unittest discovery: tests/pandas",
+        "tests_run": 65,
+        "tests_passed": 33,
+        "tests_skipped": 32,
+        "library_sha256": "f7ae2b7251d4715e13ab2986da4eb778609897ed55104720f17666edb32a3f26",
+        "log": "pandas-metal.log",
+        "log_sha256": "bbd4d17ae5bf38ff8ecc9e53f276091e7b3b871bc37178809f3889f5fc85bfaf"
+      },
+      "polars-metal": {
+        "scope": "unittest discovery: tests/polars",
+        "tests_run": 33,
+        "tests_passed": 33,
+        "tests_skipped": 0,
+        "library_sha256": "f7ae2b7251d4715e13ab2986da4eb778609897ed55104720f17666edb32a3f26",
+        "log": "polars-metal.log",
+        "log_sha256": "6c72a33e2020eb765a2732afe5983e95e685fc032d3a9508542fb92b7197e149"
+      },
+      "previous-native-compat": {
+        "scope": "unittest: test_join_unique test_join_writable",
+        "tests_run": 26,
+        "tests_passed": 26,
+        "tests_skipped": 0,
+        "library_sha256": "8bfc141a9382b4201a24fb0a05064442ff8bca401495acd64b40e70ac2b26aaa",
+        "log": "previous-native-compat.log",
+        "log_sha256": "9df92049b5db916d1aaab1e80b1426702e082f523b045eed988358848362a3fa"
+      },
+      "pre-writable-compat": {
+        "scope": "unittest: test_join_unique",
+        "tests_run": 18,
+        "tests_passed": 18,
+        "tests_skipped": 0,
+        "library_sha256": "635748fee55fc3f84698ecd89f28952d8a400cd385ec59a859533c275dd50e12",
+        "log": "pre-writable-compat.log",
+        "log_sha256": "f7ec84d8ccc0cf9e843d92a29a4fb80f0495549049ab323a4075136017a36e65"
+      }
+    },
+    "completed_at_utc": "2026-11-08T14:04:41.922709+00:00"
+  },
+  "baseline_qualification": {
+    "passed": 780,
+    "skipped": 93,
+    "failed": 0
+  },
+  "rehash_large": true,
+  "full_validations": 136,
+  "timed_rounds": 32,
+  "versions_and_method": {
+    "pandas": "3.0.5",
+    "numpy": "2.3.5",
+    "duckdb": "2.0.0",
+    "pyarrow": "23.0.0",
+    "timing": "Complete public pandas call through fully materialized pandas result; Metal snapshots and PyArrow conversion inside; DuckDB registration, context setup, GC and full validation outside",
+    "cycles": 4,
+    "seed": 20261108
+  },
+  "cases": {
+    "10m": {
+      "raw_sha256": "ce9aec97787a1bf6ee4702abc8bf4e4f2cf239c50de83266a0cc31048657a2f4",
+      "timed_rounds": 16,
+      "full_validations": 68,
+      "statistics": {
+        "before": {
+          "n": 16,
+          "median_ms": 8.1833955,
+          "min_ms": 6.863458,
+          "max_ms": 8.900667,
+          "q1_ms": 7.8310725,
+          "q3_ms": 8.51536475,
+          "iqr_ms": 0.6842922499999995,
+          "mad_ms": 0.3753340000000005
+        },
+        "candidate": {
+          "n": 16,
+          "median_ms": 8.0865415,
+          "min_ms": 7.132708,
+          "max_ms": 9.33575,
+          "q1_ms": 7.350520749999999,
+          "q3_ms": 8.512593500000001,
+          "iqr_ms": 1.1620727500000019,
+          "mad_ms": 0.5335835000000015
+        },
+        "duckdb": {
+          "n": 16,
+          "median_ms": 10.0956875,
+          "min_ms": 9.557333,
+          "max_ms": 11.072292,
+          "q1_ms": 9.98051025,
+          "q3_ms": 10.5635525,
+          "iqr_ms": 0.5830422500000001,
+          "mad_ms": 0.15947900000000015
+        },
+        "pyarrow": {
+          "n": 16,
+          "median_ms": 30.2244375,
+          "min_ms": 29.499791,
+          "max_ms": 30.443209,
+          "q1_ms": 30.072406,
+          "q3_ms": 30.32031225,
+          "iqr_ms": 0.24790624999999977,
+          "mad_ms": 0.12379150000000116
+        }
+      },
+      "comparisons": {
+        "before": {
+          "ratio_of_medians": 1.011977184560297,
+          "median_matched_speedup": 1.0413480163085618,
+          "candidate_wins": 10,
+          "ties": 0,
+          "peer_wins": 6,
+          "candidate_latency_change_pct": -1.1835429437572764
+        },
+        "duckdb": {
+          "ratio_of_medians": 1.248455535657611,
+          "median_matched_speedup": 1.2721769519702917,
+          "candidate_wins": 16,
+          "ties": 0,
+          "peer_wins": 0,
+          "candidate_latency_change_pct": -19.901032000049533
+        },
+        "pyarrow": {
+          "ratio_of_medians": 3.737622257920769,
+          "median_matched_speedup": 3.7351844351362438,
+          "candidate_wins": 16,
+          "ties": 0,
+          "peer_wins": 0,
+          "candidate_latency_change_pct": -73.24502234326114
+        }
+      },
+      "counter_summary": {
+        "before": {
+          "gpu_operations": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_command_buffers": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_dispatches": {
+            "min": 2,
+            "median": 2.0,
+            "max": 2,
+            "warmup": 2
+          },
+          "gpu_time_ns": {
+            "min": 720873,
+            "median": 745458.5,
+            "max": 797625,
+            "warmup": 744748
+          },
+          "native_allocations": {
+            "min": 0,
+            "median": 0.0,
+            "max": 0,
+            "warmup": 7
+          },
+          "cached_reuses": {
+            "min": 7,
+            "median": 7.0,
+            "max": 7,
+            "warmup": 0
+          },
+          "host_wait_ns": {
+            "min": 1078084,
+            "median": 1436791.5,
+            "max": 1489667,
+            "warmup": 4926625
+          },
+          "host_fill_bytes": {
+            "min": 97792,
+            "median": 97792.0,
+            "max": 97792,
+            "warmup": 97792
+          }
+        },
+        "candidate": {
+          "gpu_operations": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_command_buffers": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_dispatches": {
+            "min": 2,
+            "median": 2.0,
+            "max": 2,
+            "warmup": 2
+          },
+          "gpu_time_ns": {
+            "min": 619126,
+            "median": 668561.5,
+            "max": 699331,
+            "warmup": 639459
+          },
+          "native_allocations": {
+            "min": 0,
+            "median": 0.0,
+            "max": 0,
+            "warmup": 7
+          },
+          "cached_reuses": {
+            "min": 7,
+            "median": 7.0,
+            "max": 7,
+            "warmup": 0
+          },
+          "host_wait_ns": {
+            "min": 993500,
+            "median": 1343542.0,
+            "max": 1420625,
+            "warmup": 3595333
+          },
+          "host_fill_bytes": {
+            "min": 97792,
+            "median": 97792.0,
+            "max": 97792,
+            "warmup": 97792
+          }
+        }
+      }
+    },
+    "100m": {
+      "raw_sha256": "bda6f20101079f8bdf8abfb85ccb15123a077393e49f5d2ea49c06255a5f2d11",
+      "timed_rounds": 16,
+      "full_validations": 68,
+      "statistics": {
+        "before": {
+          "n": 16,
+          "median_ms": 46.898208499999996,
+          "min_ms": 43.214125,
+          "max_ms": 97.23575,
+          "q1_ms": 45.492625,
+          "q3_ms": 50.60427075,
+          "iqr_ms": 5.111645750000001,
+          "mad_ms": 2.3818329999999968
+        },
+        "candidate": {
+          "n": 16,
+          "median_ms": 34.4669795,
+          "min_ms": 33.036708,
+          "max_ms": 37.651125,
+          "q1_ms": 33.80274,
+          "q3_ms": 34.83189525,
+          "iqr_ms": 1.0291552500000023,
+          "mad_ms": 0.514208
+        },
+        "duckdb": {
+          "n": 16,
+          "median_ms": 74.8086045,
+          "min_ms": 68.464042,
+          "max_ms": 80.268458,
+          "q1_ms": 72.57453125,
+          "q3_ms": 76.51759375,
+          "iqr_ms": 3.9430624999999964,
+          "mad_ms": 2.2367920000000012
+        },
+        "pyarrow": {
+          "n": 16,
+          "median_ms": 267.500958,
+          "min_ms": 264.677125,
+          "max_ms": 272.11125,
+          "q1_ms": 266.6116455,
+          "q3_ms": 268.55228074999997,
+          "iqr_ms": 1.940635249999957,
+          "mad_ms": 1.1097915
+        }
+      },
+      "comparisons": {
+        "before": {
+          "ratio_of_medians": 1.3606706819203578,
+          "median_matched_speedup": 1.3746103085964465,
+          "candidate_wins": 16,
+          "ties": 0,
+          "peer_wins": 0,
+          "candidate_latency_change_pct": -26.506831279066866
+        },
+        "duckdb": {
+          "ratio_of_medians": 2.1704427131481014,
+          "median_matched_speedup": 2.134820225012115,
+          "candidate_wins": 16,
+          "ties": 0,
+          "peer_wins": 0,
+          "candidate_latency_change_pct": -53.92645039916497
+        },
+        "pyarrow": {
+          "ratio_of_medians": 7.761079209160177,
+          "median_matched_speedup": 7.750718457771721,
+          "candidate_wins": 16,
+          "ties": 0,
+          "peer_wins": 0,
+          "candidate_latency_change_pct": -87.11519399493142
+        }
+      },
+      "counter_summary": {
+        "before": {
+          "gpu_operations": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_command_buffers": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_dispatches": {
+            "min": 2,
+            "median": 2.0,
+            "max": 2,
+            "warmup": 2
+          },
+          "gpu_time_ns": {
+            "min": 4008291,
+            "median": 4090915.5,
+            "max": 4155959,
+            "warmup": 4106417
+          },
+          "native_allocations": {
+            "min": 0,
+            "median": 0.0,
+            "max": 0,
+            "warmup": 7
+          },
+          "cached_reuses": {
+            "min": 7,
+            "median": 7.0,
+            "max": 7,
+            "warmup": 0
+          },
+          "host_wait_ns": {
+            "min": 4424958,
+            "median": 4756041.5,
+            "max": 47226625,
+            "warmup": 37272917
+          },
+          "host_fill_bytes": {
+            "min": 142336,
+            "median": 142336.0,
+            "max": 142336,
+            "warmup": 142336
+          }
+        },
+        "candidate": {
+          "gpu_operations": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_command_buffers": {
+            "min": 1,
+            "median": 1.0,
+            "max": 1,
+            "warmup": 1
+          },
+          "gpu_dispatches": {
+            "min": 2,
+            "median": 2.0,
+            "max": 2,
+            "warmup": 2
+          },
+          "gpu_time_ns": {
+            "min": 3535041,
+            "median": 3604479.0,
+            "max": 4036374,
+            "warmup": 3556165
+          },
+          "native_allocations": {
+            "min": 0,
+            "median": 0.0,
+            "max": 0,
+            "warmup": 7
+          },
+          "cached_reuses": {
+            "min": 7,
+            "median": 7.0,
+            "max": 7,
+            "warmup": 0
+          },
+          "host_wait_ns": {
+            "min": 3963500,
+            "median": 4255125.5,
+            "max": 4936500,
+            "warmup": 28670500
+          },
+          "host_fill_bytes": {
+            "min": 142336,
+            "median": 142336.0,
+            "max": 142336,
+            "warmup": 142336
+          }
+        }
+      }
+    }
+  },
+  "boundary": "Recomputes source bindings, recorded full-output check contracts, schedule and arithmetic. Complete outputs were independently compared to the pinned Polars oracle by the unchanged worker at each call; this audit does not rerun the query."
+}

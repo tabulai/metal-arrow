@@ -1,0 +1,88 @@
+[  2%] Building CXX object CMakeFiles/ma_contract.dir/src/runtime/buffer_contract.cpp.o
+[  4%] Linking CXX static library libma_contract.a
+[  4%] Built target ma_contract
+[  8%] Compiling src/kernels/columns.metal
+[  8%] Compiling src/kernels/group_correlation.metal
+[ 10%] Compiling src/kernels/take.metal
+[ 12%] Compiling src/kernels/group_top2.metal
+[ 14%] Compiling src/kernels/construction.metal
+[ 20%] Compiling src/kernels/group_layout.metal
+[ 20%] Compiling src/kernels/group_range.metal
+[ 20%] Compiling src/kernels/dense_group_reduce.metal
+[ 22%] Compiling src/kernels/scan.metal
+[ 24%] Compiling src/kernels/radix.metal
+[ 26%] Compiling src/kernels/permute.metal
+[ 28%] Compiling src/kernels/select.metal
+[ 30%] Compiling src/kernels/predicate.metal
+[ 32%] Compiling src/kernels/relational_join.metal
+[ 34%] Compiling src/kernels/relational_group.metal
+[ 36%] Linking metal_arrow.metallib
+[ 38%] Embedding metal_arrow.metallib
+[ 42%] Building CXX object CMakeFiles/macore.dir/src/column/schema.cpp.o
+[ 46%] Building CXX object CMakeFiles/macore.dir/src/runtime/storage.cpp.o
+[ 48%] Building CXX object CMakeFiles/macore.dir/src/column/selection.cpp.o
+[ 48%] Building CXX object CMakeFiles/macore.dir/src/cpu/primitives.cpp.o
+[ 50%] Building CXX object CMakeFiles/macore.dir/src/column/chunked.cpp.o
+[ 54%] Building CXX object CMakeFiles/macore.dir/src/cpu/construction.cpp.o
+[ 54%] Building CXX object CMakeFiles/macore.dir/src/column/column.cpp.o
+[ 54%] Building CXX object CMakeFiles/macore.dir/src/cpu/sort.cpp.o
+[ 56%] Building CXX object CMakeFiles/macore.dir/src/column/predicate.cpp.o
+/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/column/column.cpp:331:33: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  331 |         dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &copy, [](void* data, size_t lane) {
+      |                                 ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+[ 58%] Building CXX object CMakeFiles/macore.dir/src/column/table.cpp.o
+[ 60%] Building CXX object CMakeFiles/macore.dir/src/column/keys.cpp.o
+[ 62%] Building CXX object CMakeFiles/macore.dir/src/column/sort.cpp.o
+[ 64%] Building CXX object CMakeFiles/macore.dir/src/runtime/dense_group_reduce.cpp.o
+[ 66%] Building CXX object CMakeFiles/macore.dir/src/runtime/group_layout.cpp.o
+1 warning generated.
+[ 68%] Building CXX object CMakeFiles/macore.dir/src/runtime/group_correlation.cpp.o
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/runtime/dense_group_reduce.cpp:9:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/runtime/dense_group_float.hpp:44:52: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+   44 |     dispatch_apply(std::min(buckets, cardinality), DISPATCH_APPLY_AUTO, ^(size_t bucket) {
+      |                                                    ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/runtime/dense_group_reduce.cpp:9:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/runtime/dense_group_float.hpp:105:28: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  105 |     dispatch_apply(slices, DISPATCH_APPLY_AUTO, ^(size_t slice) {
+      |                            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/runtime/dense_group_reduce.cpp:9:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/runtime/dense_group_float.hpp:128:33: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  128 |     dispatch_apply(cardinality, DISPATCH_APPLY_AUTO, ^(size_t k) {
+      |                                 ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+[ 70%] Building CXX object CMakeFiles/macore.dir/src/cpu/segment_stats.cpp.o
+[ 72%] Building CXX object CMakeFiles/macore.dir/src/column/encode.cpp.o
+[ 74%] Building CXX object CMakeFiles/macore.dir/src/column/relational_join.cpp.o
+3 warnings generated.
+[ 76%] Building CXX object CMakeFiles/macore.dir/src/column/relational_group.cpp.o
+/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-copy-probe/src/cpu/segment_stats.cpp:95:29: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+   95 |     dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &run, [](void* fn, size_t i) { (*static_cast<F*>(fn))(i); });
+      |                             ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+[ 78%] Building CXX object CMakeFiles/macore.dir/src/runtime/metal_storage.cpp.o
+[ 80%] Building CXX object CMakeFiles/macore.dir/src/runtime/metal_compute.cpp.o
+1 warning generated.
+[ 82%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_primitives.cpp.o
+[ 84%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_columns.cpp.o
+[ 86%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_construction.cpp.o
+[ 88%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_filter_count.cpp.o
+[ 90%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_relational_join.cpp.o
+[ 92%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_relational_group.cpp.o
+[ 94%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_group_top2.cpp.o
+[ 96%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_group_range.cpp.o
+[ 98%] Building C object CMakeFiles/macore.dir/kernels/metallib_embedded.c.o
+[100%] Linking CXX shared library libmetalarrow.dylib
+[100%] Built target macore

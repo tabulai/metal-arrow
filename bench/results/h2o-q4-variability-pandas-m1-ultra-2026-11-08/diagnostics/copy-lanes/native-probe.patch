@@ -1,0 +1,75 @@
+diff --git a/src/column/column.cpp b/src/column/column.cpp
+index 9a97f32..b00cb28 100644
+--- a/src/column/column.cpp
++++ b/src/column/column.cpp
+@@ -288,11 +288,37 @@ struct Planner {
+         return result;
+     }
+ };
++// Diagnostic-only controls. Callers change/reset these between synchronous
++// imports; ordinary production-sized imports below 256 MiB keep the old policy.
++std::atomic<uint32_t> probe_copy_lanes{4};
++std::atomic<uint32_t> probe_copy_max_used{0};
++std::atomic<uint64_t> probe_copy_calls{0};
++std::atomic<uint64_t> probe_copy_bytes{0};
++std::atomic<uint64_t> probe_copy_eligible_calls{0};
++std::atomic<uint64_t> probe_copy_eligible_bytes{0};
++
+ void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination, const void* source, size_t bytes) {
++    size_t lanes = 1;
++    bool eligible = false;
+ #if defined(MA_ENABLE_METAL)
+     constexpr size_t min_lane_bytes = 8u << 20;
+     if (bytes >= 2 * min_lane_bytes && storage_kind(ctx) == MA_BUFFER_METAL) {
+-        const size_t lanes = std::min<size_t>(4, bytes / min_lane_bytes);
++        eligible = bytes >= (256u << 20);
++        const size_t cap = eligible ? probe_copy_lanes.load(std::memory_order_relaxed) : 4;
++        lanes = std::min(cap, bytes / min_lane_bytes);
++    }
++#endif
++    probe_copy_calls.fetch_add(1, std::memory_order_relaxed);
++    probe_copy_bytes.fetch_add(bytes, std::memory_order_relaxed);
++    if (eligible) {
++        probe_copy_eligible_calls.fetch_add(1, std::memory_order_relaxed);
++        probe_copy_eligible_bytes.fetch_add(bytes, std::memory_order_relaxed);
++    }
++    auto maximum = probe_copy_max_used.load(std::memory_order_relaxed);
++    while (maximum < lanes && !probe_copy_max_used.compare_exchange_weak(
++            maximum, static_cast<uint32_t>(lanes), std::memory_order_relaxed)) {}
++#if defined(MA_ENABLE_METAL)
++    if (lanes > 1) {
+         struct Copy {
+             uint8_t* destination;
+             const uint8_t* source;
+@@ -504,6 +530,31 @@ template<class Fn> ma_status column_api(const ma_column* column,Fn&& fn) noexcep
+ }
+ }
+ extern "C" {
++ma_status ma_probe_set_copy_lanes(uint32_t lanes) {
++    if (lanes < 1 || lanes > 16) return MA_EINVAL;
++    probe_copy_lanes.store(lanes, std::memory_order_relaxed);
++    probe_copy_max_used.store(0, std::memory_order_relaxed);
++    probe_copy_calls.store(0, std::memory_order_relaxed);
++    probe_copy_bytes.store(0, std::memory_order_relaxed);
++    probe_copy_eligible_calls.store(0, std::memory_order_relaxed);
++    probe_copy_eligible_bytes.store(0, std::memory_order_relaxed);
++    return MA_OK;
++}
++ma_status ma_probe_copy_lanes_info(uint32_t* requested, uint32_t* max_used_since_set) {
++    if (!requested || !max_used_since_set) return MA_EINVAL;
++    *requested = probe_copy_lanes.load(std::memory_order_relaxed);
++    *max_used_since_set = probe_copy_max_used.load(std::memory_order_relaxed);
++    return MA_OK;
++}
++ma_status ma_probe_copy_lanes_stats(uint64_t* copy_calls, uint64_t* copied_bytes,
++                                  uint64_t* eligible_calls, uint64_t* eligible_bytes) {
++    if (!copy_calls || !copied_bytes || !eligible_calls || !eligible_bytes) return MA_EINVAL;
++    *copy_calls = probe_copy_calls.load(std::memory_order_relaxed);
++    *copied_bytes = probe_copy_bytes.load(std::memory_order_relaxed);
++    *eligible_calls = probe_copy_eligible_calls.load(std::memory_order_relaxed);
++    *eligible_bytes = probe_copy_eligible_bytes.load(std::memory_order_relaxed);
++    return MA_OK;
++}
+ ma_status ma_column_import(ma_context* ctx,ArrowArray* array,ArrowSchema* schema,const ma_arrow_import_options* options,ma_column** out) {
+     return ma::detail::api(ctx,[&] {
+         if (!out || !array || !schema) throw Error(MA_EINVAL,"null Arrow import argument");

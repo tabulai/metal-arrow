@@ -1,0 +1,148 @@
+{
+  "source_commit": "c865a2beb6a2ecfc2cfd066379331bac29c68672",
+  "source_files": {
+    "src/runtime/dense_group_reduce.cpp": "bd2cc07d66c17d0b3545cef510b76fcae8ffac750015f3f3b2f704815b6060dc",
+    "src/runtime/dense_group_float.hpp": "55c19f54cbbc0bbbc87279d82fe7a108d82bd1cecd1fa04cb4e9ce85c93424fb",
+    "src/kernels/dense_group_reduce.metal": "b90e28b342bb3bd9f4d75b919a31c94ceb3b87cada8303dcf7faf5a6c6905238",
+    "tests/s1/test_native_dense_group.py": "d31bc7d337ab54c968617045fc0de54c0faf3b821b2b3e0bbeb9337361491aba",
+    "tests/s1/test_fused_group_reductions.py": "355dceb725deb0b0208ed078e39b52a90f3dd79abef3d21e02c1604b798d594e"
+  },
+  "patch_sha256": "9680e82b7bdb1227b9dc4c85de278554c86f8b0b0b7da793bbaa2137f622bf29",
+  "started_at_utc": "2026-11-08T13:37:27.894665+00:00",
+  "steps": [
+    {
+      "id": "configure",
+      "argv": [
+        "cmake",
+        "-S",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+        "-B",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08",
+        "-DMA_ENABLE_METAL=ON",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {},
+      "environment_removed": [],
+      "started_at_utc": "2026-11-08T13:37:27.895199+00:00",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T13:37:29.177326+00:00",
+      "log": "configure.log",
+      "log_sha256": "de7cb9433658c0c8afba17357d62edddc085af214ebbd5d2b1d3ff8c14fb57d3"
+    },
+    {
+      "id": "build",
+      "argv": [
+        "cmake",
+        "--build",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08",
+        "-j",
+        "8"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {},
+      "environment_removed": [],
+      "started_at_utc": "2026-11-08T13:37:29.178315+00:00",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T13:37:48.310261+00:00",
+      "log": "build.log",
+      "log_sha256": "3aa0730b0928d6099090eddba9dd32179474eaaa5f626023488580ade45706df"
+    },
+    {
+      "id": "native-context",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08",
+        "--output-on-failure",
+        "-j",
+        "1",
+        "-R",
+        "buffer_cache|metal_cache_policy"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "MA_MEMORY_LIMIT": "51539607552",
+        "POLARS_MAX_THREADS": "20",
+        "MTL_DEBUG_LAYER": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main:/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python:/Users/tunguz/Programming/metal-arrow/.build/h2o-main/tests/s1"
+      },
+      "environment_removed": [],
+      "started_at_utc": "2026-11-08T13:37:48.314333+00:00",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T13:37:49.178075+00:00",
+      "log": "native-context.log",
+      "log_sha256": "041d3d3faa3986b43fd128def27bff75eed41038959c1396b14d4d9967dd457f"
+    },
+    {
+      "id": "dense-python",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-import-venv/bin/python",
+        "-B",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/qualify_candidate.py",
+        "--unittest-worker",
+        "--root",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+        "--commit",
+        "c865a2beb6a2ecfc2cfd066379331bac29c68672",
+        "--library",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/libmetalarrow.dylib",
+        "--library-sha256",
+        "39fb0462a4c15fa19745a856167e69446fdf98c6500be0af08883244763c89c9",
+        "--kind",
+        "metal",
+        "--writable",
+        "yes",
+        "--module",
+        "test_native_dense_group",
+        "--module",
+        "test_fused_group_reductions",
+        "--module",
+        "test_group_aggregate"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main",
+      "environment": {
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "MA_MEMORY_LIMIT": "51539607552",
+        "POLARS_MAX_THREADS": "20",
+        "MTL_DEBUG_LAYER": "1",
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main:/Users/tunguz/Programming/metal-arrow/.build/h2o-main/python:/Users/tunguz/Programming/metal-arrow/.build/h2o-main/tests/s1"
+      },
+      "environment_removed": [],
+      "started_at_utc": "2026-11-08T13:37:49.178783+00:00",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T13:37:50.314188+00:00",
+      "log": "dense-python.log",
+      "log_sha256": "b506959efddfed70a77d8d29c7bbf2d3decc3a95651d939def35194abd407376"
+    }
+  ],
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-q4-small-float-native-2026-11-08/libmetalarrow.dylib",
+  "library_sha256": "39fb0462a4c15fa19745a856167e69446fdf98c6500be0af08883244763c89c9",
+  "metallib_sha256": "a81962de7e14510e62905467d735f153e15b720f9e6339e90ddfa3a4fdf7a0ba",
+  "worker_sha256": "5bcd17a7ff05f56c24543ee91f70c5011eb4b26c5071ba1a0dd17113f0a7ee26",
+  "passed": true,
+  "completed_at_utc": "2026-11-08T13:37:50.316674+00:00",
+  "source_state": "uncommitted candidate patch atop source_commit",
+  "runner_sha256": "cea4cf33cd0e53fe2fe2c4ccd33a966370e7af0d05ddee7c39d536e5afe29310",
+  "tests": {
+    "ctest_passed": 4,
+    "python": {
+      "expected_failures": 0,
+      "tests_errors": 0,
+      "tests_failed": 0,
+      "tests_passed": 15,
+      "tests_run": 15,
+      "tests_skipped": 0,
+      "unexpected_successes": 0
+    }
+  },
+  "MA_ENABLE_METAL": "ON",
+  "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+}

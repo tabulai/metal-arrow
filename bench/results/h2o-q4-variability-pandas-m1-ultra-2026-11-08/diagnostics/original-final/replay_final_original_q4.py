@@ -1,0 +1,26 @@
+"""Post-qualification diagnostic replay of the original8-round Q4 historical-control setting."""
+import argparse,json,os,shutil,subprocess,sys,time
+from pathlib import Path
+from q4_evidence import *
+from qualification_gate import qualification_check
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--commit',required=True);p.add_argument('--build',type=Path,required=True);p.add_argument('--library-sha256',required=True);p.add_argument('--metallib-sha256',required=True);p.add_argument('--qualification-sha256',required=True);p.add_argument('--out',type=Path,required=True);a=p.parse_args();need(a.commit==CANDIDATE,'Final production commit differs')
+    if sys.flags.optimize:p.error('Assertions must remain enabled')
+    for k,v in os.environ.items():
+        if k in ('PYTHONOPTIMIZE','MTL_DEBUG_LAYER','MTL_SHADER_VALIDATION','MA_POISON_FREED','MA_S1_POISON','MA_TEST_POISON_UNWRITTEN') or k.startswith('MA_PROBE_'):need(v in ('','0'),'Diagnostic environment active: '+k)
+    out=a.out.resolve();need(not out.exists(),'Fresh output directory required');build=a.build.resolve(strict=True);library=build/'build-metal/libmetalarrow.dylib';shader=library.parent/'kernels/metal_arrow.metallib';source=source_snapshot(ROOT,a.commit);need(digest(library)==a.library_sha256 and digest(shader)==a.metallib_sha256,'Native/shader differs');need(digest(build/'qualification/checks.json')==a.qualification_sha256 and digest(Path(__file__).with_name('qualification_gate.py'))==GATE,'Qualification/gate differs');qualified=qualification_check(build/'qualification',ROOT,a.commit,a.library_sha256,a.metallib_sha256,utc());need('ma_probe_' not in subprocess.check_output(['nm','-gU',str(library)],text=True) and b'MA_PROBE_' not in library.read_bytes(),'Diagnostic image forbidden')
+    prior=BEFORE_ROOT/'bench/results/h2o-merged-groupby-pandas-m1-ultra-2026-11-08/run.json';need(digest(prior)==__import__('hashlib').sha256(subprocess.check_output(['git','-C',str(BEFORE_ROOT),'show',BEFORE+':'+str(prior.relative_to(BEFORE_ROOT))])).hexdigest(),'Original schedule receipt differs from immutable baseline');run=read(prior);case=next(x for x in run['cases'] if (x['query'],x['tier'])==('q4','100m'));argv=list(case['argv']);need(argv[:4]==[str(PYTHON),'-B','-m','bench.h2o_suite_pandas'],'Unexpected original worker');argv[argv.index('--out')+1]=str(out/'q4-100m.json');argv[argv.index('--library')+1]=str(library)
+    for name,sha in FROZEN_HELPERS.items():need(source['files'][name]['sha256']==sha,'Original helper changed')
+    baseline=Path(argv[argv.index('--baseline-checkout')+1]);base_lib=Path(argv[argv.index('--baseline-library')+1]);base_commit='540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89';base_sha='d4db726ca820d0e9a974b95fdfd6bf49b2b5a34585eb708f346db672d8798ff0';base_source=source_snapshot(baseline,base_commit);need(digest(base_lib)==base_sha,'Historical raw-sort image differs')
+    out.mkdir();env=dict(os.environ,PYTHONPATH=str(ROOT/'python'),MA_MEMORY_LIMIT='51539607552',POLARS_MAX_THREADS='20');report={'kind':'final-original-schedule-diagnostic','started_at':utc(),'source_commit':a.commit,'source_start':source,'library':str(library),'library_sha256':a.library_sha256,'metallib_sha256':a.metallib_sha256,'qualification':qualified,'qualification_checks_sha256':a.qualification_sha256,'historical_commit':base_commit,'historical_source_start':base_source,'historical_library_sha256':base_sha,'original_run':str(prior),'original_run_sha256':digest(prior),'original_case':case,'argv':argv,'cwd':str(ROOT),'environment':{k:env[k] for k in ('PYTHONPATH','MA_MEMORY_LIMIT','POLARS_MAX_THREADS')},'expected_outputs':36,'tools':{n:digest(Path(__file__).with_name(n)) for n in ('replay_final_original_q4.py','q4_evidence.py','qualification_gate.py')}}
+    for n in report['tools']:shutil.copyfile(Path(__file__).with_name(n),out/n)
+    def save():(out/'run.json').write_text(json.dumps(report,indent=2)+'\n')
+    save();start=time.monotonic()
+    with (out/'worker.log').open('w') as f:child=subprocess.run(argv,cwd=ROOT,env=env,stdout=f,stderr=subprocess.STDOUT)
+    report.update(exit_code=child.returncode,finished_at=utc(),elapsed_seconds=time.monotonic()-start,log_sha256=digest(out/'worker.log'));save()
+    if child.returncode:raise SystemExit(child.returncode)
+    raw=read(out/'q4-100m.json');need(len(raw['warmups'])==4 and len(raw['rounds'])==8,'Wrong replay count');need(raw['python_sources']['candidate']['commit']==a.commit and raw['candidate_library_sha256']==a.library_sha256,'Selected public-arm source/image differs');report['source_end']=source_snapshot(ROOT,a.commit);report['historical_source_end']=source_snapshot(baseline,base_commit);need(report['source_end']==source and report['historical_source_end']==base_source,'Source changed');need(digest(library)==a.library_sha256 and digest(shader)==a.metallib_sha256 and digest(base_lib)==base_sha,'Native/shader changed')
+    for n,sha in report['tools'].items():need(digest(Path(__file__).with_name(n))==sha,'Replay tool changed')
+    report.update(result_sha256=digest(out/'q4-100m.json'),full_validations=36,median_ms=raw['median_ms']);save();print(json.dumps(raw['median_ms']),flush=True)
+if __name__=='__main__':main()

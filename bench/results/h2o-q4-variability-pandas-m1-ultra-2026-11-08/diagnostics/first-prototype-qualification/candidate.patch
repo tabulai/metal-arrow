@@ -1,0 +1,244 @@
+diff --git a/src/kernels/dense_group_reduce.metal b/src/kernels/dense_group_reduce.metal
+index b468e11..975303f 100644
+--- a/src/kernels/dense_group_reduce.metal
++++ b/src/kernels/dense_group_reduce.metal
+@@ -49,8 +49,10 @@ inline void ma_dense_hist(constant MADenseReduceParams& p, device const uint* ke
+             atomic_fetch_or_explicit(flags, 1u, memory_order_relaxed);
+             continue;
+         }
+-        const ulong magnitude = v[p.v_offset + row] & 0x7ffffffffffffffful;
+-        if (magnitude > 0x7ff0000000000000ul) atomic_fetch_or_explicit(flags, 2u, memory_order_relaxed);
++        if (!small) {
++            const ulong magnitude = v[p.v_offset + row] & 0x7ffffffffffffffful;
++            if (magnitude > 0x7ff0000000000000ul) atomic_fetch_or_explicit(flags, 2u, memory_order_relaxed);
++        }
+         const int x = a[p.a_offset + row], y = b[p.b_offset + row];
+         if (small) {
+             ma_dense_first(&local[key].first, ~uint(row));
+@@ -90,9 +92,21 @@ kernel void NAME(constant MADenseReduceParams& p [[buffer(0)]], device const uin
+     threadgroup MADenseSlot local[MA_RADIX_BUCKETS];                                                    \
+     ma_dense_hist<SMALL>(p, k, a, b, v, slots, counts, flags, slice_counts, local, tile, tid);          \
+ }
+-MA_DENSE_HIST(ma_dense_reduce_small, true)
+ MA_DENSE_HIST(ma_dense_reduce_large, false)
+ 
++// No float resource is bound for small domains: the mandatory host reduction
++// validates those input bits while preserving its exact 64-position tree.
++kernel void ma_dense_reduce_small(constant MADenseReduceParams& p [[buffer(0)]],
++                                   device const uint* k [[buffer(1)]], device const int* a [[buffer(2)]],
++                                   device const int* b [[buffer(3)]], device MADenseSlot* slots [[buffer(4)]],
++                                   device atomic_uint* flags [[buffer(5)]],
++                                   device atomic_uint* slice_counts [[buffer(6)]],
++                                   uint tile [[threadgroup_position_in_grid]],
++                                   uint tid [[thread_index_in_threadgroup]]) {
++    threadgroup MADenseSlot local[MA_RADIX_BUCKETS];
++    ma_dense_hist<true>(p, k, a, b, nullptr, slots, nullptr, flags, slice_counts, local, tile, tid);
++}
++
+ kernel void ma_dense_reduce_finish(constant MADenseReduceParams& p [[buffer(0)]],
+                                    device MADenseSlot* slots [[buffer(1)]],
+                                    uint code [[thread_position_in_grid]]) {
+diff --git a/src/runtime/dense_group_float.hpp b/src/runtime/dense_group_float.hpp
+index 0aebc05..ab9c06b 100644
+--- a/src/runtime/dense_group_float.hpp
++++ b/src/runtime/dense_group_float.hpp
+@@ -4,6 +4,7 @@
+ #include "ma_runtime.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <bit>
+ #include <cmath>
+ #include <cstdint>
+@@ -99,17 +100,31 @@ inline void finish_small_dense_float_sums(ma_context* ctx, const int32_t* keys,
+     auto* partials = partial_storage.data();
+     auto* heads = head_storage.data();
+     std::fill_n(partials, total_blocks, -0.);
++    std::atomic<bool> input_nan{false};
++    auto* input_nan_flag = &input_nan;
+     dispatch_apply(slices, DISPATCH_APPLY_AUTO, ^(size_t slice) {
+         auto* state = all + slice * cardinality;
+         const auto lo = uint64_t(rows_per_slice) * slice;
+         const auto hi = std::min<uint64_t>(rows, lo + rows_per_slice);
++        bool slice_nan = false;
+         for (auto i = lo; i < hi; ++i) {
++            const double value = values[i];
++            // Classify input bits before arithmetic, including signaling NaNs.
++            // Infinity cancellation in a valid sum is handled by finish().
++            if ((std::bit_cast<uint64_t>(value) & 0x7fffffffffffffffull) > 0x7ff0000000000000ull) {
++                slice_nan = true;
++                continue;
++            }
+             auto& group = state[keys[i]];
+             const auto pos = group.next++;
+-            if (pos < group.head_end) heads[group.head_offset + (pos - group.start)] = values[i];
+-            else partials[group.block_base + pos / 64] += values[i];
++            if (pos < group.head_end) heads[group.head_offset + (pos - group.start)] = value;
++            else partials[group.block_base + pos / 64] += value;
+         }
++        if (slice_nan) input_nan_flag->store(true, std::memory_order_relaxed);
+     });
++    // Do not unwind through a dispatch block or use incomplete head storage.
++    if (input_nan.load(std::memory_order_relaxed))
++        throw Error(MA_ENOTSUP, "dense grouped reduction requires non-NaN float inputs");
+     dispatch_apply(cardinality, DISPATCH_APPLY_AUTO, ^(size_t k) {
+         if (!slots[k].count) return;
+         auto* sums = partials + all[k].block_base;
+diff --git a/src/runtime/dense_group_reduce.cpp b/src/runtime/dense_group_reduce.cpp
+index 971e51d..ba52630 100644
+--- a/src/runtime/dense_group_reduce.cpp
++++ b/src/runtime/dense_group_reduce.cpp
+@@ -53,10 +53,18 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
+             scan.emplace(prepare_scan(ctx, entries));
+         }
+         Batch batch(ctx);
+-        batch.dispatch(small ? "ma_dense_reduce_small" : "ma_dense_reduce_large", p,
+-                       {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx), bind(v.values, ctx),
+-                        out, small ? flag : bind_new(counts, ctx), flag,
+-                        small ? bind_new(slice_counts, ctx) : flag}, tiles);
++        if (small) {
++            // The host already visits every float for the exact block tree.
++            // Keep that snapshot off the GPU resource list and validate its
++            // input bits in the same host pass instead of reading it twice.
++            batch.dispatch("ma_dense_reduce_small", p,
++                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
++                            out, flag, bind_new(slice_counts, ctx)}, tiles);
++        } else {
++            batch.dispatch("ma_dense_reduce_large", p,
++                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx), bind(v.values, ctx),
++                            out, bind_new(counts, ctx), flag, flag}, tiles);
++        }
+         if (!small) {
+             // The highest occupied byte partitions into contiguous group-code ranges.
+             // All 32 key bits and all float payload bits follow one stable scatter.
+diff --git a/tests/s1/test_fused_group_reductions.py b/tests/s1/test_fused_group_reductions.py
+index a715fd7..c6d89f1 100644
+--- a/tests/s1/test_fused_group_reductions.py
++++ b/tests/s1/test_fused_group_reductions.py
+@@ -2,6 +2,7 @@
+ from pathlib import Path
+ import sys
+ import unittest
++from unittest.mock import patch
+ 
+ import numpy as np
+ import pandas as pd
+@@ -64,6 +65,53 @@ class FusedGroupReductions(unittest.TestCase):
+             df.loc[n-1, "k"] = invalid_for_dense
+             self.compare(df, expect_fused=False)
+ 
++    def test_cpu_float_finisher_uses_detached_pandas_snapshots(self):
++        from metal_arrow import _aggregate
++
++        rows = 8193
++        keys = np.arange(rows, dtype=np.int32) % 23
++        a = np.full(rows, -7, dtype=np.int32)
++        b = np.full(rows, 3, dtype=np.int32)
++        x = np.arange(rows, dtype=np.float64) / 8
++        frame = pd.DataFrame({"k": keys, "a": a, "b": b, "x": x}, copy=False)
++        for name, original in (("k", keys), ("a", a), ("b", b), ("x", x)):
++            self.assertTrue(np.shares_memory(frame[name].to_numpy(copy=False), original))
++        expected = ma.group_aggregate(frame, "k", self.plan, execution="cpu")
++        fused = _aggregate.fused_reductions
++
++        def mutate_after_snapshots(*args, **kwargs):
++            # Native inputs have already been captured. A CPU-only float read
++            # must still use that snapshot, not the live pandas backing array.
++            keys.fill(-12)
++            a.fill(np.iinfo(np.int32).min)
++            b.fill(np.iinfo(np.int32).max)
++            x.fill(np.nan)
++            return fused(*args, **kwargs)
++
++        before = self.ctx.counters()
++        with patch.object(_aggregate, "fused_reductions", side_effect=mutate_after_snapshots), \
++                patch.object(_aggregate, "single_reductions", side_effect=AssertionError("unexpected fallback")):
++            actual = ma.group_aggregate(frame, "k", self.plan, execution="gpu", output="pandas")
++        self.assertEqual(self.ctx.counters()["gpu_operations"] - before["gpu_operations"], 1)
++        self.assertEqual(actual.columns.tolist(), expected.column_names)
++        for name in expected.column_names:
++            left, right = expected[name].to_numpy(), actual[name].to_numpy()
++            self.assertEqual(left.dtype, right.dtype)
++            if left.dtype == np.float64:
++                left, right = left.view(np.uint64), right.view(np.uint64)
++            np.testing.assert_array_equal(left, right)
++
++        # A later call must capture newly changed values rather than retain
++        # either the old snapshots or the intermediate NaN-filled inputs.
++        keys.fill(7)
++        a.fill(1)
++        b.fill(2)
++        x.fill(3.)
++        updated = ma.group_aggregate(frame, "k", self.plan, execution="gpu", output="pandas")
++        self.assertEqual(updated.to_dict("list"), {
++            "k": [7], "sum_x": [3. * rows], "mean_b": [2.],
++            "sum_a": [rows], "mean_x": [3.], "n": [rows]})
++
+     def test_missing_values_fall_back_independently(self):
+         frame = pd.DataFrame({"k": np.array([1, 2, 1, 2, 3], dtype=np.int32),
+                               "a": np.array([7, -1, 0, 8, 9], np.int32),
+diff --git a/tests/s1/test_native_dense_group.py b/tests/s1/test_native_dense_group.py
+index ccd5fe1..e3fa278 100644
+--- a/tests/s1/test_native_dense_group.py
++++ b/tests/s1/test_native_dense_group.py
+@@ -27,7 +27,9 @@ class DenseGroupTests(NativeArrowCase):
+         cls.lib.ma_buffer_release.restype = None
+ 
+     def view(self, values, dtype, context=None):
+-        data = np.array([0, *values], dtype=dtype)
++        values = np.asarray(values, dtype=dtype)
++        data = np.empty(len(values) + 1, dtype=dtype)
++        data[0], data[1:] = 0, values
+         handle = c.c_void_p()
+         self.ok(self.lib.ma_buffer_copy_from_host(context or self.context, data.ctypes.data, data.nbytes,
+                                                    c.byref(handle)))
+@@ -41,9 +43,14 @@ class DenseGroupTests(NativeArrowCase):
+     def expect_failure(self, views, domain, status, context, route=GPU):
+         out = c.c_void_p(13)
+         args = [c.byref(v) if v is not None else None for v in views]
++        before = self.memory(context) if context else None
+         got = self.lib.ma_group_reduce_i32x2_f64(context, *args, domain, route, c.byref(out))
+         self.assertEqual(got, status, self.diagnostic())
+         self.assertEqual(out.value, 13, "a rejected call changed its output handle")
++        if before is not None:
++            after = self.memory(context)
++            for name in ("owned", "borrowed", "reserved", "allocation_count"):
++                self.assertEqual(getattr(after, name), getattr(before, name), name)
+ 
+     def test_rejections_leave_the_output_untouched(self):
+         v = self.inputs()
+@@ -78,6 +85,34 @@ class DenseGroupTests(NativeArrowCase):
+                 with self.subTest(domain=domain, keys=keys, status=status):
+                     self.expect_failure(self.inputs(keys, floats), domain, status, self.context)
+ 
++    def test_small_domain_input_nan_bits_across_host_slices(self):
++        if self.storage_kind != 2:
++            self.skipTest("requires Metal storage")
++        # Two CPU slices: 65 GPU tiles are divided as 33 + 32. Include
++        # source-order block edges, both sides of the slice edge, and the tail.
++        n = 262_151
++        positions = (0, 63, 64, 135_167, 135_168, n - 1)
++        nan_bits = (0x7ff8000000000001, 0x7ff0000000000001, 0xfff0000000000011)
++        for domain in (1, 256):
++            keys = np.arange(n, dtype=np.int32) % domain
++            for index, position in enumerate(positions):
++                floats = np.full(n, -0., dtype=np.float64)
++                floats.view(np.uint64)[position] = nan_bits[index % len(nan_bits)]
++                with self.subTest(domain=domain, position=position):
++                    self.expect_failure(self.inputs(keys, floats), domain, ENOTSUP, self.context)
++
++    def test_small_domain_bad_key_precedes_host_nan_rejection(self):
++        if self.storage_kind != 2:
++            self.skipTest("requires Metal storage")
++        n, domain = 262_151, 256
++        for bad_key, position in ((-1, 0), (domain, n - 1)):
++            keys = np.arange(n, dtype=np.int32) % domain
++            keys[position] = bad_key
++            floats = np.full(n, 1., dtype=np.float64)
++            floats.view(np.uint64)[n - 1 - position] = 0x7ff0000000000001
++            with self.subTest(bad_key=bad_key, position=position):
++                self.expect_failure(self.inputs(keys, floats), domain, EINVAL, self.context)
++
+     def test_sparse_boundary_groups_have_exact_slots_and_empty_padding(self):
+         if self.storage_kind != 2:
+             self.skipTest("requires Metal storage")

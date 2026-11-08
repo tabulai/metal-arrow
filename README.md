@@ -619,7 +619,29 @@ Q6 uses GPU grouping followed by a native CPU exact-median/sample-standard-devia
 
 This is a fresh measurement on a shared, unisolated machine. All samples and ranges remain in the report, together with load/GPU/swap snapshots. Differences from earlier runs do not isolate an implementation gain or regression. The recorded historical arm and earlier optimization evidence remain separate.
 
+A later Q4 optimization comparison is reported [below](#q4-follow-up-current-version-comparison); the table and counts above remain the dated all-query measurement.
+
 [All results, ranges, validation and replay](bench/results/h2o-merged-groupby-pandas-m1-ultra-2026-11-08/README.md) · [Previous all-ten-query run](bench/results/h2o-merged-m1-ultra-2026-11-07/README.md)
+
+### Q4 follow-up: current-version comparison
+
+A separate November 8 comparison measured Q4 (mean of v1, v2 and v3 by id4) with previous-main `c865a2b` and optimized `b63bddb`, alongside DuckDB and PyArrow. The earlier all-ten-query table and its winner counts remain the results of the separate `4bf3f08` run. The new table reports median end-to-end milliseconds over **16 balanced rounds per size**; both Metal arms use the public pandas API and independent contexts.
+
+| Rows | Previous Metal Arrow | Optimized Metal Arrow | DuckDB | PyArrow |
+|---|---:|---:|---:|---:|
+| 10M | 8.18 | **8.09** | 10.10 | 30.22 |
+| 100M | 46.90 | **34.47** | 74.81 | 267.50 |
+
+Large Metal input copies now use up to 16 workers for payloads of at least 256 MiB; smaller copies retain the existing policy. For small dense grouped reductions, the GPU no longer binds or reads the float64 operand for NaN validation. The required CPU scan checks NaNs and retains the same exact floating-point reduction order; all four input snapshots remain fresh.
+
+At 10M, previous/optimized ranges were 6.86–8.90 / 7.13–9.34 ms; IQRs were 0.68 / 1.16 ms. Optimized median latency changed by -1.18% and it won 10/16 matched rounds against the previous version.
+At 100M, previous/optimized ranges were 43.21–97.24 / 33.04–37.65 ms; IQRs were 5.11 / 1.03 ms. Optimized median latency changed by -26.51% and it won 16/16 matched rounds against the previous version.
+
+In the separately retained historical-control schedule, optimized 100M Q4 still ranged **34.43–57.75 ms** (median 42.92), with 4/8 host waits of at least 20 ms. The earlier baseline replay ranged 48.57–82.55 ms (median 61.72). These separate eight-round replays are not pooled with the paired table; timing variability remains.
+
+All **136 outputs**, including separately retained warmups, passed full Polars-oracle, dtype and fresh-input validation. Every Metal call snapshots four columns (20 bytes per row). DuckDB registration stays outside timing; Metal/PyArrow conversion and fully materialized pandas outputs stay inside. All samples remain included. These shared-machine measurements do not establish an OS-level cause for timing variability.
+
+[Q4 results, ranges, validation, diagnostics and replay](bench/results/h2o-q4-variability-pandas-m1-ultra-2026-11-08/README.md)
 
 ## H2O join benchmarks on M1 Ultra
 
