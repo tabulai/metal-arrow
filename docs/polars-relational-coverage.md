@@ -92,6 +92,11 @@ frames and startup studies strengthen that evidence without adding operator
 coverage. Join benchmarks must materialize the complete result, charge
 imports and host gathering, and state the ordering contract used for stock
 Polars. A speedup on one admitted shape is not a promise for every join.
+The [duplicate-membership comparison](../bench/results/polars-relational/m4-max-2026-11-07-duplicate-membership.md)
+includes startup and imports against PR #27 and stock, with unique-key, null-equal
+and sparse-key controls. Native duplicate support expands coverage; some small
+and sparse workloads remain slower, including unique-key repeat regressions
+against PR #27 on Polars 1.44.2.
 
 See the [join implementation](../python/metal_arrow/_polars_join.py),
 [grouped API](../python/metal_arrow/_polars_group.py),
