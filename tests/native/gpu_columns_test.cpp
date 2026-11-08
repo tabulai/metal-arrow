@@ -1540,9 +1540,19 @@ void membership_batch_budget() {
     const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
     for (bool sparse : {false, true}) {
         bool saw_success = false, saw_failure = false, saw_retry_failure = false;
-        for (uint64_t extra = 0; extra <= 24; ++extra) {
-            auto* ctx = gpu_context(MA_BUFFER_METAL, page * (2 + extra));
-            std::vector<int64_t> p(257, sparse ? INT64_MIN : 2), b(65, sparse ? INT64_MIN : 2);
+        // The sparse sorter needs a larger peak than the speculative dense
+        // attempt. A tiny build would not exercise failure after its first wait.
+        std::vector<int64_t> p(257, sparse ? INT64_MIN : 2), b(4097, sparse ? INT64_MIN : 2);
+        auto* sizing = gpu_context();
+        Fixture sizing_left("l", p.size(), {nullptr, p.data()}), sizing_right("l", b.size(), {nullptr, b.data()});
+        auto* sl = import(sizing, sizing_left);
+        auto* sr = import(sizing, sizing_right);
+        const uint64_t inputs = memory(sizing).owned_bytes;
+        ma_column_release(sl);
+        ma_column_release(sr);
+        ma_context_release(sizing);
+        for (uint64_t extra = 0; extra <= 32; ++extra) {
+            auto* ctx = gpu_context(MA_BUFFER_METAL, inputs + extra * page);
             Fixture left("l", p.size(), {nullptr, p.data()}), right("l", b.size(), {nullptr, b.data()});
             auto* l = import(ctx, left);
             auto* r = import(ctx, right);
