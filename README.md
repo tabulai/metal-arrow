@@ -209,10 +209,6 @@ produces a packed Boolean membership mask, accepting duplicate right keys and
 repeated nulls under the requested null policy. Polars filters the left frame
 with that mask (inverted for anti). These modes require a membership-capable
 native core and report unsupported with an older core that lacks the export.
-The GPU route passes its execution hint to the key importer, enabling the
-existing parallel copier for large, reused value buffers. Mutable inputs are
-still copied on every call; chunk layouts and native-export retention are
-preserved. CPU and AUTO import behavior is unchanged.
 Inner joins gather right payloads and filter left rows with Polars after native
 lookup. Duplicate left/inner builds still need stock fallback. Older Polars
 inner fallback uses a temporary left ordinal and stable sort to preserve order.
@@ -231,6 +227,12 @@ high-match current-version inner joins can also lose on repeats.
 compare complete first-use and repeat calls against PR #27 and stock Polars.
 The main duplicate workloads improve over PR #27, and 16M cases beat stock;
 1M first use, sparse cases and some unique-key repeats retain documented losses.
+The [1M regression investigation](bench/results/polars-relational/m4-max-2026-11-07-membership-import.md)
+retains PR #28's implementation and duplicate support. GPU-aware imports
+improved 16M repeats but failed the predeclared 1M and duplicate-performance
+checks; direct per-column filtering was also rejected. The 1M regression
+remains unresolved, and the report separates GC-sensitive second-call results
+from steady batches instead of claiming a general throughput gain.
 
 ## Polars grouped aggregation (experimental)
 

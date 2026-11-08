@@ -46,11 +46,6 @@ packed Boolean membership mask directly in native CPU or Metal code and use
 Polars to filter the left frame; anti inverts that mask. Mixed and nested
 payloads therefore need not have a GPU-native scatter implementation. This is
 GPU key lookup with host materialization, not an entirely GPU-resident join.
-GPU semi/anti imports pass the execution hint through to the existing integer
-snapshot importer. Large reused value buffers can use its parallel copier.
-Mutable values and validity are copied anew on each call, with chunk layouts
-and native-export retention preserved. CPU and AUTO import behavior is
-unchanged; this optimization does not add a prepared-key cache.
 
 For left/inner joins, default/`auto` execution delegates duplicate builds to
 stock Polars for the correct expanded multiplicity. Forced execution rejects
@@ -102,6 +97,12 @@ includes startup and imports against PR #27 and stock, with unique-key, null-equ
 and sparse-key controls. Native duplicate support expands coverage; some small
 and sparse workloads remain slower, including unique-key repeat regressions
 against PR #27 on Polars 1.44.2.
+The [subsequent import/filter investigation](../bench/results/polars-relational/m4-max-2026-11-07-membership-import.md)
+did not qualify a fix for that regression. It preserves the exact PR #28
+runtime, including native duplicate-key membership. The import prototype's
+16M gains did not offset failed 1M and duplicate guards; direct per-column
+materialization also lost at 16M. This round adds benchmark evidence, not
+relational coverage or an adopted performance change.
 
 See the [join implementation](../python/metal_arrow/_polars_join.py),
 [grouped API](../python/metal_arrow/_polars_group.py),
