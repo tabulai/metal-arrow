@@ -738,13 +738,15 @@ void left_join_options(const Fixtures& f) {
     Producer source("l", nullptr, 0);
     ma_chunked_column* empty = nullptr;
     CHECK(ma_chunked_create(f.ctx, &source.schema, nullptr, 0, &empty) == MA_OK);
-    for (const bool gather : {false, true}) {
-        const Entry entry{gather ? "ma_chunked_left_gather_i64_with_options" : "ma_chunked_left_lookup_i64_with_options",
-                          f.ctx, true, true};
+    const char* names[] = {"ma_chunked_left_lookup_i64_with_options", "ma_chunked_left_gather_i64_with_options",
+                          "ma_chunked_membership_i64_with_options"};
+    for (unsigned operation = 0; operation < 3; ++operation) {
+        const Entry entry{names[operation], f.ctx, true, true};
         const auto call = [&](const T* options, ma_execution mode) {
             return produce<ma_column*>([&](ma_column** out) {
-                return gather ? ma_chunked_left_gather_i64_with_options(f.ctx, empty, empty, empty, options, mode, out)
-                              : ma_chunked_left_lookup_i64_with_options(f.ctx, empty, empty, options, mode, out);
+                if (operation == 2) return ma_chunked_membership_i64_with_options(f.ctx, empty, empty, options, mode, out);
+                return operation == 1 ? ma_chunked_left_gather_i64_with_options(f.ctx, empty, empty, empty, options, mode, out)
+                                      : ma_chunked_left_lookup_i64_with_options(f.ctx, empty, empty, options, mode, out);
             });
         };
         tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);

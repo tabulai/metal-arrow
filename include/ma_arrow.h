@@ -296,6 +296,18 @@ ma_status ma_chunked_left_gather_i64_with_options(ma_context*, const ma_chunked_
                                                   const ma_chunked_column* build, const ma_chunked_column* payload,
                                                   const ma_left_join_options*, ma_execution, ma_column** out);
 
+/* Duplicate-tolerant membership on plain Int64 keys. Return an unnamed,
+ * nonnullable Boolean column with one bit per probe, in probe order. A bit is
+ * true iff at least one build key matches; build multiplicity never expands
+ * output or rejects a call. nulls_equal controls whether any build null matches
+ * a probe null. The options tag/flags/reserved rules above still apply, but
+ * the unique-build requirement does not. Tail bits are zero. Empty probes
+ * need no build index. GPU execution requires fewer than 2^32 rows per side;
+ * both routes use budgeted scratch. Publish output only on success. */
+ma_status ma_chunked_membership_i64_with_options(ma_context*, const ma_chunked_column* probe,
+                                                  const ma_chunked_column* build, const ma_left_join_options*,
+                                                  ma_execution, ma_column** out);
+
 typedef struct ma_group_sum_options {
     uint32_t struct_size;
     uint32_t abi_version;    /* MA_ARROW_ABI_VERSION */

@@ -47,6 +47,52 @@ BufferPtr build_index(ma_context* context, const ChunkedView& build, const Table
 }
 } // namespace
 
+BufferPtr membership_i64(ma_context* context, const ChunkedView& probe, const ChunkedView& build, bool nulls_equal) {
+    const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();
+    require_gpu(context, std::max(probe_rows, build_rows));
+    if (!probe_rows) {
+        record_gpu(context, 1, 0, 0, 0);
+        return {};
+    }
+    std::vector<MTL::Buffer*> resources;
+    const auto build_table = make_table(context, arrays_of(*build.chunks), build.offsets->data(), 8, resources);
+    MALeftLookupParams params{probe_rows, build_rows, 0, build_table.count, 0, 0, 0, nulls_equal};
+    // One bit per possible dense key; a dummy word is bound for an empty build.
+    auto index = allocate(context, sizeof(uint32_t) * std::max<uint64_t>(1, (build_rows + 31) / 32), Fill::zero);
+    if (build_rows) {
+        auto state = allocate(context, 2 * sizeof(uint32_t), Fill::zero); // range flags, any matching null
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch("ma_membership_build_dense", params,
+                           {bind_new(build_table.entries, context), bind_new(index, context), bind_new(state, context)},
+                           groups(build_rows, MA_GPU_THREADS));
+            batch.commit_and_wait();
+        }
+        params.null_row_plus_one = word(state, context, 1);
+        if (word(state, context) & MA_GPU_ERROR_RANGE) {
+            // Full signed domains reuse the GPU sorter and binary search.
+            // Duplicates need neither rejection nor compaction for membership.
+            index.reset();
+            params.sorted_rows = static_cast<uint32_t>(build_rows);
+            for (const auto& chunk : *build.chunks) params.sorted_rows -= static_cast<uint32_t>(chunk->null_count);
+            std::vector<Key> keys{{rows_of(build), spec_of(*build.schema), build.schema.get()}};
+            index = sort_indices(context, keys, build_rows, MA_NULLS_AT_END);
+        }
+    }
+    const auto probe_table = make_table(context, arrays_of(*probe.chunks), probe.offsets->data(), 8, resources);
+    params.probe_chunks = probe_table.count;
+    auto result = allocate(context, cpu::bitmap_bytes(probe_rows), Fill::unfilled);
+    Batch batch(context);
+    batch.use(resources);
+    batch.dispatch("ma_membership_probe", params,
+                   {bind_new(probe_table.entries, context), bind_new(build_table.entries, context),
+                    bind_new(index, context), bind_new(result, context)}, groups(probe_rows, MA_GPU_THREADS));
+    batch.commit_and_wait();
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
 LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                               bool nulls_equal, const ChunkedView* payload) {
     const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();

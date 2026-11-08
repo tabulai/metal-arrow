@@ -57,6 +57,51 @@ inline long ma_lookup_sorted(constant MALeftLookupParams& p, device const MAChun
     return -1;
 }
 
+// Membership has no uniqueness contract: repeated claims simply set the same
+// presence bit. The dense domain is bounded by build_rows, never by key width.
+kernel void ma_membership_build_dense(constant MALeftLookupParams& p [[buffer(0)]],
+                                      device const MAChunk* keys [[buffer(1)]],
+                                      device atomic_uint* present [[buffer(2)]],
+                                      device atomic_uint* state [[buffer(3)]],
+                                      uint row [[thread_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    uint flags = 0;
+    if (row < p.build_rows) {
+        device const MAChunk& chunk = keys[ma_find(keys, p.build_chunks, row)];
+        const ulong local = row - chunk.first;
+        if (chunk.validity && !ma_bit(chunk.validity, local)) {
+            if (p.nulls_equal) atomic_store_explicit(state + 1, 1u, memory_order_relaxed);
+        } else {
+            const long key = ((device const long*)chunk.values)[local];
+            if (key < 0 || ulong(key) >= p.build_rows) flags = MA_GPU_ERROR_RANGE;
+            else atomic_fetch_or_explicit(present + (ulong(key) / 32), 1u << (uint(key) % 32), memory_order_relaxed);
+        }
+    }
+    const uint group_flags = simd_or(flags);
+    if (lane == 0 && group_flags) atomic_fetch_or_explicit(state, group_flags, memory_order_relaxed);
+}
+
+// One row per lane, with each group of eight lanes owning one whole output
+// byte. Inactive final lanes vote false, so Arrow tail bits are always zero.
+kernel void ma_membership_probe(constant MALeftLookupParams& p [[buffer(0)]],
+                                device const MAChunk* probe [[buffer(1)]], device const MAChunk* build [[buffer(2)]],
+                                device const uint* index [[buffer(3)]], device uchar* result [[buffer(4)]],
+                                uint row [[thread_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    bool matches = false;
+    if (row < p.probe_rows) {
+        device const MAChunk& chunk = probe[ma_find(probe, p.probe_chunks, row)];
+        const ulong local = row - chunk.first;
+        if (chunk.validity && !ma_bit(chunk.validity, local)) matches = p.null_row_plus_one != 0;
+        else {
+            const long key = ((device const long*)chunk.values)[local];
+            if (p.sorted_rows) matches = ma_lookup_sorted(p, build, (device const ulong*)index, key) >= 0;
+            else if (key >= 0 && ulong(key) < p.build_rows)
+                matches = (index[ulong(key) / 32] & (1u << (uint(key) % 32))) != 0;
+        }
+    }
+    const uint votes = uint(ulong(simd_ballot(matches)));
+    if ((lane % 8) == 0 && row < p.probe_rows) result[row / 8] = uchar(votes >> lane);
+}
+
 inline long ma_lookup_match(constant MALeftLookupParams& p, device const MAChunk* probe,
                             device const MAChunk* build, device const uint* index, uint row) {
     device const MAChunk& chunk = probe[ma_find(probe, p.probe_chunks, row)];

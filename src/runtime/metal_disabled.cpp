@@ -23,6 +23,7 @@ namespace {
 [[noreturn]] void disabled() { throw Error(MA_ENOTSUP, "GPU execution is disabled in this build"); }
 } // namespace
 LookupBuffers left_lookup_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool, const ChunkedView*) { disabled(); }
+BufferPtr membership_i64(ma_context*, const ChunkedView&, const ChunkedView&, bool) { disabled(); }
 std::shared_ptr<const StarDimension> prepare_star_dimension(ma_context*, const ChunkedView&, const ChunkedView&) {
     disabled();
 }

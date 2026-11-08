@@ -173,7 +173,86 @@ gpu::LookupBuffers cpu_lookup(ma_context* context, const Rows& probe, const Rows
         return found != end && found->key == key ? found->row : -1;
     });
 }
+
+template<class Find>
+BufferPtr probe_membership(ma_context* context, const Rows& probe, bool match_null, Find find) {
+    auto result = output_buffer(context, cpu::bitmap_bytes(probe.length()));
+    cpu::BitWriter writer(mutable_data(result.get()));
+    visit_keys(context, probe, [&](uint64_t, uint64_t n, const uint8_t* values, const uint8_t* validity) {
+        for (uint64_t first = 0; first < n; first += 64) {
+            const auto count = static_cast<unsigned>(std::min<uint64_t>(64, n - first));
+            uint64_t chosen = 0;
+            for (unsigned bit = 0; bit < count; ++bit) {
+                const auto i = first + bit;
+                const bool matches = validity && !cpu::bit(validity, i) ? match_null : find(load_key(values, i));
+                chosen |= uint64_t(matches) << bit;
+            }
+            writer.append(chosen, count);
+        }
+    });
+    writer.finish(); // appends across chunk boundaries and zeros trailing bits
+    return result;
+}
+
+BufferPtr cpu_membership(ma_context* context, const Rows& probe, const Rows& build, bool nulls_equal) {
+    if (!probe.length()) return {};
+    bool match_null = false;
+    if (const auto range = dense_range(context, build)) {
+        Scratch<uint8_t> present(context, cpu::bitmap_bytes(range->slots));
+        visit_keys(context, build, [&](uint64_t, uint64_t n, const uint8_t* values, const uint8_t* validity) {
+            for (uint64_t i = 0; i < n; ++i) {
+                if (validity && !cpu::bit(validity, i)) {
+                    match_null |= nulls_equal;
+                } else {
+                    const auto slot = range->offset(load_key(values, i));
+                    present[slot / 8] |= uint8_t(1u << (slot % 8));
+                }
+            }
+        });
+        return probe_membership(context, probe, match_null, [&](int64_t key) {
+            const auto slot = range->offset(key);
+            return slot < range->slots && cpu::bit(present.data(), slot);
+        });
+    }
+
+    // Store only values, not source positions: duplicates are harmless and
+    // the output is membership, not an expanding join or a right-row index.
+    Scratch<int64_t> keys(context, build.length());
+    uint64_t count = 0;
+    visit_keys(context, build, [&](uint64_t, uint64_t n, const uint8_t* values, const uint8_t* validity) {
+        for (uint64_t i = 0; i < n; ++i) {
+            if (validity && !cpu::bit(validity, i)) match_null |= nulls_equal;
+            else keys[count++] = load_key(values, i);
+        }
+    });
+    if (count > 1) std::sort(keys.data(), keys.data() + count);
+    return probe_membership(context, probe, match_null, [&](int64_t key) {
+        return count && std::binary_search(keys.data(), keys.data() + count, key);
+    });
+}
 } // namespace
+
+extern "C" ma_status ma_chunked_membership_i64_with_options(
+    ma_context* context, const ma_chunked_column* probe, const ma_chunked_column* build,
+    const ma_left_join_options* options, ma_execution execution, ma_column** out) {
+    using namespace ma::detail;
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "membership output pointer is null");
+        const bool on_gpu = cpu::gpu_route(execution);
+        const bool nulls_equal = match_nulls(options);
+        const auto left = chunked_data(probe, context);
+        const auto right = chunked_data(build, context);
+        check_key(left);
+        check_key(right);
+        auto values = on_gpu ? gpu::membership_i64(context, left, right, nulls_equal)
+                             : cpu_membership(context, rows_of(left), rows_of(right), nulls_equal);
+        auto schema = std::make_shared<Schema>();
+        schema->format = "b";
+        schema->layout.kind = LayoutKind::Boolean;
+        auto array = result_array(context, std::move(schema), left.offsets->back(), 0, nullptr, std::move(values));
+        *out = make_column(context, std::move(array)).release();
+    });
+}
 
 extern "C" ma_status ma_chunked_left_lookup_i64_with_options(
     ma_context* context, const ma_chunked_column* probe, const ma_chunked_column* build,

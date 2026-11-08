@@ -10,6 +10,9 @@
 //   validity:       1 int64 positions, 2 byte-packed Arrow validity
 //   gather:         1 probe, 2 build, 3 index, 4 payload chunk table,
 //                   5 int64 values, 6 byte-packed validity, 7 zeroed null count
+// Membership reuses this layout, but dense index is a bitset and null_row_plus_one
+// is Boolean: build binds 1 build, 2 atomic uint bitset, 3 flags + any null;
+// probe binds 1 probe, 2 build, 3 bitset/sorted positions, 4 Boolean value bitmap.
 struct MALeftLookupParams {
     ma_u64 probe_rows;
     ma_u64 build_rows;

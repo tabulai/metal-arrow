@@ -299,6 +299,7 @@ def _signatures():
     signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
     signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
     signatures["ma_chunked_left_lookup_i64_with_options"] = [v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
+    signatures["ma_chunked_membership_i64_with_options"] = [v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
     signatures["ma_chunked_left_gather_i64_with_options"] = [v, v, v, v, p(LeftJoinOptions), c.c_int, p(v)]
     signatures["ma_prepare_dimension_i64"] = [v, v, v, p(v)]
     signatures["ma_chunked_fused_star_prepared_i64"] = [v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
