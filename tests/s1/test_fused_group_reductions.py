@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -63,6 +64,53 @@ class FusedGroupReductions(unittest.TestCase):
         for invalid_for_dense in (-12, 2**26):
             df.loc[n-1, "k"] = invalid_for_dense
             self.compare(df, expect_fused=False)
+
+    def test_cpu_float_finisher_uses_detached_pandas_snapshots(self):
+        from metal_arrow import _aggregate
+
+        rows = 8193
+        keys = np.arange(rows, dtype=np.int32) % 23
+        a = np.full(rows, -7, dtype=np.int32)
+        b = np.full(rows, 3, dtype=np.int32)
+        x = np.arange(rows, dtype=np.float64) / 8
+        frame = pd.DataFrame({"k": keys, "a": a, "b": b, "x": x}, copy=False)
+        for name, original in (("k", keys), ("a", a), ("b", b), ("x", x)):
+            self.assertTrue(np.shares_memory(frame[name].to_numpy(copy=False), original))
+        expected = ma.group_aggregate(frame, "k", self.plan, execution="cpu")
+        fused = _aggregate.fused_reductions
+
+        def mutate_after_snapshots(*args, **kwargs):
+            # Native inputs have already been captured. A CPU-only float read
+            # must still use that snapshot, not the live pandas backing array.
+            keys.fill(-12)
+            a.fill(np.iinfo(np.int32).min)
+            b.fill(np.iinfo(np.int32).max)
+            x.fill(np.nan)
+            return fused(*args, **kwargs)
+
+        before = self.ctx.counters()
+        with patch.object(_aggregate, "fused_reductions", side_effect=mutate_after_snapshots), \
+                patch.object(_aggregate, "single_reductions", side_effect=AssertionError("unexpected fallback")):
+            actual = ma.group_aggregate(frame, "k", self.plan, execution="gpu", output="pandas")
+        self.assertEqual(self.ctx.counters()["gpu_operations"] - before["gpu_operations"], 1)
+        self.assertEqual(actual.columns.tolist(), expected.column_names)
+        for name in expected.column_names:
+            left, right = expected[name].to_numpy(), actual[name].to_numpy()
+            self.assertEqual(left.dtype, right.dtype)
+            if left.dtype == np.float64:
+                left, right = left.view(np.uint64), right.view(np.uint64)
+            np.testing.assert_array_equal(left, right)
+
+        # A later call must capture newly changed values rather than retain
+        # either the old snapshots or the intermediate NaN-filled inputs.
+        keys.fill(7)
+        a.fill(1)
+        b.fill(2)
+        x.fill(3.)
+        updated = ma.group_aggregate(frame, "k", self.plan, execution="gpu", output="pandas")
+        self.assertEqual(updated.to_dict("list"), {
+            "k": [7], "sum_x": [3. * rows], "mean_b": [2.],
+            "sum_a": [rows], "mean_x": [3.], "n": [rows]})
 
     def test_missing_values_fall_back_independently(self):
         frame = pd.DataFrame({"k": np.array([1, 2, 1, 2, 3], dtype=np.int32),

@@ -49,8 +49,10 @@ inline void ma_dense_hist(constant MADenseReduceParams& p, device const uint* ke
             atomic_fetch_or_explicit(flags, 1u, memory_order_relaxed);
             continue;
         }
-        const ulong magnitude = v[p.v_offset + row] & 0x7ffffffffffffffful;
-        if (magnitude > 0x7ff0000000000000ul) atomic_fetch_or_explicit(flags, 2u, memory_order_relaxed);
+        if (!small) {
+            const ulong magnitude = v[p.v_offset + row] & 0x7ffffffffffffffful;
+            if (magnitude > 0x7ff0000000000000ul) atomic_fetch_or_explicit(flags, 2u, memory_order_relaxed);
+        }
         const int x = a[p.a_offset + row], y = b[p.b_offset + row];
         if (small) {
             ma_dense_first(&local[key].first, ~uint(row));
@@ -90,8 +92,20 @@ kernel void NAME(constant MADenseReduceParams& p [[buffer(0)]], device const uin
     threadgroup MADenseSlot local[MA_RADIX_BUCKETS];                                                    \
     ma_dense_hist<SMALL>(p, k, a, b, v, slots, counts, flags, slice_counts, local, tile, tid);          \
 }
-MA_DENSE_HIST(ma_dense_reduce_small, true)
 MA_DENSE_HIST(ma_dense_reduce_large, false)
+
+// No float resource is bound for small domains: the mandatory host reduction
+// validates those input bits while preserving its exact 64-position tree.
+kernel void ma_dense_reduce_small(constant MADenseReduceParams& p [[buffer(0)]],
+                                   device const uint* k [[buffer(1)]], device const int* a [[buffer(2)]],
+                                   device const int* b [[buffer(3)]], device MADenseSlot* slots [[buffer(4)]],
+                                   device atomic_uint* flags [[buffer(5)]],
+                                   device atomic_uint* slice_counts [[buffer(6)]],
+                                   uint tile [[threadgroup_position_in_grid]],
+                                   uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup MADenseSlot local[MA_RADIX_BUCKETS];
+    ma_dense_hist<true>(p, k, a, b, nullptr, slots, nullptr, flags, slice_counts, local, tile, tid);
+}
 
 kernel void ma_dense_reduce_finish(constant MADenseReduceParams& p [[buffer(0)]],
                                    device MADenseSlot* slots [[buffer(1)]],

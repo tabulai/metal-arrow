@@ -27,7 +27,9 @@ class DenseGroupTests(NativeArrowCase):
         cls.lib.ma_buffer_release.restype = None
 
     def view(self, values, dtype, context=None):
-        data = np.array([0, *values], dtype=dtype)
+        values = np.asarray(values, dtype=dtype)
+        data = np.empty(len(values) + 1, dtype=dtype)
+        data[0], data[1:] = 0, values
         handle = c.c_void_p()
         self.ok(self.lib.ma_buffer_copy_from_host(context or self.context, data.ctypes.data, data.nbytes,
                                                    c.byref(handle)))
@@ -41,9 +43,14 @@ class DenseGroupTests(NativeArrowCase):
     def expect_failure(self, views, domain, status, context, route=GPU):
         out = c.c_void_p(13)
         args = [c.byref(v) if v is not None else None for v in views]
+        before = self.memory(context) if context else None
         got = self.lib.ma_group_reduce_i32x2_f64(context, *args, domain, route, c.byref(out))
         self.assertEqual(got, status, self.diagnostic())
         self.assertEqual(out.value, 13, "a rejected call changed its output handle")
+        if before is not None:
+            after = self.memory(context)
+            for name in ("owned", "borrowed", "reserved", "allocation_count"):
+                self.assertEqual(getattr(after, name), getattr(before, name), name)
 
     def test_rejections_leave_the_output_untouched(self):
         v = self.inputs()
@@ -77,6 +84,34 @@ class DenseGroupTests(NativeArrowCase):
                                          ([domain - 1, 0], [np.nan, 2.], ENOTSUP)):
                 with self.subTest(domain=domain, keys=keys, status=status):
                     self.expect_failure(self.inputs(keys, floats), domain, status, self.context)
+
+    def test_small_domain_input_nan_bits_across_host_slices(self):
+        if self.storage_kind != 2:
+            self.skipTest("requires Metal storage")
+        # Two CPU slices: 65 GPU tiles are divided as 33 + 32. Include
+        # source-order block edges, both sides of the slice edge, and the tail.
+        n = 262_151
+        positions = (0, 63, 64, 135_167, 135_168, n - 1)
+        nan_bits = (0x7ff8000000000001, 0x7ff0000000000001, 0xfff0000000000011)
+        for domain in (1, 256):
+            keys = np.arange(n, dtype=np.int32) % domain
+            for index, position in enumerate(positions):
+                floats = np.full(n, -0., dtype=np.float64)
+                floats.view(np.uint64)[position] = nan_bits[index % len(nan_bits)]
+                with self.subTest(domain=domain, position=position):
+                    self.expect_failure(self.inputs(keys, floats), domain, ENOTSUP, self.context)
+
+    def test_small_domain_bad_key_precedes_host_nan_rejection(self):
+        if self.storage_kind != 2:
+            self.skipTest("requires Metal storage")
+        n, domain = 262_151, 256
+        for bad_key, position in ((-1, 0), (domain, n - 1)):
+            keys = np.arange(n, dtype=np.int32) % domain
+            keys[position] = bad_key
+            floats = np.full(n, 1., dtype=np.float64)
+            floats.view(np.uint64)[n - 1 - position] = 0x7ff0000000000001
+            with self.subTest(bad_key=bad_key, position=position):
+                self.expect_failure(self.inputs(keys, floats), domain, EINVAL, self.context)
 
     def test_sparse_boundary_groups_have_exact_slots_and_empty_padding(self):
         if self.storage_kind != 2:

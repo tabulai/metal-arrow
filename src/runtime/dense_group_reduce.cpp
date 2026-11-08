@@ -53,10 +53,18 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
             scan.emplace(prepare_scan(ctx, entries));
         }
         Batch batch(ctx);
-        batch.dispatch(small ? "ma_dense_reduce_small" : "ma_dense_reduce_large", p,
-                       {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx), bind(v.values, ctx),
-                        out, small ? flag : bind_new(counts, ctx), flag,
-                        small ? bind_new(slice_counts, ctx) : flag}, tiles);
+        if (small) {
+            // The host already visits every float for the exact block tree.
+            // Keep that snapshot off the GPU resource list and validate its
+            // input bits in the same host pass instead of reading it twice.
+            batch.dispatch("ma_dense_reduce_small", p,
+                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
+                            out, flag, bind_new(slice_counts, ctx)}, tiles);
+        } else {
+            batch.dispatch("ma_dense_reduce_large", p,
+                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx), bind(v.values, ctx),
+                            out, bind_new(counts, ctx), flag, flag}, tiles);
+        }
         if (!small) {
             // The highest occupied byte partitions into contiguous group-code ranges.
             // All 32 key bits and all float payload bits follow one stable scatter.

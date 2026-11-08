@@ -4,6 +4,7 @@
 #include "ma_runtime.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -99,17 +100,31 @@ inline void finish_small_dense_float_sums(ma_context* ctx, const int32_t* keys, 
     auto* partials = partial_storage.data();
     auto* heads = head_storage.data();
     std::fill_n(partials, total_blocks, -0.);
+    std::atomic<bool> input_nan{false};
+    auto* input_nan_flag = &input_nan;
     dispatch_apply(slices, DISPATCH_APPLY_AUTO, ^(size_t slice) {
         auto* state = all + slice * cardinality;
         const auto lo = uint64_t(rows_per_slice) * slice;
         const auto hi = std::min<uint64_t>(rows, lo + rows_per_slice);
+        bool slice_nan = false;
         for (auto i = lo; i < hi; ++i) {
+            const double value = values[i];
+            // Classify input bits before arithmetic, including signaling NaNs.
+            // Infinity cancellation in a valid sum is handled by finish().
+            if ((std::bit_cast<uint64_t>(value) & 0x7fffffffffffffffull) > 0x7ff0000000000000ull) {
+                slice_nan = true;
+                continue;
+            }
             auto& group = state[keys[i]];
             const auto pos = group.next++;
-            if (pos < group.head_end) heads[group.head_offset + (pos - group.start)] = values[i];
-            else partials[group.block_base + pos / 64] += values[i];
+            if (pos < group.head_end) heads[group.head_offset + (pos - group.start)] = value;
+            else partials[group.block_base + pos / 64] += value;
         }
+        if (slice_nan) input_nan_flag->store(true, std::memory_order_relaxed);
     });
+    // Do not unwind through a dispatch block or use incomplete head storage.
+    if (input_nan.load(std::memory_order_relaxed))
+        throw Error(MA_ENOTSUP, "dense grouped reduction requires non-NaN float inputs");
     dispatch_apply(cardinality, DISPATCH_APPLY_AUTO, ^(size_t k) {
         if (!slots[k].count) return;
         auto* sums = partials + all[k].block_base;
