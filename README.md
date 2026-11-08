@@ -234,6 +234,15 @@ checks; direct per-column filtering was also rejected. The 1M regression
 remains unresolved, and the report separates GC-sensitive second-call results
 from steady batches instead of claiming a general throughput gain.
 
+The [direct-stream and single-submission follow-up](bench/results/polars-relational/m4-max-2026-11-08-membership-batch.md)
+imports Polars keys through Arrow streams and submits dense membership build
+and probe together. The prototype improves 31 of 32 main repeat medians against
+PR #28 and passes all 16 duplicate-performance guards, but fails all four
+unique-key restoration targets against PR #27. First-use timings include startup
+and imports: all 16M main medians beat stock Polars, while all 1M first calls lose.
+The tested prototypes remain reproducible in history; the adapter retains
+PR #28's implementation and native duplicate support.
+
 ## Polars grouped aggregation (experimental)
 
 Group an eager DataFrame by one Int64 key and compute several aggregates over

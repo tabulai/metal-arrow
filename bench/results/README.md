@@ -1,5 +1,16 @@
 # Recorded evidence
 
+The [direct-stream and batched semi/anti investigation](polars-relational/m4-max-2026-11-08-membership-batch.md)
+compares 1M/16M complete first-use and repeat queries against exact PR #28 and
+stock Polars 1.3.0/1.44.2, including startup, imports and host materialization.
+The selected prototype submits dense build/probe together, improves 31 of 32
+main repeat medians against PR #28 and passes all 16 duplicate guards. It still
+fails all four unique-key restoration targets against PR #27, so the default
+runtime is restored. All 16M first-use medians beat stock; all 1M first calls
+lose. Separate steady runs, the discarded stream-only screen, full correctness
+and ownership validation, and the original steady run's audit overlap are
+preserved alongside the isolated repeat of that diagnostic.
+
 The [1M semi/anti regression investigation](polars-relational/m4-max-2026-11-07-membership-import.md)
 compares complete first-use and repeat calls with exact PR #28 and stock Polars
 on both versions, with PR #27 unique-key anchors. The import-only prototype

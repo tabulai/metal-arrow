@@ -101,8 +101,18 @@ The [subsequent import/filter investigation](../bench/results/polars-relational/
 did not qualify a fix for that regression. It preserves the exact PR #28
 runtime, including native duplicate-key membership. The import prototype's
 16M gains did not offset failed 1M and duplicate guards; direct per-column
-materialization also lost at 16M. This round adds benchmark evidence, not
+materialization also lost at 16M. That investigation added benchmark evidence, not
 relational coverage or an adopted performance change.
+
+The [direct-stream and single-submission follow-up](../bench/results/polars-relational/m4-max-2026-11-08-membership-batch.md)
+reduces dense GPU membership to one command buffer, with unchanged duplicate
+and null semantics. Its 1M/16M comparison against PR #28 and stock Polars includes
+startup, fresh key snapshots and full materialization on both versions.
+All 16 duplicate guards pass, but none of the four unique-key restoration
+targets passes. The prototype improves most measured calls and sustained 1M
+throughput; it does not resolve the original first/repeat regression.
+The default implementation remains PR #28's, with the prototypes and complete
+results preserved for reproduction.
 
 See the [join implementation](../python/metal_arrow/_polars_join.py),
 [grouped API](../python/metal_arrow/_polars_group.py),
