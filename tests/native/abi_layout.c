@@ -20,10 +20,6 @@ typedef int (*pin_stream_get_schema)(struct ArrowArrayStream*, struct ArrowSchem
 typedef int (*pin_stream_get_next)(struct ArrowArrayStream*, struct ArrowArray*);
 typedef const char* (*pin_stream_get_last_error)(struct ArrowArrayStream*);
 typedef void (*pin_stream_release)(struct ArrowArrayStream*);
-typedef ma_status (*pin_counted_stream_import)(ma_context*, struct ArrowArrayStream*,
-    const ma_arrow_import_options*, ma_chunked_column**, uint64_t*);
-_Static_assert(_Generic(&ma_chunked_import_stream_with_copy_count,
-    pin_counted_stream_import: 1, default: 0), "counted stream import signature changed");
 
 #define PIN_STRUCT(T, bytes) _Static_assert(sizeof(T) == (bytes) && _Alignof(T) == 8, #T " changed size or alignment")
 /* Offset and size in bytes, and the exact declared type C (signedness and

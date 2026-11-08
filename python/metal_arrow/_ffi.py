@@ -273,8 +273,6 @@ def _signatures():
         "ma_chunked_chunk_offset": [v, c.c_int64, p(c.c_int64)],
         "ma_chunked_export_stream": [v, p(ArrowArrayStream)],
         "ma_chunked_import_stream": [v, p(ArrowArrayStream), p(ArrowImportOptions), p(v)],
-        "ma_chunked_import_stream_with_copy_count": [v, p(ArrowArrayStream), p(ArrowImportOptions), p(v),
-                                                    p(c.c_uint64)],
         "ma_table_export_schema": [v, p(ArrowSchema)],
         "ma_table_get_range": [v, c.c_int64, p(c.c_int64), p(c.c_int64), p(c.c_int64), p(c.c_int64)],
         "ma_table_import_stream": [v, p(ArrowArrayStream), p(ArrowImportOptions), p(v)],

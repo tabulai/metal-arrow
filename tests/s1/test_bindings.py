@@ -35,8 +35,7 @@ NEW_BINDINGS = frozenset("""
     ma_buffer_copy_from_host ma_buffer_data ma_buffer_export ma_buffer_import ma_buffer_release
     ma_buffer_retain ma_buffer_slice ma_buffer_validate ma_buffer_zeros ma_checked_add ma_checked_mul
     ma_chunked_chunk_offset ma_chunked_dictionary_decode ma_chunked_dictionary_encode ma_chunked_export_stream
-    ma_chunked_factorize ma_chunked_import_stream ma_chunked_import_stream_with_copy_count
-    ma_column_dictionary_decode ma_column_dictionary_encode
+    ma_chunked_factorize ma_chunked_import_stream ma_column_dictionary_decode ma_column_dictionary_encode
     ma_column_factorize ma_column_invert_permutation ma_context_cache_limit ma_context_memory_info
     ma_context_retain ma_context_set_cache_limit ma_cpu_coo_to_csr ma_cpu_exclusive_scan_u64 ma_cpu_gather
     ma_cpu_histogram ma_cpu_invert_permutation ma_cpu_segment_boundaries ma_cpu_segment_reduce
@@ -543,39 +542,6 @@ class ArrowBindingTests(BindingCase):
             f.release_export(exported)  # a no-op once PyArrow moved the stream
         self.assertTrue(round_trip.equals(plain))
         self.assertEqual([len(chunk) for chunk in round_trip.chunks], [2, 0, 3])
-
-    def test_counted_stream_import_snapshots_sliced_mutable_buffers(self):
-        values = np.arange(12, dtype=np.int64)
-        validity = np.array([0b11011011, 0b00001111], dtype=np.uint8)
-        original = pa.Array.from_buffers(pa.int64(), 12, [pa.py_buffer(validity), pa.py_buffer(values)])
-        source = pa.chunked_array([original.slice(0, 0), original.slice(3, 3),
-                                   original.slice(6, 4), original.slice(12, 0)])
-        expected = pa.chunked_array([pa.array(chunk.to_pylist(), pa.int64()) for chunk in source.chunks])
-        capsule = source.__arrow_c_stream__()
-        pointer = c.cast(_capsule_pointer(capsule, STREAM_CAPSULE), c.POINTER(f.ArrowArrayStream))
-        handle, copied = c.c_void_p(), c.c_uint64(0xabcdef)
-        self.addCleanup(lambda: self.context.release("chunked", handle.value))
-        self.context.check(LIB.ma_chunked_import_stream_with_copy_count(
-            self.context.handle, pointer, None, c.byref(handle), c.byref(copied)))
-        self.assertTrue(pointer.contents.release)  # caller still owns the stream
-        self.assertEqual(copied.value, 7 * 8 + 1)  # one normalized nullable chunk bitmap
-        del capsule
-        values[:] = -123
-        validity[:] = 0
-        result = self.context.export_chunked(handle.value, pa.int64())
-        self.assertTrue(result.equals(expected))
-        self.assertEqual([len(chunk) for chunk in result.chunks], [0, 3, 4, 0])
-        self.assertEqual(result.chunk(1).buffers()[0].to_pybytes(), b"\x03")
-        # A new capsule over this context's retained exports reports no copies.
-        capsule = result.__arrow_c_stream__()
-        pointer = c.cast(_capsule_pointer(capsule, STREAM_CAPSULE), c.POINTER(f.ArrowArrayStream))
-        retained, retained_bytes = c.c_void_p(), c.c_uint64(0xabcdef)
-        self.addCleanup(lambda: self.context.release("chunked", retained.value))
-        self.context.check(LIB.ma_chunked_import_stream_with_copy_count(
-            self.context.handle, pointer, None, c.byref(retained), c.byref(retained_bytes)))
-        self.assertEqual(retained_bytes.value, 0)
-        del capsule
-        self.assertTrue(self.context.export_chunked(retained.value, pa.int64()).equals(expected))
 
     def test_table_streams_schema_and_ranges(self):
         schema = pa.schema([pa.field("a", pa.int64(), metadata={b"k": b"\x00"}), pa.field("b", pa.string())],

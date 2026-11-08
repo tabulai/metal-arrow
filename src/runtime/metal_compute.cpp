@@ -46,7 +46,6 @@ bool archived_kernel(const char* name) {
     return name && (std::strcmp(name, "ma_lookup_build_dense") == 0 ||
                     std::strcmp(name, "ma_star_i64_dense") == 0 ||
                     std::strcmp(name, "ma_membership_build_dense") == 0 ||
-                    std::strcmp(name, "ma_membership_probe_dense") == 0 ||
                     std::strcmp(name, "ma_membership_probe") == 0);
 }
 

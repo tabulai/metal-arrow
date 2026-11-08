@@ -139,13 +139,6 @@ ma_status ma_chunked_export_stream(const ma_chunked_column*, struct ArrowArraySt
  */
 ma_status ma_chunked_import_stream(ma_context*, struct ArrowArrayStream*,
                                    const ma_arrow_import_options*, ma_chunked_column** out);
-/* Same caller-owned, advancing stream contract as ma_chunked_import_stream.
- * Also returns the sum of each imported chunk's logical copied_bytes, including
- * nested buffers; retained native buffers count zero. Both output locations
- * must be non-null and distinct. Neither output changes on failure. */
-ma_status ma_chunked_import_stream_with_copy_count(ma_context*, struct ArrowArrayStream*,
-                                   const ma_arrow_import_options*, ma_chunked_column** out,
-                                   uint64_t* copied_bytes);
 
 /* Schema-preserving selection. Outputs reuse the values schema exactly: format,
  * names, flags, binary metadata, children and dictionary types. Every layout

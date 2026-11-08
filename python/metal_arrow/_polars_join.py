@@ -8,7 +8,7 @@ from inspect import signature
 import polars as pl
 import pyarrow as pa
 
-from . import _ffi as f, _residency
+from . import _ffi as f
 from ._context import NativeError, execution_route, get_context
 from .relational import _acquire, _native
 
@@ -17,12 +17,6 @@ _JOIN_PARAMETERS = signature(pl.DataFrame.join).parameters
 _NULL_KEYWORD = "nulls_equal" if "nulls_equal" in _JOIN_PARAMETERS else "join_nulls"
 _LEFT_ORDER = {"maintain_order": "left"} if "maintain_order" in _JOIN_PARAMETERS else {}
 _DUPLICATE_KEY = "left lookup requires unique build keys"
-
-# Bind our own function object without changing ctypes.pythonapi's shared
-# prototype. The capsule owns the stream; the native importer only borrows it.
-_capsule_pointer = c.PYFUNCTYPE(c.c_void_p, c.py_object, c.c_char_p)(
-    ("PyCapsule_GetPointer", c.pythonapi))
-_STREAM_CAPSULE = b"arrow_array_stream"
 
 
 @lru_cache(maxsize=4)
@@ -74,29 +68,6 @@ def _lookup(probe, build, payload, nulls_equal, execution):
         return pl.from_arrow(context.export_column(result.value), rechunk=False)
 
 
-def _acquire_key_stream(context, resources, column):
-    """Snapshot a Polars key stream without Python wrappers for every chunk."""
-    native = getattr(context.lib, "ma_chunked_import_stream_with_copy_count", None)
-    export = getattr(column, "__arrow_c_stream__", None)
-    if native is None or export is None:
-        return _acquire(context, resources, pa.chunked_array(column))
-
-    result, copied = c.c_void_p(), c.c_uint64()
-    # Own the output slot before calling, including a result published just
-    # before KeyboardInterrupt is delivered at the ctypes return boundary.
-    resources.callback(lambda: context.release("chunked", result.value))
-    capsule = export(None)  # Polars 1.3 requires the explicit requested schema.
-    try:
-        stream = c.cast(_capsule_pointer(capsule, _STREAM_CAPSULE), c.POINTER(f.ArrowArrayStream))
-        context.check(native(context.handle, stream, None, c.byref(result), c.byref(copied)))
-    finally:
-        # Release the caller-owned stream even if a retained exception keeps
-        # this frame alive. The result independently owns its snapshots.
-        del capsule
-    _residency.record_import(copied.value)
-    return result.value
-
-
 def _membership(probe, build, nulls_equal, execution):
     """Return a non-null Boolean membership mask for every probe row."""
     context = get_context()
@@ -106,7 +77,7 @@ def _membership(probe, build, nulls_equal, execution):
         raise NativeError(f.ENOTSUP, "a GPU join requires a Metal context")
     options = f.LeftJoinOptions(c.sizeof(f.LeftJoinOptions), f.ARROW_ABI_VERSION, nulls_equal, 0)
     with context.lock, ExitStack() as resources:
-        inputs = [_acquire_key_stream(context, resources, column) for column in (probe, build)]
+        inputs = [_acquire(context, resources, pa.chunked_array(column)) for column in (probe, build)]
         result = c.c_void_p()
         # Capture the out-slot before calling: cleanup also owns a result
         # published just before an interruption at the ctypes return boundary.
