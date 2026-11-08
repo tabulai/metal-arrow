@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "status": "passed",
+  "verified_at_utc": "2026-11-08T00:10:43.873569+00:00",
+  "scope": "Offline archival byte/hash and saved-receipt binding checks only; no native execution, fixture reads or repeated DataFrame validation.",
+  "preserved_files": 60,
+  "preserved_bytes": 2708797,
+  "original_provenance_paths_rewritten": false,
+  "runs": [
+    {
+      "family": "copy-prefault",
+      "receipt": "j4-100m-copy.json",
+      "full_outputs": 33,
+      "native_calls": 11,
+      "receipt_sha256": "f40d313bd9272421ef758508a729c8de71194196f1184bd5f2c0ffe047d64ce1",
+      "driver_auditor_qualification_patch_source_bindings": "passed"
+    },
+    {
+      "family": "copy-prefault",
+      "receipt": "j5-100m-controls.json",
+      "full_outputs": 33,
+      "native_calls": 11,
+      "receipt_sha256": "03ab14e30f64c1ab7ff4c531e2a9fbe14a3661389de9554538f44fc861895d22",
+      "driver_auditor_qualification_patch_source_bindings": "passed"
+    },
+    {
+      "family": "discard",
+      "receipt": "j5-100m-discard.json",
+      "full_outputs": 27,
+      "native_calls": 9,
+      "receipt_sha256": "a050650d379f719a1ed4db716fdcf8498c31421eda853f50051b1295a6efe679",
+      "driver_auditor_qualification_patch_source_bindings": "passed"
+    },
+    {
+      "family": "conditional",
+      "receipt": "j4-100m-page.json",
+      "full_outputs": 27,
+      "native_calls": 9,
+      "receipt_sha256": "71c1cf3068a7204b99f1190f7343119dbda24db326add783e62936c92c19ba83",
+      "driver_auditor_qualification_patch_source_bindings": "passed"
+    },
+    {
+      "family": "conditional",
+      "receipt": "j5-100m-page.json",
+      "full_outputs": 27,
+      "native_calls": 9,
+      "receipt_sha256": "c4cdf1d20d339f683f06a86d193940da41500a1917d07bc1c7e5adf24c4291ba",
+      "driver_auditor_qualification_patch_source_bindings": "passed"
+    }
+  ],
+  "full_outputs": 147,
+  "family_output_totals": {
+    "copy-prefault": 66,
+    "discard": 27,
+    "conditional": 54
+  },
+  "helper_source_and_available_log_pins": "passed",
+  "unavailable_original_transcripts": [
+    "Initial copy/prefault 51-check helper stdout",
+    "Initial copy/prefault 26 pandas/writable and 10 direct-native join stdout"
+  ],
+  "excluded_artifacts": [
+    "native executables",
+    "dynamic libraries",
+    "Metal shader binaries",
+    "multi-GB input fixtures"
+  ],
+  "official_benchmark_reports_included": false,
+  "official_benchmark_scope": "Paired baseline/candidate comparison and three-engine suite are documented independently.",
+  "integrity_rechecks": [
+    {
+      "checked_at_utc": "2026-11-08T00:40:25.352188+00:00",
+      "all_previous_manifest_entries_verified": 66,
+      "preserved_files_unchanged": 60,
+      "local_readme_links_checked": 37,
+      "original_sources_native_images_and_fixtures_reread": false,
+      "changes": "Archive index wording and verification metadata only; raw evidence unchanged."
+    },
+    {
+      "checked_at_utc": "2026-11-08T00:59:23.790766+00:00",
+      "all_previous_manifest_entries_verified": 66,
+      "preserved_files_unchanged": 60,
+      "all_local_markdown_links_checked": 69,
+      "original_sources_native_images_and_fixtures_reread": false,
+      "changes": "Added discard/control-diagnostics-README.md navigation redirect; updated index and verification metadata. Raw evidence unchanged."
+    }
+  ],
+  "navigation_redirects": [
+    {
+      "file": "discard/control-diagnostics-README.md",
+      "target": "../copy-prefault/README.md",
+      "purpose": "Resolve the byte-preserved historical discard draft cross-family link."
+    }
+  ]
+}

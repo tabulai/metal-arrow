@@ -1,0 +1,78 @@
+{
+  "head": "c93d16a3fa183c3276f986707c9eb4062cc52a5a",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-probe-native/libmetalarrow.dylib",
+  "library_sha256": "971378028e755748be736c1ad4aac54d51a31eba11e1a3cb598c6abec2359d38",
+  "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294",
+  "probe_patch_sha256": "4c72e4c611cdc6dd9bcd96f735b2c90db2f7330d83ffe5cab80fc42607477746",
+  "source_snapshot_sha256": "2d1c7fe77079d718bfc59a3fca316bc09ed7b09bf1cbb807cde68bf22ec1f4cf",
+  "qualification": [
+    {
+      "test": "native CTest",
+      "passed": 43,
+      "failed": 0,
+      "prefault_workers": 4,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/native-prefault4-ctest.log"
+    },
+    {
+      "test": "prefault helper",
+      "passed": 51,
+      "failed": 0,
+      "workers": [
+        1,
+        4
+      ],
+      "page_size": 16384,
+      "metal_api_validation": true,
+      "metal_shader_validation": true,
+      "source": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/prefault_correctness.cpp",
+      "source_sha256": "3daefc05159c4a84c42c90fbeb25d35cd5ccddad42a19a306f9f51e86045d0c1",
+      "scope": "logical zero and odd/page-boundary tails, exact page touches, poison preservation, untouched logical bytes and zero padding, touched-byte counters, budgets, retained handles/slices/exports/foreign/CPU/context guards, mode validation and fork rejection"
+    },
+    {
+      "test": "pandas/writable joins",
+      "passed": 26,
+      "failed": 0,
+      "prefault_workers": 4,
+      "metal_api_validation": true,
+      "metal_shader_validation": true,
+      "modules": [
+        "tests/s1/test_join_unique.py",
+        "tests/s1/test_join_writable.py"
+      ]
+    },
+    {
+      "test": "direct native fused joins",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "prefault_workers": 4,
+      "metal_api_validation": true,
+      "metal_shader_validation": true,
+      "environment": {
+        "MA_S1_ARROW_STORAGE": "metal"
+      },
+      "module": "tests/s1/test_native_fused_join.py"
+    },
+    {
+      "test": "copy lanes",
+      "passed": 21,
+      "failed": 0,
+      "report": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/copy-lane-qualification.json",
+      "report_sha256": "c452259ded6aac478439277cef46a4d9538940e039607dafee551474f3cd1ccf"
+    }
+  ],
+  "harness_setup_notes": [
+    "pytest was unavailable in the existing venv; used existing unittest cases directly instead.",
+    "Initial three-module unittest invocation lacked tests/s1 on PYTHONPATH: the direct native module failed import while the 26 pandas/writable cases passed. Added tests/s1 to PYTHONPATH and reran only direct native cases.",
+    "The initial direct native run defaulted to CPU storage and skipped eight GPU cases. Reran with MA_S1_ARROW_STORAGE=metal: ten of ten passed without skips."
+  ],
+  "frozen_source_files": {
+    "include/ma/detail/storage.hpp": "ab84a9640351334dcd9f5e3d2306f94ab1ebb80dc8e35309b6b053b8a7807092",
+    "src/column/column.cpp": "40b703eac13a6bd477a91519f82a9694c393c9ca3cb8fae834d49ac1a6d939e0",
+    "src/runtime/gpu_relational_join.cpp": "6a23f92cedd28a169407eea10257054b2695e7602611898d02db50c699bf4b12",
+    "src/runtime/metal_compute.cpp": "5330cccba5c98a9e3fe8ae5876ba96ec7086cf602fe8a8db009f60955e208451",
+    "src/runtime/metal_compute.hpp": "2be3e41dd5c7279ef24ad0f88c11c210cf60a4d0da30c17079f17eecc3db7da8",
+    "src/runtime/storage.cpp": "44d41ce0858e925c144eaa44ec5997efaafe57137207d2e53a97615e37f96a7b"
+  },
+  "timing_scope": "No benchmark timings from qualification; all prefault work remains inside the complete native join call."
+}

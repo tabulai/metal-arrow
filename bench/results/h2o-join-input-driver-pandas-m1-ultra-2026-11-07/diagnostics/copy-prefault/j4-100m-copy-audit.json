@@ -1,0 +1,601 @@
+{
+  "status": "passed",
+  "query": "j4",
+  "tier": "100m",
+  "full_validations": 33,
+  "native_calls": 11,
+  "command_buffers": 33,
+  "scope": "Audit a complete isolated peer-churn receipt without loading native code.\n\nEvery expected warmup/cycle/output is checked. This verifies saved evidence,\nnot the already-released DataFrames a second time. Large fixtures are checked\nthrough their pinned manifest; this audit does not reread multi-GB inputs.\n",
+  "warmup_metal": {
+    "label": "warmup/metal",
+    "copy_lanes": 4,
+    "prefault_workers": 0,
+    "whole_ms": 539.089333,
+    "import_ms": 179.64012300000002,
+    "native_ms": 241.944125,
+    "prefault_ms": 0.0,
+    "driver_ms": 195.379709825,
+    "gpu_ms": 36.978544667,
+    "system_cpu_ms": 790.3339999999996,
+    "minor_faults": 232815,
+    "native_allocations": 42,
+    "cached_reuses": 2
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 1802.8775205000002,
+        "min": 520.215375,
+        "max": 3085.539666
+      },
+      "import_ms": {
+        "median": 680.8488545,
+        "min": 117.14004199999998,
+        "max": 1244.557667
+      },
+      "native_ms": {
+        "median": 874.9161875,
+        "min": 252.984417,
+        "max": 1496.847958
+      },
+      "prefault_ms": {
+        "median": 4.2e-05,
+        "min": 4.2e-05,
+        "max": 4.2e-05
+      },
+      "driver_ms": {
+        "median": 836.569331586,
+        "min": 217.048957944,
+        "max": 1456.089705228
+      },
+      "gpu_ms": {
+        "median": 36.4291248845,
+        "min": 34.272499382999996,
+        "max": 38.585750386
+      },
+      "system_cpu_ms": {
+        "median": 3218.793000000002,
+        "min": 583.5790000000003,
+        "max": 5854.007000000003
+      },
+      "minor_faults": {
+        "median": 119010.0,
+        "min": 70,
+        "max": 237950
+      }
+    },
+    {
+      "phase": 2,
+      "copy_lanes": 1,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 656.3171045,
+        "min": 596.264125,
+        "max": 716.370084
+      },
+      "import_ms": {
+        "median": 236.07941699999998,
+        "min": 174.56179099999994,
+        "max": 297.597043
+      },
+      "native_ms": {
+        "median": 225.759271,
+        "min": 183.059792,
+        "max": 268.45875
+      },
+      "prefault_ms": {
+        "median": 2.05e-05,
+        "min": 0.0,
+        "max": 4.1e-05
+      },
+      "driver_ms": {
+        "median": 187.2482495385,
+        "min": 143.926708028,
+        "max": 230.569791049
+      },
+      "gpu_ms": {
+        "median": 36.61141824,
+        "min": 36.471627653,
+        "max": 36.751208827
+      },
+      "system_cpu_ms": {
+        "median": 444.90550000000087,
+        "min": 389.403999999999,
+        "max": 500.4070000000027
+      },
+      "minor_faults": {
+        "median": 139.5,
+        "min": 57,
+        "max": 222
+      }
+    },
+    {
+      "phase": 3,
+      "copy_lanes": 2,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 599.8593955,
+        "min": 560.305916,
+        "max": 639.412875
+      },
+      "import_ms": {
+        "median": 172.0203345,
+        "min": 170.771792,
+        "max": 173.26887699999997
+      },
+      "native_ms": {
+        "median": 231.907458,
+        "min": 219.618833,
+        "max": 244.196083
+      },
+      "prefault_ms": {
+        "median": 4.2e-05,
+        "min": 4.2e-05,
+        "max": 4.2e-05
+      },
+      "driver_ms": {
+        "median": 192.6732501015,
+        "min": 178.694209084,
+        "max": 206.652291119
+      },
+      "gpu_ms": {
+        "median": 37.050831132,
+        "min": 36.045830697,
+        "max": 38.055831567000006
+      },
+      "system_cpu_ms": {
+        "median": 532.3119999999974,
+        "min": 493.2489999999916,
+        "max": 571.3750000000033
+      },
+      "minor_faults": {
+        "median": 123.5,
+        "min": 11,
+        "max": 236
+      }
+    },
+    {
+      "phase": 4,
+      "copy_lanes": 8,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 493.983125,
+        "min": 451.388125,
+        "max": 536.578125
+      },
+      "import_ms": {
+        "median": 86.14797949999999,
+        "min": 84.711667,
+        "max": 87.58429199999999
+      },
+      "native_ms": {
+        "median": 217.924708,
+        "min": 217.414541,
+        "max": 218.434875
+      },
+      "prefault_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 180.736042559,
+        "min": 180.311124772,
+        "max": 181.16096034600002
+      },
+      "gpu_ms": {
+        "median": 35.603104159,
+        "min": 34.592458977999996,
+        "max": 36.61374934
+      },
+      "system_cpu_ms": {
+        "median": 720.9710000000058,
+        "min": 664.2970000000048,
+        "max": 777.6450000000068
+      },
+      "minor_faults": {
+        "median": 112.5,
+        "min": 10,
+        "max": 215
+      }
+    },
+    {
+      "phase": 5,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 541.236625,
+        "min": 512.221667,
+        "max": 570.251583
+      },
+      "import_ms": {
+        "median": 114.6919385,
+        "min": 113.74116699999999,
+        "max": 115.64271000000002
+      },
+      "native_ms": {
+        "median": 233.7697705,
+        "min": 215.683208,
+        "max": 251.856333
+      },
+      "prefault_ms": {
+        "median": 2.1e-05,
+        "min": 0.0,
+        "max": 4.2e-05
+      },
+      "driver_ms": {
+        "median": 194.117291831,
+        "min": 175.000958145,
+        "max": 213.233625517
+      },
+      "gpu_ms": {
+        "median": 37.7653138715,
+        "min": 37.013584748,
+        "max": 38.517042995000004
+      },
+      "system_cpu_ms": {
+        "median": 593.0899999999965,
+        "min": 567.7979999999963,
+        "max": 618.3819999999969
+      },
+      "minor_faults": {
+        "median": 130.5,
+        "min": 5,
+        "max": 256
+      }
+    }
+  ],
+  "modes": [
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "samples": 4,
+      "whole_ms": {
+        "median": 545.233479,
+        "min": 512.221667,
+        "max": 3085.539666
+      },
+      "import_ms": {
+        "median": 116.39137600000001,
+        "min": 113.74116699999999,
+        "max": 1244.557667
+      },
+      "native_ms": {
+        "median": 252.420375,
+        "min": 215.683208,
+        "max": 1496.847958
+      },
+      "prefault_ms": {
+        "median": 4.2e-05,
+        "min": 0.0,
+        "max": 4.2e-05
+      },
+      "driver_ms": {
+        "median": 215.1412917305,
+        "min": 175.000958145,
+        "max": 1456.089705228
+      },
+      "gpu_ms": {
+        "median": 37.7653138715,
+        "min": 34.272499382999996,
+        "max": 38.585750386
+      },
+      "system_cpu_ms": {
+        "median": 600.9804999999985,
+        "min": 567.7979999999963,
+        "max": 5854.007000000003
+      },
+      "minor_faults": {
+        "median": 163.0,
+        "min": 5,
+        "max": 237950
+      }
+    },
+    {
+      "copy_lanes": 1,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 656.3171045,
+        "min": 596.264125,
+        "max": 716.370084
+      },
+      "import_ms": {
+        "median": 236.07941699999998,
+        "min": 174.56179099999994,
+        "max": 297.597043
+      },
+      "native_ms": {
+        "median": 225.759271,
+        "min": 183.059792,
+        "max": 268.45875
+      },
+      "prefault_ms": {
+        "median": 2.05e-05,
+        "min": 0.0,
+        "max": 4.1e-05
+      },
+      "driver_ms": {
+        "median": 187.2482495385,
+        "min": 143.926708028,
+        "max": 230.569791049
+      },
+      "gpu_ms": {
+        "median": 36.61141824,
+        "min": 36.471627653,
+        "max": 36.751208827
+      },
+      "system_cpu_ms": {
+        "median": 444.90550000000087,
+        "min": 389.403999999999,
+        "max": 500.4070000000027
+      },
+      "minor_faults": {
+        "median": 139.5,
+        "min": 57,
+        "max": 222
+      }
+    },
+    {
+      "copy_lanes": 2,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 599.8593955,
+        "min": 560.305916,
+        "max": 639.412875
+      },
+      "import_ms": {
+        "median": 172.0203345,
+        "min": 170.771792,
+        "max": 173.26887699999997
+      },
+      "native_ms": {
+        "median": 231.907458,
+        "min": 219.618833,
+        "max": 244.196083
+      },
+      "prefault_ms": {
+        "median": 4.2e-05,
+        "min": 4.2e-05,
+        "max": 4.2e-05
+      },
+      "driver_ms": {
+        "median": 192.6732501015,
+        "min": 178.694209084,
+        "max": 206.652291119
+      },
+      "gpu_ms": {
+        "median": 37.050831132,
+        "min": 36.045830697,
+        "max": 38.055831567000006
+      },
+      "system_cpu_ms": {
+        "median": 532.3119999999974,
+        "min": 493.2489999999916,
+        "max": 571.3750000000033
+      },
+      "minor_faults": {
+        "median": 123.5,
+        "min": 11,
+        "max": 236
+      }
+    },
+    {
+      "copy_lanes": 8,
+      "prefault_workers": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 493.983125,
+        "min": 451.388125,
+        "max": 536.578125
+      },
+      "import_ms": {
+        "median": 86.14797949999999,
+        "min": 84.711667,
+        "max": 87.58429199999999
+      },
+      "native_ms": {
+        "median": 217.924708,
+        "min": 217.414541,
+        "max": 218.434875
+      },
+      "prefault_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 180.736042559,
+        "min": 180.311124772,
+        "max": 181.16096034600002
+      },
+      "gpu_ms": {
+        "median": 35.603104159,
+        "min": 34.592458977999996,
+        "max": 36.61374934
+      },
+      "system_cpu_ms": {
+        "median": 720.9710000000058,
+        "min": 664.2970000000048,
+        "max": 777.6450000000068
+      },
+      "minor_faults": {
+        "median": 112.5,
+        "min": 10,
+        "max": 215
+      }
+    }
+  ],
+  "all_timed_metal_samples": [
+    {
+      "label": "phase1/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "whole_ms": 3085.539666,
+      "import_ms": 1244.557667,
+      "native_ms": 1496.847958,
+      "prefault_ms": 4.2e-05,
+      "driver_ms": 1456.089705228,
+      "gpu_ms": 38.585750386,
+      "system_cpu_ms": 5854.007000000003,
+      "minor_faults": 237950,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase1/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "whole_ms": 520.215375,
+      "import_ms": 117.14004199999998,
+      "native_ms": 252.984417,
+      "prefault_ms": 4.2e-05,
+      "driver_ms": 217.048957944,
+      "gpu_ms": 34.272499382999996,
+      "system_cpu_ms": 583.5790000000003,
+      "minor_faults": 70,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase2/cycle1/metal",
+      "copy_lanes": 1,
+      "prefault_workers": 0,
+      "whole_ms": 596.264125,
+      "import_ms": 174.56179099999994,
+      "native_ms": 183.059792,
+      "prefault_ms": 0.0,
+      "driver_ms": 143.926708028,
+      "gpu_ms": 36.751208827,
+      "system_cpu_ms": 389.403999999999,
+      "minor_faults": 222,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase2/cycle2/metal",
+      "copy_lanes": 1,
+      "prefault_workers": 0,
+      "whole_ms": 716.370084,
+      "import_ms": 297.597043,
+      "native_ms": 268.45875,
+      "prefault_ms": 4.1e-05,
+      "driver_ms": 230.569791049,
+      "gpu_ms": 36.471627653,
+      "system_cpu_ms": 500.4070000000027,
+      "minor_faults": 57,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase3/cycle1/metal",
+      "copy_lanes": 2,
+      "prefault_workers": 0,
+      "whole_ms": 639.412875,
+      "import_ms": 173.26887699999997,
+      "native_ms": 219.618833,
+      "prefault_ms": 4.2e-05,
+      "driver_ms": 178.694209084,
+      "gpu_ms": 38.055831567000006,
+      "system_cpu_ms": 571.3750000000033,
+      "minor_faults": 236,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase3/cycle2/metal",
+      "copy_lanes": 2,
+      "prefault_workers": 0,
+      "whole_ms": 560.305916,
+      "import_ms": 170.771792,
+      "native_ms": 244.196083,
+      "prefault_ms": 4.2e-05,
+      "driver_ms": 206.652291119,
+      "gpu_ms": 36.045830697,
+      "system_cpu_ms": 493.2489999999916,
+      "minor_faults": 11,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase4/cycle1/metal",
+      "copy_lanes": 8,
+      "prefault_workers": 0,
+      "whole_ms": 536.578125,
+      "import_ms": 87.58429199999999,
+      "native_ms": 218.434875,
+      "prefault_ms": 0.0,
+      "driver_ms": 180.311124772,
+      "gpu_ms": 36.61374934,
+      "system_cpu_ms": 777.6450000000068,
+      "minor_faults": 215,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase4/cycle2/metal",
+      "copy_lanes": 8,
+      "prefault_workers": 0,
+      "whole_ms": 451.388125,
+      "import_ms": 84.711667,
+      "native_ms": 217.414541,
+      "prefault_ms": 0.0,
+      "driver_ms": 181.16096034600002,
+      "gpu_ms": 34.592458977999996,
+      "system_cpu_ms": 664.2970000000048,
+      "minor_faults": 10,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase5/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "whole_ms": 570.251583,
+      "import_ms": 113.74116699999999,
+      "native_ms": 215.683208,
+      "prefault_ms": 0.0,
+      "driver_ms": 175.000958145,
+      "gpu_ms": 38.517042995000004,
+      "system_cpu_ms": 618.3819999999969,
+      "minor_faults": 256,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase5/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "whole_ms": 512.221667,
+      "import_ms": 115.64271000000002,
+      "native_ms": 251.856333,
+      "prefault_ms": 4.2e-05,
+      "driver_ms": 213.233625517,
+      "gpu_ms": 37.013584748,
+      "system_cpu_ms": 567.7979999999963,
+      "minor_faults": 5,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    }
+  ],
+  "metric_notes": {
+    "import_ms": "Complete import_chunked stage, including allocation/accounting and memcpy",
+    "driver_ms": "Sum of Metal kernelEndTime minus kernelStartTime; not an identified OS lock",
+    "system_cpu_ms": "Process RUSAGE_SELF system CPU across all threads; may exceed wall time",
+    "mode_summary": "All timed samples retained; warmup is separate; two-sample policies are a screening experiment"
+  },
+  "receipt": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/j4-100m-copy.json",
+  "receipt_sha256": "f40d313bd9272421ef758508a729c8de71194196f1184bd5f2c0ffe047d64ce1",
+  "audit_script_sha256": "f0db096d27f23eb7178693e99d43cbfbfad2b7d09021ed1c21946ddb81fca25b",
+  "probe_script_sha256": "4164af54aebb54cef13f42d503cc81ab951ac534e21969d06ca5932169612865",
+  "qualification_sha256": "ee48cb7b61a2694a5724bbde820e19b284787390687b8b9662811f638cf6c809"
+}

@@ -1,0 +1,711 @@
+{
+  "status": "passed",
+  "query": "j5",
+  "tier": "100m",
+  "source_sha256": "2f8ac9c755e44db4765a87353f0942b42f339d69a1590407d4fad86fb9b4f769",
+  "library_sha256": "cbb4f1357a18f3b4f36aeec3d19b45168e975f15061647b9ad8b9e1bb57748bc",
+  "source_file_count": 423,
+  "full_validations": 27,
+  "native_calls": 9,
+  "command_buffers": 27,
+  "scope": "Audit an isolated idle-cache-discard peer-churn receipt without loading native code.\n\nEvery expected warmup/cycle/output is checked. This verifies saved evidence,\nnot the already-released DataFrames a second time. Large fixtures are checked\nthrough their pinned manifest; this audit does not reread multi-GB inputs.\n",
+  "warmup_metal": {
+    "label": "warmup/metal",
+    "copy_lanes": 4,
+    "prefault_workers": 0,
+    "cache_discard": 0,
+    "whole_ms": 3479.073833,
+    "import_ms": 568.7817089999999,
+    "native_ms": 2739.043458,
+    "prefault_ms": 0.0,
+    "discard_ms": 0.0,
+    "discard_buffers": 0,
+    "discard_capacity_bytes": 0,
+    "discard_counters": {
+      "attempts": 0,
+      "completed": 0,
+      "capacity_bytes": 0,
+      "elapsed_ns": 0,
+      "before_nonvolatile": 0,
+      "empty_previous_nonvolatile": 0,
+      "empty_observed": 0,
+      "restore_previous_empty": 0,
+      "after_nonvolatile": 0,
+      "failures": 0
+    },
+    "driver_ms": 2084.088664502,
+    "gpu_ms": 585.362289101,
+    "system_cpu_ms": 2530.3150000000014,
+    "minor_faults": 626158,
+    "native_allocations": 49,
+    "cached_reuses": 2
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 5620.5933335,
+        "min": 5436.229375,
+        "max": 5804.957292
+      },
+      "import_ms": {
+        "median": 2571.5502905000003,
+        "min": 2426.3650390000003,
+        "max": 2716.735542
+      },
+      "native_ms": {
+        "median": 2881.937479,
+        "min": 2844.171875,
+        "max": 2919.703083
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 2174.418499694,
+        "min": 2136.2902484839997,
+        "max": 2212.546750904
+      },
+      "gpu_ms": {
+        "median": 580.082354136,
+        "min": 578.904833645,
+        "max": 581.259874627
+      },
+      "system_cpu_ms": {
+        "median": 11034.275000000009,
+        "min": 10501.708000000008,
+        "max": 11566.842000000008
+      },
+      "minor_faults": {
+        "median": 568855.5,
+        "min": 501949,
+        "max": 635762
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      }
+    },
+    {
+      "phase": 2,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "samples": 2,
+      "whole_ms": {
+        "median": 3022.9155835,
+        "min": 3003.938083,
+        "max": 3041.893084
+      },
+      "import_ms": {
+        "median": 1106.7851055,
+        "min": 1098.002751,
+        "max": 1115.56746
+      },
+      "native_ms": {
+        "median": 1748.3932915,
+        "min": 1735.266833,
+        "max": 1761.51975
+      },
+      "discard_ms": {
+        "median": 1231.6949795,
+        "min": 1186.250795,
+        "max": 1277.139164
+      },
+      "driver_ms": {
+        "median": 442.49491673,
+        "min": 424.176333473,
+        "max": 460.813499987
+      },
+      "gpu_ms": {
+        "median": 578.7243116655,
+        "min": 577.417081223,
+        "max": 580.0315421079999
+      },
+      "system_cpu_ms": {
+        "median": 3436.0135000000014,
+        "min": 3248.187999999999,
+        "max": 3623.8390000000036
+      },
+      "minor_faults": {
+        "median": 555494.0,
+        "min": 501967,
+        "max": 609021
+      },
+      "discard_buffers": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "discard_capacity_bytes": {
+        "median": 14723153920.0,
+        "min": 14723153920,
+        "max": 14723153920
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      }
+    },
+    {
+      "phase": 3,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 5645.644854,
+        "min": 5633.514833,
+        "max": 5657.774875
+      },
+      "import_ms": {
+        "median": 2574.1602095,
+        "min": 2561.395792,
+        "max": 2586.924627
+      },
+      "native_ms": {
+        "median": 2906.4822915,
+        "min": 2904.931708,
+        "max": 2908.032875
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 2200.3847090520003,
+        "min": 2190.728416666,
+        "max": 2210.041001438
+      },
+      "gpu_ms": {
+        "median": 582.044415176,
+        "min": 578.311789781,
+        "max": 585.777040571
+      },
+      "system_cpu_ms": {
+        "median": 11082.295999999998,
+        "min": 11025.934000000007,
+        "max": 11138.657999999992
+      },
+      "minor_faults": {
+        "median": 621853.5,
+        "min": 608210,
+        "max": 635497
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      }
+    },
+    {
+      "phase": 4,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "samples": 2,
+      "whole_ms": {
+        "median": 2999.6083125,
+        "min": 2850.26775,
+        "max": 3148.948875
+      },
+      "import_ms": {
+        "median": 1091.958646,
+        "min": 972.001876,
+        "max": 1211.915416
+      },
+      "native_ms": {
+        "median": 1743.6999580000002,
+        "min": 1714.229208,
+        "max": 1773.170708
+      },
+      "discard_ms": {
+        "median": 1217.6063734999998,
+        "min": 1213.294164,
+        "max": 1221.918583
+      },
+      "driver_ms": {
+        "median": 441.4156237615,
+        "min": 414.04520534,
+        "max": 468.786042183
+      },
+      "gpu_ms": {
+        "median": 577.4072092025,
+        "min": 577.186999842,
+        "max": 577.627418563
+      },
+      "system_cpu_ms": {
+        "median": 3473.9620000000286,
+        "min": 3063.8380000000325,
+        "max": 3884.086000000025
+      },
+      "minor_faults": {
+        "median": 568720.5,
+        "min": 501957,
+        "max": 635484
+      },
+      "discard_buffers": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "discard_capacity_bytes": {
+        "median": 14723153920.0,
+        "min": 14723153920,
+        "max": 14723153920
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      }
+    }
+  ],
+  "modes": [
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 4,
+      "whole_ms": {
+        "median": 5645.644854,
+        "min": 5436.229375,
+        "max": 5804.957292
+      },
+      "import_ms": {
+        "median": 2574.1602095,
+        "min": 2426.3650390000003,
+        "max": 2716.735542
+      },
+      "native_ms": {
+        "median": 2906.4822915,
+        "min": 2844.171875,
+        "max": 2919.703083
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 2200.3847090520003,
+        "min": 2136.2902484839997,
+        "max": 2212.546750904
+      },
+      "gpu_ms": {
+        "median": 580.082354136,
+        "min": 578.311789781,
+        "max": 585.777040571
+      },
+      "system_cpu_ms": {
+        "median": 11082.295999999998,
+        "min": 10501.708000000008,
+        "max": 11566.842000000008
+      },
+      "minor_faults": {
+        "median": 621853.5,
+        "min": 501949,
+        "max": 635762
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      }
+    },
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "samples": 4,
+      "whole_ms": {
+        "median": 3022.9155835,
+        "min": 2850.26775,
+        "max": 3148.948875
+      },
+      "import_ms": {
+        "median": 1106.7851055,
+        "min": 972.001876,
+        "max": 1211.915416
+      },
+      "native_ms": {
+        "median": 1748.3932915,
+        "min": 1714.229208,
+        "max": 1773.170708
+      },
+      "discard_ms": {
+        "median": 1217.6063734999998,
+        "min": 1186.250795,
+        "max": 1277.139164
+      },
+      "driver_ms": {
+        "median": 442.49491673,
+        "min": 414.04520534,
+        "max": 468.786042183
+      },
+      "gpu_ms": {
+        "median": 577.522249893,
+        "min": 577.186999842,
+        "max": 580.0315421079999
+      },
+      "system_cpu_ms": {
+        "median": 3436.0135000000014,
+        "min": 3063.8380000000325,
+        "max": 3884.086000000025
+      },
+      "minor_faults": {
+        "median": 555494.0,
+        "min": 501957,
+        "max": 635484
+      },
+      "discard_buffers": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "discard_capacity_bytes": {
+        "median": 14723153920.0,
+        "min": 14723153920,
+        "max": 14723153920
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      }
+    }
+  ],
+  "all_timed_metal_samples": [
+    {
+      "label": "phase1/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "whole_ms": 5436.229375,
+      "import_ms": 2426.3650390000003,
+      "native_ms": 2844.171875,
+      "prefault_ms": 4.1e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2136.2902484839997,
+      "gpu_ms": 581.259874627,
+      "system_cpu_ms": 10501.708000000008,
+      "minor_faults": 501949,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase1/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "whole_ms": 5804.957292,
+      "import_ms": 2716.735542,
+      "native_ms": 2919.703083,
+      "prefault_ms": 0.0,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2212.546750904,
+      "gpu_ms": 578.904833645,
+      "system_cpu_ms": 11566.842000000008,
+      "minor_faults": 635762,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase2/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "whole_ms": 3003.938083,
+      "import_ms": 1098.002751,
+      "native_ms": 1735.266833,
+      "prefault_ms": 4.1e-05,
+      "discard_ms": 1277.139164,
+      "discard_buffers": 51,
+      "discard_capacity_bytes": 14723153920,
+      "discard_counters": {
+        "attempts": 51,
+        "completed": 51,
+        "capacity_bytes": 14723153920,
+        "elapsed_ns": 1277139164,
+        "before_nonvolatile": 51,
+        "empty_previous_nonvolatile": 51,
+        "empty_observed": 51,
+        "restore_previous_empty": 51,
+        "after_nonvolatile": 51,
+        "failures": 0
+      },
+      "driver_ms": 424.176333473,
+      "gpu_ms": 577.417081223,
+      "system_cpu_ms": 3248.187999999999,
+      "minor_faults": 501967,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase2/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "whole_ms": 3041.893084,
+      "import_ms": 1115.56746,
+      "native_ms": 1761.51975,
+      "prefault_ms": 0.0,
+      "discard_ms": 1186.250795,
+      "discard_buffers": 51,
+      "discard_capacity_bytes": 14723153920,
+      "discard_counters": {
+        "attempts": 51,
+        "completed": 51,
+        "capacity_bytes": 14723153920,
+        "elapsed_ns": 1186250795,
+        "before_nonvolatile": 51,
+        "empty_previous_nonvolatile": 51,
+        "empty_observed": 51,
+        "restore_previous_empty": 51,
+        "after_nonvolatile": 51,
+        "failures": 0
+      },
+      "driver_ms": 460.813499987,
+      "gpu_ms": 580.0315421079999,
+      "system_cpu_ms": 3623.8390000000036,
+      "minor_faults": 609021,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase3/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "whole_ms": 5633.514833,
+      "import_ms": 2561.395792,
+      "native_ms": 2908.032875,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2210.041001438,
+      "gpu_ms": 578.311789781,
+      "system_cpu_ms": 11025.934000000007,
+      "minor_faults": 608210,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase3/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "whole_ms": 5657.774875,
+      "import_ms": 2586.924627,
+      "native_ms": 2904.931708,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2190.728416666,
+      "gpu_ms": 585.777040571,
+      "system_cpu_ms": 11138.657999999992,
+      "minor_faults": 635497,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase4/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "whole_ms": 2850.26775,
+      "import_ms": 972.001876,
+      "native_ms": 1714.229208,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 1213.294164,
+      "discard_buffers": 51,
+      "discard_capacity_bytes": 14723153920,
+      "discard_counters": {
+        "attempts": 51,
+        "completed": 51,
+        "capacity_bytes": 14723153920,
+        "elapsed_ns": 1213294164,
+        "before_nonvolatile": 51,
+        "empty_previous_nonvolatile": 51,
+        "empty_observed": 51,
+        "restore_previous_empty": 51,
+        "after_nonvolatile": 51,
+        "failures": 0
+      },
+      "driver_ms": 414.04520534,
+      "gpu_ms": 577.186999842,
+      "system_cpu_ms": 3063.8380000000325,
+      "minor_faults": 501957,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase4/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 1,
+      "whole_ms": 3148.948875,
+      "import_ms": 1211.915416,
+      "native_ms": 1773.170708,
+      "prefault_ms": 0.0,
+      "discard_ms": 1221.918583,
+      "discard_buffers": 51,
+      "discard_capacity_bytes": 14723153920,
+      "discard_counters": {
+        "attempts": 51,
+        "completed": 51,
+        "capacity_bytes": 14723153920,
+        "elapsed_ns": 1221918583,
+        "before_nonvolatile": 51,
+        "empty_previous_nonvolatile": 51,
+        "empty_observed": 51,
+        "restore_previous_empty": 51,
+        "after_nonvolatile": 51,
+        "failures": 0
+      },
+      "driver_ms": 468.786042183,
+      "gpu_ms": 577.627418563,
+      "system_cpu_ms": 3884.086000000025,
+      "minor_faults": 635484,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    }
+  ],
+  "metric_notes": {
+    "import_ms": "Complete import_chunked stage, including allocation/accounting and memcpy",
+    "driver_ms": "Sum of Metal kernelEndTime minus kernelStartTime; not an identified OS lock",
+    "system_cpu_ms": "Process RUSAGE_SELF system CPU across all threads; may exceed wall time",
+    "discard_ms": "Elapsed time of actual cached-buffer Empty and NonVolatile transitions, contained within the complete call",
+    "discard_capacity_bytes": "Sum of buffer capacities across actual discarded cached checkouts; not unique physical resident bytes",
+    "discard_states": "Actual API state observations for every cached checkout; do not establish physical residency or an OS cause",
+    "mode_summary": "All timed samples retained; warmup separate; two samples per phase are a screening experiment"
+  },
+  "receipt": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/j5-100m-discard.json",
+  "receipt_sha256": "a050650d379f719a1ed4db716fdcf8498c31421eda853f50051b1295a6efe679",
+  "audit_script_sha256": "538eb21cb34400ffcb14d30fcfe611d441d328d38a4418c4e23f8591b3bbda70",
+  "probe_script_sha256": "f40a1ec479f9c73632a7b55ea43da5786960f1c0110a2c6a862dfc4a9c733ec7",
+  "qualification_sha256": "dbc6e3796def5cef3c8dafe9ca9634d7de643647599c5f90b034ce868d4792ff"
+}

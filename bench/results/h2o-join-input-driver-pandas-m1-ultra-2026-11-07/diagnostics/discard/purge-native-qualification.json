@@ -1,0 +1,86 @@
+{
+  "head": "c93d16a3fa183c3276f986707c9eb4062cc52a5a",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-purge-probe-native/libmetalarrow.dylib",
+  "library_sha256": "cbb4f1357a18f3b4f36aeec3d19b45168e975f15061647b9ad8b9e1bb57748bc",
+  "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294",
+  "source_snapshot_sha256": "2f8ac9c755e44db4765a87353f0942b42f339d69a1590407d4fad86fb9b4f769",
+  "source_snapshot_file_sha256": "5614ce0dd305add8f9a78cd8b308b3e5477a4c319ec81ef862f009577d5b7187",
+  "patch_sha256": "0d8522a5bee1055a6494891bd42bbeef5314cb939ed77ab9d779f99c195172d6",
+  "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+  "qualification": [
+    {
+      "test": "focused helper",
+      "passed": 123,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/purge-focused.log",
+      "log_sha256": "0f73768388cf3f062a26bf8ead55e43499162bcd32d5f2b6eb56fae59285c3ad"
+    },
+    {
+      "test": "native CTest with discard on",
+      "passed": 43,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/purge-native-ctest.log",
+      "log_sha256": "c76fbacc70040c3ffa21620b9fdfc1a82fdf36a5bda2d810295285ae9e24f169"
+    },
+    {
+      "test": "direct fused/pandas/writable joins with discard on",
+      "passed": 36,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/purge-joins.log",
+      "log_sha256": "2f983bbc3d864c7a4890b7140d4c274a46cb8df66cf7ed620601a02a42b72ab6"
+    },
+    {
+      "test": "copy lanes with discard on",
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/purge-copy.log",
+      "log_sha256": "fcd227e1000b57420bb2330f1aaea1ad8da3ee73ab07fd0c221558e6878ac137"
+    }
+  ],
+  "focused_test_source": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/purge_correctness.cpp",
+  "focused_test_source_sha256": "15cba8b04555ffaa119d9f8689465e4531c6a54d38c0acd5a165c0289ead8fa7",
+  "copy_report": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/purge-copy-qualification.json",
+  "copy_report_sha256": "493823025efaaa58c6313731db5027142027f278b47a93e5975b862587b7a24c",
+  "frozen_source_files": {
+    "include/ma/detail/backend.hpp": "d1acbcf1ecc5321699ef35adbe582b6b2a4703cbb7bc3abd4e1f2a626ee37c4b",
+    "include/ma/detail/storage.hpp": "ab84a9640351334dcd9f5e3d2306f94ab1ebb80dc8e35309b6b053b8a7807092",
+    "src/column/column.cpp": "40b703eac13a6bd477a91519f82a9694c393c9ca3cb8fae834d49ac1a6d939e0",
+    "src/runtime/gpu_relational_join.cpp": "6a23f92cedd28a169407eea10257054b2695e7602611898d02db50c699bf4b12",
+    "src/runtime/metal_compute.cpp": "5330cccba5c98a9e3fe8ae5876ba96ec7086cf602fe8a8db009f60955e208451",
+    "src/runtime/metal_compute.hpp": "2be3e41dd5c7279ef24ad0f88c11c210cf60a4d0da30c17079f17eecc3db7da8",
+    "src/runtime/metal_storage.cpp": "cf7f350674f7b29acf88bca65905d51b1af0deac17af923b84ec374c58419109",
+    "src/runtime/storage.cpp": "b796241061529a938881c31514a9378ddd841f67c6428a69a2257848519d50d1"
+  },
+  "failure_attempts": {
+    "unexpected": [],
+    "intentional_qualification_stages": [
+      1,
+      2
+    ],
+    "both_unwound": true,
+    "stage_reset_to_zero": true
+  },
+  "validation": {
+    "focused_and_python_tests": {
+      "MTL_DEBUG_LAYER": "1",
+      "MTL_SHADER_VALIDATION": "1",
+      "MTL_SHADER_VALIDATION_REPORT_TO_STDERR": "1"
+    },
+    "ctest": {
+      "MA_PROBE_CACHE_DISCARD": "1",
+      "MA_PROBE_OUTPUT_PREFAULT": "0",
+      "built_in_validated_tests": true
+    },
+    "python_tests": {
+      "MA_PROBE_CACHE_DISCARD": "1",
+      "MA_PROBE_OUTPUT_PREFAULT": "0",
+      "MA_S1_ARROW_STORAGE": "metal",
+      "MA_S1_POISON": "1"
+    }
+  },
+  "timing_scope": "Discard/restore only on exclusive owned cached Metal checkout, outside cache lock and inside allocation/import/native/whole call; no release-time or initialization work moved outside measured call."
+}

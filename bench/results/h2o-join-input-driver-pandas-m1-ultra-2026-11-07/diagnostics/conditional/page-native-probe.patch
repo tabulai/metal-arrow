@@ -1,0 +1,622 @@
+diff --git a/include/ma/detail/backend.hpp b/include/ma/detail/backend.hpp
+index 8444a5b..4ae8720 100644
+--- a/include/ma/detail/backend.hpp
++++ b/include/ma/detail/backend.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "ma_runtime.h"
++#include <array>
+ #include <cstdint>
+ #include <memory>
+ #include <stdexcept>
+@@ -22,6 +23,44 @@ struct RawAllocation {
+ // Called only after checked capacity and budget reservation. Never called for
+ // CPU storage. A disabled build returns MA_ENOTSUP without driver initialization.
+ RawAllocation allocate_metal(uint64_t capacity);
++// Isolated diagnostic only. The caller has exclusively removed owned idle
++// Metal storage from its cache and has released the cache mutex. No logical
++// bytes may be read or written until this returns successfully.
++void probe_discard_cached_metal(RawAllocation&);
++inline constexpr uint64_t probe_page_min_capacity = uint64_t{256} << 20;
++inline constexpr size_t probe_page_samples = 8;
++struct ProbePageDecision {
++    uint32_t present = 0, paged_out = 0, other = 0, query_failures = 0;
++    bool triggered = false;
++};
++// Pure diagnostic policy: no missing-PRESENT inference and no early accept.
++// Only REF, DIRTY and COPIED may accompany exactly one recognized state bit.
++inline ProbePageDecision probe_page_decision(const std::array<int32_t, probe_page_samples>& statuses,
++                                            const std::array<uint32_t, probe_page_samples>& dispositions) {
++    ProbePageDecision result;
++    for (size_t index = 0; index < probe_page_samples; ++index) {
++        const auto flags = dispositions[index];
++        if (statuses[index] != 0) ++result.query_failures;
++        else if ((flags & ~uint32_t{0x3d}) || (flags & 0x11) == 0 || (flags & 0x11) == 0x11)
++            ++result.other;
++        else if (flags & 0x1) ++result.present;
++        else ++result.paged_out;
++    }
++    result.triggered = result.query_failures == 0 && result.other == 0 && result.paged_out >= 2;
++    return result;
++}
++inline uint64_t probe_page_sample_offset(uintptr_t host, uint64_t capacity, uint64_t page, size_t index) {
++    if (capacity < probe_page_min_capacity || page < 64 || (page & (page - 1)) || index >= probe_page_samples ||
++        host % 64 || capacity > UINTPTR_MAX - host)
++        throw Error(MA_EINVAL, "invalid page-sampling geometry");
++    // Exact floor(capacity * (index+1) / 9), without overflowing the product.
++    const uint64_t nominal = (capacity / 9) * (index + 1) + ((capacity % 9) * (index + 1)) / 9;
++    const uint64_t sampled = (host + nominal) & ~(page - 1);
++    const uint64_t first = host & ~(page - 1), last = (host + capacity - 1) & ~(page - 1);
++    if (sampled <= first || sampled >= last || sampled < host || page > host + capacity - sampled)
++        throw Error(MA_EINVAL, "page sample falls outside the allocation interior");
++    return sampled - host;
++}
+ // Wrap a verified, page-aligned span without transferring ownership of the pages.
+ RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer);
+ }
+diff --git a/include/ma/detail/storage.hpp b/include/ma/detail/storage.hpp
+index b7d8a83..9a76f74 100644
+--- a/include/ma/detail/storage.hpp
++++ b/include/ma/detail/storage.hpp
+@@ -56,6 +56,10 @@ void record_gpu(ma_context*, uint64_t operations, uint64_t command_buffers, uint
+                 uint64_t gpu_ns) noexcept;
+ // Only newly allocated, unpublished buffers may be mutated by native builders.
+ uint8_t* mutable_data(ma_buffer*);
++// Isolated diagnostic only: caller must own a newly allocated, unpublished
++// complete producer destination. Touch one logical byte on each physical host
++// page without reading uninitialized storage. Returns the touched byte count.
++uint64_t probe_prefault_unpublished(ma_context*, ma_buffer*, uint32_t workers);
+ void check_context(ma_context*);
+ void set_error(ma_context*, ma_status, const char*) noexcept;
+ 
+diff --git a/src/column/column.cpp b/src/column/column.cpp
+index 9a97f32..9001854 100644
+--- a/src/column/column.cpp
++++ b/src/column/column.cpp
+@@ -288,11 +288,25 @@ struct Planner {
+         return result;
+     }
+ };
++// Isolated diagnostic controls, not part of the supported public ABI. The
++// default is the production four-lane policy; only the concurrency changes.
++// Every selected copy still completes before its Arrow producer is released.
++std::atomic<uint32_t> probe_copy_lanes{4};
++std::atomic<uint32_t> probe_copy_max_used{0};
++
+ void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination, const void* source, size_t bytes) {
++    size_t lanes = 1;
+ #if defined(MA_ENABLE_METAL)
+     constexpr size_t min_lane_bytes = 8u << 20;
+     if (bytes >= 2 * min_lane_bytes && storage_kind(ctx) == MA_BUFFER_METAL) {
+-        const size_t lanes = std::min<size_t>(4, bytes / min_lane_bytes);
++        lanes = std::min<size_t>(probe_copy_lanes.load(std::memory_order_relaxed), bytes / min_lane_bytes);
++    }
++#endif
++    auto maximum = probe_copy_max_used.load(std::memory_order_relaxed);
++    while (maximum < lanes && !probe_copy_max_used.compare_exchange_weak(
++               maximum, static_cast<uint32_t>(lanes), std::memory_order_relaxed)) {}
++#if defined(MA_ENABLE_METAL)
++    if (lanes > 1) {
+         struct Copy {
+             uint8_t* destination;
+             const uint8_t* source;
+@@ -504,6 +518,21 @@ template<class Fn> ma_status column_api(const ma_column* column,Fn&& fn) noexcep
+ }
+ }
+ extern "C" {
++// Experimental process-local mode switches for an isolated paired diagnostic.
++// The caller sets a mode only between synchronous operations. These functions
++// neither allocate storage nor change input snapshot/lifetime semantics.
++ma_status ma_probe_set_copy_lanes(uint32_t lanes) {
++    if (lanes != 1 && lanes != 2 && lanes != 4 && lanes != 8) return MA_EINVAL;
++    probe_copy_lanes.store(lanes, std::memory_order_relaxed);
++    probe_copy_max_used.store(0, std::memory_order_relaxed);
++    return MA_OK;
++}
++ma_status ma_probe_copy_lanes_info(uint32_t* requested, uint32_t* max_used_since_set) {
++    if (!requested || !max_used_since_set) return MA_EINVAL;
++    *requested = probe_copy_lanes.load(std::memory_order_relaxed);
++    *max_used_since_set = probe_copy_max_used.load(std::memory_order_relaxed);
++    return MA_OK;
++}
+ ma_status ma_column_import(ma_context* ctx,ArrowArray* array,ArrowSchema* schema,const ma_arrow_import_options* options,ma_column** out) {
+     return ma::detail::api(ctx,[&] {
+         if (!out || !array || !schema) throw Error(MA_EINVAL,"null Arrow import argument");
+diff --git a/src/runtime/gpu_relational_join.cpp b/src/runtime/gpu_relational_join.cpp
+index 81e33e1..456869b 100644
+--- a/src/runtime/gpu_relational_join.cpp
++++ b/src/runtime/gpu_relational_join.cpp
+@@ -221,6 +221,15 @@ InnerGatherBuffers inner_gather_i32(ma_context* context, const ChunkedView& prob
+         }
+     }
+     std::memcpy(mutable_data(columns.get()), descriptors.data(), descriptors.size() * sizeof(MAInnerGatherColumn));
++    {
++        std::vector<ma_buffer*> destinations;
++        destinations.reserve(result.values.size() + static_cast<size_t>(bool(packed)));
++        for (const auto& output : result.values) destinations.push_back(output.get());
++        if (packed) destinations.push_back(packed.get());
++        // These complete-producer destinations are still private to this call.
++        // No retained result or input buffer is passed to the diagnostic helper.
++        probe_prefault_join_outputs(context, destinations);
++    }
+     {
+         Batch batch(context);
+         batch.use(resources);
+diff --git a/src/runtime/metal_compute.cpp b/src/runtime/metal_compute.cpp
+index 4a2baff..d1564cf 100644
+--- a/src/runtime/metal_compute.cpp
++++ b/src/runtime/metal_compute.cpp
+@@ -5,7 +5,11 @@
+ #include <dispatch/dispatch.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
+@@ -29,6 +33,26 @@ static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof
+ 
+ namespace ma::detail::gpu {
+ namespace {
++bool probe_trace_enabled() {
++    const char* value = std::getenv("MA_PROBE_BATCH_TRACE");
++    return value && std::strcmp(value, "1") == 0;
++}
++struct ProbePrefault {
++    std::atomic<uint32_t> workers{0};
++    std::atomic<uint64_t> calls{0}, pages{0};
++    ProbePrefault() {
++        const char* value = std::getenv("MA_PROBE_OUTPUT_PREFAULT");
++        if (value && std::strcmp(value, "1") == 0) workers = 1;
++        else if (value && std::strcmp(value, "4") == 0) workers = 4;
++        else if (value && std::strcmp(value, "0") != 0 && *value)
++            throw Error(MA_EINVAL, "invalid output-prefault diagnostic environment value");
++    }
++};
++ProbePrefault& probe_prefault() {
++    require_original_process();
++    static ProbePrefault state;
++    return state;
++}
+ std::string describe(NS::Error* error) {
+     const NS::String* text = error ? error->localizedDescription() : nullptr;
+     const char* bytes = text ? text->utf8String() : nullptr;
+@@ -93,6 +117,54 @@ MTL::ComputePipelineState* pipeline(const char* name) {
+ }
+ } // namespace
+ 
++// Experimental symbols are intentionally absent from public ABI headers.
++extern "C" ma_status ma_probe_set_output_prefault(uint32_t workers) {
++    if (workers != 0 && workers != 1 && workers != 4) return MA_EINVAL;
++    try {
++        auto& state = probe_prefault();
++        state.workers.store(workers, std::memory_order_relaxed);
++        state.calls.store(0, std::memory_order_relaxed);
++        state.pages.store(0, std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++extern "C" ma_status ma_probe_output_prefault_info(uint32_t* workers, uint64_t* calls, uint64_t* pages) {
++    if (!workers || !calls || !pages) return MA_EINVAL;
++    try {
++        auto& state = probe_prefault();
++        *workers = state.workers.load(std::memory_order_relaxed);
++        *calls = state.calls.load(std::memory_order_relaxed);
++        *pages = state.pages.load(std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++void probe_prefault_join_outputs(ma_context* context, const std::vector<ma_buffer*>& destinations) {
++    auto& state = probe_prefault();
++    const uint32_t workers = state.workers.load(std::memory_order_relaxed);
++    const auto started = std::chrono::steady_clock::now();
++    uint64_t pages = 0, bytes = 0, buffers = 0;
++    uint32_t effective = 0;
++    if (workers) {
++        for (auto* buffer : destinations) {
++            const uint64_t touched = probe_prefault_unpublished(context, buffer, workers);
++            pages += touched;
++            bytes += read(buffer, context).size;
++            ++buffers;
++            effective = std::max(effective, static_cast<uint32_t>(std::min<uint64_t>(workers, touched)));
++        }
++    }
++    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++    state.calls.fetch_add(1, std::memory_order_relaxed);
++    state.pages.fetch_add(pages, std::memory_order_relaxed);
++    if (probe_trace_enabled())
++        std::fprintf(stderr, "MA_PROBE_PREFAULT {\"requested_workers\":%u,\"effective_workers\":%u,"
++            "\"buffers\":%llu,\"logical_bytes\":%llu,\"touched_bytes\":%llu,\"pages\":%llu,\"ms\":%.9f}\n",
++            workers, effective, static_cast<unsigned long long>(buffers), static_cast<unsigned long long>(bytes),
++            static_cast<unsigned long long>(pages), static_cast<unsigned long long>(pages), ms);
++}
++
+ void require_runtime() { runtime(); }
+ 
+ uint64_t address(const ma_buffer* buffer, ma_context* context) {
+@@ -130,6 +202,7 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
+     encoder_->setBytes(params, bytes, 0);
+     for (size_t index = 0; index < count; ++index) encoder_->setBuffer(buffers[index].buffer, 0, index + 1);
+     encoder_->dispatchThreadgroups(MTL::Size(threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
++    if (first_kernel_.empty()) first_kernel_ = kernel;
+     ++dispatches_;
+ }
+ void Batch::use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
+@@ -147,11 +220,28 @@ void Batch::commit_and_wait() {
+     committed_ = true;
+     const auto submitted = std::chrono::steady_clock::now();
+     command_->commit();
++    const auto committed = std::chrono::steady_clock::now();
+     command_->waitUntilCompleted();
++    const auto completed = std::chrono::steady_clock::now();
+     record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                                   std::chrono::steady_clock::now() - submitted).count()));
++                                   completed - submitted).count()));
+     const double seconds = command_->GPUEndTime() - command_->GPUStartTime();
+     record_gpu(context_, 0, 1, dispatches_, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
++    if (probe_trace_enabled()) {
++        static std::atomic<uint64_t> sequence{0};
++        const auto milliseconds = [](auto elapsed) { return std::chrono::duration<double, std::milli>(elapsed).count(); };
++        const double kernel_start = command_->kernelStartTime(), kernel_end = command_->kernelEndTime();
++        const double gpu_start = command_->GPUStartTime(), gpu_end = command_->GPUEndTime();
++        std::fprintf(stderr, "MA_PROBE_BATCH {\"sequence\":%llu,\"pid\":%d,\"first_kernel\":\"%s\","
++            "\"dispatches\":%llu,\"status\":%lu,\"host_commit_ms\":%.9f,\"host_wait_ms\":%.9f,"
++            "\"host_total_ms\":%.9f,\"driver_ms\":%.9f,\"gpu_ms\":%.9f,\"driver_to_gpu_ms\":%.9f,"
++            "\"kernel_start_s\":%.9f,\"kernel_end_s\":%.9f,\"gpu_start_s\":%.9f,\"gpu_end_s\":%.9f}\n",
++            static_cast<unsigned long long>(++sequence), static_cast<int>(::getpid()), first_kernel_.c_str(),
++            static_cast<unsigned long long>(dispatches_), static_cast<unsigned long>(command_->status()),
++            milliseconds(committed - submitted), milliseconds(completed - committed), milliseconds(completed - submitted),
++            (kernel_end - kernel_start) * 1000, (gpu_end - gpu_start) * 1000, (gpu_start - kernel_end) * 1000,
++            kernel_start, kernel_end, gpu_start, gpu_end);
++    }
+     if (command_->status() != MTL::CommandBufferStatusCompleted)
+         throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command_->error()));
+ }
+diff --git a/src/runtime/metal_compute.hpp b/src/runtime/metal_compute.hpp
+index a773faf..434a1a0 100644
+--- a/src/runtime/metal_compute.hpp
++++ b/src/runtime/metal_compute.hpp
+@@ -7,6 +7,7 @@
+ #include "ma/detail/storage.hpp"
+ 
+ #include <initializer_list>
++#include <string>
+ #include <type_traits>
+ #include <vector>
+ 
+@@ -30,6 +31,8 @@ Binding bind(const ma_buffer*, ma_context*);
+ // Loads the compute runtime on first use: MA_ESTATE after fork, MA_EBACKEND
+ // when the embedded kernel library cannot load.
+ void require_runtime();
++// Isolated output-prefault experiment, with all work inside the owning join.
++void probe_prefault_join_outputs(ma_context*, const std::vector<ma_buffer*>&);
+ 
+ // For chunk tables: the GPU address of a buffer's first byte, and the
+ // resource a batch must make resident to read through that address.
+@@ -78,6 +81,7 @@ private:
+     MTL::CommandBuffer* command_ = nullptr;
+     MTL::ComputeCommandEncoder* encoder_ = nullptr;
+     uint64_t dispatches_ = 0;
++    std::string first_kernel_;
+     bool committed_ = false;
+ };
+ } // namespace ma::detail::gpu
+diff --git a/src/runtime/metal_storage.cpp b/src/runtime/metal_storage.cpp
+index 330ce1f..6408c9a 100644
+--- a/src/runtime/metal_storage.cpp
++++ b/src/runtime/metal_storage.cpp
+@@ -3,13 +3,22 @@
+ #include "metal_device.hpp"
+ #include <mach/mach.h>
+ #include <mach/mach_vm.h>
++#include <mach/vm_statistics.h>
+ 
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include <limits>
+ #include <memory>
+ #include <utility>
+ #include <unistd.h>
+ 
+ namespace ma::detail {
++static_assert(VM_PAGE_QUERY_PAGE_PRESENT == 0x1 && VM_PAGE_QUERY_PAGE_PAGED_OUT == 0x10 &&
++              VM_PAGE_QUERY_PAGE_REF == 0x4 && VM_PAGE_QUERY_PAGE_DIRTY == 0x8 && VM_PAGE_QUERY_PAGE_COPIED == 0x20);
+ const std::shared_ptr<DeviceOwner>& shared_device() {
+     require_original_process();
+     static const auto owner = [] {
+@@ -27,6 +36,89 @@ const std::shared_ptr<DeviceOwner>& shared_device() {
+ }
+ 
+ namespace {
++enum DiscardCounter : size_t {
++    attempts, completed, capacity_bytes, elapsed_ns, before_nonvolatile,
++    empty_previous_nonvolatile, empty_observed, restore_previous_empty,
++    after_nonvolatile, failures, discard_counter_count
++};
++enum PageCounter : size_t {
++    eligible, queries, present, paged_out, other, query_failures, query_ns,
++    triggered, skipped, below_threshold, page_counter_count
++};
++struct DiscardProbe {
++    std::atomic<uint32_t> mode{0}, failure_stage{0};
++    std::array<std::atomic<uint64_t>, discard_counter_count> counters{};
++    std::array<std::atomic<uint64_t>, page_counter_count> page_counters{};
++    DiscardProbe() {
++        const char* value = std::getenv("MA_PROBE_CACHE_DISCARD");
++        if (value && std::strcmp(value, "1") == 0) mode = 1;
++        else if (value && std::strcmp(value, "2") == 0) mode = 2;
++        else if (value && *value && std::strcmp(value, "0") != 0)
++            throw Error(MA_EINVAL, "invalid cache-discard diagnostic environment value");
++    }
++};
++DiscardProbe& discard_probe() {
++    require_original_process();
++    static DiscardProbe state;
++    return state;
++}
++void inject_failure(DiscardProbe& state, uint32_t stage) {
++    if (state.failure_stage.compare_exchange_strong(stage, 0, std::memory_order_relaxed))
++        throw Error(MA_EBACKEND, "injected cache-discard preparation failure");
++}
++bool sampled_discard(DiscardProbe& state, const RawAllocation& raw) {
++    if (raw.capacity < probe_page_min_capacity) {
++        state.page_counters[below_threshold].fetch_add(1, std::memory_order_relaxed);
++        return false;
++    }
++    state.page_counters[eligible].fetch_add(1, std::memory_order_relaxed);
++    const auto started = std::chrono::steady_clock::now();
++    const auto page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
++    std::array<uint64_t, probe_page_samples> offsets{};
++    std::array<int32_t, probe_page_samples> statuses{};
++    std::array<uint32_t, probe_page_samples> dispositions{};
++    // Geometry rejection is conservative: record failed attempts without
++    // dereferencing an unknown mapping or fabricating PAGED_OUT evidence.
++    for (size_t index = 0; index < probe_page_samples; ++index) {
++        integer_t flags = 0, references = 0;
++        try {
++            offsets[index] = probe_page_sample_offset(reinterpret_cast<uintptr_t>(raw.host), raw.capacity, page, index);
++            statuses[index] = mach_vm_page_query(mach_task_self(),
++                reinterpret_cast<mach_vm_offset_t>(raw.host) + offsets[index], &flags, &references);
++        } catch (const Error&) {
++            statuses[index] = KERN_INVALID_ARGUMENT;
++        }
++        dispositions[index] = static_cast<uint32_t>(flags);
++    }
++    const auto decision = probe_page_decision(statuses, dispositions);
++    const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++        std::chrono::steady_clock::now() - started).count());
++    state.page_counters[queries].fetch_add(probe_page_samples, std::memory_order_relaxed);
++    state.page_counters[present].fetch_add(decision.present, std::memory_order_relaxed);
++    state.page_counters[paged_out].fetch_add(decision.paged_out, std::memory_order_relaxed);
++    state.page_counters[other].fetch_add(decision.other, std::memory_order_relaxed);
++    state.page_counters[query_failures].fetch_add(decision.query_failures, std::memory_order_relaxed);
++    state.page_counters[query_ns].fetch_add(ns, std::memory_order_relaxed);
++    state.page_counters[decision.triggered ? triggered : skipped].fetch_add(1, std::memory_order_relaxed);
++    const char* trace = std::getenv("MA_PROBE_BATCH_TRACE");
++    if (trace && std::strcmp(trace, "1") == 0) {
++        std::fprintf(stderr, "MA_PROBE_PAGE {\"capacity_bytes\":%llu,\"page_size\":%llu,\"host_page_offset\":%llu,"
++            "\"offsets\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\"statuses\":[%d,%d,%d,%d,%d,%d,%d,%d],"
++            "\"dispositions\":[%u,%u,%u,%u,%u,%u,%u,%u],\"present\":%u,\"paged_out\":%u,\"other\":%u,"
++            "\"query_failures\":%u,\"query_ns\":%llu,\"triggered\":%s}\n",
++            static_cast<unsigned long long>(raw.capacity), static_cast<unsigned long long>(page),
++            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(raw.host) & (page - 1)),
++            static_cast<unsigned long long>(offsets[0]), static_cast<unsigned long long>(offsets[1]),
++            static_cast<unsigned long long>(offsets[2]), static_cast<unsigned long long>(offsets[3]),
++            static_cast<unsigned long long>(offsets[4]), static_cast<unsigned long long>(offsets[5]),
++            static_cast<unsigned long long>(offsets[6]), static_cast<unsigned long long>(offsets[7]),
++            statuses[0], statuses[1], statuses[2], statuses[3], statuses[4], statuses[5], statuses[6], statuses[7],
++            dispositions[0], dispositions[1], dispositions[2], dispositions[3], dispositions[4], dispositions[5],
++            dispositions[6], dispositions[7], decision.present, decision.paged_out, decision.other, decision.query_failures,
++            static_cast<unsigned long long>(ns), decision.triggered ? "true" : "false");
++    }
++    return decision.triggered;
++}
+ struct BufferOwner {
+     std::shared_ptr<DeviceOwner> device;
+     MTL::Buffer* buffer = nullptr;
+@@ -39,6 +131,112 @@ struct BufferOwner {
+ };
+ } // namespace
+ 
++// Experimental controls intentionally do not appear in a public ABI header.
++extern "C" ma_status ma_probe_set_cache_discard(uint32_t mode) {
++    if (mode > 2) return MA_EINVAL;
++    try {
++        auto& state = discard_probe();
++        state.mode.store(mode, std::memory_order_relaxed);
++        for (auto& counter : state.counters) counter.store(0, std::memory_order_relaxed);
++        for (auto& counter : state.page_counters) counter.store(0, std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++extern "C" ma_status ma_probe_page_info(uint64_t* counters, uint64_t count) {
++    if (!counters || count != page_counter_count) return MA_EINVAL;
++    try {
++        auto& state = discard_probe();
++        for (size_t index = 0; index < page_counter_count; ++index)
++            counters[index] = state.page_counters[index].load(std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++extern "C" ma_status ma_probe_cache_discard_info(uint32_t* mode, uint64_t* counters, uint64_t count) {
++    if (!mode || !counters || count != discard_counter_count) return MA_EINVAL;
++    try {
++        auto& state = discard_probe();
++        *mode = state.mode.load(std::memory_order_relaxed);
++        for (size_t index = 0; index < discard_counter_count; ++index)
++            counters[index] = state.counters[index].load(std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++extern "C" ma_status ma_probe_set_cache_discard_failure(uint32_t stage) {
++    if (stage > 2) return MA_EINVAL;
++    try {
++        discard_probe().failure_stage.store(stage, std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++extern "C" ma_status ma_probe_cache_discard_failure_info(uint32_t* stage) {
++    if (!stage) return MA_EINVAL;
++    try {
++        *stage = discard_probe().failure_stage.load(std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++
++void probe_discard_cached_metal(RawAllocation& raw) {
++    auto& state = discard_probe();
++    const auto mode = state.mode.load(std::memory_order_relaxed);
++    if (!mode) return;
++    if (mode == 2 && !sampled_discard(state, raw)) return;
++    struct Observation {
++        DiscardProbe& state;
++        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
++        bool success = false;
++        ~Observation() {
++            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                std::chrono::steady_clock::now() - start).count();
++            state.counters[elapsed_ns].fetch_add(static_cast<uint64_t>(elapsed), std::memory_order_relaxed);
++            state.counters[success ? completed : failures].fetch_add(1, std::memory_order_relaxed);
++        }
++    } observation{state};
++    state.counters[attempts].fetch_add(1, std::memory_order_relaxed);
++    state.counters[capacity_bytes].fetch_add(raw.capacity, std::memory_order_relaxed);
++    if (!raw.owner || raw.owner.use_count() != 1 || !raw.metal || !raw.host || !raw.capacity || !raw.device_id)
++        throw Error(MA_ESTATE, "cache-discard probe requires exclusive owned Metal storage");
++    auto* buffer = static_cast<MTL::Buffer*>(raw.metal);
++    if (buffer->length() != raw.capacity || buffer->device()->registryID() != raw.device_id ||
++        buffer->storageMode() != MTL::StorageModeShared ||
++        buffer->hazardTrackingMode() != MTL::HazardTrackingModeTracked ||
++        buffer->cpuCacheMode() != MTL::CPUCacheModeDefaultCache)
++        throw Error(MA_EBACKEND, "cache-discard resource properties changed");
++    if (buffer->setPurgeableState(MTL::PurgeableStateKeepCurrent) != MTL::PurgeableStateNonVolatile)
++        throw Error(MA_EBACKEND, "cached Metal resource was unexpectedly purgeable before checkout");
++    state.counters[before_nonvolatile].fetch_add(1, std::memory_order_relaxed);
++    // setPurgeableState returns the prior state. KeepCurrent separately checks
++    // the actual state; returning Empty while restoring is expected.
++    if (buffer->setPurgeableState(MTL::PurgeableStateEmpty) != MTL::PurgeableStateNonVolatile)
++        throw Error(MA_EBACKEND, "discard did not observe the expected prior Metal state");
++    state.counters[empty_previous_nonvolatile].fetch_add(1, std::memory_order_relaxed);
++    if (buffer->setPurgeableState(MTL::PurgeableStateKeepCurrent) != MTL::PurgeableStateEmpty)
++        throw Error(MA_EBACKEND, "Metal resource did not enter the empty state");
++    state.counters[empty_observed].fetch_add(1, std::memory_order_relaxed);
++    inject_failure(state, 1);
++    if (buffer->setPurgeableState(MTL::PurgeableStateNonVolatile) != MTL::PurgeableStateEmpty)
++        throw Error(MA_EBACKEND, "restore did not observe the expected prior empty state");
++    state.counters[restore_previous_empty].fetch_add(1, std::memory_order_relaxed);
++    if (buffer->setPurgeableState(MTL::PurgeableStateKeepCurrent) != MTL::PurgeableStateNonVolatile)
++        throw Error(MA_EBACKEND, "Metal resource did not return to nonvolatile state");
++    state.counters[after_nonvolatile].fetch_add(1, std::memory_order_relaxed);
++    inject_failure(state, 2);
++    void* host = buffer->contents();
++    if (!host || reinterpret_cast<uintptr_t>(host) % 64 || buffer->length() != raw.capacity ||
++        buffer->device()->registryID() != raw.device_id || buffer->allocatedSize() > raw.capacity)
++        throw Error(MA_EBACKEND, "restored Metal resource has incompatible storage");
++    // A retained logical view cannot exist here. Do not reuse a stale host
++    // mapping after a resource backing transition. Its full capacity remains
++    // charged even when physical allocatedSize changes with purgeability.
++    raw.host = host;
++    observation.success = true;
++}
++
+ RawAllocation allocate_metal(uint64_t capacity) {
+     require_original_process();
+     if (!capacity) throw Error(MA_EINVAL, "Metal allocation capacity must be positive");
+diff --git a/src/runtime/storage.cpp b/src/runtime/storage.cpp
+index 27ba164..ff95644 100644
+--- a/src/runtime/storage.cpp
++++ b/src/runtime/storage.cpp
+@@ -11,6 +11,9 @@
+ #include <mutex>
+ #include <unordered_map>
+ #include <unistd.h>
++#if defined(MA_ENABLE_METAL)
++#include <dispatch/dispatch.h>
++#endif
+ 
+ namespace {
+ using ma::detail::Error;
+@@ -452,6 +455,12 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
+     }
+     const bool reused = held.bytes != 0;
+     if (!reused) allocation->raw = native_allocation(state, capacity);
++#if defined(MA_ENABLE_METAL)
++    // Cached storage has no live handle, slice or export. Metal state changes
++    // happen outside state.mutex and before any host initialization. If they
++    // fail, the uncharged allocation frees raw before Held releases its charge.
++    if (reused) probe_discard_cached_metal(allocation->raw);
++#endif
+     if (!allocation->raw.owner || !allocation->raw.host || allocation->raw.capacity != capacity ||
+         (reinterpret_cast<uintptr_t>(allocation->raw.host) & 63u) ||
+         (state.kind == MA_BUFFER_METAL && (!allocation->raw.metal || !allocation->raw.device_id)))
+@@ -563,6 +572,55 @@ uint8_t* mutable_data(ma_buffer* buffer) {
+     if (!buffer->allocation->owned) throw Error(MA_ESTATE, "borrowed buffers are immutable");
+     return static_cast<uint8_t*>(buffer->allocation->host) + buffer->offset;
+ }
++uint64_t probe_prefault_unpublished(ma_context* context, ma_buffer* buffer, uint32_t workers) {
++    check_context(context);
++    check_buffer(buffer);
++    const auto& allocation = buffer->allocation;
++    if (allocation->state != context->state)
++        throw Error(MA_EINVAL, "prefault buffer belongs to another context");
++    if (context->state->kind != MA_BUFFER_METAL)
++        throw Error(MA_ENOTSUP, "prefault probe requires owned Metal storage");
++    if ((workers != 1 && workers != 4) || !whole_owned_buffer(buffer, buffer->size))
++        throw Error(MA_EINVAL, "prefault probe requires a complete owned destination and one or four workers");
++    if (buffer->refs.load(std::memory_order_relaxed) != 1 || allocation.use_count() != 1)
++        throw Error(MA_ESTATE, "prefault destination must not have retained handles, slices or exports");
++    if (!buffer->size) return 0;
++    const auto queried_page = ::sysconf(_SC_PAGESIZE);
++    if (queried_page < 64 || (queried_page & (queried_page - 1)))
++        throw Error(MA_EBACKEND, "unsupported host page size for prefault probe");
++    const auto page = static_cast<uint64_t>(queried_page);
++    auto* host = mutable_data(buffer);
++    // Metal only promises the alignment required by the backend contract.
++    // Cover byte zero, then every actual page boundary within the logical span.
++    const auto first_boundary = page - (reinterpret_cast<uintptr_t>(host) & (page - 1));
++    const uint64_t pages = 1 + (buffer->size > first_boundary
++        ? 1 + (buffer->size - first_boundary - 1) / page : 0);
++    struct Touch {
++        volatile uint8_t* host;
++        uint64_t page, first_boundary, pages, stride, lanes;
++        uint8_t value;
++    };
++    const auto lanes = std::min<uint64_t>(workers, pages);
++    Touch work{host, page, first_boundary, pages, pages / lanes, lanes,
++               static_cast<uint8_t>(context->state->poison ? 0xa5 : 0)};
++    const auto touch = [](void* opaque, size_t lane) {
++        const auto& work = *static_cast<const Touch*>(opaque);
++        const uint64_t first = lane * work.stride;
++        const uint64_t last = lane + 1 == work.lanes ? work.pages : first + work.stride;
++        for (uint64_t index = first; index < last; ++index) {
++            const uint64_t offset = index ? work.first_boundary + (index - 1) * work.page : 0;
++            work.host[offset] = work.value;
++        }
++    };
++#if defined(MA_ENABLE_METAL)
++    if (lanes > 1) dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &work, touch);
++    else touch(&work, 0);
++#else
++    touch(&work, 0); // Metal contexts are rejected before this in CPU-only builds.
++#endif
++    context->state->host_fill_bytes.fetch_add(pages, std::memory_order_relaxed);
++    return pages;
++}
+ } // namespace ma::detail
+ 
+ extern "C" {

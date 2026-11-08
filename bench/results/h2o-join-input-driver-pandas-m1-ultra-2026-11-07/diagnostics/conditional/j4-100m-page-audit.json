@@ -1,0 +1,2044 @@
+{
+  "status": "passed",
+  "query": "j4",
+  "tier": "100m",
+  "source_sha256": "4333e3288f11e17b60ee6c334804caa1a5c3eb918420f523cac39331be8beddd",
+  "library_sha256": "f6178d8dd379e9b475fd45c0af6d0b03400e6bffd39cad7e4d656dd8224020de",
+  "source_file_count": 423,
+  "qualification_page_observations": {
+    "discarded_unpublished_metal": {
+      "statuses": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dispositions": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "decision": "other; skip"
+    },
+    "cpu_touched_unpublished_metal": {
+      "statuses": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dispositions": [
+        13,
+        13,
+        13,
+        13,
+        13,
+        13,
+        13,
+        13
+      ],
+      "decision": "present; skip"
+    },
+    "actual_paged_out_observed": false,
+    "actual_mode2_triggered_reset_observed": false,
+    "boundary": "Mode2 trigger predicate tested synthetically; reset ownership/failure path exercised in mode1. A real mode2 trigger requires subsequent benchmark evidence."
+  },
+  "benchmark_page_evidence": {
+    "timed_queries": 480,
+    "timed_explicit_paged_out_pages": 0,
+    "timed_present_pages": 480,
+    "timed_unknown_pages": 0,
+    "timed_failed_queries": 0,
+    "timed_triggered_resets": 0,
+    "timed_calls_with_paged_out": 0,
+    "timed_calls_with_resets": 0
+  },
+  "full_validations": 27,
+  "native_calls": 9,
+  "command_buffers": 27,
+  "scope": "Audit a conditional page-metadata cache-discard receipt without loading native code.\n\nEvery expected warmup/cycle/output is checked. This verifies saved evidence,\nnot the already-released DataFrames a second time. Large fixtures are checked\nthrough their pinned manifest; this audit does not reread multi-GB inputs.\n",
+  "warmup_metal": {
+    "label": "warmup/metal",
+    "copy_lanes": 4,
+    "prefault_workers": 0,
+    "cache_discard": 0,
+    "query_ms": 0.0,
+    "policy_ms": 0.0,
+    "eligible_buffers": 0,
+    "queried_pages": 0,
+    "present_pages": 0,
+    "paged_out_pages": 0,
+    "unknown_pages": 0,
+    "query_failures": 0,
+    "triggered_buffers": 0,
+    "skipped_buffers": 0,
+    "below_threshold_buffers": 0,
+    "page_decisions": [],
+    "page_counters": {
+      "eligible": 0,
+      "queries": 0,
+      "present": 0,
+      "paged_out": 0,
+      "other": 0,
+      "query_failures": 0,
+      "query_ns": 0,
+      "triggered": 0,
+      "skipped": 0,
+      "below_threshold": 0
+    },
+    "whole_ms": 545.756917,
+    "import_ms": 184.563375,
+    "native_ms": 239.644291,
+    "prefault_ms": 0.0,
+    "discard_ms": 0.0,
+    "discard_buffers": 0,
+    "discard_capacity_bytes": 0,
+    "discard_counters": {
+      "attempts": 0,
+      "completed": 0,
+      "capacity_bytes": 0,
+      "elapsed_ns": 0,
+      "before_nonvolatile": 0,
+      "empty_previous_nonvolatile": 0,
+      "empty_observed": 0,
+      "restore_previous_empty": 0,
+      "after_nonvolatile": 0,
+      "failures": 0
+    },
+    "driver_ms": 194.684291258,
+    "gpu_ms": 36.554791033,
+    "system_cpu_ms": 804.9840000000011,
+    "minor_faults": 232953,
+    "native_allocations": 42,
+    "cached_reuses": 2
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 1513.968875,
+        "min": 585.691334,
+        "max": 2442.246416
+      },
+      "import_ms": {
+        "median": 405.60356149999996,
+        "min": 141.33141499999996,
+        "max": 669.8757079999999
+      },
+      "native_ms": {
+        "median": 894.9654794999999,
+        "min": 258.700334,
+        "max": 1531.230625
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 858.421667479,
+        "min": 222.651164979,
+        "max": 1494.192169979
+      },
+      "gpu_ms": {
+        "median": 34.737979993500005,
+        "min": 34.19533372,
+        "max": 35.280626267
+      },
+      "system_cpu_ms": {
+        "median": 2212.0490000000004,
+        "min": 667.8280000000001,
+        "max": 3756.2700000000004
+      },
+      "minor_faults": {
+        "median": 65597.5,
+        "min": 70,
+        "max": 131125
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 44.0,
+        "min": 44,
+        "max": 44
+      },
+      "query_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "policy_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "eligible_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "queried_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    {
+      "phase": 2,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "samples": 2,
+      "whole_ms": {
+        "median": 533.485396,
+        "min": 529.308792,
+        "max": 537.662
+      },
+      "import_ms": {
+        "median": 112.93366700000001,
+        "min": 112.828,
+        "max": 113.03933400000001
+      },
+      "native_ms": {
+        "median": 226.674271,
+        "min": 201.05475,
+        "max": 252.293792
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 188.4024161845,
+        "min": 162.208084017,
+        "max": 214.596748352
+      },
+      "gpu_ms": {
+        "median": 36.549020559,
+        "min": 36.139791832,
+        "max": 36.958249286
+      },
+      "system_cpu_ms": {
+        "median": 579.4495000000026,
+        "min": 579.0620000000004,
+        "max": 579.8370000000048
+      },
+      "minor_faults": {
+        "median": 112.0,
+        "min": 61,
+        "max": 163
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 44.0,
+        "min": 44,
+        "max": 44
+      },
+      "query_ms": {
+        "median": 0.2604575,
+        "min": 0.235374,
+        "max": 0.285541
+      },
+      "policy_ms": {
+        "median": 0.2604575,
+        "min": 0.235374,
+        "max": 0.285541
+      },
+      "eligible_buffers": {
+        "median": 15.0,
+        "min": 15,
+        "max": 15
+      },
+      "queried_pages": {
+        "median": 120.0,
+        "min": 120,
+        "max": 120
+      },
+      "present_pages": {
+        "median": 120.0,
+        "min": 120,
+        "max": 120
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 15.0,
+        "min": 15,
+        "max": 15
+      },
+      "below_threshold_buffers": {
+        "median": 29.0,
+        "min": 29,
+        "max": 29
+      }
+    },
+    {
+      "phase": 3,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 477.6037705,
+        "min": 419.409666,
+        "max": 535.797875
+      },
+      "import_ms": {
+        "median": 94.4019585,
+        "min": 76.03445800000003,
+        "max": 112.769459
+      },
+      "native_ms": {
+        "median": 188.314229,
+        "min": 175.881,
+        "max": 200.747458
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 149.891332723,
+        "min": 138.62758316100002,
+        "max": 161.15508228500002
+      },
+      "gpu_ms": {
+        "median": 36.727189085999996,
+        "min": 35.894209519,
+        "max": 37.560168653
+      },
+      "system_cpu_ms": {
+        "median": 448.6485000000009,
+        "min": 337.5570000000039,
+        "max": 559.739999999998
+      },
+      "minor_faults": {
+        "median": 170.0,
+        "min": 15,
+        "max": 325
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 44.0,
+        "min": 44,
+        "max": 44
+      },
+      "query_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "policy_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "eligible_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "queried_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    {
+      "phase": 4,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "samples": 2,
+      "whole_ms": {
+        "median": 506.922604,
+        "min": 468.657958,
+        "max": 545.18725
+      },
+      "import_ms": {
+        "median": 99.32689549999999,
+        "min": 76.67758299999998,
+        "max": 121.976208
+      },
+      "native_ms": {
+        "median": 215.5735625,
+        "min": 172.904625,
+        "max": 258.2425
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 177.821312099,
+        "min": 135.351916774,
+        "max": 220.290707424
+      },
+      "gpu_ms": {
+        "median": 35.87404266,
+        "min": 35.630958155,
+        "max": 36.117127165
+      },
+      "system_cpu_ms": {
+        "median": 504.5545000000047,
+        "min": 385.33600000000945,
+        "max": 623.7729999999999
+      },
+      "minor_faults": {
+        "median": 72.5,
+        "min": 7,
+        "max": 138
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 44.0,
+        "min": 44,
+        "max": 44
+      },
+      "query_ms": {
+        "median": 0.2638145,
+        "min": 0.263502,
+        "max": 0.264127
+      },
+      "policy_ms": {
+        "median": 0.2638145,
+        "min": 0.263502,
+        "max": 0.264127
+      },
+      "eligible_buffers": {
+        "median": 15.0,
+        "min": 15,
+        "max": 15
+      },
+      "queried_pages": {
+        "median": 120.0,
+        "min": 120,
+        "max": 120
+      },
+      "present_pages": {
+        "median": 120.0,
+        "min": 120,
+        "max": 120
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 15.0,
+        "min": 15,
+        "max": 15
+      },
+      "below_threshold_buffers": {
+        "median": 29.0,
+        "min": 29,
+        "max": 29
+      }
+    }
+  ],
+  "modes": [
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 4,
+      "whole_ms": {
+        "median": 560.7446044999999,
+        "min": 419.409666,
+        "max": 2442.246416
+      },
+      "import_ms": {
+        "median": 127.05043699999999,
+        "min": 76.03445800000003,
+        "max": 669.8757079999999
+      },
+      "native_ms": {
+        "median": 229.723896,
+        "min": 175.881,
+        "max": 1531.230625
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 191.90312363200002,
+        "min": 138.62758316100002,
+        "max": 1494.192169979
+      },
+      "gpu_ms": {
+        "median": 35.587417893,
+        "min": 34.19533372,
+        "max": 37.560168653
+      },
+      "system_cpu_ms": {
+        "median": 613.783999999999,
+        "min": 337.5570000000039,
+        "max": 3756.2700000000004
+      },
+      "minor_faults": {
+        "median": 197.5,
+        "min": 15,
+        "max": 131125
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 44.0,
+        "min": 44,
+        "max": 44
+      },
+      "query_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "policy_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "eligible_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "queried_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "samples": 4,
+      "whole_ms": {
+        "median": 533.485396,
+        "min": 468.657958,
+        "max": 545.18725
+      },
+      "import_ms": {
+        "median": 112.93366700000001,
+        "min": 76.67758299999998,
+        "max": 121.976208
+      },
+      "native_ms": {
+        "median": 226.674271,
+        "min": 172.904625,
+        "max": 258.2425
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 188.4024161845,
+        "min": 135.351916774,
+        "max": 220.290707424
+      },
+      "gpu_ms": {
+        "median": 36.1284594985,
+        "min": 35.630958155,
+        "max": 36.958249286
+      },
+      "system_cpu_ms": {
+        "median": 579.4495000000026,
+        "min": 385.33600000000945,
+        "max": 623.7729999999999
+      },
+      "minor_faults": {
+        "median": 99.5,
+        "min": 7,
+        "max": 163
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 44.0,
+        "min": 44,
+        "max": 44
+      },
+      "query_ms": {
+        "median": 0.2638145,
+        "min": 0.235374,
+        "max": 0.285541
+      },
+      "policy_ms": {
+        "median": 0.2638145,
+        "min": 0.235374,
+        "max": 0.285541
+      },
+      "eligible_buffers": {
+        "median": 15.0,
+        "min": 15,
+        "max": 15
+      },
+      "queried_pages": {
+        "median": 120.0,
+        "min": 120,
+        "max": 120
+      },
+      "present_pages": {
+        "median": 120.0,
+        "min": 120,
+        "max": 120
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 15.0,
+        "min": 15,
+        "max": 15
+      },
+      "below_threshold_buffers": {
+        "median": 29.0,
+        "min": 29,
+        "max": 29
+      }
+    }
+  ],
+  "all_timed_metal_samples": [
+    {
+      "label": "phase1/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 2442.246416,
+      "import_ms": 669.8757079999999,
+      "native_ms": 1531.230625,
+      "prefault_ms": 0.0,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 1494.192169979,
+      "gpu_ms": 35.280626267,
+      "system_cpu_ms": 3756.2700000000004,
+      "minor_faults": 131125,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase1/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 585.691334,
+      "import_ms": 141.33141499999996,
+      "native_ms": 258.700334,
+      "prefault_ms": 0.0,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 222.651164979,
+      "gpu_ms": 34.19533372,
+      "system_cpu_ms": 667.8280000000001,
+      "minor_faults": 70,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase2/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.235374,
+      "policy_ms": 0.235374,
+      "eligible_buffers": 15,
+      "queried_pages": 120,
+      "present_pages": 120,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 15,
+      "below_threshold_buffers": 29,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 27416,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 22167,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 22208,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 18000,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 19375,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 800014336,
+          "query_ns": 13958,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 22250,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11417,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11208,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 10625,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11250,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 12167,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11625,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11375,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 10333,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        }
+      ],
+      "page_counters": {
+        "eligible": 15,
+        "queries": 120,
+        "present": 120,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 235374,
+        "triggered": 0,
+        "skipped": 15,
+        "below_threshold": 29
+      },
+      "whole_ms": 537.662,
+      "import_ms": 112.828,
+      "native_ms": 201.05475,
+      "prefault_ms": 0.0,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 162.208084017,
+      "gpu_ms": 36.958249286,
+      "system_cpu_ms": 579.0620000000004,
+      "minor_faults": 163,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase2/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.285541,
+      "policy_ms": 0.285541,
+      "eligible_buffers": 15,
+      "queried_pages": 120,
+      "present_pages": 120,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 15,
+      "below_threshold_buffers": 29,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 30208,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 27709,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 23375,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 24875,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 40375,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 800014336,
+          "query_ns": 25667,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 21250,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 12291,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11375,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11458,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11542,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 12625,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11000,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11541,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 10250,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        }
+      ],
+      "page_counters": {
+        "eligible": 15,
+        "queries": 120,
+        "present": 120,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 285541,
+        "triggered": 0,
+        "skipped": 15,
+        "below_threshold": 29
+      },
+      "whole_ms": 529.308792,
+      "import_ms": 113.03933400000001,
+      "native_ms": 252.293792,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 214.596748352,
+      "gpu_ms": 36.139791832,
+      "system_cpu_ms": 579.8370000000048,
+      "minor_faults": 61,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase3/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 535.797875,
+      "import_ms": 112.769459,
+      "native_ms": 200.747458,
+      "prefault_ms": 0.0,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 161.15508228500002,
+      "gpu_ms": 37.560168653,
+      "system_cpu_ms": 559.739999999998,
+      "minor_faults": 325,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase3/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 419.409666,
+      "import_ms": 76.03445800000003,
+      "native_ms": 175.881,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 138.62758316100002,
+      "gpu_ms": 35.894209519,
+      "system_cpu_ms": 337.5570000000039,
+      "minor_faults": 15,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase4/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.263502,
+      "policy_ms": 0.263502,
+      "eligible_buffers": 15,
+      "queried_pages": 120,
+      "present_pages": 120,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 15,
+      "below_threshold_buffers": 29,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 29125,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 20584,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 22833,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 24417,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 20333,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 800014336,
+          "query_ns": 23875,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 24292,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11750,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11500,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11666,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11292,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 12709,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11209,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 12125,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 15792,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        }
+      ],
+      "page_counters": {
+        "eligible": 15,
+        "queries": 120,
+        "present": 120,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 263502,
+        "triggered": 0,
+        "skipped": 15,
+        "below_threshold": 29
+      },
+      "whole_ms": 468.657958,
+      "import_ms": 76.67758299999998,
+      "native_ms": 172.904625,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 135.351916774,
+      "gpu_ms": 35.630958155,
+      "system_cpu_ms": 385.33600000000945,
+      "minor_faults": 138,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    },
+    {
+      "label": "phase4/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.264127,
+      "policy_ms": 0.264127,
+      "eligible_buffers": 15,
+      "queried_pages": 120,
+      "present_pages": 120,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 15,
+      "below_threshold_buffers": 29,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 31583,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 18333,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 21542,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 20959,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 400015360,
+          "query_ns": 24500,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 800014336,
+          "query_ns": 24750,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 23416,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 12209,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11875,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 13542,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 11000,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 13042,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 12750,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 359989248,
+          "query_ns": 13792,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "insufficient_paged_out_skip",
+          "capacity_bytes": 719978496,
+          "query_ns": 10834,
+          "present": 8,
+          "paged_out": 0,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": false
+        }
+      ],
+      "page_counters": {
+        "eligible": 15,
+        "queries": 120,
+        "present": 120,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 264127,
+        "triggered": 0,
+        "skipped": 15,
+        "below_threshold": 29
+      },
+      "whole_ms": 545.18725,
+      "import_ms": 121.976208,
+      "native_ms": 258.2425,
+      "prefault_ms": 0.0,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 220.290707424,
+      "gpu_ms": 36.117127165,
+      "system_cpu_ms": 623.7729999999999,
+      "minor_faults": 7,
+      "native_allocations": 0,
+      "cached_reuses": 44
+    }
+  ],
+  "metric_notes": {
+    "import_ms": "Complete import_chunked stage, including allocation/accounting and memcpy",
+    "driver_ms": "Sum of Metal kernelEndTime minus kernelStartTime; not an identified OS lock",
+    "system_cpu_ms": "Process RUSAGE_SELF system CPU across all threads; may exceed wall time",
+    "discard_ms": "Elapsed time of actual cached-buffer Empty and NonVolatile transitions, contained within the complete call",
+    "discard_capacity_bytes": "Sum of buffer capacities across actual discarded cached checkouts; not unique physical resident bytes",
+    "discard_states": "Actual reset state observations for the triggered cached subset; do not establish a later physical residency state or an OS cause",
+    "page_query": "All eight raw self-task metadata observations checked per eligible buffer; failed or ambiguous observations veto the reset",
+    "policy_ms": "Sum of measured metadata-query and reset durations; complete call also includes trace formatting and other policy overhead",
+    "mode_summary": "All timed samples retained; warmup separate; two samples per phase are a screening experiment"
+  },
+  "receipt": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/j4-100m-page.json",
+  "receipt_sha256": "71c1cf3068a7204b99f1190f7343119dbda24db326add783e62936c92c19ba83",
+  "audit_script_sha256": "ea6546034dd34444bcf7ded4429f5336626b158e8b4f94f27321c11c96fd792e",
+  "probe_script_sha256": "e2f2ccde2c91772251ceb3231b271ec9bf20490166531633d4e20c608704ccc2",
+  "qualification_sha256": "3bf9bdb5b7def692b711ccc0d2ed670ce6dfcca138ff624a4d2a1a68f38b5900"
+}

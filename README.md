@@ -617,29 +617,39 @@ The machine also ran background CPU jobs and desktop/media services during the m
 
 ## H2O join benchmarks on M1 Ultra
 
-The November 7, 2026 fresh rerun measured merged version `013f324` against DuckDB and PyArrow at 10M and 100M rows. Metal Arrow had the lowest median in **all ten cases** and finished first in **55 of 60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; every join returns all 9–13 result columns.
+The November 7, 2026 rerun measured version `6896379` against DuckDB and PyArrow at 10M and 100M rows. Metal Arrow had the lowest median in **all ten cases** and finished first in **all 60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; every join returns all 9–13 result columns.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
-| J1 | Small inner join on id1 | **31.47** | 266.59 | 123.96 | **407.81** | 2,797.58 | 1,144.17 |
-| J2 | Medium inner join on id2 | **38.69** | 286.76 | 128.93 | **696.30** | 3,998.88 | 2,103.04 |
-| J3 | Medium left join on id2 | **72.92** | 506.94 | 170.48 | **828.65** | 5,490.58 | 2,033.97 |
-| J4 | Medium inner join on categorical id5 | **46.74** | 345.80 | 147.80 | **1,721.05** | 3,852.64 | 1,775.30 |
-| J5 | Large inner join on id3 | **83.03** | 396.66 | 524.51 | **5,648.40** | 13,020.06 | 8,592.50 |
+| J1 | Small inner join on id1 | **28.68** | 251.53 | 116.92 | **215.27** | 2,133.21 | 1,063.07 |
+| J2 | Medium inner join on id2 | **32.77** | 284.36 | 131.00 | **433.78** | 3,563.80 | 1,250.75 |
+| J3 | Medium left join on id2 | **72.25** | 483.84 | 162.40 | **783.85** | 5,120.76 | 1,717.30 |
+| J4 | Medium inner join on categorical id5 | **44.80** | 320.78 | 144.20 | **507.30** | 3,425.88 | 1,316.43 |
+| J5 | Large inner join on id3 | **80.98** | 387.42 | 507.92 | **2,927.81** | 12,527.10 | 7,269.75 |
 
-J5 at 100M had a **5.648 s** Metal median and a **1.26–5.76 s** range. Every timed call made **0 new native allocations** and **51 buffer reuses**. These six samples describe this rerun; they do not establish that the previously observed variability has been eliminated.
+Variability remains visible in the six timed calls per case:
 
-Individual rounds also varied: J2/100M Metal ranged **510.01–2,974.42 ms**; PyArrow was faster in 1/6 rounds. J4/100M Metal ranged **302.60–3,346.83 ms**; PyArrow was faster in 3/6 rounds. J5/100M Metal ranged **1,262.15–5,762.64 ms**; PyArrow was faster in 1/6 rounds. All samples remain in the medians and ranges. These observations do not isolate a code regression from differences in host conditions between runs.
+| Query, 100M rows | Metal median ms | Metal minimum–maximum ms |
+|---|---:|---:|
+| J2 | 433.78 | 338.20–524.13 |
+| J4 | 507.30 | 334.73–634.52 |
+| J5 | 2,927.81 | 1,320.39–3,026.41 |
 
-The merged automatic Metal buffer cache grows from a quarter of the available context budget toward the observed owned-plus-cached working set, capped at half. Explicit cache limits stay fixed; cached buffers stay budgeted and live pandas/NumPy outputs remain protected. J5/100M retained 14.723 GB of idle storage after output release. Fresh input snapshots, categorical validation and complete pandas output construction remain inside timing.
+J5/100M's median was **4.28× faster than DuckDB** and **2.48× faster than PyArrow**. Every timed Metal call across the suite made **0 new native allocations**. J2 and J4 at 100M reused 44 cached allocations per call; J5 reused 51. Each call still imported fresh input values: 2.902 GB for J2/J4 and 5.8 GB for J5. Allocation reuse does not cache input values or query answers.
+
+The implementation targets slow reuse of large idle Metal buffers whose sampled page metadata reports `PAGED_OUT`. At exclusive checkout of a cached buffer of at least 256 MiB, it queries eight interior pages and resets obsolete contents only when all samples are unambiguous and at least two report `PAGED_OUT`. Failed or ambiguous queries keep ordinary reuse. Smaller buffers skip the queries, observed-resident buffers skip the reset, and live pandas/NumPy outputs remain protected. Query and reset costs stay inside timing; cached capacity remains charged to the context's memory budget.
+
+Controlled diagnostics ran both CPU peers before each measured Metal call, with an off→conditional→off→conditional reversal. J5/100M's instrumented median fell from **5,780.44 to 3,195.79 ms**, a **44.71% latency reduction**, including the reset cost. Import time fell from 2.63 to 1.15 s and CPU command-buffer scheduling from 2.24 to 0.50 s, while GPU execution stayed near 580 ms. J4 exercised only the resident skip path, with no resets; its initial slow disabled call also disappeared without a reset. That screen does not establish a J4 reset-path benefit. Changing copy concurrency did not establish a reliable latency win, and pre-touching output pages made J5 slower. These instrumented experiments are separate from the production timings above and do not identify a specific disk, compression or driver-lock mechanism.
+
+A separate **eight-round balanced before/after comparison** at 100M found little change in warm medians: J2 **403.28→414.27 ms** (2.73% slower), J4 **384.30→380.24 ms** (1.06% faster), and J5 **1,690.80→1,667.30 ms** (1.39% faster). The candidate won 12/24 matched rounds. J5's observed range narrowed from **1.31–6.54 s** to **1.25–3.00 s**, but eight samples do not establish a stable tail-latency improvement or eliminate variability. The paired run kept two Metal contexts alive and used a different memory/load schedule from the three-engine suite. Neither those near-unchanged medians nor differences from the previous full suite justify a general speedup claim.
 
 The M1 Ultra had 20 CPU cores, 64 GPU cores and 128 GiB memory. The environment used pandas 3.0.5, DuckDB 2.0.0 and PyArrow 23.0.0; both peers used 20 compute threads. Inputs are the unchanged, unsorted H2O fixtures with unique right keys, no missing source values and 90% shared key domains. String columns are pandas categoricals. The 100M cases return roughly 90M rows, or all 100M for J3.
 
-Timing includes input snapshots or conversion, categorical key alignment, registration, the full join and pandas output construction. File reads, preparing common pandas frames, creating contexts, garbage collection and validation are outside timing. Each engine ran one warmup and six timed calls per case, covering all six engine-order permutations. All **210 outputs** passed exact full-column, missing-value, dtype and categorical-dictionary checks.
+Timing includes input snapshots or conversion, categorical key alignment, registration, the full join and pandas output construction. File reads, preparing common pandas frames, creating contexts, garbage collection and validation are outside timing. Each suite engine ran one warmup and six timed calls per case, covering all six engine-order permutations. All **210 suite outputs**, **54 paired outputs**, and **147 diagnostic outputs** passed full-payload validation; these are separate experiments. Fresh production qualification passed **780 checks**, with **93 explicitly recorded skips** and no failures or errors. The production image contains no diagnostic tracing or probe controls.
 
-Background CPU and desktop workloads remained active; the report retains every sample, range, allocation counter and host-load snapshot. This rerun changes no implementation. The earlier controlled J5 before/after comparison and rejected residency experiment remain separate historical evidence; differences between runs do not establish a code improvement or regression.
+Background CPU and desktop workloads remained active. Reports retain all samples, ranges, allocation counters, host-load observations, source/build hashes and replay commands. This evidence describes the observed M1 Ultra conditions; the remaining J2/J4 variability is not fully explained, and the stressed J5 benefit should not be generalized to every join call.
 
-[Merged-version results and replay](bench/results/h2o-merged-j5-allocation-joins-pandas-m1-ultra-2026-11-07/README.md) · [Previous allocation investigation](bench/results/h2o-j5-allocation-pandas-m1-ultra-2026-11-07/README.md) · [Earlier paired J5 comparison](bench/results/h2o-j5-allocation-pandas-m1-ultra-2026-11-07-paired/README.md) · [Earlier residency experiment](bench/results/h2o-j5-allocation-pandas-m1-ultra-2026-11-07/residency-diagnostic/README.md)
+[Production suite and replay](bench/results/h2o-join-input-driver-pandas-m1-ultra-2026-11-07/README.md) · [Previous/candidate comparison](bench/results/h2o-join-input-driver-pandas-m1-ultra-2026-11-07-paired/README.md) · [Controlled diagnostics](bench/results/h2o-join-input-driver-pandas-m1-ultra-2026-11-07/diagnostics/README.md) · [Previous merged-version suite](bench/results/h2o-merged-j5-allocation-joins-pandas-m1-ultra-2026-11-07/README.md)
 
 ## Benchmarks against PyArrow
 

@@ -1,0 +1,147 @@
+{
+  "head": "c93d16a3fa183c3276f986707c9eb4062cc52a5a",
+  "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe-native/libmetalarrow.dylib",
+  "library_sha256": "f6178d8dd379e9b475fd45c0af6d0b03400e6bffd39cad7e4d656dd8224020de",
+  "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294",
+  "source_snapshot_sha256": "4333e3288f11e17b60ee6c334804caa1a5c3eb918420f523cac39331be8beddd",
+  "source_snapshot_file_sha256": "aaebd70a2ff8259c7c86549d7406d669a00457c8896271fcb9a19f5b4209872b",
+  "patch_sha256": "d77bc25858debfd3708c1514f733972bfb62e0ad23bd722826c7d0f9d53d06f6",
+  "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+  "qualification": [
+    {
+      "test": "conditional page policy and actual OS observations",
+      "passed": 42,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/page_correctness.log",
+      "log_sha256": "c1765757dee2f2b38e390edaac502e36c3f19cc590b4772e5b6ccd8a555db8ea"
+    },
+    {
+      "test": "preserved mode1 purge safety",
+      "passed": 123,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/page_purge_correctness.log",
+      "log_sha256": "03426480677d7602678c08dc268df84456201541b64862ab2c3ee51537fa5680"
+    },
+    {
+      "test": "native CTest with mode2",
+      "passed": 43,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/page-native-ctest.log",
+      "log_sha256": "03fcf080b60af7dcad8db37942d869fbc051df2c4d1548610f75586ce791f663"
+    },
+    {
+      "test": "direct fused/pandas/writable joins with mode2",
+      "passed": 36,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/page-joins.log",
+      "log_sha256": "277db6948fe9635e007bdf5d05f6d46158b90df7cd57fcce12e6814b78fd70ab"
+    },
+    {
+      "test": "copy lanes with mode2",
+      "passed": 21,
+      "failed": 0,
+      "skipped": 0,
+      "log": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/page-copy.log",
+      "log_sha256": "88701554924ce303c37b4577133d37d3c93d719bdd750def7d3003502727a8d0"
+    }
+  ],
+  "focused_sources": {
+    "page_correctness.cpp": "404b33e0498ae240941bc31c900e3155ab5a466593477343d5dcf5599719cca7",
+    "page_purge_correctness.cpp": "11c98cff2fdecf53e620f8282f470be532a6938454582e2dc3e5240b08ffc06e"
+  },
+  "copy_report": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/page-copy-qualification.json",
+  "copy_report_sha256": "95448028ffa3b09336032d8af68239fc2358b0482d263bb2c54dd52009d3a07c",
+  "frozen_source_files": {
+    "include/ma/detail/backend.hpp": "e93c3b1949a5a8a4ca88b3afc6ccdf85d43809835d40ad8129cb3c98bd4d1185",
+    "include/ma/detail/storage.hpp": "ab84a9640351334dcd9f5e3d2306f94ab1ebb80dc8e35309b6b053b8a7807092",
+    "src/column/column.cpp": "40b703eac13a6bd477a91519f82a9694c393c9ca3cb8fae834d49ac1a6d939e0",
+    "src/runtime/gpu_relational_join.cpp": "6a23f92cedd28a169407eea10257054b2695e7602611898d02db50c699bf4b12",
+    "src/runtime/metal_compute.cpp": "5330cccba5c98a9e3fe8ae5876ba96ec7086cf602fe8a8db009f60955e208451",
+    "src/runtime/metal_compute.hpp": "2be3e41dd5c7279ef24ad0f88c11c210cf60a4d0da30c17079f17eecc3db7da8",
+    "src/runtime/metal_storage.cpp": "bdd9a90e319bd6dce6a246d6a8341ab5f567e196751fac0ba3490e1b9649d465",
+    "src/runtime/storage.cpp": "b796241061529a938881c31514a9378ddd841f67c6428a69a2257848519d50d1"
+  },
+  "failure_attempts": {
+    "unexpected": [],
+    "intentional_purge_qualification_stages": [
+      1,
+      2
+    ],
+    "both_unwound": true,
+    "synthetic_late_query_failure_veto": true
+  },
+  "observed_os_page_metadata": {
+    "discarded_unpublished_metal": {
+      "statuses": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dispositions": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "decision": "other; skip"
+    },
+    "cpu_touched_unpublished_metal": {
+      "statuses": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dispositions": [
+        13,
+        13,
+        13,
+        13,
+        13,
+        13,
+        13,
+        13
+      ],
+      "decision": "present; skip"
+    },
+    "actual_paged_out_observed": false,
+    "actual_mode2_triggered_reset_observed": false,
+    "boundary": "Mode2 trigger predicate tested synthetically; reset ownership/failure path exercised in mode1. A real mode2 trigger requires subsequent benchmark evidence."
+  },
+  "validation": {
+    "focused_and_python_tests": {
+      "MTL_DEBUG_LAYER": "1",
+      "MTL_SHADER_VALIDATION": "1",
+      "MTL_SHADER_VALIDATION_REPORT_TO_STDERR": "1"
+    },
+    "ctest": {
+      "MA_PROBE_CACHE_DISCARD": "2",
+      "MA_PROBE_OUTPUT_PREFAULT": "0",
+      "built_in_validated_tests": true
+    },
+    "python_tests": {
+      "MA_PROBE_CACHE_DISCARD": "2",
+      "MA_PROBE_OUTPUT_PREFAULT": "0",
+      "MA_S1_ARROW_STORAGE": "metal",
+      "MA_S1_POISON": "1"
+    }
+  },
+  "timing_scope": "All eight metadata queries and any reset occur exclusively on owned cached Metal checkout, outside cache lock and inside allocation/import/native/whole call. No release-time work."
+}

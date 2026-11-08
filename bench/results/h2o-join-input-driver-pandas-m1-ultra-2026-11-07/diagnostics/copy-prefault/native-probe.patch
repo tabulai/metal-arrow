@@ -1,0 +1,323 @@
+diff --git a/include/ma/detail/storage.hpp b/include/ma/detail/storage.hpp
+index b7d8a83..9a76f74 100644
+--- a/include/ma/detail/storage.hpp
++++ b/include/ma/detail/storage.hpp
+@@ -56,6 +56,10 @@ void record_gpu(ma_context*, uint64_t operations, uint64_t command_buffers, uint
+                 uint64_t gpu_ns) noexcept;
+ // Only newly allocated, unpublished buffers may be mutated by native builders.
+ uint8_t* mutable_data(ma_buffer*);
++// Isolated diagnostic only: caller must own a newly allocated, unpublished
++// complete producer destination. Touch one logical byte on each physical host
++// page without reading uninitialized storage. Returns the touched byte count.
++uint64_t probe_prefault_unpublished(ma_context*, ma_buffer*, uint32_t workers);
+ void check_context(ma_context*);
+ void set_error(ma_context*, ma_status, const char*) noexcept;
+ 
+diff --git a/src/column/column.cpp b/src/column/column.cpp
+index 9a97f32..9001854 100644
+--- a/src/column/column.cpp
++++ b/src/column/column.cpp
+@@ -288,11 +288,25 @@ struct Planner {
+         return result;
+     }
+ };
++// Isolated diagnostic controls, not part of the supported public ABI. The
++// default is the production four-lane policy; only the concurrency changes.
++// Every selected copy still completes before its Arrow producer is released.
++std::atomic<uint32_t> probe_copy_lanes{4};
++std::atomic<uint32_t> probe_copy_max_used{0};
++
+ void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination, const void* source, size_t bytes) {
++    size_t lanes = 1;
+ #if defined(MA_ENABLE_METAL)
+     constexpr size_t min_lane_bytes = 8u << 20;
+     if (bytes >= 2 * min_lane_bytes && storage_kind(ctx) == MA_BUFFER_METAL) {
+-        const size_t lanes = std::min<size_t>(4, bytes / min_lane_bytes);
++        lanes = std::min<size_t>(probe_copy_lanes.load(std::memory_order_relaxed), bytes / min_lane_bytes);
++    }
++#endif
++    auto maximum = probe_copy_max_used.load(std::memory_order_relaxed);
++    while (maximum < lanes && !probe_copy_max_used.compare_exchange_weak(
++               maximum, static_cast<uint32_t>(lanes), std::memory_order_relaxed)) {}
++#if defined(MA_ENABLE_METAL)
++    if (lanes > 1) {
+         struct Copy {
+             uint8_t* destination;
+             const uint8_t* source;
+@@ -504,6 +518,21 @@ template<class Fn> ma_status column_api(const ma_column* column,Fn&& fn) noexcep
+ }
+ }
+ extern "C" {
++// Experimental process-local mode switches for an isolated paired diagnostic.
++// The caller sets a mode only between synchronous operations. These functions
++// neither allocate storage nor change input snapshot/lifetime semantics.
++ma_status ma_probe_set_copy_lanes(uint32_t lanes) {
++    if (lanes != 1 && lanes != 2 && lanes != 4 && lanes != 8) return MA_EINVAL;
++    probe_copy_lanes.store(lanes, std::memory_order_relaxed);
++    probe_copy_max_used.store(0, std::memory_order_relaxed);
++    return MA_OK;
++}
++ma_status ma_probe_copy_lanes_info(uint32_t* requested, uint32_t* max_used_since_set) {
++    if (!requested || !max_used_since_set) return MA_EINVAL;
++    *requested = probe_copy_lanes.load(std::memory_order_relaxed);
++    *max_used_since_set = probe_copy_max_used.load(std::memory_order_relaxed);
++    return MA_OK;
++}
+ ma_status ma_column_import(ma_context* ctx,ArrowArray* array,ArrowSchema* schema,const ma_arrow_import_options* options,ma_column** out) {
+     return ma::detail::api(ctx,[&] {
+         if (!out || !array || !schema) throw Error(MA_EINVAL,"null Arrow import argument");
+diff --git a/src/runtime/gpu_relational_join.cpp b/src/runtime/gpu_relational_join.cpp
+index 81e33e1..456869b 100644
+--- a/src/runtime/gpu_relational_join.cpp
++++ b/src/runtime/gpu_relational_join.cpp
+@@ -221,6 +221,15 @@ InnerGatherBuffers inner_gather_i32(ma_context* context, const ChunkedView& prob
+         }
+     }
+     std::memcpy(mutable_data(columns.get()), descriptors.data(), descriptors.size() * sizeof(MAInnerGatherColumn));
++    {
++        std::vector<ma_buffer*> destinations;
++        destinations.reserve(result.values.size() + static_cast<size_t>(bool(packed)));
++        for (const auto& output : result.values) destinations.push_back(output.get());
++        if (packed) destinations.push_back(packed.get());
++        // These complete-producer destinations are still private to this call.
++        // No retained result or input buffer is passed to the diagnostic helper.
++        probe_prefault_join_outputs(context, destinations);
++    }
+     {
+         Batch batch(context);
+         batch.use(resources);
+diff --git a/src/runtime/metal_compute.cpp b/src/runtime/metal_compute.cpp
+index 4a2baff..d1564cf 100644
+--- a/src/runtime/metal_compute.cpp
++++ b/src/runtime/metal_compute.cpp
+@@ -5,7 +5,11 @@
+ #include <dispatch/dispatch.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
+@@ -29,6 +33,26 @@ static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof
+ 
+ namespace ma::detail::gpu {
+ namespace {
++bool probe_trace_enabled() {
++    const char* value = std::getenv("MA_PROBE_BATCH_TRACE");
++    return value && std::strcmp(value, "1") == 0;
++}
++struct ProbePrefault {
++    std::atomic<uint32_t> workers{0};
++    std::atomic<uint64_t> calls{0}, pages{0};
++    ProbePrefault() {
++        const char* value = std::getenv("MA_PROBE_OUTPUT_PREFAULT");
++        if (value && std::strcmp(value, "1") == 0) workers = 1;
++        else if (value && std::strcmp(value, "4") == 0) workers = 4;
++        else if (value && std::strcmp(value, "0") != 0 && *value)
++            throw Error(MA_EINVAL, "invalid output-prefault diagnostic environment value");
++    }
++};
++ProbePrefault& probe_prefault() {
++    require_original_process();
++    static ProbePrefault state;
++    return state;
++}
+ std::string describe(NS::Error* error) {
+     const NS::String* text = error ? error->localizedDescription() : nullptr;
+     const char* bytes = text ? text->utf8String() : nullptr;
+@@ -93,6 +117,54 @@ MTL::ComputePipelineState* pipeline(const char* name) {
+ }
+ } // namespace
+ 
++// Experimental symbols are intentionally absent from public ABI headers.
++extern "C" ma_status ma_probe_set_output_prefault(uint32_t workers) {
++    if (workers != 0 && workers != 1 && workers != 4) return MA_EINVAL;
++    try {
++        auto& state = probe_prefault();
++        state.workers.store(workers, std::memory_order_relaxed);
++        state.calls.store(0, std::memory_order_relaxed);
++        state.pages.store(0, std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++extern "C" ma_status ma_probe_output_prefault_info(uint32_t* workers, uint64_t* calls, uint64_t* pages) {
++    if (!workers || !calls || !pages) return MA_EINVAL;
++    try {
++        auto& state = probe_prefault();
++        *workers = state.workers.load(std::memory_order_relaxed);
++        *calls = state.calls.load(std::memory_order_relaxed);
++        *pages = state.pages.load(std::memory_order_relaxed);
++        return MA_OK;
++    } catch (const Error& error) { return error.status; }
++      catch (...) { return MA_EBACKEND; }
++}
++void probe_prefault_join_outputs(ma_context* context, const std::vector<ma_buffer*>& destinations) {
++    auto& state = probe_prefault();
++    const uint32_t workers = state.workers.load(std::memory_order_relaxed);
++    const auto started = std::chrono::steady_clock::now();
++    uint64_t pages = 0, bytes = 0, buffers = 0;
++    uint32_t effective = 0;
++    if (workers) {
++        for (auto* buffer : destinations) {
++            const uint64_t touched = probe_prefault_unpublished(context, buffer, workers);
++            pages += touched;
++            bytes += read(buffer, context).size;
++            ++buffers;
++            effective = std::max(effective, static_cast<uint32_t>(std::min<uint64_t>(workers, touched)));
++        }
++    }
++    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++    state.calls.fetch_add(1, std::memory_order_relaxed);
++    state.pages.fetch_add(pages, std::memory_order_relaxed);
++    if (probe_trace_enabled())
++        std::fprintf(stderr, "MA_PROBE_PREFAULT {\"requested_workers\":%u,\"effective_workers\":%u,"
++            "\"buffers\":%llu,\"logical_bytes\":%llu,\"touched_bytes\":%llu,\"pages\":%llu,\"ms\":%.9f}\n",
++            workers, effective, static_cast<unsigned long long>(buffers), static_cast<unsigned long long>(bytes),
++            static_cast<unsigned long long>(pages), static_cast<unsigned long long>(pages), ms);
++}
++
+ void require_runtime() { runtime(); }
+ 
+ uint64_t address(const ma_buffer* buffer, ma_context* context) {
+@@ -130,6 +202,7 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
+     encoder_->setBytes(params, bytes, 0);
+     for (size_t index = 0; index < count; ++index) encoder_->setBuffer(buffers[index].buffer, 0, index + 1);
+     encoder_->dispatchThreadgroups(MTL::Size(threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
++    if (first_kernel_.empty()) first_kernel_ = kernel;
+     ++dispatches_;
+ }
+ void Batch::use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
+@@ -147,11 +220,28 @@ void Batch::commit_and_wait() {
+     committed_ = true;
+     const auto submitted = std::chrono::steady_clock::now();
+     command_->commit();
++    const auto committed = std::chrono::steady_clock::now();
+     command_->waitUntilCompleted();
++    const auto completed = std::chrono::steady_clock::now();
+     record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                                   std::chrono::steady_clock::now() - submitted).count()));
++                                   completed - submitted).count()));
+     const double seconds = command_->GPUEndTime() - command_->GPUStartTime();
+     record_gpu(context_, 0, 1, dispatches_, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
++    if (probe_trace_enabled()) {
++        static std::atomic<uint64_t> sequence{0};
++        const auto milliseconds = [](auto elapsed) { return std::chrono::duration<double, std::milli>(elapsed).count(); };
++        const double kernel_start = command_->kernelStartTime(), kernel_end = command_->kernelEndTime();
++        const double gpu_start = command_->GPUStartTime(), gpu_end = command_->GPUEndTime();
++        std::fprintf(stderr, "MA_PROBE_BATCH {\"sequence\":%llu,\"pid\":%d,\"first_kernel\":\"%s\","
++            "\"dispatches\":%llu,\"status\":%lu,\"host_commit_ms\":%.9f,\"host_wait_ms\":%.9f,"
++            "\"host_total_ms\":%.9f,\"driver_ms\":%.9f,\"gpu_ms\":%.9f,\"driver_to_gpu_ms\":%.9f,"
++            "\"kernel_start_s\":%.9f,\"kernel_end_s\":%.9f,\"gpu_start_s\":%.9f,\"gpu_end_s\":%.9f}\n",
++            static_cast<unsigned long long>(++sequence), static_cast<int>(::getpid()), first_kernel_.c_str(),
++            static_cast<unsigned long long>(dispatches_), static_cast<unsigned long>(command_->status()),
++            milliseconds(committed - submitted), milliseconds(completed - committed), milliseconds(completed - submitted),
++            (kernel_end - kernel_start) * 1000, (gpu_end - gpu_start) * 1000, (gpu_start - kernel_end) * 1000,
++            kernel_start, kernel_end, gpu_start, gpu_end);
++    }
+     if (command_->status() != MTL::CommandBufferStatusCompleted)
+         throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command_->error()));
+ }
+diff --git a/src/runtime/metal_compute.hpp b/src/runtime/metal_compute.hpp
+index a773faf..434a1a0 100644
+--- a/src/runtime/metal_compute.hpp
++++ b/src/runtime/metal_compute.hpp
+@@ -7,6 +7,7 @@
+ #include "ma/detail/storage.hpp"
+ 
+ #include <initializer_list>
++#include <string>
+ #include <type_traits>
+ #include <vector>
+ 
+@@ -30,6 +31,8 @@ Binding bind(const ma_buffer*, ma_context*);
+ // Loads the compute runtime on first use: MA_ESTATE after fork, MA_EBACKEND
+ // when the embedded kernel library cannot load.
+ void require_runtime();
++// Isolated output-prefault experiment, with all work inside the owning join.
++void probe_prefault_join_outputs(ma_context*, const std::vector<ma_buffer*>&);
+ 
+ // For chunk tables: the GPU address of a buffer's first byte, and the
+ // resource a batch must make resident to read through that address.
+@@ -78,6 +81,7 @@ private:
+     MTL::CommandBuffer* command_ = nullptr;
+     MTL::ComputeCommandEncoder* encoder_ = nullptr;
+     uint64_t dispatches_ = 0;
++    std::string first_kernel_;
+     bool committed_ = false;
+ };
+ } // namespace ma::detail::gpu
+diff --git a/src/runtime/storage.cpp b/src/runtime/storage.cpp
+index 27ba164..6c3fd67 100644
+--- a/src/runtime/storage.cpp
++++ b/src/runtime/storage.cpp
+@@ -11,6 +11,9 @@
+ #include <mutex>
+ #include <unordered_map>
+ #include <unistd.h>
++#if defined(MA_ENABLE_METAL)
++#include <dispatch/dispatch.h>
++#endif
+ 
+ namespace {
+ using ma::detail::Error;
+@@ -563,6 +566,55 @@ uint8_t* mutable_data(ma_buffer* buffer) {
+     if (!buffer->allocation->owned) throw Error(MA_ESTATE, "borrowed buffers are immutable");
+     return static_cast<uint8_t*>(buffer->allocation->host) + buffer->offset;
+ }
++uint64_t probe_prefault_unpublished(ma_context* context, ma_buffer* buffer, uint32_t workers) {
++    check_context(context);
++    check_buffer(buffer);
++    const auto& allocation = buffer->allocation;
++    if (allocation->state != context->state)
++        throw Error(MA_EINVAL, "prefault buffer belongs to another context");
++    if (context->state->kind != MA_BUFFER_METAL)
++        throw Error(MA_ENOTSUP, "prefault probe requires owned Metal storage");
++    if ((workers != 1 && workers != 4) || !whole_owned_buffer(buffer, buffer->size))
++        throw Error(MA_EINVAL, "prefault probe requires a complete owned destination and one or four workers");
++    if (buffer->refs.load(std::memory_order_relaxed) != 1 || allocation.use_count() != 1)
++        throw Error(MA_ESTATE, "prefault destination must not have retained handles, slices or exports");
++    if (!buffer->size) return 0;
++    const auto queried_page = ::sysconf(_SC_PAGESIZE);
++    if (queried_page < 64 || (queried_page & (queried_page - 1)))
++        throw Error(MA_EBACKEND, "unsupported host page size for prefault probe");
++    const auto page = static_cast<uint64_t>(queried_page);
++    auto* host = mutable_data(buffer);
++    // Metal only promises the alignment required by the backend contract.
++    // Cover byte zero, then every actual page boundary within the logical span.
++    const auto first_boundary = page - (reinterpret_cast<uintptr_t>(host) & (page - 1));
++    const uint64_t pages = 1 + (buffer->size > first_boundary
++        ? 1 + (buffer->size - first_boundary - 1) / page : 0);
++    struct Touch {
++        volatile uint8_t* host;
++        uint64_t page, first_boundary, pages, stride, lanes;
++        uint8_t value;
++    };
++    const auto lanes = std::min<uint64_t>(workers, pages);
++    Touch work{host, page, first_boundary, pages, pages / lanes, lanes,
++               static_cast<uint8_t>(context->state->poison ? 0xa5 : 0)};
++    const auto touch = [](void* opaque, size_t lane) {
++        const auto& work = *static_cast<const Touch*>(opaque);
++        const uint64_t first = lane * work.stride;
++        const uint64_t last = lane + 1 == work.lanes ? work.pages : first + work.stride;
++        for (uint64_t index = first; index < last; ++index) {
++            const uint64_t offset = index ? work.first_boundary + (index - 1) * work.page : 0;
++            work.host[offset] = work.value;
++        }
++    };
++#if defined(MA_ENABLE_METAL)
++    if (lanes > 1) dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &work, touch);
++    else touch(&work, 0);
++#else
++    touch(&work, 0); // Metal contexts are rejected before this in CPU-only builds.
++#endif
++    context->state->host_fill_bytes.fetch_add(pages, std::memory_order_relaxed);
++    return pages;
++}
+ } // namespace ma::detail
+ 
+ extern "C" {

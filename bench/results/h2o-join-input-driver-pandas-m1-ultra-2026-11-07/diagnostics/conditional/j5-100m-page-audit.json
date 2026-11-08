@@ -1,0 +1,2524 @@
+{
+  "status": "passed",
+  "query": "j5",
+  "tier": "100m",
+  "source_sha256": "4333e3288f11e17b60ee6c334804caa1a5c3eb918420f523cac39331be8beddd",
+  "library_sha256": "f6178d8dd379e9b475fd45c0af6d0b03400e6bffd39cad7e4d656dd8224020de",
+  "source_file_count": 423,
+  "qualification_page_observations": {
+    "discarded_unpublished_metal": {
+      "statuses": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dispositions": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "decision": "other; skip"
+    },
+    "cpu_touched_unpublished_metal": {
+      "statuses": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "dispositions": [
+        13,
+        13,
+        13,
+        13,
+        13,
+        13,
+        13,
+        13
+      ],
+      "decision": "present; skip"
+    },
+    "actual_paged_out_observed": false,
+    "actual_mode2_triggered_reset_observed": false,
+    "boundary": "Mode2 trigger predicate tested synthetically; reset ownership/failure path exercised in mode1. A real mode2 trigger requires subsequent benchmark evidence."
+  },
+  "benchmark_page_evidence": {
+    "timed_queries": 800,
+    "timed_explicit_paged_out_pages": 798,
+    "timed_present_pages": 2,
+    "timed_unknown_pages": 0,
+    "timed_failed_queries": 0,
+    "timed_triggered_resets": 100,
+    "timed_calls_with_paged_out": 4,
+    "timed_calls_with_resets": 4
+  },
+  "full_validations": 27,
+  "native_calls": 9,
+  "command_buffers": 27,
+  "scope": "Audit a conditional page-metadata cache-discard receipt without loading native code.\n\nEvery expected warmup/cycle/output is checked. This verifies saved evidence,\nnot the already-released DataFrames a second time. Large fixtures are checked\nthrough their pinned manifest; this audit does not reread multi-GB inputs.\n",
+  "warmup_metal": {
+    "label": "warmup/metal",
+    "copy_lanes": 4,
+    "prefault_workers": 0,
+    "cache_discard": 0,
+    "query_ms": 0.0,
+    "policy_ms": 0.0,
+    "eligible_buffers": 0,
+    "queried_pages": 0,
+    "present_pages": 0,
+    "paged_out_pages": 0,
+    "unknown_pages": 0,
+    "query_failures": 0,
+    "triggered_buffers": 0,
+    "skipped_buffers": 0,
+    "below_threshold_buffers": 0,
+    "page_decisions": [],
+    "page_counters": {
+      "eligible": 0,
+      "queries": 0,
+      "present": 0,
+      "paged_out": 0,
+      "other": 0,
+      "query_failures": 0,
+      "query_ns": 0,
+      "triggered": 0,
+      "skipped": 0,
+      "below_threshold": 0
+    },
+    "whole_ms": 5853.237458,
+    "import_ms": 665.5877899999999,
+    "native_ms": 5016.263667,
+    "prefault_ms": 0.0,
+    "discard_ms": 0.0,
+    "discard_buffers": 0,
+    "discard_capacity_bytes": 0,
+    "discard_counters": {
+      "attempts": 0,
+      "completed": 0,
+      "capacity_bytes": 0,
+      "elapsed_ns": 0,
+      "before_nonvolatile": 0,
+      "empty_previous_nonvolatile": 0,
+      "empty_observed": 0,
+      "restore_previous_empty": 0,
+      "after_nonvolatile": 0,
+      "failures": 0
+    },
+    "driver_ms": 4366.823999212001,
+    "gpu_ms": 579.704958946,
+    "system_cpu_ms": 3802.7920000000004,
+    "minor_faults": 722170,
+    "native_allocations": 49,
+    "cached_reuses": 2
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 5780.4401875,
+        "min": 5753.116583,
+        "max": 5807.763792
+      },
+      "import_ms": {
+        "median": 2629.0506029999997,
+        "min": 2581.629248,
+        "max": 2676.4719579999996
+      },
+      "native_ms": {
+        "median": 2984.487292,
+        "min": 2963.693042,
+        "max": 3005.281542
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 2260.0681046025,
+        "min": 2242.62437597,
+        "max": 2277.5118332350003
+      },
+      "gpu_ms": {
+        "median": 584.9852273235,
+        "min": 581.830833107,
+        "max": 588.13962154
+      },
+      "system_cpu_ms": {
+        "median": 11308.602999999997,
+        "min": 11092.273999999989,
+        "max": 11524.932000000006
+      },
+      "minor_faults": {
+        "median": 568892.0,
+        "min": 501926,
+        "max": 635858
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "query_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "policy_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "eligible_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "queried_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    {
+      "phase": 2,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "samples": 2,
+      "whole_ms": {
+        "median": 3195.789291,
+        "min": 3099.865916,
+        "max": 3291.712666
+      },
+      "import_ms": {
+        "median": 1150.0624779999998,
+        "min": 1083.0835399999999,
+        "max": 1217.041416
+      },
+      "native_ms": {
+        "median": 1874.883896,
+        "min": 1839.987125,
+        "max": 1909.780667
+      },
+      "discard_ms": {
+        "median": 1298.381207,
+        "min": 1267.497832,
+        "max": 1329.264582
+      },
+      "driver_ms": {
+        "median": 499.432458542,
+        "min": 498.005999252,
+        "max": 500.85891783200003
+      },
+      "gpu_ms": {
+        "median": 580.2407488225,
+        "min": 577.706038952,
+        "max": 582.775458693
+      },
+      "system_cpu_ms": {
+        "median": 3754.601000000008,
+        "min": 3485.591999999997,
+        "max": 4023.610000000019
+      },
+      "minor_faults": {
+        "median": 546470.5,
+        "min": 501875,
+        "max": 591066
+      },
+      "discard_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "discard_capacity_bytes": {
+        "median": 14280278016.0,
+        "min": 14280278016,
+        "max": 14280278016
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "query_ms": {
+        "median": 0.7167705,
+        "min": 0.59979,
+        "max": 0.833751
+      },
+      "policy_ms": {
+        "median": 1299.0979775,
+        "min": 1268.097622,
+        "max": 1330.098333
+      },
+      "eligible_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "queried_pages": {
+        "median": 200.0,
+        "min": 200,
+        "max": 200
+      },
+      "present_pages": {
+        "median": 1.0,
+        "min": 0,
+        "max": 2
+      },
+      "paged_out_pages": {
+        "median": 199.0,
+        "min": 198,
+        "max": 200
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 26.0,
+        "min": 26,
+        "max": 26
+      }
+    },
+    {
+      "phase": 3,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 2,
+      "whole_ms": {
+        "median": 5737.3825209999995,
+        "min": 5619.253084,
+        "max": 5855.511958
+      },
+      "import_ms": {
+        "median": 2619.6050615,
+        "min": 2513.549417,
+        "max": 2725.6607059999997
+      },
+      "native_ms": {
+        "median": 2951.8177290000003,
+        "min": 2940.867208,
+        "max": 2962.76825
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 2241.4793968195,
+        "min": 2237.319709733,
+        "max": 2245.639083906
+      },
+      "gpu_ms": {
+        "median": 578.631123528,
+        "min": 578.386165202,
+        "max": 578.876081854
+      },
+      "system_cpu_ms": {
+        "median": 11193.36899999999,
+        "min": 10829.489999999993,
+        "max": 11557.247999999987
+      },
+      "minor_faults": {
+        "median": 568602.5,
+        "min": 501802,
+        "max": 635403
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "query_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "policy_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "eligible_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "queried_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    {
+      "phase": 4,
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "samples": 2,
+      "whole_ms": {
+        "median": 3157.5411875,
+        "min": 2972.527542,
+        "max": 3342.554833
+      },
+      "import_ms": {
+        "median": 1196.8543965,
+        "min": 1039.640126,
+        "max": 1354.0686669999998
+      },
+      "native_ms": {
+        "median": 1796.2908954999998,
+        "min": 1768.333708,
+        "max": 1824.248083
+      },
+      "discard_ms": {
+        "median": 1218.9289975,
+        "min": 1196.754456,
+        "max": 1241.103539
+      },
+      "driver_ms": {
+        "median": 510.5783352625,
+        "min": 488.59241791,
+        "max": 532.564252615
+      },
+      "gpu_ms": {
+        "median": 580.036439002,
+        "min": 578.907711432,
+        "max": 581.165166572
+      },
+      "system_cpu_ms": {
+        "median": 3810.9804999999997,
+        "min": 3312.334000000021,
+        "max": 4309.626999999978
+      },
+      "minor_faults": {
+        "median": 568810.5,
+        "min": 501971,
+        "max": 635650
+      },
+      "discard_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "discard_capacity_bytes": {
+        "median": 14280278016.0,
+        "min": 14280278016,
+        "max": 14280278016
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "query_ms": {
+        "median": 0.5679405,
+        "min": 0.539253,
+        "max": 0.596628
+      },
+      "policy_ms": {
+        "median": 1219.4969379999998,
+        "min": 1197.2937089999998,
+        "max": 1241.700167
+      },
+      "eligible_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "queried_pages": {
+        "median": 200.0,
+        "min": 200,
+        "max": 200
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 200.0,
+        "min": 200,
+        "max": 200
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 26.0,
+        "min": 26,
+        "max": 26
+      }
+    }
+  ],
+  "modes": [
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "samples": 4,
+      "whole_ms": {
+        "median": 5780.4401875,
+        "min": 5619.253084,
+        "max": 5855.511958
+      },
+      "import_ms": {
+        "median": 2629.0506029999997,
+        "min": 2513.549417,
+        "max": 2725.6607059999997
+      },
+      "native_ms": {
+        "median": 2963.230646,
+        "min": 2940.867208,
+        "max": 3005.281542
+      },
+      "discard_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "driver_ms": {
+        "median": 2244.131729938,
+        "min": 2237.319709733,
+        "max": 2277.5118332350003
+      },
+      "gpu_ms": {
+        "median": 580.3534574805,
+        "min": 578.386165202,
+        "max": 588.13962154
+      },
+      "system_cpu_ms": {
+        "median": 11308.602999999997,
+        "min": 10829.489999999993,
+        "max": 11557.247999999987
+      },
+      "minor_faults": {
+        "median": 568664.5,
+        "min": 501802,
+        "max": 635858
+      },
+      "discard_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "discard_capacity_bytes": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "query_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "policy_ms": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "eligible_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "queried_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "paged_out_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    {
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "samples": 4,
+      "whole_ms": {
+        "median": 3195.789291,
+        "min": 2972.527542,
+        "max": 3342.554833
+      },
+      "import_ms": {
+        "median": 1150.0624779999998,
+        "min": 1039.640126,
+        "max": 1354.0686669999998
+      },
+      "native_ms": {
+        "median": 1832.117604,
+        "min": 1768.333708,
+        "max": 1909.780667
+      },
+      "discard_ms": {
+        "median": 1254.3006854999999,
+        "min": 1196.754456,
+        "max": 1329.264582
+      },
+      "driver_ms": {
+        "median": 499.432458542,
+        "min": 488.59241791,
+        "max": 532.564252615
+      },
+      "gpu_ms": {
+        "median": 580.036439002,
+        "min": 577.706038952,
+        "max": 582.775458693
+      },
+      "system_cpu_ms": {
+        "median": 3754.601000000008,
+        "min": 3312.334000000021,
+        "max": 4309.626999999978
+      },
+      "minor_faults": {
+        "median": 546518.5,
+        "min": 501875,
+        "max": 635650
+      },
+      "discard_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "discard_capacity_bytes": {
+        "median": 14280278016.0,
+        "min": 14280278016,
+        "max": 14280278016
+      },
+      "native_allocations": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "cached_reuses": {
+        "median": 51.0,
+        "min": 51,
+        "max": 51
+      },
+      "query_ms": {
+        "median": 0.598209,
+        "min": 0.539253,
+        "max": 0.833751
+      },
+      "policy_ms": {
+        "median": 1254.8988945,
+        "min": 1197.2937089999998,
+        "max": 1330.098333
+      },
+      "eligible_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "queried_pages": {
+        "median": 200.0,
+        "min": 200,
+        "max": 200
+      },
+      "present_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 2
+      },
+      "paged_out_pages": {
+        "median": 200.0,
+        "min": 198,
+        "max": 200
+      },
+      "unknown_pages": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "query_failures": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "triggered_buffers": {
+        "median": 25.0,
+        "min": 25,
+        "max": 25
+      },
+      "skipped_buffers": {
+        "median": 0.0,
+        "min": 0,
+        "max": 0
+      },
+      "below_threshold_buffers": {
+        "median": 26.0,
+        "min": 26,
+        "max": 26
+      }
+    }
+  ],
+  "all_timed_metal_samples": [
+    {
+      "label": "phase1/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 5753.116583,
+      "import_ms": 2581.629248,
+      "native_ms": 3005.281542,
+      "prefault_ms": 8.3e-05,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2277.5118332350003,
+      "gpu_ms": 588.13962154,
+      "system_cpu_ms": 11092.273999999989,
+      "minor_faults": 501926,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase1/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 5807.763792,
+      "import_ms": 2676.4719579999996,
+      "native_ms": 2963.693042,
+      "prefault_ms": 0.000167,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2242.62437597,
+      "gpu_ms": 581.830833107,
+      "system_cpu_ms": 11524.932000000006,
+      "minor_faults": 635858,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase2/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.59979,
+      "policy_ms": 1268.097622,
+      "eligible_buffers": 25,
+      "queried_pages": 200,
+      "present_pages": 0,
+      "paged_out_pages": 200,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 25,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 26,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 34208,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 23708,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 20250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 20834,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21333,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21875,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 19958,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21667,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21583,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 19791,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 20083,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 22917,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 20083,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 19666,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 26125,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 15,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 27458,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 16,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 21458,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 17,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 20334,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 18,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 27250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 19,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 50417,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 20,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 21875,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 21,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 27333,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 22,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 24625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 23,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 22292,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 24,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 3200008192,
+          "query_ns": 22667,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        }
+      ],
+      "page_counters": {
+        "eligible": 25,
+        "queries": 200,
+        "present": 0,
+        "paged_out": 200,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 599790,
+        "triggered": 25,
+        "skipped": 0,
+        "below_threshold": 26
+      },
+      "whole_ms": 3099.865916,
+      "import_ms": 1083.0835399999999,
+      "native_ms": 1839.987125,
+      "prefault_ms": 0.0,
+      "discard_ms": 1267.497832,
+      "discard_buffers": 25,
+      "discard_capacity_bytes": 14280278016,
+      "discard_counters": {
+        "attempts": 25,
+        "completed": 25,
+        "capacity_bytes": 14280278016,
+        "elapsed_ns": 1267497832,
+        "before_nonvolatile": 25,
+        "empty_previous_nonvolatile": 25,
+        "empty_observed": 25,
+        "restore_previous_empty": 25,
+        "after_nonvolatile": 25,
+        "failures": 0
+      },
+      "driver_ms": 498.005999252,
+      "gpu_ms": 582.775458693,
+      "system_cpu_ms": 3485.591999999997,
+      "minor_faults": 501875,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase2/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.833751,
+      "policy_ms": 1330.098333,
+      "eligible_buffers": 25,
+      "queried_pages": 200,
+      "present_pages": 2,
+      "paged_out_pages": 198,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 25,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 26,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 29750,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21417,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 23375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 17291,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21083,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 19500,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 23750,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21041,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 20334,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 23625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 23834,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 20042,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 31625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22833,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 15,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 54917,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 16,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 21958,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 17,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 20250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 18,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 58375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 19,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 21417,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 20,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 49792,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 21,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 32208,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 22,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 132292,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 23,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 24792,
+          "present": 2,
+          "paged_out": 6,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 24,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 3200008192,
+          "query_ns": 77000,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        }
+      ],
+      "page_counters": {
+        "eligible": 25,
+        "queries": 200,
+        "present": 2,
+        "paged_out": 198,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 833751,
+        "triggered": 25,
+        "skipped": 0,
+        "below_threshold": 26
+      },
+      "whole_ms": 3291.712666,
+      "import_ms": 1217.041416,
+      "native_ms": 1909.780667,
+      "prefault_ms": 0.0,
+      "discard_ms": 1329.264582,
+      "discard_buffers": 25,
+      "discard_capacity_bytes": 14280278016,
+      "discard_counters": {
+        "attempts": 25,
+        "completed": 25,
+        "capacity_bytes": 14280278016,
+        "elapsed_ns": 1329264582,
+        "before_nonvolatile": 25,
+        "empty_previous_nonvolatile": 25,
+        "empty_observed": 25,
+        "restore_previous_empty": 25,
+        "after_nonvolatile": 25,
+        "failures": 0
+      },
+      "driver_ms": 500.85891783200003,
+      "gpu_ms": 577.706038952,
+      "system_cpu_ms": 4023.610000000019,
+      "minor_faults": 591066,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase3/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 5619.253084,
+      "import_ms": 2513.549417,
+      "native_ms": 2940.867208,
+      "prefault_ms": 0.000167,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2237.319709733,
+      "gpu_ms": 578.386165202,
+      "system_cpu_ms": 10829.489999999993,
+      "minor_faults": 501802,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase3/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 0,
+      "query_ms": 0.0,
+      "policy_ms": 0.0,
+      "eligible_buffers": 0,
+      "queried_pages": 0,
+      "present_pages": 0,
+      "paged_out_pages": 0,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 0,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 0,
+      "page_decisions": [],
+      "page_counters": {
+        "eligible": 0,
+        "queries": 0,
+        "present": 0,
+        "paged_out": 0,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 0,
+        "triggered": 0,
+        "skipped": 0,
+        "below_threshold": 0
+      },
+      "whole_ms": 5855.511958,
+      "import_ms": 2725.6607059999997,
+      "native_ms": 2962.76825,
+      "prefault_ms": 0.000167,
+      "discard_ms": 0.0,
+      "discard_buffers": 0,
+      "discard_capacity_bytes": 0,
+      "discard_counters": {
+        "attempts": 0,
+        "completed": 0,
+        "capacity_bytes": 0,
+        "elapsed_ns": 0,
+        "before_nonvolatile": 0,
+        "empty_previous_nonvolatile": 0,
+        "empty_observed": 0,
+        "restore_previous_empty": 0,
+        "after_nonvolatile": 0,
+        "failures": 0
+      },
+      "driver_ms": 2245.639083906,
+      "gpu_ms": 578.876081854,
+      "system_cpu_ms": 11557.247999999987,
+      "minor_faults": 635403,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase4/cycle1/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.539253,
+      "policy_ms": 1197.2937089999998,
+      "eligible_buffers": 25,
+      "queried_pages": 200,
+      "present_pages": 0,
+      "paged_out_pages": 200,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 25,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 26,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 29834,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 20375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 18625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 19250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 19292,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 22417,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 19833,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 25583,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 19333,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21542,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 24125,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 20375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 18750,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 21458,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 24542,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 15,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22042,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 16,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 19750,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 17,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 20375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 18,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 22792,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 19,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 20459,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 20,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22958,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 21,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22459,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 22,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 18375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 23,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 21667,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 24,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 3200008192,
+          "query_ns": 23042,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        }
+      ],
+      "page_counters": {
+        "eligible": 25,
+        "queries": 200,
+        "present": 0,
+        "paged_out": 200,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 539253,
+        "triggered": 25,
+        "skipped": 0,
+        "below_threshold": 26
+      },
+      "whole_ms": 2972.527542,
+      "import_ms": 1039.640126,
+      "native_ms": 1768.333708,
+      "prefault_ms": 4.2e-05,
+      "discard_ms": 1196.754456,
+      "discard_buffers": 25,
+      "discard_capacity_bytes": 14280278016,
+      "discard_counters": {
+        "attempts": 25,
+        "completed": 25,
+        "capacity_bytes": 14280278016,
+        "elapsed_ns": 1196754456,
+        "before_nonvolatile": 25,
+        "empty_previous_nonvolatile": 25,
+        "empty_observed": 25,
+        "restore_previous_empty": 25,
+        "after_nonvolatile": 25,
+        "failures": 0
+      },
+      "driver_ms": 488.59241791,
+      "gpu_ms": 578.907711432,
+      "system_cpu_ms": 3312.334000000021,
+      "minor_faults": 501971,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    },
+    {
+      "label": "phase4/cycle2/metal",
+      "copy_lanes": 4,
+      "prefault_workers": 0,
+      "cache_discard": 2,
+      "query_ms": 0.596628,
+      "policy_ms": 1241.700167,
+      "eligible_buffers": 25,
+      "queried_pages": 200,
+      "present_pages": 0,
+      "paged_out_pages": 200,
+      "unknown_pages": 0,
+      "query_failures": 0,
+      "triggered_buffers": 25,
+      "skipped_buffers": 0,
+      "below_threshold_buffers": 26,
+      "page_decisions": [
+        {
+          "event_index": 0,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 26209,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 1,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 21250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 2,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 22042,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 3,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 25542,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 4,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 17708,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 5,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 19917,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 6,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 20625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 7,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 20459,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 8,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 23167,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 9,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 18875,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 10,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 400015360,
+          "query_ns": 18167,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 11,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 19792,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 12,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 800014336,
+          "query_ns": 17916,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 13,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22833,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 14,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 23750,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 15,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 26417,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 16,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22417,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 17,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 19250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 18,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 21083,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 19,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 21625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 20,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 22625,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 21,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 18209,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 22,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 360005632,
+          "query_ns": 20125,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 23,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 720011264,
+          "query_ns": 80375,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        },
+        {
+          "event_index": 24,
+          "queried_samples": 8,
+          "decision": "reset",
+          "capacity_bytes": 3200008192,
+          "query_ns": 26250,
+          "present": 0,
+          "paged_out": 8,
+          "other": 0,
+          "query_failures": 0,
+          "triggered": true
+        }
+      ],
+      "page_counters": {
+        "eligible": 25,
+        "queries": 200,
+        "present": 0,
+        "paged_out": 200,
+        "other": 0,
+        "query_failures": 0,
+        "query_ns": 596628,
+        "triggered": 25,
+        "skipped": 0,
+        "below_threshold": 26
+      },
+      "whole_ms": 3342.554833,
+      "import_ms": 1354.0686669999998,
+      "native_ms": 1824.248083,
+      "prefault_ms": 0.0,
+      "discard_ms": 1241.103539,
+      "discard_buffers": 25,
+      "discard_capacity_bytes": 14280278016,
+      "discard_counters": {
+        "attempts": 25,
+        "completed": 25,
+        "capacity_bytes": 14280278016,
+        "elapsed_ns": 1241103539,
+        "before_nonvolatile": 25,
+        "empty_previous_nonvolatile": 25,
+        "empty_observed": 25,
+        "restore_previous_empty": 25,
+        "after_nonvolatile": 25,
+        "failures": 0
+      },
+      "driver_ms": 532.564252615,
+      "gpu_ms": 581.165166572,
+      "system_cpu_ms": 4309.626999999978,
+      "minor_faults": 635650,
+      "native_allocations": 0,
+      "cached_reuses": 51
+    }
+  ],
+  "metric_notes": {
+    "import_ms": "Complete import_chunked stage, including allocation/accounting and memcpy",
+    "driver_ms": "Sum of Metal kernelEndTime minus kernelStartTime; not an identified OS lock",
+    "system_cpu_ms": "Process RUSAGE_SELF system CPU across all threads; may exceed wall time",
+    "discard_ms": "Elapsed time of actual cached-buffer Empty and NonVolatile transitions, contained within the complete call",
+    "discard_capacity_bytes": "Sum of buffer capacities across actual discarded cached checkouts; not unique physical resident bytes",
+    "discard_states": "Actual reset state observations for the triggered cached subset; do not establish a later physical residency state or an OS cause",
+    "page_query": "All eight raw self-task metadata observations checked per eligible buffer; failed or ambiguous observations veto the reset",
+    "policy_ms": "Sum of measured metadata-query and reset durations; complete call also includes trace formatting and other policy overhead",
+    "mode_summary": "All timed samples retained; warmup separate; two samples per phase are a screening experiment"
+  },
+  "receipt": "/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-profile/j5-100m-page.json",
+  "receipt_sha256": "c4cdf1d20d339f683f06a86d193940da41500a1917d07bc1c7e5adf24c4291ba",
+  "audit_script_sha256": "ea6546034dd34444bcf7ded4429f5336626b158e8b4f94f27321c11c96fd792e",
+  "probe_script_sha256": "e2f2ccde2c91772251ceb3231b271ec9bf20490166531633d4e20c608704ccc2",
+  "qualification_sha256": "3bf9bdb5b7def692b711ccc0d2ed670ce6dfcca138ff624a4d2a1a68f38b5900"
+}

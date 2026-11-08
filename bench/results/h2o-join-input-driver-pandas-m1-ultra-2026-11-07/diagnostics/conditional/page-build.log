@@ -1,0 +1,166 @@
+[  2%] Building the kernel inventory fixture
+[  3%] Building CXX object CMakeFiles/ma_contract.dir/src/runtime/buffer_contract.cpp.o
+[  3%] Building CXX object CMakeFiles/ma_pipeline_cache_test.dir/tests/native/pipeline_cache_test.cpp.o
+[  4%] Building C object CMakeFiles/ma_abi_layout_test.dir/tests/native/abi_layout.c.o
+[  5%] Linking C executable ma_abi_layout_test
+[  6%] Linking CXX static library libma_contract.a
+[  6%] Built target ma_abi_layout_test
+[  6%] Built target ma_contract
+[ 10%] Compiling src/kernels/columns.metal
+[ 10%] Compiling src/kernels/dense_group_reduce.metal
+[ 10%] Compiling src/kernels/take.metal
+[ 10%] Compiling src/kernels/construction.metal
+[ 12%] Building CXX object CMakeFiles/ma_contract_test.dir/tests/native/contract_test.cpp.o
+[ 12%] Building C object CMakeFiles/ma_c_header_test.dir/tests/native/c_header_test.c.o
+[ 13%] Linking CXX executable ma_c_header_test
+[ 14%] Linking CXX executable ma_contract_test
+[ 14%] Built target ma_inventory_fixture
+[ 15%] Compiling src/kernels/group_correlation.metal
+[ 16%] Compiling src/kernels/group_layout.metal
+[ 17%] Compiling src/kernels/group_range.metal
+[ 17%] Built target ma_c_header_test
+[ 18%] Compiling src/kernels/group_top2.metal
+[ 18%] Built target ma_contract_test
+[ 19%] Compiling src/kernels/scan.metal
+[ 20%] Compiling src/kernels/radix.metal
+[ 21%] Compiling src/kernels/permute.metal
+[ 22%] Compiling src/kernels/select.metal
+[ 23%] Compiling src/kernels/predicate.metal
+[ 24%] Compiling src/kernels/relational_join.metal
+[ 25%] Compiling src/kernels/relational_group.metal
+[ 26%] Linking metal_arrow.metallib
+[ 27%] Embedding metal_arrow.metallib
+[ 28%] Linking CXX executable ma_pipeline_cache_test
+[ 28%] Built target ma_pipeline_cache_test
+[ 30%] Building CXX object CMakeFiles/macore.dir/src/runtime/storage.cpp.o
+[ 30%] Building CXX object CMakeFiles/macore.dir/src/column/schema.cpp.o
+[ 32%] Building CXX object CMakeFiles/macore.dir/src/column/selection.cpp.o
+[ 32%] Building CXX object CMakeFiles/macore.dir/src/cpu/primitives.cpp.o
+[ 36%] Building CXX object CMakeFiles/macore.dir/src/cpu/construction.cpp.o
+[ 37%] Building CXX object CMakeFiles/macore.dir/src/column/column.cpp.o
+[ 37%] Building CXX object CMakeFiles/macore.dir/src/column/chunked.cpp.o
+[ 37%] Building CXX object CMakeFiles/macore.dir/src/cpu/sort.cpp.o
+[ 38%] Building CXX object CMakeFiles/macore.dir/src/column/predicate.cpp.o
+/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/storage.cpp:616:44: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  616 |     if (lanes > 1) dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &work, touch);
+      |                                            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/column/column.cpp:319:33: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  319 |         dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &copy, [](void* data, size_t lane) {
+      |                                 ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+[ 39%] Building CXX object CMakeFiles/macore.dir/src/column/table.cpp.o
+[ 40%] Building CXX object CMakeFiles/macore.dir/src/column/keys.cpp.o
+[ 41%] Building CXX object CMakeFiles/macore.dir/src/column/sort.cpp.o
+1 warning generated.
+[ 42%] Building CXX object CMakeFiles/macore.dir/src/runtime/dense_group_reduce.cpp.o
+[ 43%] Building CXX object CMakeFiles/macore.dir/src/runtime/group_layout.cpp.o
+1 warning generated.
+[ 44%] Building CXX object CMakeFiles/macore.dir/src/runtime/group_correlation.cpp.o
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/dense_group_reduce.cpp:9:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/dense_group_float.hpp:43:52: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+   43 |     dispatch_apply(std::min(buckets, cardinality), DISPATCH_APPLY_AUTO, ^(size_t bucket) {
+      |                                                    ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/dense_group_reduce.cpp:9:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/dense_group_float.hpp:102:28: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  102 |     dispatch_apply(slices, DISPATCH_APPLY_AUTO, ^(size_t slice) {
+      |                            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/dense_group_reduce.cpp:9:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/runtime/dense_group_float.hpp:113:33: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+  113 |     dispatch_apply(cardinality, DISPATCH_APPLY_AUTO, ^(size_t k) {
+      |                                 ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+[ 45%] Building CXX object CMakeFiles/macore.dir/src/cpu/segment_stats.cpp.o
+[ 46%] Building CXX object CMakeFiles/macore.dir/src/column/encode.cpp.o
+[ 47%] Building CXX object CMakeFiles/macore.dir/src/column/relational_join.cpp.o
+3 warnings generated.
+[ 48%] Building CXX object CMakeFiles/macore.dir/src/column/relational_group.cpp.o
+/Users/tunguz/Programming/metal-arrow/.build/h2o-join-overhead-page-probe/src/cpu/segment_stats.cpp:95:29: warning: type nullability specifier '_Nonnull' is a Clang extension [-Wnullability-extension]
+   95 |     dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &run, [](void* fn, size_t i) { (*static_cast<F*>(fn))(i); });
+      |                             ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/dispatch/queue.h:477:48: note: expanded from macro 'DISPATCH_APPLY_AUTO'
+  477 | #define DISPATCH_APPLY_AUTO ((dispatch_queue_t _Nonnull)0)
+      |                                                ^
+[ 49%] Building CXX object CMakeFiles/macore.dir/src/runtime/metal_storage.cpp.o
+[ 50%] Building CXX object CMakeFiles/macore.dir/src/runtime/metal_compute.cpp.o
+1 warning generated.
+[ 51%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_primitives.cpp.o
+[ 52%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_columns.cpp.o
+[ 53%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_construction.cpp.o
+[ 54%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_filter_count.cpp.o
+[ 55%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_relational_join.cpp.o
+[ 56%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_relational_group.cpp.o
+[ 57%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_group_top2.cpp.o
+[ 58%] Building CXX object CMakeFiles/macore.dir/src/runtime/gpu_group_range.cpp.o
+[ 59%] Building C object CMakeFiles/macore.dir/kernels/metallib_embedded.c.o
+[ 60%] Linking CXX shared library libmetalarrow.dylib
+[ 60%] Built target macore
+[ 61%] Building CXX object CMakeFiles/ma_cpu_test.dir/tests/native/cpu_test.cpp.o
+[ 62%] Building CXX object CMakeFiles/ma_arrow_column_test.dir/tests/native/arrow_column_test.cpp.o
+[ 68%] Building CXX object CMakeFiles/ma_arrow_stream_test.dir/tests/native/arrow_stream_test.cpp.o
+[ 69%] Building C object CMakeFiles/ma_arrow_c_test.dir/tests/native/arrow_c_test.c.o
+[ 69%] Building C object CMakeFiles/ma_runtime_c_test.dir/tests/native/runtime_c_test.c.o
+[ 69%] Building CXX object CMakeFiles/ma_metal_storage_test.dir/tests/native/metal_storage_test.cpp.o
+[ 69%] Building CXX object CMakeFiles/ma_storage_test.dir/tests/native/storage_test.cpp.o
+[ 69%] Building CXX object CMakeFiles/ma_arrow_schema_test.dir/tests/native/arrow_schema_test.cpp.o
+[ 71%] Linking C executable ma_arrow_c_test
+[ 71%] Linking C executable ma_runtime_c_test
+[ 71%] Built target ma_arrow_c_test
+[ 71%] Built target ma_runtime_c_test
+[ 73%] Building CXX object CMakeFiles/ma_arrow_table_test.dir/tests/native/arrow_table_test.cpp.o
+[ 73%] Building CXX object CMakeFiles/ma_arrow_selection_test.dir/tests/native/arrow_selection_test.cpp.o
+[ 74%] Linking CXX executable ma_metal_storage_test
+[ 75%] Linking CXX executable ma_storage_test
+[ 75%] Built target ma_metal_storage_test
+[ 76%] Building CXX object CMakeFiles/ma_sort_test.dir/tests/native/sort_test.cpp.o
+[ 76%] Built target ma_storage_test
+[ 77%] Building CXX object CMakeFiles/ma_encode_test.dir/tests/native/encode_test.cpp.o
+[ 78%] Linking CXX executable ma_cpu_test
+[ 79%] Linking CXX executable ma_arrow_stream_test
+[ 79%] Built target ma_cpu_test
+[ 80%] Linking CXX executable ma_arrow_schema_test
+[ 80%] Built target ma_arrow_stream_test
+[ 81%] Building CXX object CMakeFiles/ma_buffer_cache_test.dir/tests/native/buffer_cache_test.cpp.o
+[ 82%] Building CXX object CMakeFiles/ma_construction_test.dir/tests/native/construction_test.cpp.o
+[ 82%] Built target ma_arrow_schema_test
+[ 83%] Linking CXX executable ma_arrow_column_test
+[ 84%] Building CXX object CMakeFiles/ma_gpu_test.dir/tests/native/gpu_test.cpp.o
+[ 84%] Built target ma_arrow_column_test
+[ 85%] Building CXX object CMakeFiles/ma_gpu_columns_test.dir/tests/native/gpu_columns_test.cpp.o
+[ 86%] Linking CXX executable ma_arrow_table_test
+[ 86%] Built target ma_arrow_table_test
+[ 87%] Building CXX object CMakeFiles/ma_batch_guard_test.dir/tests/native/batch_guard_test.cpp.o
+[ 88%] Linking CXX executable ma_buffer_cache_test
+[ 88%] Built target ma_buffer_cache_test
+[ 89%] Building CXX object CMakeFiles/ma_abi_conformance_test.dir/tests/native/abi_conformance_test.cpp.o
+[ 90%] Linking CXX executable ma_batch_guard_test
+[ 91%] Linking CXX executable ma_sort_test
+[ 91%] Built target ma_batch_guard_test
+[ 92%] Building CXX object CMakeFiles/ma_kernel_inventory_test.dir/tests/native/kernel_inventory_test.cpp.o
+[ 92%] Built target ma_sort_test
+[ 93%] Linking CXX executable ma_arrow_selection_test
+[ 94%] Linking CXX executable ma_encode_test
+[ 94%] Built target ma_arrow_selection_test
+[ 94%] Built target ma_encode_test
+[ 95%] Linking CXX executable ma_kernel_inventory_test
+[ 97%] Linking CXX executable ma_gpu_test
+[ 97%] Linking CXX executable ma_construction_test
+[ 97%] Built target ma_kernel_inventory_test
+[ 97%] Built target ma_gpu_test
+[ 97%] Built target ma_construction_test
+[ 98%] Linking CXX executable ma_gpu_columns_test
+[ 98%] Built target ma_gpu_columns_test
+[100%] Linking CXX executable ma_abi_conformance_test
+[100%] Built target ma_abi_conformance_test
