@@ -292,7 +292,10 @@ void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination,
 #if defined(MA_ENABLE_METAL)
     constexpr size_t min_lane_bytes = 8u << 20;
     if (bytes >= 2 * min_lane_bytes && storage_kind(ctx) == MA_BUFFER_METAL) {
-        const size_t lanes = std::min<size_t>(4, bytes / min_lane_bytes);
+        // Large snapshots can use more memory bandwidth without adding workers
+        // to the smaller imports. GCD schedules this bounded synchronous copy.
+        const size_t max_lanes = bytes >= (256u << 20) ? 16 : 4;
+        const size_t lanes = std::min(max_lanes, bytes / min_lane_bytes);
         struct Copy {
             uint8_t* destination;
             const uint8_t* source;

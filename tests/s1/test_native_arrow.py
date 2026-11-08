@@ -423,6 +423,61 @@ class NativeArrowTests(NativeArrowCase):
                 self.assertNotEqual(actual.buffers()[1].address, source.buffers()[1].address)
                 self.assertEqual(self.memory().borrowed, 0)
 
+    def test_large_snapshots_copy_every_byte_across_parallel_threshold(self):
+        context = self.new_context(budget=2 << 30)
+        for length in ((256 << 20) - 1, 256 << 20, (256 << 20) + 117):
+            with self.subTest(bytes=length, storage=self.storage_kind):
+                # Position-distinct words expose repeated or misplaced lanes;
+                # a periodic uint8 pattern would miss page-sized repetitions.
+                owner = np.arange((length + 26) // 8, dtype=np.uint64).view(np.uint8)
+                source = pa.array(owner[3:], type=pa.uint8()).slice(4, length)
+                values = owner[7:7 + length]
+                expected = values.copy()
+                self.assertEqual(source.offset, 4)
+                self.assertEqual(source.buffers()[1].address + source.offset, values.ctypes.data)
+                self.assertNotEqual(values.ctypes.data % (16 << 10), 0)
+                handle = self.import_value(source, context=context)
+                self.assertEqual(self.info(handle).copied_bytes, length)
+                self.assertTrue(np.array_equal(values, expected), "import modified the producer")
+                actual, _ = self.export_array(handle)
+                self.assertEqual(actual.offset, 0)
+                self.assertNotEqual(actual.buffers()[1].address, values.ctypes.data)
+                snapshot = actual.to_numpy(zero_copy_only=True)
+                self.drop_column(handle)
+                values.fill(0x5a)
+                self.assertTrue(np.array_equal(snapshot, expected),
+                                "incomplete copy or aliased mutable producer")
+                self.assertEqual(self.memory(context).borrowed, 0)
+                self.assertEqual(self.memory(context).reserved, 0)
+                del snapshot, actual
+
+    def test_large_copy_completes_before_producer_release_reuses_bytes(self):
+        context = self.new_context(budget=2 << 30)
+        length = (256 << 20) + 117
+        owner = np.arange((length + 26) // 8, dtype=np.uint64).view(np.uint8)
+        values = owner[3:3 + length]
+        expected = values.copy()
+        source = pa.array(values, type=pa.uint8())
+        self.assertEqual(source.buffers()[1].address, values.ctypes.data)
+        with Producer(source, count_releases=True) as producer:
+            callback_type = c.CFUNCTYPE(None, c.POINTER(ArrowArray))
+            original = callback_type(producer.array.release)
+
+            @callback_type
+            def release_and_reuse(pointer):
+                values.fill(0xa5)
+                original(pointer)
+
+            producer.callbacks.extend([original, release_and_reuse])
+            producer.array.release = c.cast(release_and_reuse, c.c_void_p).value
+            handle = self.import_producer(producer, context=context)
+            self.assertEqual(producer.calls, {"array": 1, "schema": 1})
+            self.assertTrue(np.all(values == 0xa5))
+            actual, _ = self.export_array(handle)
+            self.assertTrue(np.array_equal(actual.to_numpy(zero_copy_only=True), expected),
+                            "producer released before every copy lane finished")
+            self.drop_column(handle)
+
     def test_float64_payloads_signed_zero_and_null_slice(self):
         bits = np.array([0x1111111111111111, 0x7ff8000000000042, 0x8000000000000000,
                          0x7ff0000000000001, 1, 0xfff0000000000000, 0x3ff0000000000000], dtype="<u8")
