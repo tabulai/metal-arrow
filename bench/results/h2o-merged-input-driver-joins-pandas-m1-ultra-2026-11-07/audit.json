@@ -1,0 +1,1320 @@
+{
+  "audit_passed": true,
+  "audit_scope": "complete ten-case suite",
+  "audited_at_utc": "2026-11-08T02:50:00.686862+00:00",
+  "report_directory": "/Users/tunguz/Programming/metal-arrow/.build/h2o-main/bench/results/h2o-merged-input-driver-joins-pandas-m1-ultra-2026-11-07",
+  "mode": "suite",
+  "baseline_commit": "c93d16a3fa183c3276f986707c9eb4062cc52a5a",
+  "measured_commit": "af4289401eff7402d848c707bc38ab6c6828ca5e",
+  "source_role": "merged-main-rerun",
+  "merged_main_commit": "af4289401eff7402d848c707bc38ab6c6828ca5e",
+  "merged_source_equality": {
+    "sha256": "f08b9fcff7eea40c9da21aecb2eaface34f686d99935bfff52f568c57dbcf8cb",
+    "compared_file_count": 426,
+    "source_commit": "af4289401eff7402d848c707bc38ab6c6828ca5e",
+    "previous_source_commit": "689637981c449bf319280cfb7c12a35282078a50",
+    "identical": true
+  },
+  "merged_source_equality_sha256": "f08b9fcff7eea40c9da21aecb2eaface34f686d99935bfff52f568c57dbcf8cb",
+  "candidate_source_sha256": "398a21f4a88fe795ea87a162b529004b7e7502c4ae527120d2db19c66fbf3596",
+  "library_sha256": "44543760c4f72be347028bd71afbe94d888835daa2b1a70b61506cafe9b32784",
+  "metallib_sha256": "cfa9de73bcdd7201aff1e8088e7bcf4f9070bbd483b622c92287e4664002b294",
+  "materializer_source_sha256": "9540e25029d8f700773dc1ee3a42316050722b2e7a131a45bb096b938dcd4307",
+  "metal_contract_sha256": "c49d37f8fd8dc9aba2f052410bcba55754ca628fec4e4c74472e3e3b9817a3ac",
+  "cases": 10,
+  "validated_outputs": 210,
+  "paired_rounds": 60,
+  "case_wins_including_ties": {
+    "metal": 10,
+    "duckdb": 0,
+    "pyarrow": 0
+  },
+  "tied_case_medians": 0,
+  "sole_fastest_rounds": {
+    "metal": 60,
+    "duckdb": 0,
+    "pyarrow": 0
+  },
+  "tied_rounds": 0,
+  "metal_pairwise_wins": {
+    "duckdb": 60,
+    "pyarrow": 60
+  },
+  "qualification": {
+    "source_snapshot_sha256": "37abbd5c0220ebb6d29b7dc20a1715e28e953614ab7b0b00db5e50811b46f07d",
+    "qualification_runner_sha256": "5bcd17a7ff05f56c24543ee91f70c5011eb4b26c5071ba1a0dd17113f0a7ee26",
+    "checks_sha256": "85190f55ae87e173b3af4d7ad194ea0a6bafc995db3f57f8b18f2d90923588a3",
+    "build_source_sha256": "f8f1a61de928cd8b19556ba94ed2ffce921ef262b60bec7eac3bf5f8e242905c",
+    "cpu_build_source_sha256": "1380a02c17970747b91f255e7ffc56581b2bed67b4c30be246b8af9a8ac37c28",
+    "checks": {
+      "ctest-metal": {
+        "scope": "all configured CTest tests",
+        "tests_run": 45,
+        "tests_passed": 45,
+        "tests_skipped": 0,
+        "library_sha256": "44543760c4f72be347028bd71afbe94d888835daa2b1a70b61506cafe9b32784",
+        "log": "ctest-metal.log",
+        "log_sha256": "c74f7103d1ff00de99a11f08a53653b9ad7166374aff9ba7f09dabdd68a0ac5d"
+      },
+      "ctest-cpu": {
+        "scope": "all configured CTest tests",
+        "tests_run": 23,
+        "tests_passed": 23,
+        "tests_skipped": 0,
+        "library_sha256": "b57a05a5d348a62bcec549768b9eced21cfb9fe3fc62aebf8a13d69b65d2487b",
+        "log": "cpu/ctest-cpu.log",
+        "log_sha256": "972de88b760989b1ac40bf80d643cbf5b8fd850e1f3e05bc31f619f5c275306c"
+      },
+      "s1-metal": {
+        "scope": "unittest discovery: tests/s1",
+        "tests_run": 333,
+        "tests_passed": 331,
+        "tests_skipped": 2,
+        "library_sha256": "44543760c4f72be347028bd71afbe94d888835daa2b1a70b61506cafe9b32784",
+        "log": "s1-metal.log",
+        "log_sha256": "1ff6af2dd0ee9c719f575f055a602e59de74a63b48a5ed205a4e968789cc6d0b"
+      },
+      "s1-cpu": {
+        "scope": "unittest discovery: tests/s1",
+        "tests_run": 330,
+        "tests_passed": 271,
+        "tests_skipped": 59,
+        "library_sha256": "b57a05a5d348a62bcec549768b9eced21cfb9fe3fc62aebf8a13d69b65d2487b",
+        "log": "cpu/s1-cpu.log",
+        "log_sha256": "80d5d898956a8c45013ccca6b6c994ecdd9f2ad20037efa6386cbfae200c8b1f"
+      },
+      "pandas-metal": {
+        "scope": "unittest discovery: tests/pandas",
+        "tests_run": 65,
+        "tests_passed": 33,
+        "tests_skipped": 32,
+        "library_sha256": "44543760c4f72be347028bd71afbe94d888835daa2b1a70b61506cafe9b32784",
+        "log": "pandas-metal.log",
+        "log_sha256": "5080fa6ccf425cf434c22585a1a75f11563e8c5c9c29a860e27becf0de2babbd"
+      },
+      "polars-metal": {
+        "scope": "unittest discovery: tests/polars",
+        "tests_run": 33,
+        "tests_passed": 33,
+        "tests_skipped": 0,
+        "library_sha256": "44543760c4f72be347028bd71afbe94d888835daa2b1a70b61506cafe9b32784",
+        "log": "polars-metal.log",
+        "log_sha256": "742f05bfec4cdf3c97e4f0a7fdda55780b0fef07e30dbabda53aaf0f0e14af07"
+      },
+      "previous-native-compat": {
+        "scope": "unittest: test_join_unique test_join_writable",
+        "tests_run": 26,
+        "tests_passed": 26,
+        "tests_skipped": 0,
+        "library_sha256": "8bfc141a9382b4201a24fb0a05064442ff8bca401495acd64b40e70ac2b26aaa",
+        "log": "previous-native-compat.log",
+        "log_sha256": "b1d515caa13ac1cc942d6685ab8b61485537ad0ed8ebb2e035d35277e7d1a07a"
+      },
+      "pre-writable-compat": {
+        "scope": "unittest: test_join_unique",
+        "tests_run": 18,
+        "tests_passed": 18,
+        "tests_skipped": 0,
+        "library_sha256": "635748fee55fc3f84698ecd89f28952d8a400cd385ec59a859533c275dd50e12",
+        "log": "pre-writable-compat.log",
+        "log_sha256": "2566caf2bf484cb9fa8f9bd4eed229ea7a4acaaca3f89d25dd064d5b3f81c5a9"
+      }
+    },
+    "completed_at_utc": "2026-11-08T02:13:45.117743+00:00"
+  },
+  "hashes_read": 464,
+  "native_binding_evidence": "All recorded dladdr paths match selected images; candidate writable API entries required",
+  "large_files": "pinned input/reference hash chains compared; large bytes not reread",
+  "results": [
+    {
+      "case": "j1-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 28.8730005,
+          "min": 12.371042,
+          "max": 40.228291
+        },
+        "duckdb": {
+          "median": 257.398938,
+          "min": 231.209375,
+          "max": 311.903167
+        },
+        "pyarrow": {
+          "median": 119.4226875,
+          "min": 99.959917,
+          "max": 125.960084
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.654104,
+          "registration_ms": 1.3130415000000002,
+          "query_and_fetch_ms": 235.19733300000001,
+          "pandas_assembly_ms": 17.554645999999998
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.613292,
+          "arrow_conversion_ms": 27.55625,
+          "join_ms": 49.2560415,
+          "numeric_to_pandas_ms": 28.277562500000002,
+          "pandas_assembly_ms": 12.594270999999999
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 38.0,
+            "min": 38,
+            "max": 38
+          },
+          "gpu_time_ns": {
+            "median": 2025041.0,
+            "min": 1981584,
+            "max": 2045747
+          },
+          "host_wait_ns": {
+            "median": 13485125.0,
+            "min": 3470208,
+            "max": 19943874
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 600588288,
+            "max": 600588288
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 924598272,
+            "max": 924598272
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 8.94427950223681,
+          "min_peer_over_metal_ratio": 7.753328795399238,
+          "max_peer_over_metal_ratio": 19.988142793979716,
+          "ratio_of_medians": 8.914866260609111,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 4.023664883864879,
+          "min_peer_over_metal_ratio": 3.1311318693602965,
+          "max_peer_over_metal_ratio": 9.996240979539154,
+          "ratio_of_medians": 4.136137063413274,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 323993600,
+          "max": 323993600
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 10,
+        "imported_bytes": 270000130
+      },
+      "metal_gpu_dispatches": 6,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j2-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 30.557688,
+          "min": 25.4335,
+          "max": 49.741375
+        },
+        "duckdb": {
+          "median": 291.0050625,
+          "min": 274.585292,
+          "max": 342.720084
+        },
+        "pyarrow": {
+          "median": 127.9730415,
+          "min": 103.713917,
+          "max": 133.058667
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.665333,
+          "registration_ms": 1.4299374999999999,
+          "query_and_fetch_ms": 267.666062,
+          "pandas_assembly_ms": 18.437104
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.6508750000000001,
+          "arrow_conversion_ms": 28.8018335,
+          "join_ms": 52.545604,
+          "numeric_to_pandas_ms": 28.4358535,
+          "pandas_assembly_ms": 15.6966875
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 44.0,
+            "min": 44,
+            "max": 44
+          },
+          "gpu_time_ns": {
+            "median": 3546894.0,
+            "min": 3543206,
+            "max": 3549081
+          },
+          "host_wait_ns": {
+            "median": 17326563.0,
+            "min": 14754292,
+            "max": 28600084
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 654868480,
+            "max": 654868480
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 1032880128,
+            "max": 1032880128
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 9.42334008298262,
+          "min_peer_over_metal_ratio": 6.89004041404163,
+          "max_peer_over_metal_ratio": 11.185211111596994,
+          "ratio_of_medians": 9.523137434350401,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 3.8837970256478505,
+          "min_peer_over_metal_ratio": 2.675009828337074,
+          "max_peer_over_metal_ratio": 5.208139225824208,
+          "ratio_of_medians": 4.187916360033521,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 377995264,
+          "max": 377995264
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 12,
+        "imported_bytes": 270190000
+      },
+      "metal_gpu_dispatches": 6,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j3-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 73.91885450000001,
+          "min": 71.409167,
+          "max": 77.930083
+        },
+        "duckdb": {
+          "median": 492.18020850000005,
+          "min": 471.773875,
+          "max": 517.734667
+        },
+        "pyarrow": {
+          "median": 167.699229,
+          "min": 138.251791,
+          "max": 176.247625
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.6484375,
+          "registration_ms": 1.486271,
+          "query_and_fetch_ms": 404.499417,
+          "pandas_assembly_ms": 87.347375
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.6506875,
+          "arrow_conversion_ms": 29.349709,
+          "join_ms": 41.205354,
+          "numeric_to_pandas_ms": 31.553625,
+          "pandas_assembly_ms": 61.0428125
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 9.0,
+            "min": 9,
+            "max": 9
+          },
+          "gpu_time_ns": {
+            "median": 1129415.0,
+            "min": 1127583,
+            "max": 1130291
+          },
+          "host_wait_ns": {
+            "median": 5777146.0,
+            "min": 5548458,
+            "max": 6217791
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 121454592,
+            "max": 121454592
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 201457664,
+            "max": 201457664
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 6.555875335926395,
+          "min_peer_over_metal_ratio": 6.161314665872563,
+          "max_peer_over_metal_ratio": 7.250254956762063,
+          "ratio_of_medians": 6.658385222947414,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 2.159412316738471,
+          "min_peer_over_metal_ratio": 1.9227207153958215,
+          "max_peer_over_metal_ratio": 2.4681372491013653,
+          "ratio_of_medians": 2.2686935577444585,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 0,
+          "max": 0
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 2,
+        "imported_bytes": 40040000
+      },
+      "metal_gpu_dispatches": 3,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j4-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 35.816604,
+          "min": 21.671,
+          "max": 58.721625
+        },
+        "duckdb": {
+          "median": 321.7954795,
+          "min": 304.692042,
+          "max": 350.713792
+        },
+        "pyarrow": {
+          "median": 149.22775000000001,
+          "min": 118.121208,
+          "max": 153.452417
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 5.829271,
+          "registration_ms": 1.538521,
+          "query_and_fetch_ms": 294.8190625,
+          "pandas_assembly_ms": 19.6940205
+        },
+        "pyarrow": {
+          "input_preparation_ms": 13.4640625,
+          "arrow_conversion_ms": 28.8524165,
+          "join_ms": 58.8814795,
+          "numeric_to_pandas_ms": 28.083833499999997,
+          "pandas_assembly_ms": 15.302958499999999
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 45.0,
+            "min": 45,
+            "max": 45
+          },
+          "gpu_time_ns": {
+            "median": 3583604.0,
+            "min": 3580414,
+            "max": 3595999
+          },
+          "host_wait_ns": {
+            "median": 16923771.5,
+            "min": 4883167,
+            "max": 25687750
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 712884224,
+            "max": 712884224
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 1108885504,
+            "max": 1108885504
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 9.434132242520306,
+          "min_peer_over_metal_ratio": 5.972481040843131,
+          "max_peer_over_metal_ratio": 14.526485118360943,
+          "ratio_of_medians": 8.984533528080998,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 3.727966865400648,
+          "min_peer_over_metal_ratio": 2.591856066653469,
+          "max_peer_over_metal_ratio": 6.820359927103079,
+          "ratio_of_medians": 4.166440514572516,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 395984896,
+          "max": 395984896
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 13,
+        "imported_bytes": 310210000
+      },
+      "metal_gpu_dispatches": 6,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j5-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 82.23347949999999,
+          "min": 79.274916,
+          "max": 92.90275
+        },
+        "duckdb": {
+          "median": 391.078583,
+          "min": 363.402583,
+          "max": 471.214458
+        },
+        "pyarrow": {
+          "median": 491.86625000000004,
+          "min": 482.338916,
+          "max": 523.35025
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.704646,
+          "registration_ms": 1.613458,
+          "query_and_fetch_ms": 371.4342295,
+          "pandas_assembly_ms": 22.2710205
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.7771669999999999,
+          "arrow_conversion_ms": 57.327541499999995,
+          "join_ms": 375.8532705,
+          "numeric_to_pandas_ms": 29.523187,
+          "pandas_assembly_ms": 27.3448335
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 51.0,
+            "min": 51,
+            "max": 51
+          },
+          "gpu_time_ns": {
+            "median": 43782915.5,
+            "min": 43402373,
+            "max": 45468290
+          },
+          "host_wait_ns": {
+            "median": 62735916.5,
+            "min": 61562374,
+            "max": 64146958
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 1316798464,
+            "max": 1316798464
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 1766948864,
+            "max": 1766948864
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 4.739617983465509,
+          "min_peer_over_metal_ratio": 4.428138686319502,
+          "max_peer_over_metal_ratio": 5.1326294693227545,
+          "ratio_of_medians": 4.755710026838886,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 6.040940505004494,
+          "min_peer_over_metal_ratio": 5.275558312321218,
+          "max_peer_over_metal_ratio": 6.351315478348062,
+          "ratio_of_medians": 5.981338172611316,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 450134016,
+          "max": 450134016
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 14,
+        "imported_bytes": 540000000
+      },
+      "metal_gpu_dispatches": 7,
+      "rhs_packing_selected": true,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j1-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 342.435604,
+          "min": 280.591291,
+          "max": 428.42225
+        },
+        "duckdb": {
+          "median": 2562.8876665,
+          "min": 2262.041708,
+          "max": 2745.787666
+        },
+        "pyarrow": {
+          "median": 1110.4364165,
+          "min": 1045.000292,
+          "max": 2307.850208
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.621688,
+          "registration_ms": 1.5095415,
+          "query_and_fetch_ms": 2395.6130625,
+          "pandas_assembly_ms": 175.5388335
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.6144995,
+          "arrow_conversion_ms": 275.27133349999997,
+          "join_ms": 343.51104150000003,
+          "numeric_to_pandas_ms": 257.552271,
+          "pandas_assembly_ms": 167.98975000000002
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 38.0,
+            "min": 38,
+            "max": 38
+          },
+          "gpu_time_ns": {
+            "median": 19057850.0,
+            "min": 18901538,
+            "max": 19161081
+          },
+          "host_wait_ns": {
+            "median": 140050437.5,
+            "min": 116048083,
+            "max": 172832000
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 6382796800,
+            "max": 6382796800
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 9802711040,
+            "max": 9802711040
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 7.24116462193949,
+          "min_peer_over_metal_ratio": 6.402103688592271,
+          "max_peer_over_metal_ratio": 8.773780569689885,
+          "ratio_of_medians": 7.484290875606497,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 3.324503968229889,
+          "min_peer_over_metal_ratio": 2.4398725999875124,
+          "max_peer_over_metal_ratio": 8.224953097350408,
+          "ratio_of_medians": 3.2427598168209166,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 3419897856,
+          "max": 3419897856
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 10,
+        "imported_bytes": 2900001300
+      },
+      "metal_gpu_dispatches": 6,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j2-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 521.282958,
+          "min": 339.079958,
+          "max": 1311.10825
+        },
+        "duckdb": {
+          "median": 3689.158229,
+          "min": 3582.870208,
+          "max": 3902.2625
+        },
+        "pyarrow": {
+          "median": 1618.852167,
+          "min": 1349.921375,
+          "max": 2936.259291
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.700646,
+          "registration_ms": 1.8676045000000001,
+          "query_and_fetch_ms": 3497.0726665,
+          "pandas_assembly_ms": 191.0890625
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.6619585,
+          "arrow_conversion_ms": 300.963479,
+          "join_ms": 481.33439599999997,
+          "numeric_to_pandas_ms": 435.69522900000004,
+          "pandas_assembly_ms": 384.313271
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 44.0,
+            "min": 44,
+            "max": 44
+          },
+          "gpu_time_ns": {
+            "median": 35838916.5,
+            "min": 32972875,
+            "max": 38297458
+          },
+          "host_wait_ns": {
+            "median": 224161770.5,
+            "min": 157790750,
+            "max": 313961875
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 7105691648,
+            "max": 7105691648
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 11245584384,
+            "max": 11245584384
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 7.025569311980364,
+          "min_peer_over_metal_ratio": 2.9763084016899444,
+          "max_peer_over_metal_ratio": 10.894795964319426,
+          "ratio_of_medians": 7.077074307501148,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 3.3083492194936324,
+          "min_peer_over_metal_ratio": 1.112913986316538,
+          "max_peer_over_metal_ratio": 8.659489367401656,
+          "ratio_of_medians": 3.1055152334368086,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 4139876352,
+          "max": 4139876352
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 12,
+        "imported_bytes": 2902100000
+      },
+      "metal_gpu_dispatches": 6,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j3-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 788.0482079999999,
+          "min": 742.96725,
+          "max": 896.967542
+        },
+        "duckdb": {
+          "median": 5355.2434379999995,
+          "min": 5135.007083,
+          "max": 5451.257167
+        },
+        "pyarrow": {
+          "median": 1824.3517080000001,
+          "min": 1635.237291,
+          "max": 3281.955375
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.6625004999999999,
+          "registration_ms": 1.445625,
+          "query_and_fetch_ms": 4578.2559165,
+          "pandas_assembly_ms": 793.331062
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.6733750000000001,
+          "arrow_conversion_ms": 288.095271,
+          "join_ms": 432.5876045,
+          "numeric_to_pandas_ms": 314.83631249999996,
+          "pandas_assembly_ms": 718.5823330000001
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 9.0,
+            "min": 9,
+            "max": 9
+          },
+          "gpu_time_ns": {
+            "median": 11504540.0,
+            "min": 10634456,
+            "max": 11509125
+          },
+          "host_wait_ns": {
+            "median": 43879083.0,
+            "min": 31061667,
+            "max": 64270791
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 1213792256,
+            "max": 1213792256
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 2013806592,
+            "max": 2013806592
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 6.712846325235658,
+          "min_peer_over_metal_ratio": 5.965360878130861,
+          "max_peer_over_metal_ratio": 7.287485417425869,
+          "ratio_of_medians": 6.795578473036766,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 2.323791009386495,
+          "min_peer_over_metal_ratio": 1.8230729813855404,
+          "max_peer_over_metal_ratio": 4.217420322344054,
+          "ratio_of_medians": 2.31502551427666,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 0,
+          "max": 0
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 2,
+        "imported_bytes": 400400000
+      },
+      "metal_gpu_dispatches": 3,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j4-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 509.8889165,
+          "min": 342.404834,
+          "max": 1338.090958
+        },
+        "duckdb": {
+          "median": 3661.339604,
+          "min": 3491.61,
+          "max": 3862.170208
+        },
+        "pyarrow": {
+          "median": 1672.6779999999999,
+          "min": 1167.362583,
+          "max": 2580.240666
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 106.937792,
+          "registration_ms": 1.6108335,
+          "query_and_fetch_ms": 3341.9773545,
+          "pandas_assembly_ms": 162.2286665
+        },
+        "pyarrow": {
+          "input_preparation_ms": 113.6181875,
+          "arrow_conversion_ms": 218.6323335,
+          "join_ms": 436.782083,
+          "numeric_to_pandas_ms": 557.9510835,
+          "pandas_assembly_ms": 317.45124999999996
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 44.0,
+            "min": 44,
+            "max": 44
+          },
+          "gpu_time_ns": {
+            "median": 34805708.5,
+            "min": 34028165,
+            "max": 37740334
+          },
+          "host_wait_ns": {
+            "median": 198960208.0,
+            "min": 147506667,
+            "max": 379542376
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 12884901888,
+            "max": 12884901888
+          },
+          "cached_bytes": {
+            "min": 7105691648,
+            "max": 7105691648
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 11245584384,
+            "max": 11245584384
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 7.317622056145857,
+          "min_peer_over_metal_ratio": 2.716651456514812,
+          "max_peer_over_metal_ratio": 10.373875884006942,
+          "ratio_of_medians": 7.180661288212175,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 3.4682425382185444,
+          "min_peer_over_metal_ratio": 1.0470150841569321,
+          "max_peer_over_metal_ratio": 7.5356432205043,
+          "ratio_of_medians": 3.2804753072133113,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 4139876352,
+          "max": 4139876352
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 12,
+        "imported_bytes": 2902100000
+      },
+      "metal_gpu_dispatches": 6,
+      "rhs_packing_selected": false,
+      "validated_outputs": 21
+    },
+    {
+      "case": "j5-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 2853.5995835,
+          "min": 1297.982541,
+          "max": 2993.966041
+        },
+        "duckdb": {
+          "median": 11561.20275,
+          "min": 7681.754917,
+          "max": 14158.598583
+        },
+        "pyarrow": {
+          "median": 6926.3511045,
+          "min": 5341.856791,
+          "max": 8245.572791
+        }
+      },
+      "median_materialization_ms": {
+        "duckdb": {
+          "input_preparation_ms": 0.7346465,
+          "registration_ms": 2.349417,
+          "query_and_fetch_ms": 10974.8655205,
+          "pandas_assembly_ms": 559.185104
+        },
+        "pyarrow": {
+          "input_preparation_ms": 0.727104,
+          "arrow_conversion_ms": 653.158833,
+          "join_ms": 5354.3366665,
+          "numeric_to_pandas_ms": 303.479292,
+          "pandas_assembly_ms": 403.84002050000004
+        }
+      },
+      "native_counter_stats": {
+        "metal": {
+          "native_allocations": {
+            "median": 0.0,
+            "min": 0,
+            "max": 0
+          },
+          "cached_reuses": {
+            "median": 51.0,
+            "min": 51,
+            "max": 51
+          },
+          "gpu_time_ns": {
+            "median": 573671333.0,
+            "min": 571279541,
+            "max": 577786957
+          },
+          "host_wait_ns": {
+            "median": 1035516063.0,
+            "min": 827650500,
+            "max": 1061212709
+          }
+        }
+      },
+      "cache_after_record": {
+        "metal": {
+          "cache_limit_bytes": {
+            "min": 14723121152,
+            "max": 14723121152
+          },
+          "cached_bytes": {
+            "min": 14723121152,
+            "max": 14723121152
+          },
+          "owned_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "peak_bytes": {
+            "min": 19583238144,
+            "max": 19583238144
+          }
+        }
+      },
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "tied_rounds": 0,
+      "metal_paired_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 4.302004406559663,
+          "min_peer_over_metal_ratio": 2.613202938928049,
+          "max_peer_over_metal_ratio": 10.174223040647199,
+          "ratio_of_medians": 4.051445345327652,
+          "ties": 0
+        },
+        "pyarrow": {
+          "wins": 6,
+          "median_peer_over_metal_ratio": 2.531288850616712,
+          "min_peer_over_metal_ratio": 1.8403969926525388,
+          "max_peer_over_metal_ratio": 5.404487962543178,
+          "ratio_of_medians": 2.427233009336469,
+          "ties": 0
+        }
+      },
+      "native_owned_bytes_with_result": {
+        "metal": {
+          "min": 4860100608,
+          "max": 4860100608
+        }
+      },
+      "metal_imports": {
+        "unregistered_imports": 14,
+        "imported_bytes": 5800000000
+      },
+      "metal_gpu_dispatches": 7,
+      "rhs_packing_selected": true,
+      "validated_outputs": 21
+    }
+  ]
+}
