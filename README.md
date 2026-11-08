@@ -171,8 +171,9 @@ compare the chunk-aware filter and direct join gather with the
 
 Use `metal_arrow.polars.join` to enrich an eager Polars DataFrame with a
 dimension keyed by a single, equally named `Int64` column. Supported modes are
-`left`, `inner`, `semi` and `anti`. The native lookup checks right-key uniqueness
-on each call and returns rows in left input order.
+`left`, `inner`, `semi` and `anti`. All modes preserve left input order.
+Native left/inner lookup requires unique right keys; native semi/anti membership
+accepts duplicate right keys.
 
 ```python
 import polars as pl
@@ -194,19 +195,22 @@ missing = mapl.join(sales, locations, on="customer_id", how="anti", execution="g
 Null keys are unequal by default. Set `nulls_equal=True` to match them.
 For a left join with one Int64 dimension payload Metal can gather the value
 while looking up the key. For other payloads the native lookup returns row
-positions and Polars gathers the values. With the default `validate="m:m"`,
-duplicate matchable dimension keys delegate to stock Polars when execution is omitted
+positions and Polars gathers the values. For left/inner joins with the default
+`validate="m:m"`, duplicate matchable dimension keys delegate to stock Polars when execution is omitted
 or set to `"auto"`. Forced `"cpu"` and `"gpu"` report an unsupported
 native join in that case. Use `validate="m:1"` to enforce the installed
 Polars version's many-to-one rule for left/inner joins. The two qualified
 versions reject `m:1` validation for semi/anti joins.
 
-Inner and semi matches use key-index validity, so a matched null payload is
-retained. Semi/anti import only the two keys and return only left columns;
-right payload names and dtypes do not affect those results. Inner joins gather
-right payloads with Polars, and all three new modes filter left rows with
-Polars after native lookup. Duplicate right keys still require stock fallback,
-including for semi/anti; forced execution reports unsupported. Older Polars
+Inner matches use key-index validity, so a matched null payload is retained.
+Semi/anti import only the two keys and return only left columns; right payload
+names and dtypes do not affect those results. Their native CPU/Metal operation
+produces a packed Boolean membership mask, accepting duplicate right keys and
+repeated nulls under the requested null policy. Polars filters the left frame
+with that mask (inverted for anti). These modes require a membership-capable
+native core and report unsupported with an older core that lacks the export.
+Inner joins gather right payloads and filter left rows with Polars after native
+lookup. Duplicate left/inner builds still need stock fallback. Older Polars
 inner fallback uses a temporary left ordinal and stable sort to preserve order.
 The native index is rebuilt on each call; `prepare_dimension` serves the
 specialized fused aggregation, not these materialized join modes.
@@ -215,10 +219,14 @@ See the [relational capability matrix](docs/polars-relational-coverage.md) for
 supported types, delegation and the remaining operations. This is an explicit
 eager adapter, not an engine for arbitrary Polars lazy queries.
 [Materialized join timings, including import and validation](bench/results/polars-relational/m4-max-2026-11-06-left-join.md).
-[Inner/semi/anti benchmarks](bench/results/polars-relational/m4-max-2026-11-07-join-modes.md)
+[PR #27 inner/semi/anti benchmarks](bench/results/polars-relational/m4-max-2026-11-07-join-modes.md)
 cover both versions at 1M/16M with full materialization and import costs.
 The 50%-match repeat medians improve, while all 1M first calls lose and
 high-match current-version inner joins can also lose on repeats.
+[Native duplicate-key semi/anti benchmarks](bench/results/polars-relational/m4-max-2026-11-07-duplicate-membership.md)
+compare complete first-use and repeat calls against PR #27 and stock Polars.
+The main duplicate workloads improve over PR #27, and 16M cases beat stock;
+1M first use, sparse cases and some unique-key repeats retain documented losses.
 
 ## Polars grouped aggregation (experimental)
 

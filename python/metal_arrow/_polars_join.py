@@ -68,13 +68,32 @@ def _lookup(probe, build, payload, nulls_equal, execution):
         return pl.from_arrow(context.export_column(result.value), rechunk=False)
 
 
+def _membership(probe, build, nulls_equal, execution):
+    """Return a non-null Boolean membership mask for every probe row."""
+    context = get_context()
+    native = _native(context, "ma_chunked_membership_i64_with_options")
+    route = execution_route(context, execution)
+    if route == f.GPU and not context.metal:
+        raise NativeError(f.ENOTSUP, "a GPU join requires a Metal context")
+    options = f.LeftJoinOptions(c.sizeof(f.LeftJoinOptions), f.ARROW_ABI_VERSION, nulls_equal, 0)
+    with context.lock, ExitStack() as resources:
+        inputs = [_acquire(context, resources, pa.chunked_array(column)) for column in (probe, build)]
+        result = c.c_void_p()
+        # Capture the out-slot before calling: cleanup also owns a result
+        # published just before an interruption at the ctypes return boundary.
+        resources.callback(lambda: context.release("column", result.value))
+        context.check(native(context.handle, *inputs, c.byref(options), route, c.byref(result)))
+        return pl.from_arrow(context.export_column(result.value), rechunk=False)
+
+
 def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suffix="_right", execution=None):
     """Join eager DataFrames on one equally named Int64 key.
 
-    ``how`` accepts left, inner, semi or anti, preserving left order. The native
-    path checks uniqueness of all matchable right keys, including unused keys,
-    on every call. Null
-    keys do not match unless ``nulls_equal=True``. A left join with one Int64
+    ``how`` accepts left, inner, semi or anti, preserving left order. Native
+    semi/anti membership accepts duplicate right keys and returns each selected
+    left row once. Left/inner check uniqueness of all matchable right keys,
+    including unused keys, on every call. Null keys do not match unless
+    ``nulls_equal=True``. A left join with one Int64
     payload gathers it natively. Inner joins and other payload layouts use
     Polars gathers from native row positions; a matched null payload is still
     a match. Overlapping right names receive ``suffix``. Semi/anti return only
@@ -84,9 +103,11 @@ def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suff
     and join kind; tested versions reject this option for semi/anti joins.
     Inner validation with unmatched right nulls uses the actual stock key join
     because older versions' validation depends on the probe cardinality.
-    With ``validate="m:m"``, duplicate matchable build keys use stock Polars
-    for ``execution=None`` or ``"auto"``. Forced ``"gpu"`` or ``"cpu"`` raises
-    NativeError for that unsupported lookup, including semi/anti membership.
+    With ``validate="m:m"``, duplicate matchable build keys for left/inner use
+    stock Polars for ``execution=None`` or ``"auto"``. Forced ``"gpu"`` or
+    ``"cpu"`` raises NativeError for that unsupported lookup. Semi/anti require
+    a native library with Boolean membership; older libraries report unsupported
+    rather than silently falling back to stock.
     An older Polars inner fallback sorts by a temporary left ordinal to preserve
     order. None selects Metal when available and CPU otherwise. As in the
     other explicit functions, "auto" uses the
@@ -114,7 +135,8 @@ def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suff
     if membership:
         if validate == "m:1":
             _validate_membership(how)
-        payloads, names = [], []
+        matches = _membership(probe, build, nulls_equal, execution)
+        return left.filter(matches.not_() if how == "anti" else matches)
     else:
         payloads = [column for column in right.get_columns() if column.name != on]
         left_names = set(left.columns)
@@ -148,8 +170,6 @@ def join(left, right, on, *, how="left", validate="m:m", nulls_equal=False, suff
 
     if direct:
         return left.hstack([found.rename(names[0])])
-    if membership:
-        return left.filter(found.is_null() if how == "anti" else found.is_not_null())
     if how == "inner":
         matches = found.is_not_null()
         left, found = left.filter(matches), found.filter(matches)

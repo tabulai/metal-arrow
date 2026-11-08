@@ -81,7 +81,7 @@ if(MA_ENABLE_METAL)
     DEPENDS ${MA_METALLIB} cmake/EmbedMetallib.cmake
     COMMENT "Embedding metal_arrow.metallib"
     VERBATIM)
-  # These default compute descriptors match the runtime's two dense relational
+  # These default compute descriptors match the runtime's selected relational
   # pipelines. Build native GPU binaries offline, never by executing a query.
   # apple7 selects Apple Silicon architectures supported by the archive target
   # and toolchain. Match the SDK: a current driver may reject native binaries

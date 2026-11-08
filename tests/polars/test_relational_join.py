@@ -251,7 +251,7 @@ class PolarsRelationalJoinTests(unittest.TestCase):
                                     result = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
                                 assert_frame_equal(result, expected, check_exact=True)
 
-    def test_new_modes_duplicate_fallback_is_left_stable_and_forced_routes_reject(self):
+    def test_inner_duplicate_fallback_is_left_stable_and_forced_routes_reject(self):
         left = frame([7, None, 5, 7, 11], "fact").with_columns(
             pl.lit(1).alias("__metal_arrow_left_order"),
             pl.lit(2).alias("__metal_arrow_left_order_"),
@@ -260,7 +260,7 @@ class PolarsRelationalJoinTests(unittest.TestCase):
             for right_keys, nulls_equal in (([7, 5, 7], False), ([None, 5, None], True),
                                            ([42, 42, 7], False)):
                 right = frame(right_keys, "region").with_columns(pl.lit(3).alias("__metal_arrow_left_order__"))
-                for how in ("inner", "semi", "anti"):
+                for how in ("inner",):
                     expected = stock(left, right, how=how, nulls_equal=nulls_equal).sort("fact", maintain_order=True)
                     for mode in (None, "auto"):
                         with self.subTest(keys=right_keys, how=how, execution=mode):
@@ -350,6 +350,148 @@ class PolarsRelationalJoinTests(unittest.TestCase):
                     gc.collect()
                     assert_frame_equal(first, expected_first, check_exact=True)
                     assert_frame_equal(second, expected_second, check_exact=True)
+
+    def test_duplicate_membership_is_native_and_preserves_left_multiplicity(self):
+        from metal_arrow import _polars_join as joins
+        low, high = -(1 << 63), (1 << 63) - 1
+        cases = [([7, None, 5, 7, 9], [7, 5, 7]),
+                 ([None, 1, None, 2], [None, None]),
+                 ([], [7, 7]), ([1, None], []),
+                 ([1, None, 1], [42, 42]),
+                 ([high, low, high, None, 0], [low, high, low, None, None]),
+                 (list(range(0, 550, 3)) + [None, 511, 0], list(range(512)) * 3)]
+        for left_keys, right_keys in cases:
+            left = frame(left_keys, "fact").with_columns(
+                pl.Series("unused", ["x"] * len(left_keys), dtype=pl.String),
+                pl.Series("unused_right", [[i] for i in range(len(left_keys))], dtype=pl.List(pl.Int64)),
+            )
+            right = pl.DataFrame([pl.Series("id", right_keys, dtype=pl.Int64),
+                                  pl.Series("unused", [object() for _ in right_keys], dtype=pl.Object)])
+            for nulls_equal in (False, True):
+                for how in ("semi", "anti"):
+                    expected = stock(left, right, how=how, nulls_equal=nulls_equal)
+                    for route in self.routes:
+                        with self.subTest(left=left_keys[:8], right=right_keys[:8], how=how,
+                                          nulls_equal=nulls_equal, route=route):
+                            before = self.context.counters()["gpu_dispatches"]
+                            with patch.object(joins, "_lookup", side_effect=AssertionError("unique lookup used")), \
+                                    patch.object(pl.DataFrame, "join", side_effect=AssertionError("stock fallback used")):
+                                result = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                            assert_frame_equal(result, expected, check_exact=True)
+                            if left.height and any(key is not None for key in right_keys):
+                                self.assertEqual(self.context.counters()["gpu_dispatches"] > before, route == "gpu")
+
+    def test_membership_boolean_mask_chunks_slices_and_null_policy(self):
+        from metal_arrow import _polars_join as joins
+        low, high = -(1 << 63), (1 << 63) - 1
+        probe = pl.concat([pl.Series("id", [99, low, None, 7], dtype=pl.Int64),
+                           pl.Series("id", [8, 7, high, None, 0, 9], dtype=pl.Int64)], rechunk=False).slice(1)
+        build = pl.concat([pl.Series("id", [99, high, 7, high], dtype=pl.Int64),
+                           pl.Series("id", [None, 7, None, low], dtype=pl.Int64)], rechunk=False).slice(1)
+        for nulls_equal in (False, True):
+            admitted = {value for value in build if value is not None or nulls_equal}
+            expected = [value in admitted for value in probe]
+            for route in self.routes:
+                with self.subTest(nulls_equal=nulls_equal, route=route):
+                    result = joins._membership(probe, build, nulls_equal, route)
+                    self.assertEqual(result.dtype, pl.Boolean)
+                    self.assertEqual(result.null_count(), 0)
+                    self.assertEqual(result.to_list(), expected)
+        native = self.context.lib.ma_chunked_membership_i64_with_options
+        import ctypes as c
+        self.assertEqual(native.argtypes, [c.c_void_p, c.c_void_p, c.c_void_p,
+                                          c.POINTER(_ffi.LeftJoinOptions), c.c_int, c.POINTER(c.c_void_p)])
+        self.assertIs(native.restype, c.c_int)
+
+    def test_duplicate_membership_refreshes_values_validity_and_retains_output(self):
+        left = frame([1, 2, 3, 4, None, 1], "fact")
+        for how in ("semi", "anti"):
+            for nulls_equal in (False, True):
+                for route in self.routes:
+                    words = np.array([1, 1, 2, 3, 4], dtype=np.int64)
+                    validity = bytearray([0b01111])
+                    array = pa.Array.from_buffers(pa.int64(), 5, [pa.py_buffer(validity), pa.py_buffer(words)])
+                    right = pl.from_arrow(array).rename("id").to_frame()
+                    with self.subTest(how=how, nulls_equal=nulls_equal, route=route):
+                        self.assertEqual(right["id"].to_list(), [1, 1, 2, 3, None])
+                        first_expected = stock(left, right, how=how, nulls_equal=nulls_equal)
+                        first = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                        words[:2], validity[0] = 9, 0b11011
+                        self.assertEqual(right["id"].to_list(), [9, 9, None, 3, 4])
+                        second_expected = stock(left, right, how=how, nulls_equal=nulls_equal)
+                        # Values 2 and 4 are unchanged; moving the sole null
+                        # changes their membership independently of edited 1s.
+                        self.assertEqual(1 in first_expected["fact"], how == "semi")
+                        self.assertEqual(1 in second_expected["fact"], how == "anti")
+                        self.assertEqual(3 in first_expected["fact"], how == "anti")
+                        self.assertEqual(3 in second_expected["fact"], how == "semi")
+                        second = mp.join(left, right, "id", how=how, nulls_equal=nulls_equal, execution=route)
+                        del right, array
+                        _residency.clear()
+                        gc.collect()
+                        assert_frame_equal(first, first_expected, check_exact=True)
+                        assert_frame_equal(second, second_expected, check_exact=True)
+
+    def test_missing_membership_export_is_explicit_and_other_join_modes_still_work(self):
+        from metal_arrow import _polars_join as joins
+        library = self.context.lib
+
+        class OlderLibrary:
+            def __getattr__(self, name):
+                if name == "ma_chunked_membership_i64_with_options":
+                    raise AttributeError(name)
+                return getattr(library, name)
+
+        left, right = frame([2, 1, 2], "fact"), frame([1, 2], "region")
+        expected = {how: stock(left, right, how=how).sort("fact") for how in ("left", "inner")}
+        with patch.object(self.context, "lib", OlderLibrary()):
+            for how in ("semi", "anti"):
+                for route in (None, "auto", *self.routes):
+                    with self.subTest(how=how, route=route):
+                        with patch.object(joins, "_lookup", side_effect=AssertionError("silent legacy lookup")), \
+                                patch.object(pl.DataFrame, "join", side_effect=AssertionError("silent stock fallback")):
+                            with self.assertRaises(NativeError) as error:
+                                mp.join(left, right, "id", how=how, execution=route)
+                        self.assertEqual(error.exception.status, _ffi.ENOTSUP)
+                        self.assertIn("ma_chunked_membership_i64_with_options", str(error.exception))
+            for how in ("left", "inner"):
+                for route in self.routes:
+                    with self.subTest(how=how, route=route):
+                        result = mp.join(left, right, "id", how=how, execution=route)
+                        assert_frame_equal(result, expected[how], check_exact=True)
+
+    def test_membership_output_is_released_on_post_publication_interruption(self):
+        import ctypes as c
+        from metal_arrow import _polars_join as joins
+        native = self.context.lib.ma_chunked_membership_i64_with_options
+        left, right = frame([1, 2, None, 1], "fact"), frame([1, 1], "region")
+        expected = stock(left, right, how="semi")
+
+        def interrupted(*arguments):
+            status = native(*arguments)
+            self.assertEqual(status, _ffi.OK)
+            published.append(c.cast(arguments[-1], c.POINTER(c.c_void_p)).contents.value)
+            release_offsets.append(len(releases.call_args_list))
+            # Model interruption after ctypes has published the actual native
+            # out-slot. This is a cleanup test, not a real signal timing claim.
+            raise KeyboardInterrupt
+
+        for route in self.routes:
+            with self.subTest(route=route):
+                published, release_offsets = [], []
+                with patch.object(joins, "_native", return_value=interrupted), \
+                        patch.object(self.context, "release", wraps=self.context.release) as releases:
+                    with self.assertRaises(KeyboardInterrupt):
+                        mp.join(left, right, "id", how="semi", execution=route)
+                cleanup = releases.call_args_list[release_offsets[0]:]
+                columns = [call.args[1] for call in cleanup if call.args[0] == "column"]
+                self.assertEqual(columns, published)
+                self.assertEqual(len(published), 1)
+                self.assertTrue(published[0])
+                inputs = [call.args[1] for call in cleanup if call.args[0] == "chunked"]
+                self.assertEqual(len(inputs), 2)
+                self.assertTrue(all(inputs))
+                assert_frame_equal(mp.join(left, right, "id", how="semi", execution=route), expected, check_exact=True)
 
 
 if __name__ == "__main__":

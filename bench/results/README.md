@@ -1,6 +1,13 @@
 # Recorded evidence
 
-The [inner, semi and anti join comparison](polars-relational/m4-max-2026-11-07-join-modes.md)
+The [native duplicate-key semi/anti comparison](polars-relational/m4-max-2026-11-07-duplicate-membership.md)
+includes startup, input copies and complete materialization against exact PR #27
+and stock Polars on both versions. Main duplicate cases beat PR #27 in every
+paired trial; all 16M main cases also beat stock on first use and repeats.
+The report preserves 1M first-use losses, near-parity current-version repeats,
+unique-key regressions against PR #27, and sparse-key limitations.
+
+The [PR #27 inner, semi and anti join comparison](polars-relational/m4-max-2026-11-07-join-modes.md)
 extends explicit Polars relational coverage using native unique-key lookup and
 host materialization. It compares ordered stock queries with complete first-use
 and repeat calls on both versions, including imports, CPU diagnostics and

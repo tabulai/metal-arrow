@@ -11,4 +11,6 @@ struct LookupBuffers {
 inline constexpr const char* duplicate_lookup_key = "left lookup requires unique build keys";
 LookupBuffers left_lookup_i64(ma_context*, const ChunkedView& probe, const ChunkedView& build,
                               bool nulls_equal, const ChunkedView* payload = nullptr);
+// Nonnullable Arrow Boolean values, packed in probe order; duplicate build keys are allowed.
+BufferPtr membership_i64(ma_context*, const ChunkedView& probe, const ChunkedView& build, bool nulls_equal);
 } // namespace ma::detail::gpu

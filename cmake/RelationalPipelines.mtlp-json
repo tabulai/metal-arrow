@@ -7,7 +7,9 @@
   "pipelines": {
     "compute_pipelines": [
       {"compute_function": "alias:metal_arrow#ma_lookup_build_dense"},
-      {"compute_function": "alias:metal_arrow#ma_star_i64_dense"}
+      {"compute_function": "alias:metal_arrow#ma_star_i64_dense"},
+      {"compute_function": "alias:metal_arrow#ma_membership_build_dense"},
+      {"compute_function": "alias:metal_arrow#ma_membership_probe"}
     ]
   }
 }

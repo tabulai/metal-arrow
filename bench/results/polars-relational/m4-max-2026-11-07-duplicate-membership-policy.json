@@ -1,0 +1,32 @@
+{
+  "scope": "Duplicate-tolerant semi/anti membership over one same-named Int64 key, with complete left-ordered Polars materialization",
+  "declared_before_candidate_timing": true,
+  "retention": "Semantic correctness, ownership, explicit unsupported/fallback behavior and compatibility; no automatic-routing or numerical speed gate",
+  "primary_blocks": 8,
+  "confirmation_blocks": 4,
+  "diagnostic_blocks": 3,
+  "primary_seed": 20270220,
+  "confirmation_seed": 20270221,
+  "schedule_seed": 20270222,
+  "versions": ["1.3.0", "1.44.2"],
+  "main": {"sizes": ["1M", "16M"], "nominal_duplicate_factor": 4, "domain": "dense", "nulls_equal": false},
+  "controls": [
+    {"sizes": ["1M", "16M"], "nominal_duplicate_factor": 4, "domain": "dense", "nulls_equal": true},
+    {"sizes": ["1M", "16M"], "nominal_duplicate_factor": 1, "domain": "dense", "nulls_equal": false},
+    {"sizes": ["1M"], "nominal_duplicate_factor": 16, "domain": "dense", "nulls_equal": false},
+    {"sizes": ["1M"], "nominal_duplicate_factor": 4, "domain": "sparse", "nulls_equal": false}
+  ],
+  "timed_arms": ["stock", "pr27_default", "candidate_default"],
+  "cpu_diagnostic": "Candidate execution=cpu on primary fixtures; same Metal-capable prepare_polars context, not a CPU-only startup comparison",
+  "first_repeat_per_worker": true,
+  "timed_worker_count": 528,
+  "timed_output_count": 1056,
+  "separate_replays": 16,
+  "replays": "Primary duplicate fixtures, both sizes/versions/modes, reference and candidate; expose native lookup/membership plus stock fallback and host filter outside authoritative timers",
+  "reference_commit": "a8f5f543f05b390e569e8a317d31e1b1f9b7664e",
+  "reference_semantics": "Exact PR27 public default execution includes attempted native unique lookup and stock fallback; forced GPU rejects duplicates and is not a timing comparator",
+  "candidate_semantics": "Default execution must use actual native GPU membership with no stock fallback; missing membership ABI is explicitly unsupported",
+  "timer": "Starts before importing prepare_polars; includes public startup, lazy join resolution, import/copies, native build/probe/wait, fallback if any, stable host filtering and complete output materialization",
+  "oracle": "Independent NumPy membership from actual surviving non-null right keys, with explicit null policy; full ordered column hashes/schema/null counts, checked against stock on both versions before timing",
+  "reporting": "All first/repeat/confirmation/control regressions, actual duplicate/distinct/null counts, matched wins and differences, separate native origin/artifact provenance; no hidden threshold or post-holdout tuning"
+}

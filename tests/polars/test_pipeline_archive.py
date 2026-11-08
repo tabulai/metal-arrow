@@ -50,7 +50,19 @@ with mp.prepare_dimension(dim) as prepared:
         assert_frame_equal(actual, expected, check_exact=True)
 assert_frame_equal(mp.fused_star_agg(fact, dim).sort("region_id", nulls_last=True), expected, check_exact=True)
 
-# These kernels have no entry in the two-pipeline relational archive.
+# New cores archive duplicate-membership build/probe pipelines too. Keep the
+# relocated old-library control on its previously supported operations.
+if hasattr(context.lib, "ma_chunked_membership_i64_with_options"):
+    members = pl.DataFrame({"customer_id": [0, 0, 2, None, None]}, schema={"customer_id": pl.Int64})
+    for nulls_equal in (False, True):
+        admitted = {0, 2, None} if nulls_equal else {0, 2}
+        matches = pl.Series([key in admitted for key in fact["customer_id"]], dtype=pl.Boolean)
+        for how, selection in (("semi", matches), ("anti", matches.not_())):
+            actual = mp.join(fact, members, on="customer_id", how=how,
+                             nulls_equal=nulls_equal, execution="gpu")
+            assert_frame_equal(actual, fact.filter(selection), check_exact=True)
+
+# These unrelated kernels have no entry in the relational archive.
 values = pl.Series("v", [None if i % 9 == 0 else i - 500 for i in range(1025)], dtype=pl.Int64)
 count = mp.count_where(values, None, ">", 17, execution="gpu")
 assert count == len(values.filter(values > 17))
