@@ -13,6 +13,8 @@
 // Membership reuses this layout, but dense index is a bitset and null_row_plus_one
 // is Boolean: build binds 1 build, 2 atomic uint bitset, 3 flags + any null;
 // probe binds 1 probe, 2 build, 3 bitset/sorted positions, 4 Boolean value bitmap.
+// Speculative dense probe binds 1 probe, 2 bitset, 3 completed build state,
+// 4 Boolean value bitmap; a range flag invalidates the private attempt.
 struct MALeftLookupParams {
     ma_u64 probe_rows;
     ma_u64 build_rows;

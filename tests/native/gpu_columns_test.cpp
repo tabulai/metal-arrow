@@ -1461,6 +1461,124 @@ void predicate_count_budget() {
     }
 }
 
+void membership_single_batch(ma_context* ctx) {
+    const auto run = [&](const std::vector<int64_t>& probe_values, const std::vector<int64_t>& build_values,
+                         const std::vector<uint8_t>& probe_valid, const std::vector<uint8_t>& build_valid,
+                         bool sparse) {
+        const auto initial = memory(ctx);
+        Fixture left("l", static_cast<int64_t>(probe_values.size()),
+                     {probe_valid.empty() ? nullptr : probe_valid.data(), probe_values.data()},
+                     probe_valid.empty() ? 0 : -1);
+        Fixture right("l", static_cast<int64_t>(build_values.size()),
+                      {build_valid.empty() ? nullptr : build_valid.data(), build_values.data()},
+                      build_valid.empty() ? 0 : -1);
+        Fixture empty("l", 0, {nullptr, nullptr});
+        auto* l = import(ctx, left);
+        auto* r = import(ctx, right);
+        auto* blank = import(ctx, empty);
+        auto* probe = chunked(ctx, l, {blank, l, blank});
+        auto* build = chunked(ctx, r, {blank, r, blank});
+        const auto valid = [](const std::vector<uint8_t>& mask, size_t row) {
+            return mask.empty() || (mask[row / 8] & (1u << (row % 8)));
+        };
+        for (uint32_t nulls_equal : {0u, 1u}) {
+            const ma_left_join_options options{sizeof(options), MA_ARROW_ABI_VERSION, nulls_equal, 0, {0, 0}};
+            std::vector<uint8_t> expected((probe_values.size() + 7) / 8);
+            for (size_t i = 0; i < probe_values.size(); ++i) {
+                for (size_t j = 0; j < build_values.size(); ++j) {
+                    const bool pv = valid(probe_valid, i), bv = valid(build_valid, j);
+                    if ((pv && bv && probe_values[i] == build_values[j]) || (!pv && !bv && nulls_equal)) {
+                        expected[i / 8] |= static_cast<uint8_t>(1u << (i % 8));
+                        break;
+                    }
+                }
+            }
+            ma_column *cpu = nullptr, *gpu = nullptr;
+            CHECK(ma_chunked_membership_i64_with_options(ctx, probe, build, &options, MA_EXECUTION_CPU, &cpu) == MA_OK);
+            const auto before = counters(ctx);
+            CHECK(ma_chunked_membership_i64_with_options(ctx, probe, build, &options, MA_EXECUTION_GPU, &gpu) == MA_OK);
+            const auto after = counters(ctx);
+            const auto commands = after.gpu_command_buffers - before.gpu_command_buffers;
+            const auto dispatches = after.gpu_dispatches - before.gpu_dispatches;
+            if (probe_values.empty()) CHECK(commands == 0 && dispatches == 0);
+            else if (!sparse) CHECK(commands == 1 && dispatches == (build_values.empty() ? 1u : 2u));
+            else CHECK(commands > 1 && dispatches > 2);
+            same_column(cpu, gpu);
+            {
+                Export out;
+                CHECK(ma_column_export(gpu, &out.array, &out.schema) == MA_OK);
+                CHECK(std::string_view(out.schema.format) == "b" && out.schema.flags == 0);
+                CHECK(out.array.null_count == 0 && out.array.offset == 0 && !out.array.buffers[0]);
+                same_bytes(out.array.buffers[1], expected.empty() ? nullptr : expected.data(), expected.size(), "membership bits and tail");
+            }
+            ma_column_release(cpu);
+            ma_column_release(gpu);
+            ++comparisons;
+        }
+        ma_chunked_release(probe);
+        ma_chunked_release(build);
+        for (auto* column : {l, r, blank}) ma_column_release(column);
+        CHECK(same_accounting(initial, memory(ctx)));
+    };
+    for (size_t rows : {0u, 1u, 7u, 8u, 9u, 31u, 32u, 33u, 255u, 256u, 257u}) {
+        std::vector<int64_t> probe(rows);
+        for (size_t i = 0; i < rows; ++i) probe[i] = static_cast<int64_t>(i % 11) - 1;
+        std::vector<uint8_t> pv((rows + 7) / 8, 0xff);
+        if (rows) pv[0] &= 0xfe;
+        // Invalid slots contain out-of-domain words; they must not trigger the
+        // sparse retry. Repeated nulls and repeated valid keys are both legal.
+        run(probe, {0, 2, 2, INT64_MIN, 4, INT64_MAX, 6, 6}, pv, {0xd7}, false);
+    }
+    run({0, 1, 2}, {}, {}, {}, false);
+    run({}, {INT64_MIN, INT64_MAX}, {}, {}, true);
+    run(std::vector<int64_t>(17, 999), std::vector<int64_t>(9, INT64_MIN), {0, 0, 0}, {0, 0}, false);
+    run({0, INT64_MIN, INT64_MAX, 7, INT64_MIN, 99, 2, 7, 0},
+        {INT64_MAX, INT64_MIN, INT64_MIN, 7, 7, 0, INT64_MAX}, {0xfe, 0xff}, {0xfe}, true);
+}
+
+void membership_batch_budget() {
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    for (bool sparse : {false, true}) {
+        bool saw_success = false, saw_failure = false, saw_retry_failure = false;
+        for (uint64_t extra = 0; extra <= 24; ++extra) {
+            auto* ctx = gpu_context(MA_BUFFER_METAL, page * (2 + extra));
+            std::vector<int64_t> p(257, sparse ? INT64_MIN : 2), b(65, sparse ? INT64_MIN : 2);
+            Fixture left("l", p.size(), {nullptr, p.data()}), right("l", b.size(), {nullptr, b.data()});
+            auto* l = import(ctx, left);
+            auto* r = import(ctx, right);
+            auto* probe = chunked(ctx, l, {l});
+            auto* build = chunked(ctx, r, {r});
+            const ma_left_join_options options{sizeof(options), MA_ARROW_ABI_VERSION, 0, 0, {0, 0}};
+            auto* const sentinel = reinterpret_cast<ma_column*>(uintptr_t{0x40});
+            auto* output = sentinel;
+            const auto before = memory(ctx);
+            const auto started = counters(ctx);
+            const auto status = ma_chunked_membership_i64_with_options(ctx, probe, build, &options, MA_EXECUTION_GPU, &output);
+            const auto commands = counters(ctx).gpu_command_buffers - started.gpu_command_buffers;
+            CHECK(status == MA_OK || status == MA_EOOM);
+            if (status == MA_OK) {
+                saw_success = true;
+                CHECK(output != sentinel);
+                if (!sparse) CHECK(commands == 1);
+                ma_column_release(output);
+            } else {
+                saw_failure = true;
+                CHECK(output == sentinel);
+                if (!sparse) CHECK(commands == 0); // every dense allocation precedes submission
+                if (sparse && commands) saw_retry_failure = true;
+            }
+            CHECK(same_accounting(before, memory(ctx)) && memory(ctx).scratch_bytes == 0);
+            ma_chunked_release(probe);
+            ma_chunked_release(build);
+            ma_column_release(l);
+            ma_column_release(r);
+            ma_context_release(ctx);
+        }
+        CHECK(saw_success && saw_failure);
+        if (sparse) CHECK(saw_retry_failure);
+    }
+}
+
 void steady_state(ma_context* ctx) {
     current = "steady state";
     Source values = fixed("g", 50000, 0.1);
@@ -1656,6 +1774,8 @@ int main() {
     filter_count_budget();
     scalar_predicate_count(ctx);
     predicate_count_budget();
+    membership_single_batch(ctx);
+    membership_batch_budget();
     large_integer_snapshot(ctx);
     immutable_integer_import();
     prepared_dimension_fork_guard(ctx);

@@ -31,10 +31,10 @@ class NativeMembershipTests(NativeSelectionCase):
         cls.lib.ma_context_execution_info.argtypes = [c.c_void_p, c.POINTER(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
 
-    def dispatches(self):
+    def execution_info(self):
         info = ExecutionInfo(c.sizeof(ExecutionInfo), 1)
         self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
-        return info.gpu_dispatches
+        return info
 
     def check_membership(self, probe, build):
         lhs = self.import_chunked(probe, pa.field("probe", pa.int64()))
@@ -46,12 +46,23 @@ class NativeMembershipTests(NativeSelectionCase):
             options = MembershipOptions(c.sizeof(MembershipOptions), 1, nulls_equal)
             for route in ((CPU, AUTO, GPU) if self.storage_kind == 2 else (CPU, AUTO)):
                 with self.subTest(nulls_equal=nulls_equal, route=route):
-                    before = self.dispatches()
+                    before = self.execution_info()
                     out = c.c_void_p(17)
                     self.ok(self.lib.ma_chunked_membership_i64_with_options(
                         self.context, lhs, rhs, c.byref(options), route, c.byref(out)))
                     self.columns.append(out.value)
-                    self.assertEqual(self.dispatches() > before, route == GPU and bool(len(probe)))
+                    after = self.execution_info()
+                    dispatched = after.gpu_dispatches - before.gpu_dispatches
+                    commands = after.gpu_command_buffers - before.gpu_command_buffers
+                    self.assertEqual(dispatched > 0, route == GPU and bool(len(probe)))
+                    if route == GPU:
+                        dense = all(key is None or 0 <= key < len(build) for key in build.to_pylist())
+                        if not len(probe):
+                            self.assertEqual((commands, dispatched), (0, 0))
+                        elif dense:
+                            self.assertEqual((commands, dispatched), (1, 2 if len(build) else 1))
+                        else:
+                            self.assertGreater(commands, 1)
                     result, field = self.export_array(out.value)
                     self.assertEqual(field, pa.field("", pa.bool_(), nullable=False))
                     self.assertEqual(result.to_pylist(), expected)

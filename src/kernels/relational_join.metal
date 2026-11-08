@@ -80,6 +80,30 @@ kernel void ma_membership_build_dense(constant MALeftLookupParams& p [[buffer(0)
     if (lane == 0 && group_flags) atomic_fetch_or_explicit(state, group_flags, memory_order_relaxed);
 }
 
+// Run after the dense build in the same serial command encoder. A range error
+// invalidates this private attempt; the host discards it and retries by sorting.
+// All lanes see the same completed state, so the early return is SIMD-uniform.
+kernel void ma_membership_probe_dense(constant MALeftLookupParams& p [[buffer(0)]],
+                                      device const MAChunk* probe [[buffer(1)]],
+                                      device const uint* present [[buffer(2)]],
+                                      device const uint* state [[buffer(3)]], device uchar* result [[buffer(4)]],
+                                      uint row [[thread_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    if (state[0] & MA_GPU_ERROR_RANGE) return;
+    bool matches = false;
+    if (row < p.probe_rows) {
+        device const MAChunk& chunk = probe[ma_find(probe, p.probe_chunks, row)];
+        const ulong local = row - chunk.first;
+        if (chunk.validity && !ma_bit(chunk.validity, local)) matches = state[1] != 0;
+        else {
+            const long key = ((device const long*)chunk.values)[local];
+            if (key >= 0 && ulong(key) < p.build_rows)
+                matches = (present[ulong(key) / 32] & (1u << (uint(key) % 32))) != 0;
+        }
+    }
+    const uint votes = uint(ulong(simd_ballot(matches)));
+    if ((lane % 8) == 0 && row < p.probe_rows) result[row / 8] = uchar(votes >> lane);
+}
+
 // One row per lane, with each group of eight lanes owning one whole output
 // byte. Inactive final lanes vote false, so Arrow tail bits are always zero.
 kernel void ma_membership_probe(constant MALeftLookupParams& p [[buffer(0)]],
