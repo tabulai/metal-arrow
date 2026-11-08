@@ -1,0 +1,2012 @@
+{
+  "audit_passed": true,
+  "audited_at_utc": "2026-11-08T20:53:35.037128+00:00",
+  "scope": "actual M4 Max;20cases;3reported engines plus separate historical controls",
+  "measured_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+  "fresh_m4_build": true,
+  "build_reused": false,
+  "host": {
+    "cpu": "Apple M4 Max",
+    "cpu_cores": 16,
+    "gpu_cores": 40,
+    "memory_bytes": 137438953472,
+    "macos": "26.6.2",
+    "graphics": {
+      "SPDisplaysDataType": [
+        {
+          "_name": "Apple M4 Max",
+          "spdisplays_mtlgpufamilysupport": "spdisplays_metal4",
+          "spdisplays_ndrvs": [
+            {
+              "_name": "Dell U4919DW",
+              "_spdisplays_display-product-id": "a109",
+              "_spdisplays_display-serial-number": "3034544c",
+              "_spdisplays_display-vendor-id": "10ac",
+              "_spdisplays_display-week": "18",
+              "_spdisplays_display-year": "2019",
+              "_spdisplays_displayID": "2",
+              "_spdisplays_pixels": "5120 x 1440",
+              "_spdisplays_resolution": "5120 x 1440 @ 60.00Hz",
+              "spdisplays_main": "spdisplays_yes",
+              "spdisplays_mirror": "spdisplays_off",
+              "spdisplays_online": "spdisplays_yes",
+              "spdisplays_pixelresolution": "5120 x 1440",
+              "spdisplays_resolution": "5120 x 1440 @ 60.00Hz",
+              "spdisplays_rotation": "spdisplays_supported"
+            }
+          ],
+          "spdisplays_vendor": "sppci_vendor_Apple",
+          "sppci_bus": "spdisplays_builtin",
+          "sppci_cores": "40",
+          "sppci_device_type": "spdisplays_gpu",
+          "sppci_model": "Apple M4 Max"
+        }
+      ]
+    }
+  },
+  "threads": 16,
+  "library_sha256": "919eeb406351b9604998840306dd959bbb9a17334aa66c263a4d26f1b2226698",
+  "metallib_sha256": "93c2189339cce279016b1e3b2bf31411a302404ea6a7c29372da20109b0b2783",
+  "reported_validations": 492,
+  "historical_validations": 136,
+  "total_validations": 628,
+  "timed_rounds": 144,
+  "case_wins_including_ties": {
+    "metal": 20,
+    "duckdb": 0,
+    "pyarrow": 0
+  },
+  "sole_fastest_rounds": {
+    "metal": 142,
+    "duckdb": 2,
+    "pyarrow": 0
+  },
+  "tied_case_medians": 0,
+  "tied_rounds": 0,
+  "metal_pairwise_wins": {
+    "duckdb": 142,
+    "pyarrow": 144
+  },
+  "source_sha256": "35ef1d374f886199240e2a512fcc58bac10368359029bfd4c0808b9b26fcdb86",
+  "qualification": {
+    "checks_sha256": "22ced77bdbeee7180d30c4e6fa3b6f58a54c35436bf9e453eb2883736e4772e6",
+    "runner_sha256": "3c9d58c284f51dadcfed41898779cfefeb1e8eaee4c11cee1ceebc55e0e0bdfa",
+    "completed_at_utc": "2026-11-08T20:44:31.239006+00:00",
+    "totals_by_role": {
+      "current": {
+        "tests_passed": 381,
+        "tests_skipped": 2,
+        "tests_failed": 0,
+        "tests_errors": 0
+      },
+      "historical_baseline": {
+        "tests_passed": 43,
+        "tests_skipped": 0,
+        "tests_failed": 0,
+        "tests_errors": 0
+      }
+    }
+  },
+  "run_sha256": "904a953a2660446a0bf7f64d5051c9348ba433912a9819eb4a7ba36aa4c020c3",
+  "audit_script_sha256": "0e79e2fda17d3c9f2c70a2f0e891d25ca318921adf656445a6f962e4561a5055",
+  "config_sha256": "d05df4ac2f50401b64007ca24709fbccb37b4f4fcadea4b16bb654f56f645c80",
+  "input_staging_sha256": "eccf1e8ff2087b3c3bbfe7c2845a5251c0df09245b8ebb95ad12980661815b2d",
+  "thread_port_manifest_sha256": "9a02017d666111f0fb4a7cca1f869fa34ed87145c4b4c159b06e0a552ce8a5db",
+  "large_file_policy": "All56 remote canonical payloads received full SHA-256 before timing and identical start/end stat guards. Offline audit checks canonical hash chains; no remote payload reread.",
+  "results": [
+    {
+      "case": "q1-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 2.286646,
+          "min": 2.140042,
+          "max": 2.436833
+        },
+        "duckdb": {
+          "median": 3.0273955,
+          "min": 2.965667,
+          "max": 3.318958
+        },
+        "pyarrow": {
+          "median": 19.0165205,
+          "min": 18.90075,
+          "max": 20.989458
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 30.256354,
+        "min": 29.988917,
+        "max": 31.995917
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 1.323945857819706,
+          "median_round_ratio": 1.3527544385392043,
+          "min_round_ratio": 1.2298750057964578,
+          "max_round_ratio": 1.4760576313369345
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 8.316337771565864,
+          "median_round_ratio": 8.31443793512451,
+          "min_round_ratio": 7.795757033822178,
+          "max_round_ratio": 9.80796545114535
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100,
+      "output_dtypes": {
+        "id1": "category",
+        "v1": "int64"
+      },
+      "input_imports": 2,
+      "input_snapshot_bytes": 50000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_time_ns": {
+          "min": 401875,
+          "max": 595124
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 8,
+          "max": 8
+        },
+        "host_wait_ns": {
+          "min": 921292,
+          "max": 1194792
+        },
+        "host_fill_bytes": {
+          "min": 117756,
+          "max": 117756
+        }
+      }
+    },
+    {
+      "case": "q2-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 4.606271,
+          "min": 4.45275,
+          "max": 4.896125
+        },
+        "duckdb": {
+          "median": 9.189729499999999,
+          "min": 9.036292,
+          "max": 9.44925
+        },
+        "pyarrow": {
+          "median": 22.4366035,
+          "min": 22.289459,
+          "max": 22.656583
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 4.606354,
+        "min": 4.275917,
+        "max": 5.315917
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 1.9950475124021143,
+          "median_round_ratio": 2.008521029951895,
+          "min_round_ratio": 1.8456007556996605,
+          "max_round_ratio": 2.0756560911832307
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 4.870882216873476,
+          "median_round_ratio": 4.891729052024815,
+          "min_round_ratio": 4.568544920728127,
+          "max_round_ratio": 5.042735612823536
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 10000,
+      "output_dtypes": {
+        "id1": "category",
+        "id2": "category",
+        "v1": "int64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 60000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_time_ns": {
+          "min": 2160750,
+          "max": 2900458
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 11,
+          "max": 11
+        },
+        "host_wait_ns": {
+          "min": 2584333,
+          "max": 3058209
+        },
+        "host_fill_bytes": {
+          "min": 242272,
+          "max": 242272
+        }
+      }
+    },
+    {
+      "case": "q3-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 36.9416455,
+          "min": 31.911792,
+          "max": 42.828625
+        },
+        "duckdb": {
+          "median": 71.222146,
+          "min": 70.407375,
+          "max": 74.895292
+        },
+        "pyarrow": {
+          "median": 54.5360625,
+          "min": 53.730625,
+          "max": 57.709458
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 59.9051665,
+        "min": 55.024583,
+        "max": 67.035833
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 1.9279635499723475,
+          "median_round_ratio": 2.0252416633096884,
+          "min_round_ratio": 1.6559466011341712,
+          "max_round_ratio": 2.206312168241759
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 1.4762759417416855,
+          "median_round_ratio": 1.5174321786456715,
+          "min_round_ratio": 1.254549381400874,
+          "max_round_ratio": 1.7696180919161333
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100000,
+      "output_dtypes": {
+        "id3": "category",
+        "v1": "int64",
+        "v3": "float64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 160000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 6,
+          "max": 6
+        },
+        "gpu_command_buffers": {
+          "min": 14,
+          "max": 14
+        },
+        "gpu_dispatches": {
+          "min": 37,
+          "max": 37
+        },
+        "gpu_time_ns": {
+          "min": 10716951,
+          "max": 22416077
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 33,
+          "max": 33
+        },
+        "host_wait_ns": {
+          "min": 16227332,
+          "max": 27320125
+        },
+        "host_fill_bytes": {
+          "min": 317584,
+          "max": 317584
+        }
+      }
+    },
+    {
+      "case": "q4-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 5.150062,
+          "min": 4.968417,
+          "max": 5.502542
+        },
+        "duckdb": {
+          "median": 7.0624579999999995,
+          "min": 7.018041,
+          "max": 7.546
+        },
+        "pyarrow": {
+          "median": 23.430853999999997,
+          "min": 22.864917,
+          "max": 24.08775
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 53.1595835,
+        "min": 46.801125,
+        "max": 54.741459
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 1.3713345586907495,
+          "median_round_ratio": 1.3786358941785868,
+          "min_round_ratio": 1.2843533043455189,
+          "max_round_ratio": 1.4887179210979502
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 4.54962561615763,
+          "median_round_ratio": 4.495913368374112,
+          "min_round_ratio": 4.25947825568619,
+          "max_round_ratio": 4.752168712420772
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100,
+      "output_dtypes": {
+        "id4": "int32",
+        "v1": "float64",
+        "v2": "float64",
+        "v3": "float64"
+      },
+      "input_imports": 4,
+      "input_snapshot_bytes": 200000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_time_ns": {
+          "min": 493041,
+          "max": 954041
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 7,
+          "max": 7
+        },
+        "host_wait_ns": {
+          "min": 1207917,
+          "max": 1642042
+        },
+        "host_fill_bytes": {
+          "min": 97792,
+          "max": 97792
+        }
+      }
+    },
+    {
+      "case": "q5-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 9.070229000000001,
+          "min": 7.610084,
+          "max": 13.261833
+        },
+        "duckdb": {
+          "median": 33.754479,
+          "min": 32.728542,
+          "max": 34.992292
+        },
+        "pyarrow": {
+          "median": 49.904354,
+          "min": 49.367375,
+          "max": 53.869292
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 53.6596245,
+        "min": 49.266917,
+        "max": 57.934541
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 3.7214583005566895,
+          "median_round_ratio": 3.6780002856705316,
+          "min_round_ratio": 2.4699011818351204,
+          "max_round_ratio": 4.598147931087226
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 5.50199493309375,
+          "median_round_ratio": 5.5490903861941945,
+          "min_round_ratio": 3.7383720636506284,
+          "max_round_ratio": 7.048225569210246
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100000,
+      "output_dtypes": {
+        "id6": "int32",
+        "v1": "int64",
+        "v2": "int64",
+        "v3": "float64"
+      },
+      "input_imports": 4,
+      "input_snapshot_bytes": 200000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 6,
+          "max": 6
+        },
+        "gpu_time_ns": {
+          "min": 2077749,
+          "max": 7742875
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 11,
+          "max": 11
+        },
+        "host_wait_ns": {
+          "min": 2681667,
+          "max": 8326375
+        },
+        "host_fill_bytes": {
+          "min": 4308184,
+          "max": 4308184
+        }
+      }
+    },
+    {
+      "case": "q6-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 24.4800835,
+          "min": 23.731666,
+          "max": 25.471166
+        },
+        "duckdb": {
+          "median": 40.224896,
+          "min": 38.884958,
+          "max": 43.497667
+        },
+        "pyarrow": {
+          "median": 147.2550415,
+          "min": 143.781916,
+          "max": 151.5965
+        }
+      },
+      "historical_before_stats_ms": null,
+      "timed_rounds": 6,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 1.643168251448162,
+          "median_round_ratio": 1.6406788586220429,
+          "min_round_ratio": 1.5461371890081514,
+          "max_round_ratio": 1.8033983485706555
+        },
+        "pyarrow": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 6.01529980483931,
+          "median_round_ratio": 5.9889038141755595,
+          "min_round_ratio": 5.720252461155489,
+          "max_round_ratio": 6.3879417483795695
+        }
+      },
+      "reported_validations": 21,
+      "historical_validations": 0,
+      "output_rows": 10000,
+      "output_dtypes": {
+        "id4": "int32",
+        "id5": "int32",
+        "v3_median": "float64",
+        "v3_std": "float64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 160000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 4,
+          "max": 4
+        },
+        "gpu_dispatches": {
+          "min": 13,
+          "max": 13
+        },
+        "gpu_time_ns": {
+          "min": 7993456,
+          "max": 8562248
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 18,
+          "max": 18
+        },
+        "host_wait_ns": {
+          "min": 9200417,
+          "max": 10334625
+        },
+        "host_fill_bytes": {
+          "min": 227608,
+          "max": 227608
+        }
+      }
+    },
+    {
+      "case": "q7-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 9.204687,
+          "min": 8.221,
+          "max": 10.164709
+        },
+        "duckdb": {
+          "median": 68.90725,
+          "min": 65.909291,
+          "max": 70.434
+        },
+        "pyarrow": {
+          "median": 49.1831665,
+          "min": 48.668791,
+          "max": 50.845125
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 9.211458,
+        "min": 7.686,
+        "max": 9.8375
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 7.486104633432946,
+          "median_round_ratio": 7.458845843591517,
+          "min_round_ratio": 6.731251135669502,
+          "max_round_ratio": 8.379439849166769
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 5.343274192810684,
+          "median_round_ratio": 5.343607163345437,
+          "min_round_ratio": 4.823203399133217,
+          "max_round_ratio": 6.13592738109719
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100000,
+      "output_dtypes": {
+        "id3": "category",
+        "range_v1_v2": "int64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 120000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_dispatches": {
+          "min": 6,
+          "max": 6
+        },
+        "gpu_time_ns": {
+          "min": 1057457,
+          "max": 3332082
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 13,
+          "max": 13
+        },
+        "host_wait_ns": {
+          "min": 2178959,
+          "max": 4073958
+        },
+        "host_fill_bytes": {
+          "min": 1340768,
+          "max": 1340768
+        }
+      }
+    },
+    {
+      "case": "q8-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 8.968083,
+          "min": 6.778375,
+          "max": 9.378584
+        },
+        "duckdb": {
+          "median": 44.1524165,
+          "min": 42.709584,
+          "max": 48.45125
+        },
+        "pyarrow": {
+          "median": 92.60487499999999,
+          "min": 90.187875,
+          "max": 95.3705
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 8.817958,
+        "min": 6.538875,
+        "max": 9.082917
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 4.923283660510279,
+          "median_round_ratio": 4.8771781554410065,
+          "min_round_ratio": 4.7216749351501255,
+          "max_round_ratio": 7.14791524517307
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 10.326050171480349,
+          "median_round_ratio": 10.367093581582154,
+          "min_round_ratio": 9.874478386076193,
+          "max_round_ratio": 13.618025411695282
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 200000,
+      "output_dtypes": {
+        "id6": "int32",
+        "v3": "float64"
+      },
+      "input_imports": 2,
+      "input_snapshot_bytes": 120000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_command_buffers": {
+          "min": 4,
+          "max": 4
+        },
+        "gpu_dispatches": {
+          "min": 10,
+          "max": 10
+        },
+        "gpu_time_ns": {
+          "min": 2371081,
+          "max": 4860248
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 17,
+          "max": 17
+        },
+        "host_wait_ns": {
+          "min": 4216417,
+          "max": 6705874
+        },
+        "host_fill_bytes": {
+          "min": 1795692,
+          "max": 1795692
+        }
+      }
+    },
+    {
+      "case": "q9-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 9.7745205,
+          "min": 6.191541,
+          "max": 12.703333
+        },
+        "duckdb": {
+          "median": 12.029958,
+          "min": 11.894166,
+          "max": 12.412417
+        },
+        "pyarrow": {
+          "median": 27.4705,
+          "min": 27.214791,
+          "max": 27.786375
+        }
+      },
+      "historical_before_stats_ms": null,
+      "timed_rounds": 6,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 4,
+        "duckdb": 2,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 4,
+          "ties": 0,
+          "ratio_of_medians": 1.2307466130947293,
+          "median_round_ratio": 1.2822272139108413,
+          "min_round_ratio": 0.9603684578630045,
+          "max_round_ratio": 1.9368091077810838
+        },
+        "pyarrow": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 2.8104191914068832,
+          "median_round_ratio": 2.918665543816535,
+          "min_round_ratio": 2.166114593705447,
+          "max_round_ratio": 4.39547941296036
+        }
+      },
+      "reported_validations": 21,
+      "historical_validations": 0,
+      "output_rows": 10000,
+      "output_dtypes": {
+        "id2": "category",
+        "id4": "int32",
+        "r2": "float64"
+      },
+      "input_imports": 4,
+      "input_snapshot_bytes": 130000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_time_ns": {
+          "min": 2756666,
+          "max": 9155000
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 8,
+          "max": 8
+        },
+        "host_wait_ns": {
+          "min": 3365583,
+          "max": 9736417
+        },
+        "host_fill_bytes": {
+          "min": 673472,
+          "max": 673472
+        }
+      }
+    },
+    {
+      "case": "q10-10m",
+      "stats_ms": {
+        "metal": {
+          "median": 95.2546665,
+          "min": 82.406875,
+          "max": 101.786084
+        },
+        "duckdb": {
+          "median": 196.9037295,
+          "min": 191.731917,
+          "max": 215.168
+        },
+        "pyarrow": {
+          "median": 603.523729,
+          "min": 589.24525,
+          "max": 621.931792
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 192.9129795,
+        "min": 181.14425,
+        "max": 211.914084
+      },
+      "timed_rounds": 4,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 4,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 4,
+          "ties": 0,
+          "ratio_of_medians": 2.067129482837463,
+          "median_round_ratio": 2.0705861588584926,
+          "min_round_ratio": 1.8836751495420534,
+          "max_round_ratio": 2.6110442848366717
+        },
+        "pyarrow": {
+          "wins": 4,
+          "ties": 0,
+          "ratio_of_medians": 6.335896719558616,
+          "median_round_ratio": 6.40797696791688,
+          "min_round_ratio": 5.901538449581592,
+          "max_round_ratio": 7.29057597439534
+        }
+      },
+      "reported_validations": 15,
+      "historical_validations": 5,
+      "output_rows": 10000000,
+      "output_dtypes": {
+        "id1": "category",
+        "id2": "category",
+        "id3": "category",
+        "id4": "int32",
+        "id5": "int32",
+        "id6": "int32",
+        "v3": "float64",
+        "count": "int64"
+      },
+      "input_imports": 7,
+      "input_snapshot_bytes": 260000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_dispatches": {
+          "min": 41,
+          "max": 41
+        },
+        "gpu_time_ns": {
+          "min": 18331208,
+          "max": 28303374
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 16,
+          "max": 16
+        },
+        "host_wait_ns": {
+          "min": 25129209,
+          "max": 33072249
+        },
+        "host_fill_bytes": {
+          "min": 135136,
+          "max": 135136
+        }
+      }
+    },
+    {
+      "case": "q1-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 9.381916499999999,
+          "min": 9.196666,
+          "max": 9.997041
+        },
+        "duckdb": {
+          "median": 21.155645999999997,
+          "min": 21.027,
+          "max": 26.314125
+        },
+        "pyarrow": {
+          "median": 181.0117705,
+          "min": 179.760458,
+          "max": 184.888958
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 296.2963125,
+        "min": 293.285333,
+        "max": 299.833625
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 2.2549386364715565,
+          "median_round_ratio": 2.2775284114687118,
+          "min_round_ratio": 2.1073527656833657,
+          "max_round_ratio": 2.8121769869815867
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 19.293688075352197,
+          "median_round_ratio": 19.394806240996196,
+          "min_round_ratio": 18.0141136762368,
+          "max_round_ratio": 19.697577596819364
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100,
+      "output_dtypes": {
+        "id1": "category",
+        "v1": "int64"
+      },
+      "input_imports": 2,
+      "input_snapshot_bytes": 500000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_time_ns": {
+          "min": 3631791,
+          "max": 4263750
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 8,
+          "max": 8
+        },
+        "host_wait_ns": {
+          "min": 4117542,
+          "max": 4823000
+        },
+        "host_fill_bytes": {
+          "min": 120700,
+          "max": 120700
+        }
+      }
+    },
+    {
+      "case": "q2-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 20.994729,
+          "min": 16.212917,
+          "max": 29.281875
+        },
+        "duckdb": {
+          "median": 71.2261875,
+          "min": 69.979208,
+          "max": 73.322291
+        },
+        "pyarrow": {
+          "median": 206.64154200000002,
+          "min": 203.210667,
+          "max": 208.714917
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 16.753917,
+        "min": 13.991209,
+        "max": 31.683417
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 3.3925747505481016,
+          "median_round_ratio": 3.4093929695553964,
+          "min_round_ratio": 2.5040162557896313,
+          "max_round_ratio": 4.408113296330327
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 9.842543907092109,
+          "median_round_ratio": 9.927847751554694,
+          "min_round_ratio": 7.114237322575826,
+          "max_round_ratio": 12.533874502657357
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 10000,
+      "output_dtypes": {
+        "id1": "category",
+        "id2": "category",
+        "v1": "int64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 600000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_time_ns": {
+          "min": 8602000,
+          "max": 21877249
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 11,
+          "max": 11
+        },
+        "host_wait_ns": {
+          "min": 9227459,
+          "max": 22074125
+        },
+        "host_fill_bytes": {
+          "min": 242528,
+          "max": 242528
+        }
+      }
+    },
+    {
+      "case": "q3-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 373.565792,
+          "min": 317.785916,
+          "max": 397.74475
+        },
+        "duckdb": {
+          "median": 800.103792,
+          "min": 786.319375,
+          "max": 916.419417
+        },
+        "pyarrow": {
+          "median": 1090.7714995000001,
+          "min": 1082.045333,
+          "max": 1118.115542
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 609.6031665,
+        "min": 587.903,
+        "max": 634.8585
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 2.1418015491097218,
+          "median_round_ratio": 2.19291576572094,
+          "min_round_ratio": 2.0244325437356494,
+          "max_round_ratio": 2.5152217318529626
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 2.9198912824973013,
+          "median_round_ratio": 2.9450365573501522,
+          "min_round_ratio": 2.773442955563838,
+          "max_round_ratio": 3.422698361496927
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 1000000,
+      "output_dtypes": {
+        "id3": "category",
+        "v1": "int64",
+        "v3": "float64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 1600000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 6,
+          "max": 6
+        },
+        "gpu_command_buffers": {
+          "min": 14,
+          "max": 14
+        },
+        "gpu_dispatches": {
+          "min": 37,
+          "max": 37
+        },
+        "gpu_time_ns": {
+          "min": 102881909,
+          "max": 119365369
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 33,
+          "max": 33
+        },
+        "host_wait_ns": {
+          "min": 143444209,
+          "max": 174445208
+        },
+        "host_fill_bytes": {
+          "min": 418840,
+          "max": 418840
+        }
+      }
+    },
+    {
+      "case": "q4-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 25.548917,
+          "min": 24.512958,
+          "max": 32.451333
+        },
+        "duckdb": {
+          "median": 59.357937500000006,
+          "min": 58.233292,
+          "max": 64.169
+        },
+        "pyarrow": {
+          "median": 227.4674165,
+          "min": 226.57025,
+          "max": 230.243167
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 417.538312,
+        "min": 402.951541,
+        "max": 423.673792
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 2.323305426214348,
+          "median_round_ratio": 2.308411195723246,
+          "min_round_ratio": 1.7962808492335278,
+          "max_round_ratio": 2.575249774426356
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 8.903211689951476,
+          "median_round_ratio": 8.869835333980923,
+          "min_round_ratio": 7.037854192306986,
+          "max_round_ratio": 9.35098285567984
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 100,
+      "output_dtypes": {
+        "id4": "int32",
+        "v1": "float64",
+        "v2": "float64",
+        "v3": "float64"
+      },
+      "input_imports": 4,
+      "input_snapshot_bytes": 2000000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_time_ns": {
+          "min": 2355083,
+          "max": 5464333
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 7,
+          "max": 7
+        },
+        "host_wait_ns": {
+          "min": 3064625,
+          "max": 11163167
+        },
+        "host_fill_bytes": {
+          "min": 142336,
+          "max": 142336
+        }
+      }
+    },
+    {
+      "case": "q5-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 131.587104,
+          "min": 72.189791,
+          "max": 160.834583
+        },
+        "duckdb": {
+          "median": 334.32156299999997,
+          "min": 325.933458,
+          "max": 346.894792
+        },
+        "pyarrow": {
+          "median": 933.1504585,
+          "min": 925.968625,
+          "max": 941.018958
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 510.23197949999997,
+        "min": 461.490209,
+        "max": 547.517
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 2.5406863806349893,
+          "median_round_ratio": 2.51633901726211,
+          "min_round_ratio": 2.0674616602823535,
+          "max_round_ratio": 4.733341255967897
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 7.091503879437911,
+          "median_round_ratio": 7.072147285252049,
+          "min_round_ratio": 5.797915054127382,
+          "max_round_ratio": 13.005804837418077
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 1000000,
+      "output_dtypes": {
+        "id6": "int32",
+        "v1": "int64",
+        "v2": "int64",
+        "v3": "float64"
+      },
+      "input_imports": 4,
+      "input_snapshot_bytes": 2000000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 6,
+          "max": 6
+        },
+        "gpu_time_ns": {
+          "min": 29581625,
+          "max": 45771958
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 11,
+          "max": 11
+        },
+        "host_wait_ns": {
+          "min": 30322459,
+          "max": 99187500
+        },
+        "host_fill_bytes": {
+          "min": 33681712,
+          "max": 33681712
+        }
+      }
+    },
+    {
+      "case": "q6-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 199.136042,
+          "min": 162.273333,
+          "max": 205.388375
+        },
+        "duckdb": {
+          "median": 375.1805205,
+          "min": 363.40275,
+          "max": 398.839166
+        },
+        "pyarrow": {
+          "median": 1225.9100415,
+          "min": 1215.726041,
+          "max": 1324.008667
+        }
+      },
+      "historical_before_stats_ms": null,
+      "timed_rounds": 6,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 1.8840412651166383,
+          "median_round_ratio": 1.89405508103493,
+          "min_round_ratio": 1.786321399012345,
+          "max_round_ratio": 2.3028452555417718
+        },
+        "pyarrow": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 6.156143454433026,
+          "median_round_ratio": 6.404630430603737,
+          "min_round_ratio": 5.965632587530818,
+          "max_round_ratio": 7.5332646245702
+        }
+      },
+      "reported_validations": 21,
+      "historical_validations": 0,
+      "output_rows": 10000,
+      "output_dtypes": {
+        "id4": "int32",
+        "id5": "int32",
+        "v3_median": "float64",
+        "v3_std": "float64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 1600000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 4,
+          "max": 4
+        },
+        "gpu_dispatches": {
+          "min": 13,
+          "max": 13
+        },
+        "gpu_time_ns": {
+          "min": 43274123,
+          "max": 50370664
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 18,
+          "max": 18
+        },
+        "host_wait_ns": {
+          "min": 50498251,
+          "max": 86578291
+        },
+        "host_fill_bytes": {
+          "min": 268144,
+          "max": 268144
+        }
+      }
+    },
+    {
+      "case": "q7-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 100.3085625,
+          "min": 79.138917,
+          "max": 106.65725
+        },
+        "duckdb": {
+          "median": 773.579479,
+          "min": 763.760625,
+          "max": 831.471167
+        },
+        "pyarrow": {
+          "median": 1029.5026874999999,
+          "min": 1022.591333,
+          "max": 1037.690542
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 104.295,
+        "min": 83.353542,
+        "max": 108.929417
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 7.711998454768007,
+          "median_round_ratio": 7.889879091791926,
+          "min_round_ratio": 7.243876220322575,
+          "max_round_ratio": 9.650885480275146
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 10.263358000968262,
+          "median_round_ratio": 10.261552262499746,
+          "min_round_ratio": 9.61474034175116,
+          "max_round_ratio": 13.02850678383683
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 1000000,
+      "output_dtypes": {
+        "id3": "category",
+        "range_v1_v2": "int64"
+      },
+      "input_imports": 3,
+      "input_snapshot_bytes": 1200000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_dispatches": {
+          "min": 6,
+          "max": 6
+        },
+        "gpu_time_ns": {
+          "min": 9588833,
+          "max": 22268374
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 13,
+          "max": 13
+        },
+        "host_wait_ns": {
+          "min": 13311583,
+          "max": 33592791
+        },
+        "host_fill_bytes": {
+          "min": 12179048,
+          "max": 12179048
+        }
+      }
+    },
+    {
+      "case": "q8-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 60.297478999999996,
+          "min": 37.166959,
+          "max": 73.049667
+        },
+        "duckdb": {
+          "median": 517.5224579999999,
+          "min": 513.2545,
+          "max": 530.751417
+        },
+        "pyarrow": {
+          "median": 1573.8821665,
+          "min": 1562.21775,
+          "max": 1589.317875
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 60.565771,
+        "min": 35.744958,
+        "max": 73.114708
+      },
+      "timed_rounds": 8,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 8,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 8.582820817434174,
+          "median_round_ratio": 8.709900452295177,
+          "min_round_ratio": 7.088108396168322,
+          "max_round_ratio": 13.809429498926722
+        },
+        "pyarrow": {
+          "wins": 8,
+          "ties": 0,
+          "ratio_of_medians": 26.101956376982198,
+          "median_round_ratio": 26.315674500651106,
+          "min_round_ratio": 21.38569296968869,
+          "max_round_ratio": 42.27690624352668
+        }
+      },
+      "reported_validations": 27,
+      "historical_validations": 9,
+      "output_rows": 2000000,
+      "output_dtypes": {
+        "id6": "int32",
+        "v3": "float64"
+      },
+      "input_imports": 2,
+      "input_snapshot_bytes": 1200000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_command_buffers": {
+          "min": 4,
+          "max": 4
+        },
+        "gpu_dispatches": {
+          "min": 10,
+          "max": 10
+        },
+        "gpu_time_ns": {
+          "min": 18888039,
+          "max": 30986165
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 17,
+          "max": 17
+        },
+        "host_wait_ns": {
+          "min": 20751458,
+          "max": 45241458
+        },
+        "host_fill_bytes": {
+          "min": 16204180,
+          "max": 16204180
+        }
+      }
+    },
+    {
+      "case": "q9-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 44.5227295,
+          "min": 31.760083,
+          "max": 50.254625
+        },
+        "duckdb": {
+          "median": 110.9991875,
+          "min": 107.271708,
+          "max": 112.849416
+        },
+        "pyarrow": {
+          "median": 257.0408125,
+          "min": 252.59375,
+          "max": 261.343917
+        }
+      },
+      "historical_before_stats_ms": null,
+      "timed_rounds": 6,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 6,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 2.493090355118502,
+          "median_round_ratio": 2.4582352374605856,
+          "min_round_ratio": 2.2335100301713524,
+          "max_round_ratio": 3.4764347029150144
+        },
+        "pyarrow": {
+          "wins": 6,
+          "ties": 0,
+          "ratio_of_medians": 5.773249200725666,
+          "median_round_ratio": 5.731092908373361,
+          "min_round_ratio": 5.136326576907101,
+          "max_round_ratio": 8.22869124743786
+        }
+      },
+      "reported_validations": 21,
+      "historical_validations": 0,
+      "output_rows": 10000,
+      "output_dtypes": {
+        "id2": "category",
+        "id4": "int32",
+        "r2": "float64"
+      },
+      "input_imports": 4,
+      "input_snapshot_bytes": 1300000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_dispatches": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_time_ns": {
+          "min": 18872041,
+          "max": 37204249
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 8,
+          "max": 8
+        },
+        "host_wait_ns": {
+          "min": 19611375,
+          "max": 37792542
+        },
+        "host_fill_bytes": {
+          "min": 687680,
+          "max": 687680
+        }
+      }
+    },
+    {
+      "case": "q10-100m",
+      "stats_ms": {
+        "metal": {
+          "median": 909.949083,
+          "min": 796.277333,
+          "max": 1311.406666
+        },
+        "duckdb": {
+          "median": 1888.6865415,
+          "min": 1788.52625,
+          "max": 1973.116875
+        },
+        "pyarrow": {
+          "median": 7361.9373125,
+          "min": 7103.856,
+          "max": 8408.920375
+        }
+      },
+      "historical_before_stats_ms": {
+        "median": 2459.843958,
+        "min": 2438.953084,
+        "max": 3316.717041
+      },
+      "timed_rounds": 4,
+      "case_winners": [
+        "metal"
+      ],
+      "sole_fastest_rounds": {
+        "metal": 4,
+        "duckdb": 0,
+        "pyarrow": 0
+      },
+      "peer_comparison": {
+        "duckdb": {
+          "wins": 4,
+          "ties": 0,
+          "ratio_of_medians": 2.0755958512241284,
+          "median_round_ratio": 2.0755828775963203,
+          "min_round_ratio": 1.5045804830459812,
+          "max_round_ratio": 2.246109710622643
+        },
+        "pyarrow": {
+          "wins": 4,
+          "ties": 0,
+          "ratio_of_medians": 8.090493688095734,
+          "median_round_ratio": 8.027591733281128,
+          "min_round_ratio": 5.50871361058035,
+          "max_round_ratio": 10.56029102739761
+        }
+      },
+      "reported_validations": 15,
+      "historical_validations": 5,
+      "output_rows": 100000000,
+      "output_dtypes": {
+        "id1": "category",
+        "id2": "category",
+        "id3": "category",
+        "id4": "int32",
+        "id5": "int32",
+        "id6": "int32",
+        "v3": "float64",
+        "count": "int64"
+      },
+      "input_imports": 7,
+      "input_snapshot_bytes": 2600000000,
+      "native_counter_ranges": {
+        "gpu_operations": {
+          "min": 1,
+          "max": 1
+        },
+        "gpu_command_buffers": {
+          "min": 2,
+          "max": 2
+        },
+        "gpu_dispatches": {
+          "min": 31,
+          "max": 31
+        },
+        "gpu_time_ns": {
+          "min": 118947874,
+          "max": 126615499
+        },
+        "native_allocations": {
+          "min": 0,
+          "max": 0
+        },
+        "cached_reuses": {
+          "min": 16,
+          "max": 16
+        },
+        "host_wait_ns": {
+          "min": 170372834,
+          "max": 202193291
+        },
+        "host_fill_bytes": {
+          "min": 198456,
+          "max": 198456
+        }
+      }
+    }
+  ]
+}

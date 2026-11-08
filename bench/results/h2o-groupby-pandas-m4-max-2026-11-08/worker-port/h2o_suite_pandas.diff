@@ -1,0 +1,28 @@
+--- h2o_suite_pandas.original.py
++++ h2o_suite_pandas.executed.py
+@@ -268,7 +268,7 @@
+         parser.error("Choose an output path separate from the source evidence")
+     args.out.parent.mkdir(parents=True, exist_ok=True)
+     setup = {}
+-    pa.set_cpu_count(20)
++    pa.set_cpu_count(16)
+     pkgs = {"before": before, "candidate": ma}
+     for arm, lib in (("before", baseline_lib), ("candidate", candidate_lib)):
+         os.environ["MA_LIBRARY"] = str(lib)
+@@ -312,13 +312,13 @@
+         old, legacy = historical_adapter(baseline, baseline_lib, before.get_context(), frame, q)
+         route = "previous raw-buffer MetalGroupby composition on projected columns"
+     sql = duck_sql(q)
+-    setup["duckdb_connect_ms"], con = timed(lambda: duckdb.connect(":memory:", config={"threads": "20"}))
++    setup["duckdb_connect_ms"], con = timed(lambda: duckdb.connect(":memory:", config={"threads": "16"}))
+     try:
+         setup["duckdb_register_ms"], _ = timed(lambda: con.register("h2o", frame))
+         threads = con.execute("SELECT current_setting('threads')").fetchone()[0]
+         plan = "\n".join(r[1] for r in con.execute("EXPLAIN " + sql).fetchall())
+-        if threads != 20 or "PANDAS_SCAN" not in plan:
+-            raise ValueError("Expected a 20-thread DuckDB pandas scan")
++        if threads != 16 or "PANDAS_SCAN" not in plan:
++            raise ValueError("Expected a 16-thread DuckDB pandas scan")
+         calls = {"before": old, "candidate": public_call(ma, q, frame),
+                  "duckdb": lambda: con.execute(sql).df(), "pyarrow": arrow_call(q, frame)}
+         report = {"query": q, "tier": args.tier, "input": str(path), "input_sha256": receipt["input_sha256"],

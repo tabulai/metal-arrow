@@ -1,0 +1,11 @@
+--- h2o_q9_pandas.original.py
++++ h2o_q9_pandas.executed.py
+@@ -225,7 +225,7 @@
+         setup["duckdb_register_ms"], _ = timed(lambda: con.register("h2o_q9", frame))
+         plan = "\n".join(row[1] for row in con.execute("EXPLAIN " + SQL).fetchall())
+         if con.execute("SELECT current_setting('threads')").fetchone()[0] != THREADS or "PANDAS_SCAN" not in plan:
+-            raise AssertionError("Expected 20-thread DuckDB query on the registered pandas frame")
++            raise AssertionError("Expected 16-thread DuckDB query on the registered pandas frame")
+         report["duckdb_plan"] = plan
+         calls = {"metal": lambda: ma.group_corr_squared(frame, KEYS, "v1", "v2", result_name="r2",
+                                                         execution="gpu", output="pandas"),

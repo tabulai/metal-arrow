@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="45"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="18"
+	timestamp="2026-11-08T15:42:14"
+	>
+	<testcase name="descriptor_contract" classname="descriptor_contract" time="0.130451" status="run">
+		<properties/>
+		<system-out>S0 C ABI, range, ownership and overflow checks passed (no Metal)
+</system-out>
+	</testcase>
+	<testcase name="c_header" classname="c_header" time="0.130413" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="pipeline_cache" classname="pipeline_cache" time="0.225917" status="run">
+		<properties/>
+		<system-out>Pipeline cache allocation failure, ownership transfer and concurrent duplicate checks passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_c_api" classname="arrow_c_api" time="0.281501" status="run">
+		<properties/>
+		<system-out>Arrow C header, import/export and relocated ownership passed
+</system-out>
+	</testcase>
+	<testcase name="storage" classname="storage" time="0.24813" status="run">
+		<properties/>
+		<system-out>S1 immutable CPU storage, retained aliases, admission, rollback, callbacks and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="cpu_primitives" classname="cpu_primitives" time="0.154793" status="run">
+		<properties/>
+		<system-out>Native CPU checked scan, fixed-width take and bitmap helper checks passed (no Metal)
+</system-out>
+	</testcase>
+	<testcase name="shared_metal_storage" classname="shared_metal_storage" time="0.183351" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:15.353 ma_metal_storage_test[83962:209738604] Metal API Validation Enabled
+S1 owned Metal storage, retained views, concurrency, fork guards and rollback passed
+</system-out>
+	</testcase>
+	<testcase name="cpu_primitives_shared_storage" classname="cpu_primitives_shared_storage" time="0.023964" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:15.388 ma_cpu_test[83966:209738616] Metal API Validation Enabled
+Native CPU primitives over ready shared Metal buffers passed
+</system-out>
+	</testcase>
+	<testcase name="runtime_c_api" classname="runtime_c_api" time="0.160168" status="run">
+		<properties/>
+		<system-out>S1 C API, ownership, accounting and failure outputs passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_schema" classname="arrow_schema" time="0.157695" status="run">
+		<properties/>
+		<system-out>Native Arrow schema cloning, exact metadata, layouts, bounds and moved ownership passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_column" classname="arrow_column" time="0.141842" status="run">
+		<properties/>
+		<system-out>Native Arrow column snapshots, offsets, nested ownership, failures and admission passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_stream" classname="arrow_stream" time="0.217822" status="run">
+		<properties/>
+		<system-out>S1 chunk collections and Arrow streams: ownership, empties, bounds, rollback and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_selection" classname="arrow_selection" time="0.243785" status="run">
+		<properties/>
+		<system-out>Native Arrow take/filter payloads, dictionaries, limits, chunks, threads, randomized nesting and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_table" classname="arrow_table" time="0.299122" status="run">
+		<properties/>
+		<system-out>Native tables: aligned ranges, zero-copy batches, stream import, selection, coalescing, limits and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="sort" classname="sort" time="0.182433" status="run">
+		<properties/>
+		<system-out>Native stable sorts, multi-key tables, dictionary ranks, raw pairs, inversion and limits passed
+</system-out>
+	</testcase>
+	<testcase name="encode" classname="encode" time="0.192224" status="run">
+		<properties/>
+		<system-out>Native factorization, dictionary encode/decode, tables, metadata and limits passed
+</system-out>
+	</testcase>
+	<testcase name="buffer_cache" classname="buffer_cache" time="0.143487" status="run">
+		<properties/>
+		<system-out>CPU storage never caches buffers; poison stays invisible to complete producers
+</system-out>
+	</testcase>
+	<testcase name="construction" classname="construction" time="0.301869" status="run">
+		<properties/>
+		<system-out>construction routes: 971 comparisons (CPU; forced GPU refused)
+</system-out>
+	</testcase>
+	<testcase name="construction_shared_storage" classname="construction_shared_storage" time="0.849844" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:17.456 ma_construction_test[83987:209738731] Metal API Validation Enabled
+budget sweeps: admitted at 557056 (CPU) / 720896 (GPU) bytes above the inputs for CSR, 655360 / 720896 for sort positions
+construction routes: 995 comparisons (CPU and forced GPU)
+</system-out>
+	</testcase>
+	<testcase name="construction_validated" classname="construction_validated" time="0.870018" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:18.306 ma_construction_test[83989:209738749] Metal API Validation Enabled
+2026-11-08 15:42:18.306 ma_construction_test[83989:209738749] Metal GPU Validation Enabled
+budget sweeps: admitted at 557056 (CPU) / 720896 (GPU) bytes above the inputs for CSR, 655360 / 720896 for sort positions
+construction routes: 995 comparisons (CPU and forced GPU)
+</system-out>
+	</testcase>
+	<testcase name="metal_cache_policy" classname="metal_cache_policy" time="0.198454" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:19.344 ma_metal_cache_policy_test[83990:209738757] Metal API Validation Enabled
+owned Metal discarded page flags: 0 0 0 0 0 0 0 0; decision=0
+owned Metal CPU-touched page flags: 13 13 13 13 13 13 13 13; decision=0
+Cached Metal page policy, geometry and backend guards passed
+</system-out>
+	</testcase>
+	<testcase name="metal_cache_policy_validated" classname="metal_cache_policy_validated" time="0.0328744" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:19.377 ma_metal_cache_policy_test[83992:209738763] Metal API Validation Enabled
+2026-11-08 15:42:19.377 ma_metal_cache_policy_test[83992:209738763] Metal GPU Validation Enabled
+owned Metal discarded page flags: 0 0 0 0 0 0 0 0; decision=0
+owned Metal CPU-touched page flags: 13 13 13 13 13 13 13 13; decision=0
+Cached Metal page policy, geometry and backend guards passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_selection_poisoned" classname="arrow_selection_poisoned" time="0.0921915" status="run">
+		<properties/>
+		<system-out>Native Arrow take/filter payloads, dictionaries, limits, chunks, threads, randomized nesting and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_table_poisoned" classname="arrow_table_poisoned" time="0.154862" status="run">
+		<properties/>
+		<system-out>Native tables: aligned ranges, zero-copy batches, stream import, selection, coalescing, limits and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="encode_poisoned" classname="encode_poisoned" time="0.0322442" status="run">
+		<properties/>
+		<system-out>Native factorization, dictionary encode/decode, tables, metadata and limits passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_columns_shared_storage" classname="arrow_columns_shared_storage" time="0.021723" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:19.687 ma_arrow_column_test[84000:209738783] Metal API Validation Enabled
+Native Arrow column snapshots, offsets, nested ownership, failures and admission passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_selection_shared_storage" classname="arrow_selection_shared_storage" time="0.677937" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:19.709 ma_arrow_selection_test[84002:209738790] Metal API Validation Enabled
+Native Arrow take/filter payloads, dictionaries, limits, chunks, threads, randomized nesting and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="arrow_tables_shared_storage" classname="arrow_tables_shared_storage" time="0.166086" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:20.388 ma_arrow_table_test[84005:209738825] Metal API Validation Enabled
+Native tables: aligned ranges, zero-copy batches, stream import, selection, coalescing, limits and fork guards passed
+</system-out>
+	</testcase>
+	<testcase name="sort_shared_storage" classname="sort_shared_storage" time="0.111222" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:20.554 ma_sort_test[84008:209738842] Metal API Validation Enabled
+Native stable sorts, multi-key tables, dictionary ranks, raw pairs, inversion and limits passed
+</system-out>
+	</testcase>
+	<testcase name="encode_shared_storage" classname="encode_shared_storage" time="0.0485481" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:20.666 ma_encode_test[84011:209738854] Metal API Validation Enabled
+Native factorization, dictionary encode/decode, tables, metadata and limits passed
+</system-out>
+	</testcase>
+	<testcase name="buffer_cache_shared_storage" classname="buffer_cache_shared_storage" time="0.0337748" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:20.714 ma_buffer_cache_test[84013:209738859] Metal API Validation Enabled
+Metal buffer cache reuse, re-initialization, accounting, eviction and lifetime checks passed
+</system-out>
+	</testcase>
+	<testcase name="gpu_primitives" classname="gpu_primitives" time="1.66413" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:20.937 ma_gpu_test[84015:209738871] Metal API Validation Enabled
+Forced-GPU primitives matched the native CPU routes in 1162 comparisons
+</system-out>
+	</testcase>
+	<testcase name="gpu_primitives_validated" classname="gpu_primitives_validated" time="1.77796" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:22.414 ma_gpu_test[84021:209738939] Metal API Validation Enabled
+2026-11-08 15:42:22.415 ma_gpu_test[84021:209738939] Metal GPU Validation Enabled
+Forced-GPU primitives matched the native CPU routes in 1162 comparisons
+</system-out>
+	</testcase>
+	<testcase name="gpu_columns" classname="gpu_columns" time="2.11366" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:24.366 ma_gpu_columns_test[84025:209739017] Metal API Validation Enabled
+Column GPU routes matched the native CPU routes in 2873 comparisons
+</system-out>
+	</testcase>
+	<testcase name="gpu_columns_validated" classname="gpu_columns_validated" time="2.68988" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:26.306 ma_gpu_columns_test[84027:209739044] Metal API Validation Enabled
+2026-11-08 15:42:26.306 ma_gpu_columns_test[84027:209739044] Metal GPU Validation Enabled
+Column GPU routes matched the native CPU routes in 2873 comparisons
+</system-out>
+	</testcase>
+	<testcase name="batch_guards" classname="batch_guards" time="0.269759" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:29.222 ma_batch_guard_test[84029:209739081] Metal API Validation Enabled
+batch guards: limits enforced before encoding
+</system-out>
+	</testcase>
+	<testcase name="batch_guards_validated" classname="batch_guards_validated" time="0.0348929" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:29.267 ma_batch_guard_test[84030:209739086] Metal API Validation Enabled
+2026-11-08 15:42:29.267 ma_batch_guard_test[84030:209739086] Metal GPU Validation Enabled
+batch guards: limits enforced before encoding
+</system-out>
+	</testcase>
+	<testcase name="abi_layout" classname="abi_layout" time="0.1399" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="abi_conformance" classname="abi_conformance" time="0.263918" status="run">
+		<properties/>
+		<system-out>ABI conformance: 495 probes in 1241 calls matched today's struct statuses
+</system-out>
+	</testcase>
+	<testcase name="kernel_inventory" classname="kernel_inventory" time="1.22012" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:29.850 ma_kernel_inventory_test[84034:209739100] Metal API Validation Enabled
+kernel inventory: 240 kernels; largest static threadgroup memory 9216 bytes (ma_radix_scatter_k8_v8)
+</system-out>
+	</testcase>
+	<testcase name="kernel_inventory_rejects_name" classname="kernel_inventory_rejects_name" time="0.0528287" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:30.925 ma_kernel_inventory_test[84036:209739118] Metal API Validation Enabled
+kernel inventory: ma_inventory_large_threadgroup: static threadgroup memory 20480 bytes exceeds 16384
+kernel inventory: inventory_unprefixed: name lacks the ma_ prefix
+kernel inventory: 2 kernels; largest static threadgroup memory 20480 bytes (ma_inventory_large_threadgroup)
+</system-out>
+	</testcase>
+	<testcase name="kernel_inventory_rejects_memory" classname="kernel_inventory_rejects_memory" time="0.0221167" status="run">
+		<properties/>
+		<system-out>2026-11-08 15:42:30.978 ma_kernel_inventory_test[84038:209739129] Metal API Validation Enabled
+kernel inventory: ma_inventory_large_threadgroup: static threadgroup memory 20480 bytes exceeds 16384
+kernel inventory: inventory_unprefixed: name lacks the ma_ prefix
+kernel inventory: 2 kernels; largest static threadgroup memory 20480 bytes (ma_inventory_large_threadgroup)
+</system-out>
+	</testcase>
+	<testcase name="batch_params_not_multiple_of_8" classname="batch_params_not_multiple_of_8" time="0.366466" status="run">
+		<properties/>
+		<system-out>In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/tests/native/batch_params_misuse.cpp:7:
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/gpu_support.hpp:3:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/metal_compute.hpp:73:23: error: static assertion failed due to requirement 'sizeof((anonymous namespace)::Params) % 8 == 0': kernel parameter structs are a multiple of 8 bytes
+   73 |         static_assert(sizeof(Params) % 8 == 0, "kernel parameter structs are a multiple of 8 bytes");
+      |                       ^~~~~~~~~~~~~~~~~~~~~~~
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/metal_compute.hpp:54:9: note: in instantiation of function template specialization 'ma::detail::gpu::Batch::check_params&lt;(anonymous namespace)::Params&gt;' requested here
+   54 |         check_params&lt;Params&gt;();
+      |         ^
+/Users/tunguz/Programming/metal-arrow/.build/h2...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="batch_params_not_trivially_copyable" classname="batch_params_not_trivially_copyable" time="0.365582" status="run">
+		<properties/>
+		<system-out>In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/tests/native/batch_params_misuse.cpp:7:
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/gpu_support.hpp:3:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/metal_compute.hpp:72:23: error: static assertion failed due to requirement 'std::is_trivially_copyable_v&lt;(anonymous namespace)::Params&gt;': kernel parameters are copied with setBytes
+   72 |         static_assert(std::is_trivially_copyable_v&lt;Params&gt;, "kernel parameters are copied with setBytes");
+      |                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/metal_compute.hpp:54:9: note: in instantiation of function template specialization 'ma::detail::gpu::Batch::check_params&lt;(anonymous namespace)::Params&gt;' requested here
+   54 |         check_params&lt;Params&gt;();
+      |         ^
+/Users/tunguz/Programmin...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="batch_params_over_4_kib" classname="batch_params_over_4_kib" time="0.367076" status="run">
+		<properties/>
+		<system-out>In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/tests/native/batch_params_misuse.cpp:7:
+In file included from /Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/gpu_support.hpp:3:
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/metal_compute.hpp:74:23: error: static assertion failed due to requirement 'sizeof((anonymous namespace)::Params) &lt;= max_params_bytes': setBytes takes at most 4 KiB
+   74 |         static_assert(sizeof(Params) &lt;= max_params_bytes, "setBytes takes at most 4 KiB");
+      |                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/src/runtime/metal_compute.hpp:54:9: note: in instantiation of function template specialization 'ma::detail::gpu::Batch::check_params&lt;(anonymous namespace)::Params&gt;' requested here
+   54 |         check_params&lt;Params&gt;();
+      |         ^
+/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+</testsuite>

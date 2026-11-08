@@ -1,0 +1,307 @@
+{
+  "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+  "baseline_commit": "540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89",
+  "fresh_build": true,
+  "passed": true,
+  "started_at_utc": "2026-11-08T20:41:54.974948+00:00",
+  "checks": [
+    {
+      "id": "ctest-metal",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/ctest",
+        "--test-dir",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal",
+        "--output-on-failure",
+        "-j",
+        "1",
+        "--output-junit",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/qualification/current-ctest.xml"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08",
+      "environment": {
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08:/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/python:/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/tests/s1",
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "MTL_DEBUG_LAYER": "1",
+        "MA_MEMORY_LIMIT": "51539607552",
+        "POLARS_MAX_THREADS": "20"
+      },
+      "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+      "role": "current",
+      "started_at_utc": "2026-11-08T20:42:13.230898+00:00",
+      "log": "ctest-metal.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:42:32.095535+00:00",
+      "elapsed_seconds": 18.86470266710967,
+      "log_sha256": "e9864e27d2ec6f86ea1d08e7817388b24f1186475b6cf42892c514c1967c7ea7",
+      "tests_run": 45,
+      "tests_skipped": 0,
+      "tests_failed": 0,
+      "tests_errors": 0,
+      "tests_passed": 45,
+      "junit": "current-ctest.xml",
+      "junit_sha256": "7609a9394bfa11471d84218f27de2cd4240cb43bc2b2b1728911471f062f3337"
+    },
+    {
+      "id": "s1-metal",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/python",
+        "-B",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/qualification/unittest_worker.py",
+        "--unittest-worker",
+        "--root",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08",
+        "--commit",
+        "2b931173d73b14ff437ff680ba8146436f4524f3",
+        "--library",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+        "--library-sha256",
+        "919eeb406351b9604998840306dd959bbb9a17334aa66c263a4d26f1b2226698",
+        "--kind",
+        "metal",
+        "--writable",
+        "yes",
+        "--discover",
+        "tests/s1"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08",
+      "environment": {
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08:/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/python:/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/tests/s1",
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "MTL_DEBUG_LAYER": "1",
+        "MA_MEMORY_LIMIT": "51539607552",
+        "POLARS_MAX_THREADS": "20"
+      },
+      "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+      "role": "current",
+      "started_at_utc": "2026-11-08T20:43:54.862279+00:00",
+      "log": "s1-metal.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:44:05.880138+00:00",
+      "elapsed_seconds": 11.017903457861394,
+      "log_sha256": "0e6ce86fa89f3f9d81ad38f01cec96f0db0f640afcdd0a428fdc2ec27ec3fae7",
+      "expected_failures": 0,
+      "tests_errors": 0,
+      "tests_failed": 0,
+      "tests_passed": 336,
+      "tests_run": 338,
+      "tests_skipped": 2,
+      "unexpected_successes": 0,
+      "capability": {
+        "bindings": {
+          "ma_chunked_inner_gather_i32_writable": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+          "ma_context_create": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib"
+        },
+        "context_is_metal": true,
+        "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+        "library_sha256": "919eeb406351b9604998840306dd959bbb9a17334aa66c263a4d26f1b2226698",
+        "python_package": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/python/metal_arrow/__init__.py",
+        "writable_abi": true
+      }
+    },
+    {
+      "id": "baseline-ctest-metal",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/ctest",
+        "--test-dir",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08",
+        "--output-on-failure",
+        "-j",
+        "1",
+        "--output-junit",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/qualification/baseline-ctest.xml"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08",
+      "environment": {
+        "PYTHONPATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08:/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08/python:/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08/tests/s1",
+        "MA_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08/libmetalarrow.dylib",
+        "MA_S1_LIBRARY": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08/libmetalarrow.dylib",
+        "MA_S1_ARROW_STORAGE": "metal",
+        "MA_S1_POISON": "1",
+        "MTL_DEBUG_LAYER": "1",
+        "MA_MEMORY_LIMIT": "51539607552",
+        "POLARS_MAX_THREADS": "20"
+      },
+      "source_commit": "540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89",
+      "role": "historical_baseline",
+      "started_at_utc": "2026-11-08T20:44:05.881764+00:00",
+      "log": "baseline-ctest-metal.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:44:22.833605+00:00",
+      "elapsed_seconds": 16.95191075000912,
+      "log_sha256": "4dfd33186d61f615c9dd82c565c5a614c30027ba4859194a6a3efde1fe5b2160",
+      "tests_run": 43,
+      "tests_skipped": 0,
+      "tests_failed": 0,
+      "tests_errors": 0,
+      "tests_passed": 43,
+      "junit": "baseline-ctest.xml",
+      "junit_sha256": "5d310bf7fe16c8216246a1fc36542a68653887a7f50a90e1a34cbe0612e4f477"
+    }
+  ],
+  "build_commands": [
+    {
+      "id": "current-configure",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/cmake",
+        "-S",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08",
+        "-B",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal",
+        "-DMA_ENABLE_METAL=ON",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08",
+      "environment": {},
+      "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+      "role": "current",
+      "started_at_utc": "2026-11-08T20:41:55.688821+00:00",
+      "log": "current-configure.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:41:56.362368+00:00",
+      "elapsed_seconds": 0.6735500830691308,
+      "log_sha256": "7e4ae4afe568b5e0243a6f2cc49afa4c949132094d41dea48806c67ce4623abf"
+    },
+    {
+      "id": "current-build",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/cmake",
+        "--build",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal",
+        "-j",
+        "8"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08",
+      "environment": {},
+      "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+      "role": "current",
+      "started_at_utc": "2026-11-08T20:41:56.362785+00:00",
+      "log": "current-build.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:42:04.753620+00:00",
+      "elapsed_seconds": 8.390885167056695,
+      "log_sha256": "75a611761c84d8b0f5e7adf1d3b347c571408b4f28182ebbfa61ca6571b47c87"
+    },
+    {
+      "id": "baseline-configure",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/cmake",
+        "-S",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08",
+        "-B",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08",
+        "-DMA_ENABLE_METAL=ON",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08",
+      "environment": {},
+      "source_commit": "540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89",
+      "role": "historical_baseline",
+      "started_at_utc": "2026-11-08T20:42:04.770303+00:00",
+      "log": "baseline-configure.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:42:05.399513+00:00",
+      "elapsed_seconds": 0.6292382080573589,
+      "log_sha256": "20459bfbf24d4572fb02c5fca4c50e852d05f95bf2c4790c9d1610056b9e157a"
+    },
+    {
+      "id": "baseline-build",
+      "argv": [
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin/cmake",
+        "--build",
+        "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08",
+        "-j",
+        "8"
+      ],
+      "cwd": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-2026-11-08",
+      "environment": {},
+      "source_commit": "540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89",
+      "role": "historical_baseline",
+      "started_at_utc": "2026-11-08T20:42:05.399970+00:00",
+      "log": "baseline-build.log",
+      "exit_code": 0,
+      "completed_at_utc": "2026-11-08T20:42:13.215010+00:00",
+      "elapsed_seconds": 7.815091332886368,
+      "log_sha256": "df4133c236d696922d021caf00828530ee3fca923fd6a8b80c3f252b6010c24a"
+    }
+  ],
+  "runner_sha256": "3c9d58c284f51dadcfed41898779cfefeb1e8eaee4c11cee1ceebc55e0e0bdfa",
+  "unittest_worker_sha256": "5bcd17a7ff05f56c24543ee91f70c5011eb4b26c5071ba1a0dd17113f0a7ee26",
+  "environment_removed": [],
+  "build_environment": {
+    "PATH": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-venv-2026-11-08/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
+  },
+  "source_snapshot_sha256": "18729ddfc3b8587d116a58d3d1df4645ab7396f9d1f3e19bd1e3430b9fb93b44",
+  "baseline_source_snapshot_sha256": "cb60de7d07715a0ec4bdfe3c77d101fef76acd5ff3559bd648dc976ed73329e4",
+  "host": {
+    "cpu": "Apple M4 Max",
+    "cpu_cores": 16,
+    "memory_bytes": 137438953472,
+    "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.6.2\nBuildVersion:\t\t25G83",
+    "uname": "Darwin BOJANs-MacBook-Pro.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:17:26 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T6041 arm64"
+  },
+  "toolchain": {
+    "cmake": "cmake version 4.4.0\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+    "clang": "Apple clang version 21.0.0 (clang-2100.0.123.102)\nTarget: arm64-apple-darwin25.6.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "metal": "Apple metal version 32023.883 (metalfe-32023.883)\nTarget: air64-apple-darwin25.6.0\nThread model: posix\nInstalledDir: /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v17.5.188.0.W3n0RB/Metal.xctoolchain/usr/metal/current/bin",
+    "metallib_path": "/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v17.5.188.0.W3n0RB/Metal.xctoolchain/usr/bin/metallib",
+    "sdk": "26.4",
+    "developer_path": "/Applications/Xcode.app/Contents/Developer"
+  },
+  "package_versions": {
+    "python": "3.14.2",
+    "numpy": "2.3.5",
+    "pandas": "3.0.5",
+    "pyarrow": "23.0.0",
+    "duckdb": "2.0.0",
+    "polars": "1.40.0"
+  },
+  "images": {
+    "current": {
+      "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/libmetalarrow.dylib",
+      "library_sha256": "919eeb406351b9604998840306dd959bbb9a17334aa66c263a4d26f1b2226698",
+      "metallib": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-native-2026-11-08/build-metal/kernels/metal_arrow.metallib",
+      "metallib_sha256": "93c2189339cce279016b1e3b2bf31411a302404ea6a7c29372da20109b0b2783",
+      "MA_ENABLE_METAL": "ON",
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+    },
+    "baseline": {
+      "source_commit": "540fdc2bcd5f1fb0f7f5c2711a73eb98e721ca89",
+      "library": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08/libmetalarrow.dylib",
+      "library_sha256": "a471ff89fc8def9e3351b0c1584236b5cdb46f84da42157fef49c751a6dcc157",
+      "metallib": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-baseline-native-2026-11-08/kernels/metal_arrow.metallib",
+      "metallib_sha256": "40f70c33fb69f863d03ec3636c07ba54858f15f7dc3e4cd614db704cd788e86b",
+      "MA_ENABLE_METAL": "ON",
+      "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+    }
+  },
+  "library_sha256": "919eeb406351b9604998840306dd959bbb9a17334aa66c263a4d26f1b2226698",
+  "metallib_sha256": "93c2189339cce279016b1e3b2bf31411a302404ea6a7c29372da20109b0b2783",
+  "continuation": {
+    "script": "finish_m4_qualification.py",
+    "sha256": "694313d024c7505c0137af985daa3fd19b20b50e8b1c868c3142dfd09f38aeb6",
+    "started_at_utc": "2026-11-08T20:43:54.861413+00:00",
+    "reason": "CTest 4.4 reports 100% tests passed out of 45; original parser expected older wording with 0 tests failed. Existing successful JUnit/log verified, then remaining checks executed. No builds/tests repeated."
+  },
+  "totals_by_role": {
+    "current": {
+      "tests_passed": 381,
+      "tests_skipped": 2,
+      "tests_failed": 0,
+      "tests_errors": 0
+    },
+    "historical_baseline": {
+      "tests_passed": 43,
+      "tests_skipped": 0,
+      "tests_failed": 0,
+      "tests_errors": 0
+    }
+  },
+  "completed_at_utc": "2026-11-08T20:44:31.239006+00:00"
+}

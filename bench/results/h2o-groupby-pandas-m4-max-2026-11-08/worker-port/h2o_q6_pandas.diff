@@ -1,0 +1,20 @@
+--- h2o_q6_pandas.original.py
++++ h2o_q6_pandas.executed.py
+@@ -31,7 +31,7 @@
+ from bench.h2o_run import timed
+ 
+ 
+-THREADS = 20
++THREADS = 16
+ QUANTILE = pc.get_function("quantile")
+ LINEAR_MEDIAN = pc.QuantileOptions(q=.5, interpolation="linear")
+ KEYS = ["id4", "id5"]
+@@ -222,7 +222,7 @@
+         setup["duckdb_register_ms"], _ = timed(lambda: con.register("h2o_q6", frame))
+         plan = "\n".join(row[1] for row in con.execute("EXPLAIN " + SQL).fetchall())
+         if con.execute("SELECT current_setting('threads')").fetchone()[0] != THREADS or "PANDAS_SCAN" not in plan:
+-            raise AssertionError("Expected a 20-thread DuckDB pandas scan")
++            raise AssertionError("Expected a 16-thread DuckDB pandas scan")
+         report["duckdb_plan"] = plan
+         with ThreadPoolExecutor(max_workers=nworkers) as workers:
+             calls = {"metal": lambda: ma.group_aggregate(frame, KEYS, SPEC, execution="gpu", output="pandas"),

@@ -1,0 +1,65 @@
+{
+  "source_commit": "2b931173d73b14ff437ff680ba8146436f4524f3",
+  "threads": 16,
+  "files": [
+    {
+      "module": "bench.h2o_suite_pandas",
+      "source_path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/bench/h2o_suite_pandas.py",
+      "relative_path": "bench/h2o_suite_pandas.py",
+      "original_sha256": "145a393affc5664d2697adf5301ac6aaf0352d24584502b89b04143304283047",
+      "executed_sha256": "3ecb0623cee29c34da402da3165ea3e68554fce6db2387bcbfcb98f0bd56a096",
+      "edits": [
+        {
+          "original": "pa.set_cpu_count(20)",
+          "executed": "pa.set_cpu_count(16)"
+        },
+        {
+          "original": "config={\"threads\": \"20\"}",
+          "executed": "config={\"threads\": \"16\"}"
+        },
+        {
+          "original": "if threads != 20 or",
+          "executed": "if threads != 16 or"
+        },
+        {
+          "original": "Expected a 20-thread DuckDB pandas scan",
+          "executed": "Expected a 16-thread DuckDB pandas scan"
+        }
+      ],
+      "diff_sha256": "2761a2f0991f0c9c47defae7f7cc0729a03d0ada8a4f8ab6bccb8beb1647cc1d"
+    },
+    {
+      "module": "bench.h2o_q6_pandas",
+      "source_path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/bench/h2o_q6_pandas.py",
+      "relative_path": "bench/h2o_q6_pandas.py",
+      "original_sha256": "6543a57b27290b6929cad6711a77cc0a74baa831e94570a9aa4a5418d86bfaf3",
+      "executed_sha256": "3148cd8135cdb824fb48774b2751ef74e94e3bf344442888c645cf98bb816d94",
+      "edits": [
+        {
+          "original": "THREADS = 20",
+          "executed": "THREADS = 16"
+        },
+        {
+          "original": "Expected a 20-thread DuckDB pandas scan",
+          "executed": "Expected a 16-thread DuckDB pandas scan"
+        }
+      ],
+      "diff_sha256": "902421995d835377925305721d8e799d032ccf93675b8c237e0061467912da0b"
+    },
+    {
+      "module": "bench.h2o_q9_pandas",
+      "source_path": "/Users/tunguz/Programming/metal-arrow/.build/h2o-m4-main-2026-11-08/bench/h2o_q9_pandas.py",
+      "relative_path": "bench/h2o_q9_pandas.py",
+      "original_sha256": "0227d33fffd28998f978b0c2beea88483afa27c071c5177ed6ca426e20272e3f",
+      "executed_sha256": "8d28c22d98c1e25e29750853ace3fa68c5a62041941219daf8dec57e79e3d30c",
+      "edits": [
+        {
+          "original": "Expected 20-thread DuckDB query on the registered pandas frame",
+          "executed": "Expected 16-thread DuckDB query on the registered pandas frame"
+        }
+      ],
+      "diff_sha256": "40cac80f660e1b08c446d23a6730b660c24f86e7ae90862bd656a04e65a43b94"
+    }
+  ],
+  "scope": "Only CPU-thread settings and their diagnostic messages differ. Query functions, timing boundaries, schedules and validators are unchanged. Q6 THREADS also sets CPU quantile task partitioning; Q9 imports that constant."
+}
