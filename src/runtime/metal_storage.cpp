@@ -6,6 +6,7 @@
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -43,8 +44,57 @@ struct BufferOwner {
 };
 } // namespace
 
+bool metal_event_complete(void* event, uint64_t value) noexcept {
+    if (!event || !value) return true;
+    if (::getpid() != metal_process) return false;
+    return static_cast<MTL::SharedEvent*>(event)->signaledValue() >= value;
+}
+
+uint64_t wait_metal_event(void* event, uint64_t value) {
+    require_original_process();
+    if (!event || !value) return 0;
+    AutoreleasePool pool;
+    auto* shared = static_cast<MTL::SharedEvent*>(event);
+    if (shared->signaledValue() >= value) return 0;
+    const auto start = std::chrono::steady_clock::now();
+    if (!shared->waitUntilSignaledValue(value, 60000) && shared->signaledValue() < value)
+        throw Error(MA_ETIMEOUT, "timed out waiting on Metal shared event");
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
+void verify_metal_import(const ma_buffer_view& view) {
+    require_original_process();
+    AutoreleasePool pool;
+    auto device = shared_device();
+    if (view.device_id != device->registry_id)
+        throw Error(MA_ENOTSUP, "foreign Metal device is unsupported");
+    auto* buffer = static_cast<MTL::Buffer*>(view.metal_buffer);
+    if (!buffer->device() || buffer->device()->registryID() != device->registry_id ||
+        buffer->length() != view.capacity || buffer->storageMode() != MTL::StorageModeShared)
+        throw Error(MA_ENOTSUP, "Metal descriptor requires a shared MTLBuffer on the system device");
+    if ((view.flags & MA_BUFFER_HOST_READABLE) && buffer->contents() != view.host_base)
+        throw Error(MA_EINVAL, "Metal descriptor host_base does not match MTLBuffer contents");
+    if (view.completion_event) {
+        auto* event = static_cast<MTL::SharedEvent*>(view.completion_event);
+        if (MTL::Device* event_device = event->device();
+            event_device && event_device->registryID() != device->registry_id)
+            throw Error(MA_ENOTSUP, "Metal completion event belongs to another device");
+    }
+}
+
 void discard_cached_metal(RawAllocation& raw) {
     require_original_process();
+    if (raw.in_flight_sync) {
+        raw.in_flight_sync->wait(nullptr);
+        raw.in_flight_sync.reset();
+        raw.in_flight_event = nullptr;
+        raw.in_flight_value = 0;
+    } else if (raw.in_flight_event && raw.in_flight_value) {
+        (void)wait_metal_event(raw.in_flight_event, raw.in_flight_value);
+        raw.in_flight_event = nullptr;
+        raw.in_flight_value = 0;
+    }
     if (!raw.owner || raw.owner.use_count() != 1 || !raw.metal || !raw.host || !raw.capacity || !raw.device_id)
         throw Error(MA_ESTATE, "discard requires exclusive owned Metal storage");
     auto* buffer = static_cast<MTL::Buffer*>(raw.metal);
@@ -72,6 +122,13 @@ void discard_cached_metal(RawAllocation& raw) {
 void prepare_cached_metal(RawAllocation& raw) {
     require_original_process();
     if (raw.capacity < cached_metal_sample_min_capacity) return;
+    if (!metal_event_complete(raw.in_flight_event, raw.in_flight_value)) return;
+    if (raw.in_flight_sync) {
+        raw.in_flight_sync->wait(nullptr);
+        raw.in_flight_sync.reset();
+    }
+    raw.in_flight_event = nullptr;
+    raw.in_flight_value = 0;
     if (!raw.owner || raw.owner.use_count() != 1 || !raw.metal || !raw.host || !raw.device_id)
         throw Error(MA_ESTATE, "cache checkout requires exclusive owned Metal storage");
     const auto queried_page = sysconf(_SC_PAGESIZE);
@@ -127,7 +184,7 @@ RawAllocation allocate_metal(uint64_t capacity) {
     if (owner->buffer->allocatedSize() > capacity)
         throw Error(MA_EBACKEND, "Metal allocatedSize exceeds the reserved capacity");
 
-    return {owner, host, owner->buffer, owner->device->registry_id, capacity};
+    return {owner, host, owner->buffer, owner->device->registry_id, capacity, nullptr, 0, nullptr};
 }
 
 RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer) {
@@ -159,6 +216,6 @@ RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_
     if (!owner->buffer || owner->buffer->contents() != base || owner->buffer->length() != capacity ||
         owner->buffer->storageMode() != MTL::StorageModeShared || owner->buffer->allocatedSize() > capacity)
         throw Error(MA_ENOTSUP, "Metal could not wrap these immutable pages without copying");
-    return {owner, owner->buffer->contents(), owner->buffer, owner->device->registry_id, capacity};
+    return {owner, owner->buffer->contents(), owner->buffer, owner->device->registry_id, capacity, nullptr, 0, nullptr};
 }
 } // namespace ma::detail

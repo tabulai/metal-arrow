@@ -48,9 +48,6 @@ def frame(n=5000, seed=7):
 @unittest.skipUnless(NATIVE, "libmetalarrow is unavailable")
 class DropInTest(unittest.TestCase):
     def setUp(self):
-        if pd.__version__ == "3.1.1":
-            from r4_pilot_test_support import staged_pilot
-            self.enterContext(staged_pilot())
         mp.enable(min_rows=0, strict=True)
         if not mp.status()["installed"]:
             self.skipTest("no pandas hooks available on this host/version")

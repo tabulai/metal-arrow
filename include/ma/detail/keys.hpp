@@ -3,6 +3,7 @@
 #include "ma/detail/sort.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <unordered_map>
 
 // Keys over the logical rows of ordered chunks, shared by sorting and
@@ -47,6 +48,76 @@ struct Located {
     bool null() const {
         return array->schema->layout.kind == LayoutKind::Null || (validity && !cpu::bit(validity, row));
     }
+};
+struct ResolvedChunk {
+    const ArrayData* array = nullptr;
+    const uint8_t* validity = nullptr;
+    const uint8_t* values = nullptr;
+    const uint8_t* data = nullptr;
+    uint64_t begin = 0;
+    uint64_t end = 0;
+};
+// Pre-resolves all chunk host pointers on the calling thread and builds a flat
+// bucket directory so parallel workers locate any logical row without locking or
+// calling read().
+class ResolvedRows {
+public:
+    ResolvedRows(ma_context* context, const Rows& rows) : total_(rows.length()) {
+        chunks_.reserve(rows.count);
+        for (size_t i = 0; i < rows.count; ++i) {
+            const uint64_t b = static_cast<uint64_t>(rows.offsets[i]);
+            const uint64_t e = static_cast<uint64_t>(rows.offsets[i + 1]);
+            if (b == e) continue;
+            const ArrayData& arr = *rows.chunks[i];
+            const uint8_t* val_bm = (arr.buffers.size() > 0 && arr.buffers[0] && arr.null_count != 0)
+                                        ? read(arr.buffers[0].get(), context).data
+                                        : nullptr;
+            const uint8_t* vals = (arr.buffers.size() > 1 && arr.buffers[1])
+                                      ? read(arr.buffers[1].get(), context).data
+                                      : nullptr;
+            const uint8_t* dat = (arr.buffers.size() > 2 && arr.buffers[2])
+                                     ? read(arr.buffers[2].get(), context).data
+                                     : nullptr;
+            chunks_.push_back({&arr, val_bm, vals, dat, b, e});
+        }
+        if (chunks_.size() >= 2 && total_ > 0) {
+            const uint64_t buckets =
+                std::clamp<uint64_t>(uint64_t{64} * std::bit_ceil(chunks_.size()), 4096, uint64_t{1} << 16);
+            while (((total_ - 1) >> shift_) >= buckets) ++shift_;
+            directory_.resize(static_cast<size_t>(((total_ - 1) >> shift_) + 1));
+            size_t c = 0;
+            for (size_t bucket = 0; bucket < directory_.size(); ++bucket) {
+                const uint64_t first = static_cast<uint64_t>(bucket) << shift_;
+                while (chunks_[c].end <= first) ++c;
+                directory_[bucket] = static_cast<uint32_t>(c);
+            }
+        }
+    }
+    uint64_t length() const noexcept { return total_; }
+    const std::vector<ResolvedChunk>& chunks() const noexcept { return chunks_; }
+    [[gnu::always_inline]] Located at(uint64_t row) const noexcept {
+        if (chunks_.size() == 1) {
+            const auto& c = chunks_[0];
+            return {c.array, c.validity, c.values, c.data, row};
+        }
+        size_t idx = directory_[static_cast<size_t>(row >> shift_)];
+        for (int step = 0; chunks_[idx].end <= row; ++step) {
+            if (step == 8) return search(row);
+            ++idx;
+        }
+        const auto& c = chunks_[idx];
+        return {c.array, c.validity, c.values, c.data, row - c.begin};
+    }
+private:
+    [[gnu::noinline]] Located search(uint64_t row) const noexcept {
+        const auto it = std::upper_bound(chunks_.begin(), chunks_.end(), row,
+                                         [](uint64_t r, const ResolvedChunk& c) { return r < c.end; });
+        return {it->array, it->validity, it->values, it->data, row - it->begin};
+    }
+    uint64_t total_ = 0;
+    unsigned shift_ = 0;
+    std::vector<ResolvedChunk> chunks_;
+    std::vector<uint32_t> directory_;
 };
 // Resolves logical rows, caching the current chunk and its buffers.
 class Cursor {

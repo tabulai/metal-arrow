@@ -61,8 +61,46 @@ Filtered filter(ma_context*, const std::vector<ChunkedView>& columns, const Chun
 uint64_t filter_count(ma_context*, const ChunkedView& mask);
 // Count valid integer keys matching the scalar predicate; no column output.
 uint64_t count_where(ma_context*, const ChunkedView& key, const IntegerPredicate& predicate);
-// Count each predicate in caller order with one traversal of the key.
-void count_where_many(ma_context*, const ChunkedView& key, const std::vector<IntegerPredicate>&, uint64_t* out);
+struct ProjectInstSpec {
+    uint64_t imm = 0;
+    uint32_t op_regs = 0;
+    uint32_t types = 0;
+};
+struct ProjectInputSpec {
+    const ChunkedView* column = nullptr;
+    int32_t prior_slot = -1;
+    uint32_t ptype = 0;
+};
+struct ProjectOutputSpec {
+    std::shared_ptr<const Schema> schema;
+    uint32_t slot = 0;
+    uint32_t src_reg = 0;
+    uint32_t out_type = 0;
+    bool can_be_null = false;
+    bool is_temp = false;
+};
+struct ProjectStageSpec {
+    std::vector<ProjectInputSpec> inputs;
+    std::vector<ProjectInstSpec> insts;
+    std::vector<ProjectOutputSpec> outputs;
+    bool can_error = false;
+};
+struct ExprFilterPlan {
+    std::vector<ProjectStageSpec> pre_stages;
+    uint32_t total_slots = 0;
+    std::vector<ProjectInputSpec> inputs;
+    std::vector<ProjectInstSpec> insts;
+    uint32_t pred_reg = 0;
+    uint32_t overflow_mode = 0;
+    bool can_error = false;
+    bool can_be_null = false;
+};
+void check_project_input(ma_context*, const ChunkedView& column, uint32_t ptype);
+std::vector<ArrayPtr> project_stages(ma_context*, uint64_t rows, uint32_t overflow_mode,
+                                     uint32_t total_slots, const std::vector<ProjectStageSpec>& stages);
+Filtered filter_expr(ma_context*, const std::vector<ChunkedView>& columns, uint64_t rows,
+                     uint32_t mode, bool nullable_root, const ExprFilterPlan& expr);
+uint64_t count_expr(ma_context*, uint64_t rows, const ExprFilterPlan& expr);
 std::vector<ArrayPtr> combine(ma_context*, const std::vector<ChunkedView>& columns);
 // Sorting positions of count rows, keys most significant first; null for no rows.
 BufferPtr sort_indices(ma_context*, std::vector<Key>& keys, uint64_t count, uint32_t null_placement);

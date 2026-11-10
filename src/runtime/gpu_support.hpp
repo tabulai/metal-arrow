@@ -19,10 +19,14 @@ void require_gpu(ma_context*, uint64_t rows);
 // Kernels bind resources at their start; views travel as element offsets.
 uint64_t element_offset(const ma_buffer*, ma_context*, uint64_t byte_offset, uint64_t width);
 uint64_t bit_offset(const ma_buffer*, ma_context*, uint64_t bit);
-// Accumulators (flags, histograms) start zeroed; storage a kernel or the host
-// overwrites completely is unfilled.
+inline constexpr Fill device_fill(Fill fill) noexcept {
+    return (fill == Fill::zero || fill == Fill::device_zero) ? Fill::device_zero : Fill::device_unfilled;
+}
+// Accumulators (flags, histograms) start zeroed; storage a kernel
+// overwrites completely is unfilled. GPU routes initialize on device via blit.
 BufferPtr allocate(ma_context*, uint64_t bytes, Fill);
-// New buffers start their resource, so kernels index them from zero.
+BufferPtr scratch(ma_context*, uint64_t bytes, Fill);
+// New buffers start their resource (or a 256B-aligned scratch slice), so kernels index them from zero.
 Binding bind_new(const ma_buffer*, ma_context*);
 inline Binding bind_new(const BufferPtr& buffer, ma_context* context) { return bind_new(buffer.get(), context); }
 uint32_t word(const ma_buffer*, ma_context*, uint64_t index = 0);

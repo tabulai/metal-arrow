@@ -21,7 +21,7 @@ from metal_arrow._context import Context
 class WritableJoinTest(unittest.TestCase):
     def setUp(self):
         shared = ma.get_context()
-        if not shared.metal or not hasattr(shared.lib, "ma_chunked_inner_gather_i32_writable"):
+        if not shared.metal or not hasattr(shared.lib, "ma_table_join_writable"):
             self.skipTest("requires native writable Metal join outputs")
         self.context = Context(lib=shared.lib, storage=f.METAL_STORAGE, memory_limit=256 << 20)
         self.addCleanup(self.context.close)
@@ -119,7 +119,7 @@ class WritableJoinTest(unittest.TestCase):
 
             context = ma.get_context()
             assert context.metal
-            assert hasattr(context.lib, 'ma_chunked_inner_gather_i32_writable')
+            assert hasattr(context.lib, 'ma_table_join_writable')
 
             def user_exit_callback():
                 try:
@@ -205,7 +205,7 @@ class WritableJoinTest(unittest.TestCase):
 
         class OldSurface:
             def __getattr__(self, name):
-                if name == "ma_chunked_inner_gather_i32_writable":
+                if name == "ma_table_join_writable":
                     raise AttributeError(name)
                 return getattr(native, name)
 

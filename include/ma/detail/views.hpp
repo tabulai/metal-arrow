@@ -24,9 +24,11 @@ struct ValidatedView {
     const uint8_t* base() const { return values.data ? values.data + description->values_offset : nullptr; }
 };
 // Structure, version, width (indices: signed int64) and buffer ranges.
-ValidatedView validate(ma_context*, const ma_fixed_width_view*, bool indices);
+// When host_read is false (GPU route validation), checks buffer membership and
+// logical bounds without waiting on in-flight GPU producers.
+ValidatedView validate(ma_context*, const ma_fixed_width_view*, bool indices, bool host_read = true);
 // validate() for views that must not carry validity; `role` is that message.
-ValidatedView plain_view(ma_context*, const ma_fixed_width_view*, const char* role);
+ValidatedView plain_view(ma_context*, const ma_fixed_width_view*, const char* role, bool host_read = true);
 // An unsigned 4- or 8-byte value at an arbitrary address.
 inline uint64_t unsigned_at(const uint8_t* bytes, uint32_t width) {
     if (width == 4) {

@@ -165,13 +165,13 @@ class JoinUniqueTest(unittest.TestCase):
         b = pd.DataFrame({"k": rng.permutation(np.arange(0, 32, 2, dtype=np.int32)),
                           "payload": rng.normal(size=16),
                           "tag": pd.Categorical(rng.choice(["z", "w"], 16))})
-        native = getattr(ma.get_context().lib, "ma_chunked_left_lookup_i32", None)
+        native = getattr(ma.get_context().lib, "ma_table_join_indexers", None)
         for route in routes():
-            with patch.object(ma.get_context().lib, "ma_chunked_left_lookup_i32", wraps=native) as called:
+            with patch.object(ma.get_context().lib, "ma_table_join_indexers", wraps=native) as called:
                 for how in ("inner", "left"):
                     got = ma.join_unique(a, b, "k", how=how, output="pandas", execution=route)
                     pd.testing.assert_frame_equal(got, expected(a, b, how))
-                fused = route == "gpu" and hasattr(ma.get_context().lib, "ma_chunked_inner_gather_i32")
+                fused = route == "gpu" and hasattr(ma.get_context().lib, "ma_table_join_writable")
                 self.assertEqual(called.call_count, 1 if fused else 2)
 
     def test_batched_fixed_width_inner_preserves_bits_and_categories(self):
@@ -217,12 +217,12 @@ class JoinUniqueTest(unittest.TestCase):
 
     def test_fused_gpu_is_used_for_eligible_inner_and_auto(self):
         context = ma.get_context()
-        entrypoint = ("ma_chunked_inner_gather_i32_writable"
-                      if hasattr(context.lib, "ma_chunked_inner_gather_i32_writable")
-                      else "ma_chunked_inner_gather_i32")
+        entrypoint = ("ma_table_join_writable"
+                      if hasattr(context.lib, "ma_table_join_writable")
+                      else "ma_table_join")
         native = getattr(context.lib, entrypoint, None)
         if not context.metal or native is None:
-            self.skipTest("requires the optional fused Metal inner-gather entry point")
+            self.skipTest("requires the Metal join entry point")
         left = pd.DataFrame({"k": np.resize(np.array([3, -1, 1, 3, 0], np.int32), 1027),
                              "v": np.arange(1027, dtype=np.float64),
                              "cat": pd.Categorical(np.resize(["a", None, "b"], 1027))})
@@ -239,8 +239,8 @@ class JoinUniqueTest(unittest.TestCase):
 
     def test_int32_categorical_key_reuses_one_fresh_native_snapshot(self):
         context = ma.get_context()
-        if not context.metal or not hasattr(context.lib, "ma_chunked_inner_gather_i32"):
-            self.skipTest("requires the optional fused Metal inner-gather entry point")
+        if not context.metal or not hasattr(context.lib, "ma_table_join_writable"):
+            self.skipTest("requires the Metal writable join entry point")
         count = 40_000  # pandas uses int32 codes above its int16 category limit.
         labels = pd.Index([f"key{i}" for i in range(count)])
         left = pd.DataFrame({

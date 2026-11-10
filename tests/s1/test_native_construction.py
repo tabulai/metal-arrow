@@ -240,15 +240,21 @@ class ConstructionTests(unittest.TestCase):
         before = self.counters().gpu_operations
         cpu = call(CPU)
         cpu_message = self.diagnostic() if cpu[0] else ""
-        auto = call(AUTO)
-        self.assertEqual((auto[0], self.diagnostic() if auto[0] else "", auto[1]), (cpu[0], cpu_message, cpu[1]))
         self.assertEqual(self.counters().gpu_operations, before)
+        auto = call(AUTO)
+        auto_message = self.diagnostic() if auto[0] else ""
+        self.assertEqual((auto[0], auto_message, auto[1]), (cpu[0], cpu_message, cpu[1]))
+        after_auto = self.counters().gpu_operations
+        if not self.metal or auto[0] != 0:
+            self.assertEqual(after_auto, before)
+        else:
+            self.assertIn(after_auto - before, (0, 1))
         if self.metal:
             gpu = call(GPU)
             gpu_message = self.diagnostic() if gpu[0] else ""
             self.assertEqual((gpu[0], gpu_message), (cpu[0], cpu_message))
             self.assertEqual(gpu[1], cpu[1])
-            self.assertEqual(self.counters().gpu_operations, before + (gpu[0] == 0))
+            self.assertEqual(self.counters().gpu_operations, after_auto + (gpu[0] == 0))
         end = self.memory()
         self.assertEqual((end.owned, end.reserved, end.allocation_count),
                          (baseline.owned, 0, baseline.allocation_count))
@@ -650,15 +656,14 @@ class ConstructionTests(unittest.TestCase):
         options = segment_options(op, value_type, min_count)
         expected, keep, overflow = segment_reference(offsets, values, valid if valid is not None else
                                                      [True] * len(values), op, value_type, min_count)
-        floating = value_type in (FLOAT32, FLOAT64)
         call = lambda mode: self.reduce(offset_view, view, options, mode)
-        if floating:  # CPU and AUTO only: GPU float reductions are not admitted yet
+        if value_type == FLOAT64:  # CPU and AUTO only: GPU segment reductions do not support float64 values
             status, payload = call(CPU)
             self.assertEqual(status, 0, self.diagnostic() if status else "")
             self.assertEqual(call(AUTO), (status, payload))
             if self.metal:
-                self.assertEqual(call(GPU)[0], ENOTSUP)
-                self.assertEqual(self.diagnostic(), "GPU segment reductions support integer values")
+                self.assertEqual(call(GPU), (ENOTSUP, None))
+                self.assertEqual(self.diagnostic(), "GPU segment reductions do not support float64 values")
         else:
             status, message, payload = self.both(call)
             if overflow:
@@ -744,11 +749,20 @@ class ConstructionTests(unittest.TestCase):
                 bounds = np.sort(np.concatenate(([0, n], rng.integers(0, n + 1, 3))))
                 valid = list(rng.random(n) < 0.7)
                 for min_count, validity in ((0, None), (0, valid), (2, valid)):
-                    self.check_reduce(bounds, values, validity, SUM, value_type, min_count)
+                    self.check_reduce(bounds, values, validity, SUM, value_type, min_count,
+                                      offset_width=int(rng.choice([4, 8])))
             tiny = np.finfo(dtype).smallest_subnormal
             self.check_reduce([0, 3, 5, 8], [tiny, tiny, -tiny, -0.0, -0.0, np.inf, -np.inf, 1.0], None, SUM,
                               value_type, 0)
             self.check_reduce([0, 2, 2], [np.nan, 1.0], [False, False], SUM, value_type, 0)  # empty sums are +0.0
+            # Empty interior and odd trailing 64-position blocks contribute -0.0, preserving -0.0.
+            blocked_values = np.full(192, np.nan, dtype)
+            blocked_values[7] = -0.0
+            blocked_valid = [index == 7 for index in range(192)]
+            for offset_width in (4, 8):
+                for min_count in (0, 1, 2):
+                    self.check_reduce([0, 192], blocked_values, blocked_valid, SUM, value_type, min_count,
+                                      offset_width=offset_width)
             # A NaN operand's payload and sign are not kept: the canonical quiet NaN is written.
             payload = np.array([0xFFC00123 if value_type == FLOAT32 else 0xFFF8000000000123],
                                np.uint32 if value_type == FLOAT32 else np.uint64).view(dtype)[0]
@@ -762,9 +776,15 @@ class ConstructionTests(unittest.TestCase):
         dtype = DTYPES[value_type]
         validity = None if valid is None else np.packbits(np.asarray(valid, bool), bitorder="little").tobytes()
         view = self.view(np.asarray(values, dtype), validity=validity)
-        status, payload = self.reduce(self.view(np.asarray(offsets, np.uint64)), view,
-                                      segment_options(SUM, value_type), CPU)
-        self.assertEqual(status, 0)
+        offset_view = self.view(np.asarray(offsets, np.uint64))
+        options = segment_options(SUM, value_type)
+        call = lambda mode: self.reduce(offset_view, view, options, mode)
+        if value_type == FLOAT32:
+            status, message, payload = self.both(call)
+            self.assertEqual(status, 0, message)
+        else:
+            status, payload = call(CPU)
+            self.assertEqual(status, 0)
         return np.frombuffer(payload[0], dtype)
 
     def test_float_sum_accuracy_bound(self):
@@ -1026,11 +1046,13 @@ class ConstructionTests(unittest.TestCase):
         self.assertEqual(self.histogram(misaligned, 2, 4, CPU)[0], 0)
         self.assertEqual(self.histogram(misaligned, 2, 4, GPU), (ENOTSUP, None))
         self.assertEqual(self.diagnostic(), "GPU routes require element-aligned value offsets")
-        # Float segment sums are CPU-only for now.
+        # Float32 segment sums run on forced GPU; float64 segment reductions are refused.
         floats = self.view(np.arange(4, dtype=np.float32))
+        doubles = self.view(np.arange(4, dtype=np.float64))
         bounds = self.view(np.array([0, 4], np.uint64))
-        self.assertEqual(self.reduce(bounds, floats, segment_options(SUM, FLOAT32), GPU), (ENOTSUP, None))
-        self.assertEqual(self.diagnostic(), "GPU segment reductions support integer values")
+        self.assertEqual(self.both(lambda mode: self.reduce(bounds, floats, segment_options(SUM, FLOAT32), mode))[0], 0)
+        self.assertEqual(self.reduce(bounds, doubles, segment_options(SUM, FLOAT64), GPU), (ENOTSUP, None))
+        self.assertEqual(self.diagnostic(), "GPU segment reductions do not support float64 values")
         # A CPU-storage context refuses forced GPU.
         cpu_context = self.create(CPU_STORAGE)
         try:

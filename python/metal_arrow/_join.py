@@ -1,6 +1,7 @@
-"""Unique-right joins with native key matching and eager payload gathering."""
-import ctypes as c
+"""Relational joins lowered onto ma_table_join, ma_table_join_indexers and ma_table_join_writable (ABI v1)."""
+
 from contextlib import ExitStack
+import ctypes as c
 import os
 import sys
 import weakref
@@ -11,16 +12,139 @@ import pyarrow.compute as pc
 
 from . import _ffi as f
 from ._context import NativeError, execution_route, get_context
-from .relational import _acquire, _category_codes, _table
-from ._pandas_group import _label_snapshot
+from .relational import (
+    _OUTPUT_MODES,
+    _acquire,
+    _borrow_context,
+    _category_codes,
+    _export_native_table,
+    _index,
+    _label_snapshot,
+    _named_table,
+    _native,
+    _resident_table_cls,
+    _table,
+    _table_column_array,
+    _use_native_fn,
+)
 
-_RANGE = "int32 build key outside declared dense domain"
+_JOIN_KINDS = {
+    "inner": f.JOIN_INNER,
+    "left": f.JOIN_LEFT,
+    "semi": f.JOIN_SEMI,
+    "anti": f.JOIN_ANTI,
+}
 
+_NULL_MODES = {
+    "match": f.NULL_KEYS_MATCH,
+    "never": f.NULL_KEYS_NEVER,
+}
+
+_UNIQUENESS_MODES = {
+    "any": f.JOIN_BUILD_ANY,
+    "build_unique": f.JOIN_BUILD_UNIQUE,
+}
+
+
+def join(left, right, on, *, right_on=None, how="inner", null_keys="never",
+         uniqueness="any", suffixes=("_x", "_y"),
+         max_output_rows=0, execution=None, output="arrow"):
+    """Join two tables or DataFrames via ABI v1 ma_table_join."""
+    if how not in _JOIN_KINDS:
+        raise ValueError("how must be 'inner', 'left', 'semi' or 'anti'")
+    if null_keys not in _NULL_MODES:
+        raise ValueError("null_keys must be 'match' or 'never'")
+    if uniqueness not in _UNIQUENESS_MODES:
+        raise ValueError("uniqueness must be 'any' or 'build_unique'")
+    if output not in _OUTPUT_MODES:
+        raise ValueError("output must be 'arrow', 'pandas', 'metal' or 'table'")
+    if (not isinstance(suffixes, (list, tuple)) or len(suffixes) != 2
+            or any(s is not None and not isinstance(s, str) for s in suffixes)):
+        raise ValueError("suffixes must be two strings or None")
+
+    lhs_keys = [on] if isinstance(on, str) else list(on)
+    rhs_keys = lhs_keys if right_on is None else ([right_on] if isinstance(right_on, str) else list(right_on))
+    if not lhs_keys or len(lhs_keys) != len(rhs_keys):
+        raise ValueError("on and right_on must specify the same positive number of key columns")
+
+    ResidentTable = _resident_table_cls()
+    if isinstance(left, ResidentTable) or isinstance(right, ResidentTable) or output in ("metal", "table"):
+        context = (
+            left._context if isinstance(left, ResidentTable)
+            else (right._context if isinstance(right, ResidentTable) else get_context())
+        )
+        if isinstance(left, ResidentTable) and left._context is context:
+            l_res = left
+        else:
+            lt = _table(left)
+            meta = dict(lt.schema.metadata or {})
+            meta.pop(b"pandas", None)
+            l_res = ResidentTable._from_arrow_table(context, lt.replace_schema_metadata(meta or None))
+        if isinstance(right, ResidentTable) and right._context is context:
+            r_res = right
+        else:
+            r_res = ResidentTable._from_arrow_table(context, _table(right))
+        res_tbl = l_res.join(
+            r_res, on, right_on=right_on, how=how, null_keys=null_keys,
+            uniqueness=uniqueness, suffixes=suffixes, max_output_rows=max_output_rows,
+            execution=execution,
+        )
+        if output in ("metal", "table"):
+            return res_tbl
+        return res_tbl.to_pandas() if output == "pandas" else res_tbl.to_arrow()
+
+    left_tbl, right_tbl = _table(left), _table(right)
+    left_names = [field.name for field in left_tbl.schema]
+    right_names = [field.name for field in right_tbl.schema]
+    if len(set(left_names)) != len(left_names) or len(set(right_names)) != len(right_names):
+        raise ValueError("join tables must have unique column names")
+    lk_indices = [_index(left_tbl, nm) for nm in lhs_keys]
+    rk_indices = [_index(right_tbl, nm) for nm in rhs_keys]
+    if len(set(lk_indices)) != len(lk_indices) or len(set(rk_indices)) != len(rk_indices):
+        raise ValueError("join key columns must be distinct on each side")
+
+    opts = f.JoinOptions(
+        struct_size=c.sizeof(f.JoinOptions),
+        abi_version=f.ARROW_ABI_VERSION,
+        kind=_JOIN_KINDS[how],
+        null_keys=_NULL_MODES[null_keys],
+        uniqueness=_UNIQUENESS_MODES[uniqueness],
+        flags=0,
+        max_output_rows=int(max_output_rows),
+    )
+    context = get_context()
+    route = execution_route(context, execution)
+    native = _native(context, "ma_table_join")
+    with _borrow_context(context) as ctx_h, ExitStack() as resources:
+        ctx_handle = ctx_h or context.handle
+        l_handles = [_acquire(context, resources, col) for col in left_tbl.columns]
+        r_handles = [_acquire(context, resources, col) for col in right_tbl.columns]
+        l_native = _named_table(context, resources, l_handles, left_names, left_tbl.num_rows)
+        r_native = _named_table(context, resources, r_handles, right_names, right_tbl.num_rows)
+        lsuf = (suffixes[0] or "").encode()
+        rsuf = (suffixes[1] or "").encode()
+        if _use_native_fn(context, "ma_table_join"):
+            st, err, out_h_val = context._native.table_join(
+                ctx_handle, l_native, r_native, lk_indices, rk_indices, lsuf, rsuf, bytes(opts), route
+            )
+            context._raise_status(st, err)
+        else:
+            c_lk = (c.c_int64 * len(lk_indices))(*lk_indices)
+            c_rk = (c.c_int64 * len(rk_indices))(*rk_indices)
+            out_handle = c.c_void_p()
+            context.check(native(ctx_handle, l_native, r_native, c_lk, c_rk, len(lk_indices),
+                                 lsuf, rsuf, c.byref(opts), route, c.byref(out_handle)))
+            out_h_val = out_handle.value
+        resources.callback(context.release, "table", out_h_val)
+        meta = dict(left_tbl.schema.metadata or {})
+        meta.pop(b"pandas", None)
+        result = _export_native_table(context, out_h_val, meta or None)
+    return result.to_pandas() if output == "pandas" else result
+
+
+# -- join_unique (retains independent category alignment & writable pandas leases) --
 
 def _align_categories(probe, left_labels, build, right_labels):
-    # Keeping the left codes makes alignment proportional to the smaller
-    # build side. Distinct right-only labels retain distinct nonmatching codes.
-    # The conservative dictionary bound also preserves the dense native route.
     domain = len(left_labels) + len(right_labels)
     if domain < 1 << 31 and domain <= 2 * len(build) + 1:
         mapping = pc.index_in(right_labels, value_set=left_labels)
@@ -32,7 +156,6 @@ def _align_categories(probe, left_labels, build, right_labels):
 
 
 def _pandas_keys(left, right, on):
-    """Read categorical codes without a row-sized pandas-to-Arrow dictionary conversion."""
     pd = sys.modules.get("pandas")
     if pd is None or isinstance(left, pa.Table) or isinstance(right, pa.Table):
         return None
@@ -44,12 +167,10 @@ def _pandas_keys(left, right, on):
         if len(column.cat.categories) >= 1 << 31:
             raise NativeError(f.ENOTSUP, "join dictionary exceeds the int32 code domain")
         if not len(column.cat.categories):
-            return None  # retain the general route's empty-label type checks
+            return None
         dictionary = _label_snapshot(pd, column.cat.categories, column.cat.ordered, "arrow")
         if dictionary is None:
             return None
-        # Series.cat.codes constructs a copied Series in pandas 3. The
-        # Categorical view avoids that copy; _acquire still snapshots it.
         codes = column.array.codes
         minimum, maximum = codes.min(initial=0), codes.max(initial=-1)
         if minimum < -1 or maximum >= len(dictionary):
@@ -88,7 +209,6 @@ def _encoded(column):
     if encoded.type.index_type not in (pa.int8(), pa.int16(), pa.int32()):
         encoded = encoded.cast(pa.dictionary(pa.int32(), encoded.type.value_type, encoded.type.ordered))
     codes, labels = _category_codes(encoded)
-    # Category indexes can alias their producer. Match against detached labels.
     labels = pa.concat_arrays([labels]).cast(pa.large_string())
     return codes.cast(pa.int32()), labels
 
@@ -107,16 +227,14 @@ def _keys(left, right):
     if pa.types.is_dictionary(left.type):
         codes, left_labels = _encoded(left)
         return _align_categories(codes, left_labels, build, labels)
-    else:
-        probe = pc.index_in(left.cast(pa.large_string()), value_set=labels)
-        probe = pc.fill_null(probe, absent)
-        if left.null_count:
-            probe = pc.if_else(pc.is_null(left), pa.scalar(None, pa.int32()), probe)
+    probe = pc.index_in(left.cast(pa.large_string()), value_set=labels)
+    probe = pc.fill_null(probe, absent)
+    if left.null_count:
+        probe = pc.if_else(pc.is_null(left), pa.scalar(None, pa.int32()), probe)
     return probe, build
 
 
 def _fixed_payloads(left, right, payloads):
-    """Physical NumPy columns, with categorical -1 retained as a signed code."""
     pd = sys.modules["pandas"]
     sources = [(0, left[name]) for name in left.columns]
     sources += [(1, right[name]) for name in payloads]
@@ -131,10 +249,8 @@ def _fixed_payloads(left, right, payloads):
                 or (dtype.kind == "f" and dtype.itemsize not in (4, 8))):
             return None
         values = source.array.codes if categorical else source.to_numpy(copy=False)
-        # NaN payloads and categorical -1s are data here, not Arrow null bits.
         array = pa.array(values, from_pandas=False)
-        result.append((side, source.dtype if categorical else None,
-                       pa.chunked_array([array])))
+        result.append((side, source.dtype if categorical else None, pa.chunked_array([array])))
     return result
 
 
@@ -150,20 +266,11 @@ def _same_values(a, b):
 
 
 def _release_writable(release, handle, pid, getpid=os.getpid):
-    # Like the context and immutable Arrow owners, an inherited lease must
-    # never call native code in a fork child. The native lease keeps its
-    # creating context alive independently of the Python Context wrapper.
     if getpid() == pid:
         release(handle)
 
 
 def _writable_numpy(context, handle, dtype, rows):
-    """A NumPy view whose base owns one private, completed native output.
-
-    These leases have never been published through Arrow. Each column has
-    its own lease so retaining a Series or NumPy view does not pin unrelated
-    columns. The ctypes base and its finalizer survive pandas view creation.
-    """
     dtype = np.dtype(dtype)
     address, size = c.c_void_p(), c.c_uint64()
     context.check(context.lib.ma_writable_buffer_data(handle, c.byref(address), c.byref(size)))
@@ -176,10 +283,7 @@ def _writable_numpy(context, handle, dtype, rows):
     finalizer = None
     try:
         finalizer = weakref.finalize(storage, _release_writable,
-                                    context.lib.ma_writable_buffer_release, handle, context.pid)
-        # A view can still be read by an earlier-registered atexit callback.
-        # Only backing-object destruction releases it; process teardown can
-        # reclaim any genuinely live output after all user callbacks finish.
+                                     context.lib.ma_writable_buffer_release, handle, context.pid)
         finalizer.atexit = False
     except BaseException:
         if finalizer is None:
@@ -190,59 +294,83 @@ def _writable_numpy(context, handle, dtype, rows):
     return np.frombuffer(storage, dtype=dtype, count=rows)
 
 
-def _fused_pandas_join(context, probe, build, columns, names):
-    writable = getattr(context.lib, "ma_chunked_inner_gather_i32_writable", None)
-    native = writable or context.lib.ma_chunked_inner_gather_i32
+def _fused_pandas_join(context, probe, build, left_cols, right_payload_cols, on, names):
+    k_pos = [name for name, _, _ in left_cols].index(on)
+    shares_key = _same_values(left_cols[k_pos][2], probe)
+    if not shares_key and probe.null_count > 0 and build.null_count > 0:
+        return None
+    if not shares_key and (1 + len(left_cols) + len(right_payload_cols)) > 32:
+        return None
+
+    writable = getattr(context.lib, "ma_table_join_writable", None)
+    table_join = getattr(context.lib, "ma_table_join", None)
+    if writable is None and table_join is None:
+        return None
+
     with ExitStack() as resources:
-        left = _acquire(context, resources, probe)
-        right = _acquire(context, resources, build)
-        handles = [left if side == 0 and _same_values(array, probe)
-                   else _acquire(context, resources, array) for side, _, array in columns]
-        arguments = (context.handle, left, right, min(2 * len(build) + 1, 1 << 31),
-                     (c.c_void_p * len(handles))(*handles),
-                     (c.c_uint32 * len(handles))(*(side for side, _, _ in columns)),
-                     len(handles), f.GPU)
-        if writable:
-            rows, buffers = c.c_uint64(), (c.c_void_p * len(handles))()
-            status = native(*arguments, c.byref(rows), buffers)
+        probe_h = _acquire(context, resources, probe)
+        build_h = _acquire(context, resources, build)
+        l_handles = [
+            probe_h if (i == k_pos and shares_key) else _acquire(context, resources, arr)
+            for i, (_, _, arr) in enumerate(left_cols)
+        ]
+        r_handles = [_acquire(context, resources, arr) for _, _, arr in right_payload_cols]
+
+        if shares_key:
+            left_table_handles = l_handles
+            left_key_idx = k_pos
+            drop_first = False
         else:
-            out = c.c_void_p()
-            status = native(*arguments, c.byref(out))
-        if status:
+            left_table_handles = [probe_h, *l_handles]
+            left_key_idx = 0
+            drop_first = True
+
+        right_table_handles = [build_h, *r_handles]
+        l_names = [f"__l{i}" for i in range(len(left_table_handles))]
+        r_names = ["__rk", *(f"__r{i}" for i in range(len(r_handles)))]
+        l_native = _named_table(context, resources, left_table_handles, l_names, len(probe))
+        r_native = _named_table(context, resources, right_table_handles, r_names, len(build))
+
+        c_lk, c_rk = c.c_int64(left_key_idx), c.c_int64(0)
+        opts = f.JoinOptions(
+            struct_size=c.sizeof(f.JoinOptions),
+            abi_version=f.ARROW_ABI_VERSION,
+            kind=f.JOIN_INNER,
+            null_keys=f.NULL_KEYS_MATCH,
+            uniqueness=f.JOIN_BUILD_UNIQUE,
+            flags=0,
+            max_output_rows=0,
+        )
+        all_specs = [*(spec for _, spec, _ in left_cols), *(spec for _, spec, _ in right_payload_cols)]
+        all_arrays = [*(arr for _, _, arr in left_cols), *(arr for _, _, arr in right_payload_cols)]
+
+        if writable is not None:
+            num_leases = len(left_table_handles) + len(r_handles)
+            out_rows = c.c_int64()
+            leases = (c.c_void_p * num_leases)()
+            status = writable(context.handle, l_native, r_native, c.byref(c_lk), c.byref(c_rk), 1,
+                              b"_x", b"_y", c.byref(opts), f.GPU, None, leases, num_leases, c.byref(out_rows))
+            context.check(status)
             try:
-                context.check(status)
-            except NativeError as error:
-                if status == f.ENOTSUP and str(error).endswith(": " + _RANGE):
-                    return None
-                raise
-        if writable:
-            # Every slot is owned immediately, including when constructing a
-            # Python owner fails. Each NumPy view retains an additional ref.
-            try:
+                selected_leases = leases[1:] if drop_first else leases[:]
                 data = {}
-                for name, (_, categorical, array), handle in zip(names, columns, buffers):
-                    values = _writable_numpy(context, handle, array.type.to_pandas_dtype(), rows.value)
+                for name, categorical, array, lease in zip(names, all_specs, all_arrays, selected_leases):
+                    values = _writable_numpy(context, lease, array.type.to_pandas_dtype(), out_rows.value)
                     data[name] = (sys.modules["pandas"].Categorical.from_codes(values, dtype=categorical)
                                   if categorical is not None else values)
                 return sys.modules["pandas"].DataFrame(data, columns=names, copy=False)
             finally:
-                for handle in buffers:
-                    context.lib.ma_writable_buffer_release(handle)
+                for lease in leases:
+                    context.lib.ma_writable_buffer_release(lease)
+
+        out = c.c_void_p()
+        context.check(table_join(context.handle, l_native, r_native, c.byref(c_lk), c.byref(c_rk), 1,
+                                 b"_x", b"_y", c.byref(opts), f.GPU, c.byref(out)))
         resources.callback(context.release, "table", out.value)
+        start = 1 if drop_first else 0
         data = {}
-        for i, (name, (_, categorical, _)) in enumerate(zip(names, columns)):
-            chunked, column = c.c_void_p(), c.c_void_p()
-            context.check(context.lib.ma_table_get_column(out, i, c.byref(chunked)))
-            try:
-                context.check(context.lib.ma_chunked_get_chunk(chunked, 0, c.byref(column)))
-                try:
-                    array = context.export_column(column.value)
-                finally:
-                    context.release("column", column.value)
-            finally:
-                context.release("chunked", chunked.value)
-            # Native storage remains immutable. One sequential copy gives
-            # pandas writable outputs without a CPU indexed payload gather.
+        for i, (name, categorical) in enumerate(zip(names, all_specs)):
+            array = _table_column_array(context, out.value, start + i)
             values = array.to_numpy(zero_copy_only=True).copy()
             data[name] = (sys.modules["pandas"].Categorical.from_codes(values, dtype=categorical)
                           if categorical is not None else values)
@@ -250,36 +378,31 @@ def _fused_pandas_join(context, probe, build, columns, names):
 
 
 def _lookup(context, probe, build, route):
-    narrow = getattr(context.lib, "ma_chunked_left_lookup_i32", None)
-    use_narrow = narrow is not None and probe.type == build.type == pa.int32()
-    if not use_narrow:
-        probe, build = probe.cast(pa.int64()), build.cast(pa.int64())
+    lookup = _native(context, "ma_table_join_indexers")
     with ExitStack() as resources:
         left = _acquire(context, resources, probe)
         right = _acquire(context, resources, build)
-        out = c.c_void_p()
-        if use_narrow:
-            cardinality = min(2 * len(build) + 1, 1 << 31)
-            status = narrow(context.handle, left, right, cardinality, route, c.byref(out))
-            if status == f.ENOTSUP:
-                try:
-                    context.check(status)
-                except NativeError as error:
-                    if not str(error).endswith(": " + _RANGE):
-                        raise
-                # Retry from the imported snapshots, including their nulls.
-                probe = context.export_chunked(left, pa.int32()).cast(pa.int64())
-                build = context.export_chunked(right, pa.int32()).cast(pa.int64())
-                left = _acquire(context, resources, probe)
-                right = _acquire(context, resources, build)
-                use_narrow = False
-            else:
-                context.check(status)
-        if not use_narrow:
-            context.check(context.lib.ma_chunked_left_lookup_i64(context.handle, left, right,
-                                                                 route, c.byref(out)))
-        resources.callback(context.release, "column", out.value)
-        return context.export_column(out.value)
+        left_table = context.table_create([left], len(probe))
+        resources.callback(context.release, "table", left_table)
+        right_table = context.table_create([right], len(build))
+        resources.callback(context.release, "table", right_table)
+        key_idx = c.c_int64(0)
+        opts = f.JoinOptions(
+            struct_size=c.sizeof(f.JoinOptions),
+            abi_version=f.ARROW_ABI_VERSION,
+            kind=f.JOIN_LEFT,
+            null_keys=f.NULL_KEYS_MATCH,
+            uniqueness=f.JOIN_BUILD_UNIQUE,
+            flags=0,
+            max_output_rows=0,
+        )
+        out = f.JoinIndexersResult()
+        context.check(lookup(context.handle, left_table, right_table, c.byref(key_idx), c.byref(key_idx), 1,
+                             c.byref(opts), route, c.byref(out)))
+        if out.left_indices:
+            resources.callback(context.release, "column", out.left_indices)
+        resources.callback(context.release, "column", out.right_indices)
+        return context.export_column(out.right_indices)
 
 
 def _names(left, right, on, suffixes):
@@ -333,25 +456,7 @@ def _arrow_join(left, right, payloads, names, left_rows, positions):
 
 def join_unique(left, right, on, *, how="inner", suffixes=("_x", "_y"),
                 execution=None, output="arrow"):
-    """Join on one integer or string key with unique right keys.
-
-    Accept pandas frames, Arrow tables or Arrow table streams. Choose inner
-    or left joining. Null keys match null keys. Repeated right keys, including
-    repeated nulls, raise NativeError with ENOTSUP. The result follows left
-    row order, with overlapping payload names suffixed and the key kept once.
-    Key and payload categories retain their source dictionaries, including
-    when the two sides use different categories. Integer keys may mix int32
-    and int64. Floating and composite keys are outside this API's domain.
-
-    Each call imports fresh key snapshots. Eligible pandas inner joins also
-    snapshot fixed-width payloads, compact matching rows on the GPU and gather
-    all columns in one GPU dispatch. New native libraries transfer private,
-    completed output buffers directly to writable pandas storage; older
-    libraries copy immutable Arrow outputs. Other joins gather payloads with
-    pandas or Arrow.
-    output="pandas" returns a DataFrame with a fresh RangeIndex. A left join
-    can share its left payload storage, as ordinary pandas/Arrow operations do.
-    """
+    """Join on one integer or string key with unique right keys."""
     if how not in ("inner", "left"):
         raise ValueError("how must be 'inner' or 'left'")
     if output not in ("arrow", "pandas"):
@@ -364,16 +469,18 @@ def join_unique(left, right, on, *, how="inner", suffixes=("_x", "_y"),
     context = get_context()
     route = execution_route(context, execution)
     names = lhs + rhs
-    with context.lock:
+    with _borrow_context(context):
         direct = _pandas_keys(left, right, on)
         probe, build = direct if direct is not None else _keys(_column(left, on), _column(right, on))
         if (how == "inner" and output == "pandas" and context.metal and route != f.CPU
                 and probe.type == build.type == pa.int32()
-                and not isinstance(left, pa.Table) and not isinstance(right, pa.Table)
-                and hasattr(context.lib, "ma_chunked_inner_gather_i32")):
+                and not isinstance(left, pa.Table) and not isinstance(right, pa.Table)):
             columns = _fixed_payloads(left, right, payloads)
             if columns is not None:
-                result = _fused_pandas_join(context, probe, build, columns, names)
+                n_left = len(left_names)
+                left_cols = [(nm, cat, arr) for nm, (_, cat, arr) in zip(left_names, columns[:n_left])]
+                right_cols = [(nm, cat, arr) for nm, (_, cat, arr) in zip(payloads, columns[n_left:])]
+                result = _fused_pandas_join(context, probe, build, left_cols, right_cols, on, names)
                 if result is not None:
                     return result
         positions = _lookup(context, probe, build, route)

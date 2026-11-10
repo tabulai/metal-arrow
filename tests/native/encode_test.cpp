@@ -140,6 +140,9 @@ static void column_factorization_against_reference() {
         const auto data = generate(type, draw(220));
         Buffers buffers(data);
         Chunked pieces(ctx, data, buffers);
+        auto* whole = storage_kind == MA_BUFFER_METAL
+            ? import_rows(ctx, data, buffers, 0, static_cast<int64_t>(data.size()))
+            : nullptr;
         for (const uint32_t order : {0u, 1u})
             for (const uint32_t nulls : {0u, 1u, 2u})
                 for (const bool numeric : {false, true}) {
@@ -153,7 +156,31 @@ static void column_factorization_against_reference() {
                     for (size_t code = 0; code < uniques.size(); ++code)
                         CHECK(uniques[code] == raw(data, expected.representatives[code]));
                     for (auto* column : {result.codes, result.uniques, result.representatives}) ma_column_release(column);
+
+                    if (storage_kind == MA_BUFFER_METAL) {
+                        ma_factorize_result gpu_res{};
+                        gpu_res.num_uniques = -7;
+                        if (type == Type::Utf8) {
+                            CHECK(ma_chunked_factorize(ctx, pieces.collection, &settings, MA_EXECUTION_GPU, &gpu_res) == MA_ENOTSUP);
+                            CHECK(gpu_res.num_uniques == -7);
+                        } else {
+                            CHECK(ma_chunked_factorize(ctx, pieces.collection, &settings, MA_EXECUTION_GPU, &gpu_res) == MA_OK);
+                            CHECK(gpu_res.num_uniques == static_cast<int64_t>(expected.representatives.size()));
+                            check_factorization(gpu_res.codes, gpu_res.representatives, expected, nulls);
+                            const auto gpu_uniques = rows_of(gpu_res.uniques, type);
+                            for (size_t code = 0; code < gpu_uniques.size(); ++code)
+                                CHECK(gpu_uniques[code] == raw(data, expected.representatives[code]));
+                            for (auto* column : {gpu_res.codes, gpu_res.uniques, gpu_res.representatives}) ma_column_release(column);
+
+                            ma_factorize_result col_res{};
+                            CHECK(ma_column_factorize(ctx, whole, &settings, MA_EXECUTION_GPU, &col_res) == MA_OK);
+                            CHECK(col_res.num_uniques == static_cast<int64_t>(expected.representatives.size()));
+                            check_factorization(col_res.codes, col_res.representatives, expected, nulls);
+                            for (auto* column : {col_res.codes, col_res.uniques, col_res.representatives}) ma_column_release(column);
+                        }
+                    }
                 }
+        if (whole) ma_column_release(whole);
     }
     CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).reserved_bytes == 0);
     ma_context_release(ctx);
@@ -204,8 +231,38 @@ static void table_factorization_against_reference() {
         }
         for (auto* column : {result.codes, result.representatives}) ma_column_release(column);
         ma_table_release(result.uniques);
+
+        if (storage_kind == MA_BUFFER_METAL) {
+            const bool has_utf8 = std::any_of(keys.begin(), keys.end(), [](const Data* d) { return d->type == Type::Utf8; });
+            ma_table_factorize_result gpu_res{};
+            gpu_res.num_uniques = -7;
+            if (has_utf8) {
+                CHECK(ma_table_factorize(ctx, table, listed.data(), static_cast<int64_t>(listed.size()), &settings,
+                                         MA_EXECUTION_GPU, &gpu_res) == MA_ENOTSUP);
+                CHECK(gpu_res.num_uniques == -7);
+            } else {
+                CHECK(ma_table_factorize(ctx, table, listed.data(), static_cast<int64_t>(listed.size()), &settings,
+                                         MA_EXECUTION_GPU, &gpu_res) == MA_OK);
+                CHECK(gpu_res.num_uniques == static_cast<int64_t>(expected.representatives.size()));
+                check_factorization(gpu_res.codes, gpu_res.representatives, expected, nulls);
+                for (size_t key = 0; key < keys.size(); ++key) {
+                    ma_chunked_column* column = nullptr;
+                    ma_column* chunk = nullptr;
+                    CHECK(ma_table_get_column(gpu_res.uniques, static_cast<int64_t>(key), &column) == MA_OK);
+                    CHECK(ma_chunked_get_chunk(column, 0, &chunk) == MA_OK);
+                    const auto uniques = rows_of(chunk, keys[key]->type);
+                    for (size_t code = 0; code < uniques.size(); ++code)
+                        CHECK(uniques[code] == raw(*keys[key], expected.representatives[code]));
+                    ma_column_release(chunk);
+                    ma_chunked_release(column);
+                }
+                for (auto* column : {gpu_res.codes, gpu_res.representatives}) ma_column_release(column);
+                ma_table_release(gpu_res.uniques);
+            }
+        }
         ma_table_release(table);
     }
+    CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).reserved_bytes == 0);
     ma_context_release(ctx);
 }
 
@@ -363,7 +420,8 @@ static void validation_and_accounting() {
         CHECK(same_accounting(before, memory(ctx)) && memory(ctx).peak_bytes == before.peak_bytes);
     };
     auto settings = options(0, 0, false);
-    reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[0], &settings, MA_EXECUTION_GPU, &untouched));
+    if (storage_kind != MA_BUFFER_METAL)
+        reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[0], &settings, MA_EXECUTION_GPU, &untouched));
     for (auto bad : {&ma_factorize_options::order, &ma_factorize_options::null_policy,
                       &ma_factorize_options::float_equivalence, &ma_factorize_options::flags}) {
         auto invalid = settings;
@@ -377,14 +435,19 @@ static void validation_and_accounting() {
     truncated.struct_size = 8;
     reject(MA_EINVAL, ma_column_factorize(ctx, columns[0], &truncated, MA_EXECUTION_CPU, &untouched));
     reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[1], &settings, MA_EXECUTION_CPU, &untouched)); // float16
+    reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[1], &settings, MA_EXECUTION_GPU, &untouched)); // float16 GPU
+    reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[2], &settings, MA_EXECUTION_GPU, &untouched)); // interval GPU
     reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[3], &settings, MA_EXECUTION_CPU, &untouched)); // dictionary
+    reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[3], &settings, MA_EXECUTION_GPU, &untouched)); // dictionary GPU
     auto sorted = options(MA_FACTORIZE_SORTED, 0, false);
     reject(MA_ENOTSUP, ma_column_factorize(ctx, columns[2], &sorted, MA_EXECUTION_CPU, &untouched)); // interval order
     auto* sentinel = reinterpret_cast<ma_column*>(uintptr_t{17});
     auto sentinel_codes = options(0, MA_FACTORIZE_NULLS_SENTINEL, false);
     CHECK(ma_column_dictionary_encode(ctx, columns[0], &sentinel_codes, MA_EXECUTION_CPU, &sentinel) == MA_EINVAL);
     CHECK(ma_column_dictionary_encode(ctx, columns[3], &sorted, MA_EXECUTION_CPU, &sentinel) == MA_ENOTSUP);
+    CHECK(ma_column_dictionary_encode(ctx, columns[0], &settings, MA_EXECUTION_GPU, &sentinel) == MA_ENOTSUP);
     CHECK(ma_column_dictionary_decode(ctx, columns[0], MA_EXECUTION_CPU, &sentinel) == MA_EINVAL);
+    CHECK(ma_column_dictionary_decode(ctx, columns[3], MA_EXECUTION_GPU, &sentinel) == MA_ENOTSUP);
     CHECK(sentinel == reinterpret_cast<ma_column*>(uintptr_t{17}) && same_accounting(before, memory(ctx)));
 
     // Intervals have an identity but no order: first-occurrence encoding works.
@@ -412,7 +475,58 @@ static void validation_and_accounting() {
     CHECK(after.peak_bytes > start.total_bytes + info(result.codes).owned_capacity_bytes +
                                  info(result.representatives).owned_capacity_bytes);
     CHECK(int64s(result.codes) == (std::vector<int64_t>{1, 0, 0, 1}) && result.num_uniques == 2);
-    for (auto* column : {result.codes, result.uniques, result.representatives, intervals_encoded, passed}) ma_column_release(column);
+    for (auto* column : {result.codes, result.uniques, result.representatives}) ma_column_release(column);
+
+    if (storage_kind == MA_BUFFER_METAL) {
+        const auto start_gpu = memory(ctx);
+        ma_factorize_result gpu_res{};
+        CHECK(ma_column_factorize(ctx, columns[0], &numeric, MA_EXECUTION_GPU, &gpu_res) == MA_OK);
+        const auto after_gpu = memory(ctx);
+        const auto gpu_outputs = info(gpu_res.codes).owned_capacity_bytes + info(gpu_res.uniques).owned_capacity_bytes +
+                                 info(gpu_res.representatives).owned_capacity_bytes;
+        CHECK(after_gpu.owned_bytes - start_gpu.owned_bytes == gpu_outputs && after_gpu.reserved_bytes == 0);
+        CHECK(int64s(gpu_res.codes) == (std::vector<int64_t>{1, 0, 0, 1}) && gpu_res.num_uniques == 2);
+        for (auto* column : {gpu_res.codes, gpu_res.uniques, gpu_res.representatives}) ma_column_release(column);
+
+        // Multi-width GPU factorization: float32 (-0/+0/NaN), decimal128, decimal256, and null.
+        const float floats32[] = {-0.0f, 0.0f, std::numeric_limits<float>::quiet_NaN(), -0.0f, 2.5f};
+        const uint64_t dec128[] = {5, 0, 5, 0, 5, 0, 5, ~uint64_t{0}, 5, 0};
+        const uint64_t dec256[] = {9, 0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, ~uint64_t{0}};
+        const uint8_t valid5[] = {0x1f};
+        Fixture f32_fix("f", 5, {valid5, floats32}, 0);
+        Fixture d128_fix("d:38,6", 5, {valid5, dec128}, 0);
+        Fixture d256_fix("d:76,12,256", 5, {valid5, dec256}, 0);
+        Fixture null_fix("n", 5, {}, 5);
+        ma_column* mw_cols[] = {import(ctx, f32_fix), import(ctx, d128_fix), import(ctx, d256_fix), import(ctx, null_fix)};
+        ma_chunked_column* mw_chunks[] = {
+            chunked(ctx, mw_cols[0], {mw_cols[0]}), chunked(ctx, mw_cols[1], {mw_cols[1]}),
+            chunked(ctx, mw_cols[2], {mw_cols[2]}), chunked(ctx, mw_cols[3], {mw_cols[3]})
+        };
+        RootSchema mw_schema({mw_chunks[0], mw_chunks[1], mw_chunks[2], mw_chunks[3]});
+        ma_table* mw_tbl = nullptr;
+        CHECK(ma_table_create(ctx, &mw_schema.root, mw_chunks, 4, 5, &mw_tbl) == MA_OK);
+        const int64_t mw_keys[] = {0, 1, 2, 3};
+        for (const uint32_t ord : {0u, 1u}) {
+            for (const uint32_t np : {0u, 1u, 2u}) {
+                for (const bool num : {false, true}) {
+                    const auto mw_opt = options(ord, np, num);
+                    ma_table_factorize_result cpu_mw{}, gpu_mw{};
+                    CHECK(ma_table_factorize(ctx, mw_tbl, mw_keys, 4, &mw_opt, MA_EXECUTION_CPU, &cpu_mw) == MA_OK);
+                    CHECK(ma_table_factorize(ctx, mw_tbl, mw_keys, 4, &mw_opt, MA_EXECUTION_GPU, &gpu_mw) == MA_OK);
+                    std::vector<bool> vc, vg;
+                    CHECK(cpu_mw.num_uniques == gpu_mw.num_uniques);
+                    CHECK(int64s(cpu_mw.codes, &vc) == int64s(gpu_mw.codes, &vg) && vc == vg);
+                    CHECK(int64s(cpu_mw.representatives) == int64s(gpu_mw.representatives));
+                    for (auto* c : {cpu_mw.codes, cpu_mw.representatives, gpu_mw.codes, gpu_mw.representatives}) ma_column_release(c);
+                    for (auto* t : {cpu_mw.uniques, gpu_mw.uniques}) ma_table_release(t);
+                }
+            }
+        }
+        ma_table_release(mw_tbl);
+        for (auto* ch : mw_chunks) ma_chunked_release(ch);
+        for (auto* col : mw_cols) ma_column_release(col);
+    }
+    for (auto* column : {intervals_encoded, passed}) ma_column_release(column);
 
     // Table column lists must be non-empty, in range and distinct.
     auto* collection = chunked(ctx, columns[0], {columns[0]});

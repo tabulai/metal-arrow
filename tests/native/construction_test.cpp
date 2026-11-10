@@ -19,6 +19,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 #include "route_harness.hpp"
 
@@ -452,24 +453,72 @@ void segment_routes() {
                     CHECK(outcome.nulls == nulls);
                 }
             }
-            // Float sums: CPU only for now, against the level-by-level tree.
+            // Float32 sums on both CPU and forced GPU, bit-for-bit against the level-by-level tree.
+            std::vector<uint32_t> offsets32(offsets.begin(), offsets.end());
             std::vector<float> floats(count);
             for (auto& value : floats) value = std::ldexp(static_cast<float>(rng() % 2000) - 1000.0f,
                                                           static_cast<int>(rng() % 60) - 30);
+            Input bounds32(context.handle, raw(offsets32), 4);
             Input float_source(context.handle, raw(floats), 4, &bitmap, &bits);
-            ma_fixed_width_result out{};
-            const auto options = segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, 0);
-            CHECK(ma_cpu_segment_reduce(context.handle, &bounds.view, &float_source.view, &options, MA_EXECUTION_CPU,
-                                        &out) == MA_OK);
-            const auto sums = as<float>(bytes(out.values));
-            for (uint64_t segment = 0; segment < segments; ++segment) {
-                const uint64_t begin = offsets[segment], end = offsets[segment + 1];
-                const bool any = std::any_of(valid.begin() + begin, valid.begin() + end, [](bool bit) { return bit; });
-                const float expected = any ? tree(floats, valid, begin, end) : 0.0f;
-                CHECK(std::memcmp(&sums[segment], &expected, sizeof(float)) == 0);
+            for (uint64_t min_count : {0ull, 2ull}) {
+                const auto& off_view = min_count ? bounds32.view : bounds.view;
+                const auto options = segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, min_count);
+                const auto outcome = both(context.handle, [&](ma_execution mode) {
+                    return reduce(context.handle, off_view, float_source.view, options, mode);
+                });
+                CHECK(outcome.status == MA_OK && outcome.length == segments);
+                const auto sums = as<float>(outcome[0]);
+                uint64_t nulls = 0;
+                for (uint64_t segment = 0; segment < segments; ++segment) {
+                    const uint64_t begin = offsets[segment], end = offsets[segment + 1];
+                    uint64_t seen = 0;
+                    for (uint64_t row = begin; row < end; ++row) seen += valid[row];
+                    const bool null = seen < min_count;
+                    nulls += null;
+                    const float expected = (null || seen == 0) ? 0.0f : tree(floats, valid, begin, end);
+                    CHECK(std::memcmp(&sums[segment], &expected, sizeof(float)) == 0);
+                    if (outcome.nulls)
+                        CHECK(((outcome[1][segment / 8] >> (segment % 8)) & 1) == !null);
+                }
+                CHECK(outcome.nulls == nulls);
             }
-            ma_buffer_release(out.values);
-            ma_buffer_release(out.validity);
+        }
+    }
+    {
+        // Exercise all integer partial kernels across 4- and 8-byte offsets and 32/64-bit signed/unsigned values.
+        const uint64_t count = 300;
+        const std::vector<uint64_t> offsets64{0, 1, 64, 64, 129, 257, 300};
+        const std::vector<uint32_t> offsets32(offsets64.begin(), offsets64.end());
+        Bytes bitmap((count + 7) / 8 + 1, 0);
+        for (uint64_t row = 0; row < count; ++row)
+            if (row % 7 != 0) bitmap[row / 8] |= static_cast<uint8_t>(1u << (row % 8));
+        Input off64(context.handle, raw(offsets64), 8), off32(context.handle, raw(offsets32), 4);
+        std::vector<int32_t> i32(count);
+        std::vector<uint32_t> u32(count);
+        std::vector<uint64_t> u64(count);
+        for (uint64_t row = 0; row < count; ++row) {
+            i32[row] = static_cast<int32_t>((row * 37) % 500) - 250;
+            u32[row] = static_cast<uint32_t>((row * 53) % 1000) + 1u;
+            u64[row] = ((row * 97) % 10000) + 1ull;
+        }
+        Buffer b_i32, b_u32, b_u64;
+        Input s_i32(context.handle, raw(i32), 4, &bitmap, &b_i32);
+        Input s_u32(context.handle, raw(u32), 4, &bitmap, &b_u32);
+        Input s_u64(context.handle, raw(u64), 8, &bitmap, &b_u64);
+        for (const auto* off_view : {&off32.view, &off64.view}) {
+            for (uint32_t op : {MA_SEGMENT_SUM, MA_SEGMENT_MIN, MA_SEGMENT_MAX}) {
+                for (uint64_t min_count : {0ull, 2ull}) {
+                    CHECK(both(context.handle, [&](ma_execution mode) {
+                        return reduce(context.handle, *off_view, s_i32.view, segment_options(op, MA_VALUE_INT32, min_count), mode);
+                    }).status == MA_OK);
+                    CHECK(both(context.handle, [&](ma_execution mode) {
+                        return reduce(context.handle, *off_view, s_u32.view, segment_options(op, MA_VALUE_UINT32, min_count), mode);
+                    }).status == MA_OK);
+                    CHECK(both(context.handle, [&](ma_execution mode) {
+                        return reduce(context.handle, *off_view, s_u64.view, segment_options(op, MA_VALUE_UINT64, min_count), mode);
+                    }).status == MA_OK);
+                }
+            }
         }
     }
     {
@@ -504,20 +553,79 @@ void segment_routes() {
         CHECK(reduce(context.handle, bounds.view, source.view, counted, MA_EXECUTION_CPU).status == MA_OK);
     }
     {
-        // Float sums keep a subnormal result unflushed and overflow to
-        // infinity; forced GPU refuses float reductions.
+        // Float32 sums keep subnormals unflushed, overflow to infinity without
+        // MA_EOVERFLOW, preserve -0.0f across empty interior 64-value blocks,
+        // canonicalize NaNs to 0x7fc00000u, and match bit-for-bit on forced GPU;
+        // forced GPU refuses float64 reductions with MA_ENOTSUP.
+        const auto f32_bits = [](float v) {
+            uint32_t u = 0;
+            std::memcpy(&u, &v, sizeof(u));
+            return u;
+        };
+        const auto f32_from_bits = [](uint32_t u) {
+            float v = 0.0f;
+            std::memcpy(&v, &u, sizeof(v));
+            return v;
+        };
         const float tiny = std::numeric_limits<float>::min(), top = std::numeric_limits<float>::max();
-        const std::vector<float> values{1.5f * tiny, -tiny, top, top};
-        const std::vector<uint64_t> offsets{0, 2, 4};
+        const float sub = std::numeric_limits<float>::denorm_min();
+        const float inf = std::numeric_limits<float>::infinity();
+        const std::vector<float> values{
+            1.5f * tiny, -tiny,                 // [0, 2): subnormal result 0.5 * min_normal
+            top, top,                           // [2, 4): +inf without MA_EOVERFLOW
+            sub, sub, -sub,                     // [4, 7): denorm_min preserved
+            -0.0f,                              // [7, 8): -0.0f survives
+            -0.0f, 0.0f,                        // [8, 10): +0.0f wins tie
+            f32_from_bits(0xffc00123u), 1.0f,   // [10, 12): negative payload qNaN -> 0x7fc00000u
+            f32_from_bits(0x7f800001u), 2.0f,   // [12, 14): sNaN -> 0x7fc00000u
+            inf, -inf,                          // [14, 16): inf + -inf -> 0x7fc00000u
+        };
+        const std::vector<uint64_t> offsets{0, 2, 4, 7, 8, 10, 10, 12, 14, 16};
         Input bounds(context.handle, raw(offsets), 8), source(context.handle, raw(values), 4);
         const auto options = segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, 0);
-        const auto cpu = reduce(context.handle, bounds.view, source.view, options, MA_EXECUTION_CPU);
-        CHECK(cpu.status == MA_OK);
-        const auto sums = as<float>(cpu[0]);
-        CHECK(sums[0] == 0.5f * tiny && sums[0] != 0.0f && std::isinf(sums[1]) && sums[1] > 0);
+        const auto outcome = both(context.handle, [&](ma_execution mode) {
+            return reduce(context.handle, bounds.view, source.view, options, mode);
+        });
+        CHECK(outcome.status == MA_OK);
+        const auto sums = as<float>(outcome[0]);
+        CHECK(sums[0] == 0.5f * tiny && sums[0] != 0.0f);
+        CHECK(f32_bits(sums[1]) == 0x7f800000u);
+        CHECK(f32_bits(sums[2]) == f32_bits(sub));
+        CHECK(f32_bits(sums[3]) == 0x80000000u);
+        CHECK(f32_bits(sums[4]) == 0x00000000u);
+        CHECK(f32_bits(sums[5]) == 0x00000000u);
+        CHECK(f32_bits(sums[6]) == 0x7fc00000u);
+        CHECK(f32_bits(sums[7]) == 0x7fc00000u);
+        CHECK(f32_bits(sums[8]) == 0x7fc00000u);
+
+        // Three 64-position blocks where block 1 is wholly invalid (holding NaNs)
+        // and block 2 is an odd trailing all-invalid block: block 0's -0.0f must survive,
+        // while an all-invalid segment emits +0.0f (and becomes null when min_count > 0).
+        std::vector<float> blocked(200, f32_from_bits(0xffc00123u));
+        Bytes blocked_bits((blocked.size() + 7) / 8 + 1, 0);
+        blocked[5] = -0.0f;
+        blocked_bits[5 / 8] |= static_cast<uint8_t>(1u << (5 % 8));
+        Buffer blocked_bitmap;
+        Input blocked_source(context.handle, raw(blocked), 4, &blocked_bits, &blocked_bitmap);
+        const std::vector<uint32_t> blocked_offsets{0, 192, 200};
+        Input blocked_bounds(context.handle, raw(blocked_offsets), 4);
+        for (uint64_t min_count : {0ull, 1ull}) {
+            const auto res = both(context.handle, [&](ma_execution mode) {
+                return reduce(context.handle, blocked_bounds.view, blocked_source.view,
+                              segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, min_count), mode);
+            });
+            CHECK(res.status == MA_OK && res.nulls == min_count);
+            const auto bsums = as<float>(res[0]);
+            CHECK(f32_bits(bsums[0]) == 0x80000000u && f32_bits(bsums[1]) == 0x00000000u);
+        }
+
+        const std::vector<double> doubles{1.5, -0.5, 2.0, 3.0};
+        const std::vector<uint64_t> f64_offsets{0, 2, 4};
+        Input f64_bounds(context.handle, raw(f64_offsets), 8), f64_source(context.handle, raw(doubles), 8);
+        const auto f64_options = segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT64, 0);
         gpu_rejects(context.handle,
-                    [&](ma_execution mode) { return reduce(context.handle, bounds.view, source.view, options, mode); },
-                    MA_ENOTSUP, "GPU segment reductions support integer values");
+                    [&](ma_execution mode) { return reduce(context.handle, f64_bounds.view, f64_source.view, f64_options, mode); },
+                    MA_ENOTSUP, "GPU segment reductions do not support float64 values");
     }
     // A hub segment spanning many tree levels, and an exact overflow.
     std::vector<int64_t> values(300000, 3);
@@ -580,14 +688,14 @@ void command_buffer_counts() {
         ok([&](ma_execution mode) { return gather(context.handle, weight_input.view, key_input.view, mode); });
     }
     {
-        const auto scope = expect_command_buffers(3); // endpoint check; tile counts and scan; emit
+        const auto scope = expect_command_buffers(2); // check, tile counts and scan; emit
         ok([&](ma_execution mode) {
             return symmetrize(context.handle, key_input.view, target_input.view, &weight_input.view, vertices,
                               UINT64_MAX, 8, mode);
         });
     }
     {
-        const auto scope = expect_command_buffers(4); // check; radix order (2); offsets and gathers
+        const auto scope = expect_command_buffers(2); // check, row counts/scan and digit histograms; radix passes and gathers
         const auto options = csr_options(vertices, vertices, 4, 4);
         ok([&](ma_execution mode) {
             return csr(context.handle, key_input.view, target_input.view, &weight_input.view, options, mode);
@@ -598,9 +706,13 @@ void command_buffer_counts() {
         ok([&](ma_execution mode) { return boundaries(context.handle, sorted_input.view, mode); });
     }
     {
-        const auto scope = expect_command_buffers(4); // order check; block starts; partials and levels; write
+        const auto scope = expect_command_buffers(3); // order check and block starts; partials and levels; write
         const auto options = segment_options(MA_SEGMENT_SUM, MA_VALUE_INT64, 0);
         ok([&](ma_execution mode) { return reduce(context.handle, offset_input.view, weight_input.view, options, mode); });
+        std::vector<float> float_weights(count, 1.25f);
+        Input float_input(context.handle, raw(float_weights), 4);
+        const auto f32_options = segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, 0);
+        ok([&](ma_execution mode) { return reduce(context.handle, offset_input.view, float_input.view, f32_options, mode); });
     }
 }
 
@@ -656,6 +768,82 @@ void steady_states() {
     jittered_steady_state(context.handle, build, 12, 34);
     jittered_steady_state(context.handle, sort, 12, 35);
 }
+
+void device_fills_and_tight_budget_invalid_inputs() {
+    if (!settings().gpu_available) return;
+
+    // 1. Warm GPU calls perform zero host memset bytes (device fills run via MTLBlitCommandEncoder).
+    {
+        Context context;
+        std::mt19937_64 rng(99);
+        const uint64_t count = 30000, vertices = 2000;
+        const auto keys = random_values<uint32_t>(rng, count, vertices);
+        const auto targets = random_values<uint32_t>(rng, count, vertices);
+        const auto weights = random_values<int64_t>(rng, count, 1000);
+        std::vector<uint64_t> offsets{0};
+        for (uint64_t end = 8; end < count; end += 11) offsets.push_back(end);
+        offsets.push_back(count);
+        const std::vector<float> f32_weights(count, 0.5f);
+        Input row_in(context.handle, raw(keys), 4), col_in(context.handle, raw(targets), 4);
+        Input val_in(context.handle, raw(weights), 8), f32_in(context.handle, raw(f32_weights), 4);
+        Input off_in(context.handle, raw(offsets), 8);
+        const auto csr_opts = csr_options(vertices, vertices, 4, 4);
+        const auto seg_opts = segment_options(MA_SEGMENT_SUM, MA_VALUE_INT64, 0);
+        const auto f32_opts = segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, 0);
+
+        const std::vector<std::function<Outcome()>> routes = {
+            [&] { return symmetrize(context.handle, row_in.view, col_in.view, &val_in.view, vertices, UINT64_MAX, 8, MA_EXECUTION_GPU); },
+            [&] { return csr(context.handle, row_in.view, col_in.view, &val_in.view, csr_opts, MA_EXECUTION_GPU); },
+            [&] { return reduce(context.handle, off_in.view, val_in.view, seg_opts, MA_EXECUTION_GPU); },
+            [&] { return reduce(context.handle, off_in.view, f32_in.view, f32_opts, MA_EXECUTION_GPU); },
+        };
+        for (const auto& route : routes) {
+            CHECK(route().status == MA_OK);
+            const auto warm = counters(context.handle);
+            CHECK(route().status == MA_OK);
+            const auto after = counters(context.handle);
+            CHECK(after.host_fill_bytes == warm.host_fill_bytes);
+        }
+    }
+
+    // 2. Tight budgets that reject fused tile/row/block scratch still surface MA_EINVAL on invalid inputs
+    // via each fused route's minimal check-only fallback.
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    {
+        std::vector<uint32_t> bad_rows(20000, 0), cols(20000, 1);
+        bad_rows[12345] = 5000; // >= vertices
+        // Each input buffer takes 5 pages (80,004 + 64 -> 81,920 bytes = 5 pages -> 10 pages total);
+        // 13 pages admits inputs + minimal check flags while rejecting fused CSR/symmetrize scratch + outputs.
+        Context tight(13 * page);
+        Input r_in(tight.handle, raw(bad_rows), 4), c_in(tight.handle, raw(cols), 4);
+        expect(both(tight.handle, [&](ma_execution mode) {
+            return symmetrize(tight.handle, r_in.view, c_in.view, nullptr, 5000, UINT64_MAX, 4, mode);
+        }), MA_EINVAL, "edge endpoint is outside the vertex count");
+        expect(both(tight.handle, [&](ma_execution mode) {
+            return csr(tight.handle, r_in.view, c_in.view, nullptr, csr_options(5000, 5000, 4, 0), mode);
+        }), MA_EINVAL, "CSR row key is outside the row count");
+    }
+    {
+        std::vector<uint64_t> bad_offsets(10000, 0);
+        for (size_t i = 0; i < bad_offsets.size(); ++i) bad_offsets[i] = i;
+        bad_offsets[5000] = 4998; // decreasing offset
+        std::vector<int64_t> vals(10000, 1);
+        // Each input buffer takes 5 pages (10 pages total); 13 pages admits inputs + 2-word check fallback
+        // while rejecting fused block_counts + starts (10+ extra pages).
+        Context tight(13 * page);
+        Input off_in(tight.handle, raw(bad_offsets), 8), val_in(tight.handle, raw(vals), 8);
+        expect(both(tight.handle, [&](ma_execution mode) {
+            return reduce(tight.handle, off_in.view, val_in.view, segment_options(MA_SEGMENT_SUM, MA_VALUE_INT64, 0), mode);
+        }), MA_EINVAL, "segment offsets decrease");
+
+        std::vector<float> f32_vals(10000, 1.0f);
+        Context tight_f32(10 * page);
+        Input off_f32(tight_f32.handle, raw(bad_offsets), 8), val_f32(tight_f32.handle, raw(f32_vals), 4);
+        expect(both(tight_f32.handle, [&](ma_execution mode) {
+            return reduce(tight_f32.handle, off_f32.view, val_f32.view, segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, 0), mode);
+        }), MA_EINVAL, "segment offsets decrease");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -677,6 +865,7 @@ int main(int argc, char** argv) {
     command_buffer_counts();
     budget_sweeps();
     steady_states();
+    device_fills_and_tight_budget_invalid_inputs();
     std::printf("construction routes: %llu comparisons (%s)\n", static_cast<unsigned long long>(state.comparisons),
                 state.gpu_available ? "CPU and forced GPU" : "CPU; forced GPU refused");
     return 0;

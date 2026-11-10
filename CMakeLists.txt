@@ -24,10 +24,12 @@ if(MA_METAL_CPP_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/../metal-graph/third_p
   set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/metal-cpp"
     CACHE PATH "metal-cpp header directory" FORCE)
 endif()
-add_library(macore SHARED src/runtime/storage.cpp src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
+add_library(macore SHARED src/runtime/storage.cpp src/runtime/policy.cpp
+  src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
   src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
-  src/column/selection.cpp src/column/predicate.cpp src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
-  src/runtime/dense_group_reduce.cpp src/runtime/group_layout.cpp src/runtime/group_correlation.cpp src/cpu/segment_stats.cpp
+  src/column/selection.cpp src/column/predicate.cpp src/column/project.cpp src/column/top_k.cpp
+  src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
+  src/cpu/segment_stats.cpp
   src/column/encode.cpp src/column/relational_join.cpp src/column/relational_group.cpp)
 add_library(metal_arrow::core ALIAS macore)
 set_target_properties(macore PROPERTIES OUTPUT_NAME metalarrow)
@@ -48,7 +50,7 @@ if(MA_ENABLE_METAL)
   find_program(XCRUN xcrun REQUIRED)
   set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
     src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal
-    src/kernels/select.metal src/kernels/predicate.metal
+    src/kernels/select.metal src/kernels/predicate.metal src/kernels/project.metal
     src/kernels/relational_join.metal src/kernels/relational_group.metal src/kernels/group_top2.metal
     src/kernels/group_range.metal src/kernels/dense_group_reduce.metal src/kernels/group_layout.metal
     src/kernels/group_correlation.metal)
@@ -84,8 +86,10 @@ if(MA_ENABLE_METAL)
     VERBATIM)
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
-    src/runtime/gpu_filter_count.cpp src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
+    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp
+    src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
     src/runtime/gpu_group_top2.cpp src/runtime/gpu_group_range.cpp
+    src/runtime/dense_group_reduce.cpp src/runtime/group_layout.cpp src/runtime/group_correlation.cpp
     ${MA_METALLIB_C})
   # Third-party headers: their pedantic warnings are not ours.
   target_include_directories(macore SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
@@ -226,8 +230,30 @@ if(MA_S0_METAL_PROBE)
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python")
 endif()
 
-# Python wheel (scikit-build-core): ship the shared core inside the
-# metal_arrow package, where metal_arrow._ffi looks for it first.
+option(MA_BUILD_PYTHON_EXT "Build the abi3 CPython native bindings module" ON)
+if(MA_BUILD_PYTHON_EXT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/python/native_module.cpp")
+  find_package(Python3 3.11 QUIET COMPONENTS Development.SABIModule)
+  if(Python3_Development.SABIModule_FOUND)
+    Python3_add_library(_ma_native MODULE USE_SABI 3.11 WITH_SOABI src/python/native_module.cpp)
+  else()
+    find_package(Python3 3.11 QUIET COMPONENTS Development.Module)
+    if(Python3_Development.Module_FOUND)
+      Python3_add_library(_ma_native MODULE WITH_SOABI src/python/native_module.cpp)
+      target_compile_definitions(_ma_native PRIVATE Py_LIMITED_API=0x030B0000)
+    endif()
+  endif()
+  if(TARGET _ma_native)
+    target_include_directories(_ma_native PRIVATE include)
+    target_compile_options(_ma_native PRIVATE -Wall -Wextra -Wpedantic)
+    set_target_properties(_ma_native PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  endif()
+endif()
+
+# Python wheel (scikit-build-core): ship the shared core and abi3 extension
+# inside the metal_arrow package.
 if(SKBUILD)
   install(TARGETS macore LIBRARY DESTINATION metal_arrow/lib COMPONENT python)
+  if(TARGET _ma_native)
+    install(TARGETS _ma_native LIBRARY DESTINATION metal_arrow COMPONENT python)
+  endif()
 endif()

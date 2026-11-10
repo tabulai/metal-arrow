@@ -24,7 +24,7 @@ import operator
 
 import numpy as np
 
-from . import _ffi as f
+from . import _ffi as f, _native
 from ._context import get_context
 
 __all__ = ["take", "exclusive_scan_u64", "sort_pairs", "sort_positions", "histogram", "gather",
@@ -64,7 +64,7 @@ def _uint(value, bits, name):
 
 
 class _Call:
-    """One primitive call under the context lock; every native handle it
+    """One primitive call retaining the context handle; every native buffer it
     creates or receives is released on exit, whatever happened."""
 
     def __init__(self, context, execution):
@@ -77,21 +77,34 @@ class _Call:
             raise ValueError(f"execution must be 'cpu', 'gpu', 'auto' or None, not {execution!r}")
         self.lib = self.context.lib
         self.handles = []
+        self._borrow = None
+        self._use_native_buf = False
 
     def __enter__(self):
-        self.context.lock.acquire()
-        self.handle = self.context.handle
+        self._borrow = self.context.borrow()
+        self.handle = self._borrow.__enter__()
+        self._use_native_buf = self.context.use_native(
+            "ma_buffer_copy_from_host", "ma_buffer_data", "ma_buffer_release"
+        )
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, exc_type, exc_val, exc_tb):
         try:
-            while self.handles:
-                self.lib.ma_buffer_release(self.handles.pop())
+            if self._use_native_buf:
+                native = self.context._native
+                while self.handles:
+                    native.release_handle(_native.HANDLE_BUFFER, self.handles.pop())
+            else:
+                while self.handles:
+                    self.lib.ma_buffer_release(self.handles.pop())
         finally:
-            self.context.lock.release()
+            self._borrow.__exit__(exc_type, exc_val, exc_tb)
 
     def check(self, status):
         self.context.check(status)
+
+    def raise_status(self, status, err):
+        self.context._raise_status(status, err)
 
     def keep(self, *handles):
         """Takes ownership of native buffers (NULL handles are skipped)."""
@@ -99,6 +112,13 @@ class _Call:
 
     def buffer(self, array):
         """A new native copy of a contiguous array's bytes."""
+        if self._use_native_buf:
+            st, err, buf_h = self.context._native.buffer_copy_from_host(
+                self.handle, int(array.ctypes.data) if array.nbytes else 0, array.nbytes
+            )
+            self.raise_status(st, err)
+            self.keep(buf_h)
+            return buf_h
         handle = c.c_void_p()
         self.check(self.lib.ma_buffer_copy_from_host(self.handle, array.ctypes.data if array.nbytes else None,
                                                      array.nbytes, c.byref(handle)))
@@ -119,11 +139,26 @@ class _Call:
     def optional_view(self, array):
         return None if array is None else c.byref(self.view(array))
 
+    def optional_view_bytes(self, array):
+        return None if array is None else bytes(self.view(array))
+
     def read(self, handle, dtype):
         """A new array holding a native buffer's logical bytes."""
+        itemsize = np.dtype(dtype).itemsize
+        if self._use_native_buf:
+            st, err, info = self.context._native.buffer_data(handle)
+            self.raise_status(st, err)
+            data_addr, nbytes = info
+            out = np.empty(nbytes // itemsize, dtype)
+            if out.nbytes >= 65536:
+                st2, err2, _ = self.context._native.buffer_copy_to_host(handle, int(out.ctypes.data), out.nbytes)
+                self.raise_status(st2, err2)
+            elif out.nbytes:
+                c.memmove(out.ctypes.data, data_addr, out.nbytes)
+            return out
         data, size = c.c_void_p(), c.c_uint64()
         self.check(self.lib.ma_buffer_data(handle, c.byref(data), c.byref(size)))
-        out = np.empty(size.value // np.dtype(dtype).itemsize, dtype)
+        out = np.empty(size.value // itemsize, dtype)
         if out.nbytes:
             c.memmove(out.ctypes.data, data.value, out.nbytes)
         return out
@@ -142,6 +177,14 @@ def take(values, indices, valid=None, indices_valid=None, context=None, executio
     (values, valid), valid None when no row is null; null rows hold zero bytes."""
     values, indices = _array(values, "values"), _array(indices, "indices")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_take"):
+            v_view = bytes(call.view(values, valid))
+            i_view = bytes(call.view(indices, indices_valid))
+            st, err, res = call.context._native.cpu_take(call.handle, v_view, i_view, call.mode)
+            call.raise_status(st, err)
+            out_vals, out_val_bm, out_len, _ = res
+            call.keep(out_vals, out_val_bm)
+            return call.read(out_vals, values.dtype), call.read_validity(out_val_bm, out_len)
         out = f.FixedWidthResult()
         call.check(call.lib.ma_cpu_take(call.handle, c.byref(call.view(values, valid)),
                                         c.byref(call.view(indices, indices_valid)), call.mode, c.byref(out)))
@@ -155,6 +198,14 @@ def exclusive_scan_u64(values, include_total=False, context=None, execution=None
     overflowing prefix or total raises."""
     values = _array(np.asarray(values, dtype=np.uint64), "values")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_exclusive_scan_u64"):
+            in_buf = call.buffer(values)
+            st, err, out_h = call.context._native.cpu_exclusive_scan_u64(
+                call.handle, in_buf, 0, len(values), int(bool(include_total)), call.mode
+            )
+            call.raise_status(st, err)
+            call.keep(out_h)
+            return call.read(out_h, np.uint64)
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_exclusive_scan_u64(call.handle, call.buffer(values), 0, len(values),
                                                       int(bool(include_total)), call.mode, c.byref(out)))
@@ -171,6 +222,14 @@ def sort_pairs(keys, values=None, key_bits=None, context=None, execution=None):
     values = None if values is None else _array(values, "values")
     bits = 8 * keys.dtype.itemsize if key_bits is None else _uint(key_bits, 32, "key_bits")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_sort_pairs"):
+            k_view = bytes(call.view(keys))
+            v_view = call.optional_view_bytes(values)
+            st, err, res = call.context._native.cpu_sort_pairs(call.handle, k_view, v_view, bits, call.mode)
+            call.raise_status(st, err)
+            out_keys, out_vals, _ = res
+            call.keep(out_keys, out_vals)
+            return call.read(out_keys, keys.dtype), call.read(out_vals, np.uint64 if values is None else values.dtype)
         out = f.SortPairsResult()
         call.check(call.lib.ma_cpu_sort_pairs(call.handle, c.byref(call.view(keys)), call.optional_view(values), bits,
                                               call.mode, c.byref(out)))
@@ -185,10 +244,19 @@ def sort_positions(keys, key_bits=None, ascending=True, position_width=8, contex
     keys = _array(keys, "keys")
     bits = 8 * keys.dtype.itemsize if key_bits is None else _uint(key_bits, 32, "key_bits")
     position_width = _uint(position_width, 32, "position_width")
+    order = f.ASCENDING if ascending else f.DESCENDING
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_sort_positions"):
+            k_view = bytes(call.view(keys))
+            st, err, out_h = call.context._native.cpu_sort_positions(
+                call.handle, k_view, bits, order, position_width, call.mode
+            )
+            call.raise_status(st, err)
+            call.keep(out_h)
+            return call.read(out_h, _UNSIGNED[position_width])
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_sort_positions(call.handle, c.byref(call.view(keys)), bits,
-                                                  f.ASCENDING if ascending else f.DESCENDING, position_width,
+                                                  order, position_width,
                                                   call.mode, c.byref(out)))
         call.keep(out.value)
         return call.read(out.value, _UNSIGNED[position_width])
@@ -201,6 +269,12 @@ def histogram(keys, bins, count_width=8, context=None, execution=None):
     bins = _uint(bins, 64, "bins")
     count_width = _uint(count_width, 32, "count_width")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_histogram"):
+            k_view = bytes(call.view(keys))
+            st, err, out_h = call.context._native.cpu_histogram(call.handle, k_view, bins, count_width, call.mode)
+            call.raise_status(st, err)
+            call.keep(out_h)
+            return call.read(out_h, _UNSIGNED[count_width])
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_histogram(call.handle, c.byref(call.view(keys)), bins, count_width, call.mode,
                                              c.byref(out)))
@@ -213,6 +287,13 @@ def gather(values, indices, context=None, execution=None):
     wide and unsigned 4- or 8-byte indices; an index >= len(values) raises."""
     values, indices = _array(values, "values"), _array(indices, "indices")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_gather"):
+            v_view = bytes(call.view(values))
+            i_view = bytes(call.view(indices))
+            st, err, out_h = call.context._native.cpu_gather(call.handle, v_view, i_view, call.mode)
+            call.raise_status(st, err)
+            call.keep(out_h)
+            return call.read(out_h, values.dtype)
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_gather(call.handle, c.byref(call.view(values)), c.byref(call.view(indices)),
                                           call.mode, c.byref(out)))
@@ -226,6 +307,12 @@ def invert_permutation(permutation, context=None, execution=None):
     repeated entry raises."""
     permutation = _array(permutation, "permutation")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_invert_permutation"):
+            p_view = bytes(call.view(permutation))
+            st, err, out_h = call.context._native.cpu_invert_permutation(call.handle, p_view, call.mode)
+            call.raise_status(st, err)
+            call.keep(out_h)
+            return call.read(out_h, permutation.dtype)
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_invert_permutation(call.handle, c.byref(call.view(permutation)), call.mode,
                                                       c.byref(out)))
@@ -239,6 +326,12 @@ def segment_boundaries(keys, context=None, execution=None):
     payloads and signed zeros are distinct keys."""
     keys = _array(keys, "keys")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_segment_boundaries"):
+            k_view = bytes(call.view(keys))
+            st, err, out_h = call.context._native.cpu_segment_boundaries(call.handle, k_view, call.mode)
+            call.raise_status(st, err)
+            call.keep(out_h)
+            return call.read(out_h, np.uint64)
         out = c.c_void_p()
         call.check(call.lib.ma_cpu_segment_boundaries(call.handle, c.byref(call.view(keys)), call.mode,
                                                       c.byref(out)))
@@ -267,6 +360,16 @@ def segment_reduce(offsets, values, op="sum", valid=None, min_count=0, context=N
     with _Call(context, execution) as call:
         options = f.SegmentReduceOptions(c.sizeof(f.SegmentReduceOptions), f.RUNTIME_ABI_VERSION, _SEGMENT_OPS[op],
                                          _VALUE_TYPES[values.dtype], min_count)
+        if call.context.use_native("ma_cpu_segment_reduce"):
+            o_view = bytes(call.view(offsets))
+            v_view = bytes(call.view(values, valid))
+            st, err, res = call.context._native.cpu_segment_reduce(
+                call.handle, o_view, v_view, bytes(options), call.mode
+            )
+            call.raise_status(st, err)
+            out_vals, out_val_bm, out_len, _ = res
+            call.keep(out_vals, out_val_bm)
+            return call.read(out_vals, result), call.read_validity(out_val_bm, out_len)
         out = f.FixedWidthResult()
         call.check(call.lib.ma_cpu_segment_reduce(call.handle, c.byref(call.view(offsets)),
                                                   c.byref(call.view(values, valid)), c.byref(options), call.mode,
@@ -289,6 +392,19 @@ def symmetrize_coo(rows, columns, vertices, values=None, max_entries=None, id_wi
     max_entries = _NO_LIMIT if max_entries is None else _uint(max_entries, 64, "max_entries")
     id_width = _uint(id_width, 32, "id_width")
     with _Call(context, execution) as call:
+        if call.context.use_native("ma_cpu_symmetrize_coo"):
+            r_view = bytes(call.view(rows))
+            c_view = bytes(call.view(columns))
+            v_view = call.optional_view_bytes(values)
+            st, err, res = call.context._native.cpu_symmetrize_coo(
+                call.handle, r_view, c_view, v_view, vertices, max_entries, id_width, call.mode
+            )
+            call.raise_status(st, err)
+            out_r, out_c, out_v, out_ids, _ = res
+            call.keep(out_r, out_c, out_v, out_ids)
+            return Coo(call.read(out_r, rows.dtype), call.read(out_c, columns.dtype),
+                       None if values is None else call.read(out_v, values.dtype),
+                       call.read(out_ids, _UNSIGNED[id_width]))
         out = f.CooResult()
         call.check(call.lib.ma_cpu_symmetrize_coo(call.handle, c.byref(call.view(rows)), c.byref(call.view(columns)),
                                                   call.optional_view(values), vertices, max_entries, id_width,
@@ -316,6 +432,19 @@ def coo_to_csr(rows, columns, num_rows, num_columns, values=None, offset_width=8
     with _Call(context, execution) as call:
         options = f.CooToCsrOptions(c.sizeof(f.CooToCsrOptions), f.RUNTIME_ABI_VERSION, num_rows, num_columns,
                                     offset_width, position_width)
+        if call.context.use_native("ma_cpu_coo_to_csr"):
+            r_view = bytes(call.view(rows))
+            c_view = bytes(call.view(columns))
+            v_view = call.optional_view_bytes(values)
+            st, err, res = call.context._native.cpu_coo_to_csr(
+                call.handle, r_view, c_view, v_view, bytes(options), call.mode
+            )
+            call.raise_status(st, err)
+            out_off, out_c, out_v, out_pos, _ = res
+            call.keep(out_off, out_c, out_v, out_pos)
+            return Csr(call.read(out_off, _UNSIGNED[offset_width]), call.read(out_c, columns.dtype),
+                       None if values is None else call.read(out_v, values.dtype),
+                       None if not position_width else call.read(out_pos, _UNSIGNED[position_width]))
         out = f.CsrResult()
         call.check(call.lib.ma_cpu_coo_to_csr(call.handle, c.byref(call.view(rows)), c.byref(call.view(columns)),
                                               call.optional_view(values), c.byref(options), call.mode, c.byref(out)))

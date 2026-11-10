@@ -1,21 +1,21 @@
 # ADR 0009: route composition and command-buffer fusion
 
-Status: proposed, 2026-11-04. The composition seam is stage X0 work; the
-command-buffer reductions are stage X2 work. When accepted, this ADR amends the
-scratch clause of the check order in
-[ADR 0006](0006-segments-and-csr-construction.md).
+Status: accepted, 2026-11-09 (proposed 2026-11-04). The composition seam landed
+in stage X0; the command-buffer reductions and `MTLSharedEvent` output chaining
+landed in stage X2 (Phase 2). This ADR amends the scratch clause of the check
+order in [ADR 0006](0006-segments-and-csr-construction.md).
 
 ## Context
 
-Every GPU route is a chain of synchronous command buffers.
+Every GPU route was originally a chain of synchronous command buffers.
 [ADR 0003](0003-synchronous-gpu-routes.md) made each batch one serial compute
 encoder, committed and waited before the host reads results. It accepted a
 second command buffer and a host synchronization per call as the price of
 checking inputs before allocating outputs.
 [ADR 0005](0005-chunk-tables-and-host-planned-outputs.md) plans outputs on the
 host exactly as the CPU builder does, so a route waits wherever the host must
-read a GPU result. For nonempty inputs the routes use these command buffers
-today (line references are to commit abbea92):
+read a GPU result. For nonempty inputs the pre-X2 routes used these command buffers
+(line references are to commit abbea92):
 
 | Route | Command buffers | Code |
 |---|---|---|
@@ -61,7 +61,11 @@ and `outputs<N>`, the scan helpers and `radix_order`, which are file-local in
 **One host wait per data-dependent allocation boundary.** A route waits only
 where the host must read a GPU result to decide the status, to size an output or
 to size data-dependent scratch. Every other pass joins a neighbouring command
-buffer.
+buffer. Final batches whose status and output sizes are already fixed commit
+asynchronously via `Batch::commit_async`, signaling the runtime
+`MTLSharedEvent` so downstream GPU batches chain via `encodeWait` without an
+intermediate host stall while host reads (`ma_buffer_data`, Arrow buffer views,
+and `ma_context_execution_info`) synchronize automatically.
 
 **Outputs only after the wait that sizes them.** Outputs are reserved after that
 wait, in the CPU builder's order, so admission failures surface as on the CPU.
@@ -72,9 +76,11 @@ before it reads its check results only when the scratch size follows from input
 lengths and options, never from data values. Each route documents that scratch
 in its header comment, together with its consequence: under a budget that admits
 the outputs but not the scratch, the GPU route returns `MA_EOOM` where the CPU
-route returns a data error. `include/ma_runtime.h:327-329` already states this
-for `segment_reduce`. This replaces ADR 0006's rule that a GPU route reserves no
-scratch beyond flag and count words before reading its check flags.
+route returns a data error (unless the route provides a minimal check-only
+fallback on `MA_EOOM`, as `symmetrize_coo`, `coo_to_csr` and `segment_reduce`
+do to preserve invalid-input precedence). `include/ma_runtime.h:327-329` already
+states this for `segment_reduce`. This replaces ADR 0006's rule that a GPU route
+reserves no scratch beyond flag and count words before reading its check flags.
 
 **Internal callers may skip checks on data they produced.** A composition that
 feeds one pass's output to another, such as sort positions into a gather,
@@ -115,53 +121,54 @@ measured on both libraries, and the native tests now pin today's counts:
 `construction_test` (with `expect_command_buffers(n)`), `gpu_test` for the raw
 primitives and `gpu_columns_test` for the column routes.
 
-**Command-buffer reductions are X2 work.** Filter's reduction belongs to
-selection v2 in the filter lane:
+**Command-buffer reductions landed in X2.** Filter's single-chunk fast path
+already runs in 2 command buffers; multi-chunk filter remains 3:
 
-| Route | Today | Target | Stage | Remaining waits |
+| Route | Pre-X2 | X2 | Stage | Remaining waits |
 |---|---|---|---|---|
-| combine | 2 | 1 | X2 | none: the host plans from the exact `ArrayData::null_count`, which a permanent invariant check guards |
-| sort_indices | 1 per key plus up to 2 per radix key | 2 | X2 | one, after every key is encoded and every digit counted; a per-key fallback is mandatory when the fused reservation returns `MA_EOOM` |
-| coo_to_csr | 4 | 2 | X2 | one, after the data checks |
-| segment_reduce | 4 | 3 | X2 | one after the block counts, which size the per-block scratch, and one after the overflow check |
-| symmetrize_coo | 3 | 2 | X2 | one, after the endpoint check and the tile counts |
-| filter | 3 | 2 | F2b, selection v2 | one, after the selected rows are counted |
+| combine | 2 | 1 | X2 (landed) | none: the host plans from the exact `ArrayData::null_count`, which a permanent invariant check guards |
+| sort_indices | 1 per key plus up to 2 per radix key | 2 | X2 (landed) | one, after every key is encoded and every digit counted; falls back to sequential per-key sorting when the fused workspace reservation returns `MA_EOOM` |
+| coo_to_csr | 4 | 2 | X2 (landed) | one, after the data checks, row-count scan and global digit histograms |
+| segment_reduce | 4 | 3 | X2 (landed) | one after the order check and block-count scan, which size the per-block scratch, and one after the overflow check |
+| symmetrize_coo | 3 | 2 | X2 (landed) | one, after the endpoint check and the tile-count scan |
+| filter | 3 | 2 (single-chunk) / 3 (multi-chunk) | F2b, selection v2 | one, after the selected rows are counted |
 
-Each reduction keeps the CPU route's bytes, statuses and messages. Its tests
-assert the new count with `expect_command_buffers(n)` from the route harness.
+Each reduction keeps the CPU route's bytes, statuses and messages. In `count()`
+(`src/runtime/gpu_columns.cpp`), selection routes also skip `ma_count_nulls`
+dispatches when `!segment.nulls` and every nonempty source chunk has
+`null_count == 0`. Native tests assert the X2 counts with
+`expect_command_buffers(n)` in `construction_test` and `command_buffer_counts`
+in `gpu_columns_test`.
 
 ## Consequences
 
-- Every removed command buffer saves its submission cost (above) at every input
-  size. The saving matters most at small sizes, where fixed costs dominate.
-- Tight budgets can surface `MA_EOOM` earlier on the GPU route. Fusing
-  symmetrize_coo to two command buffers reverses a fix from the ADR 0006 review,
-  which made the GPU route check endpoints and the entry limit from two words
-  before any tile scratch exists ([PROGRESS](../PROGRESS.md), 2026-10-22). Under
-  this ADR that order becomes a documented deviation instead. Budget sweeps in
-  the route harness test every documented deviation.
-- Fused batches hold more scratch at once. sort_indices keeps every key's
-  records and histograms until its passes run, which is why its per-key fallback
-  is mandatory.
+- Every removed command buffer saves its submission and host-synchronization
+  cost at every input size. The saving matters most at small sizes, where fixed
+  costs dominate.
+- `symmetrize_coo`, `coo_to_csr` and `segment_reduce` fuse their data checks
+  with their initial count/scan/histogram dispatches (with out-of-bounds guards
+  in `ma_histogram_count` and `ma_segment_blocks` for Metal shader validation)
+  and catch `MA_EOOM` on the fused scratch to run a minimal check-only pass
+  first so invalid-input diagnostics (`MA_EINVAL` / `MA_EOVERFLOW`) retain
+  precedence under tight budgets.
+- Fused batches hold more scratch at once. `sort_indices` keeps every key's
+  encoded records and histograms until its passes run, falling back to the
+  sequential per-key path when the fused workspace hits `MA_EOOM`.
 - Internal skip paths add a second path through each composed route. The
   assertion mode and the mutation pass, whose listed mutant classes include
   removing a skipped check, cover it.
-- Execution stays synchronous, so the buffer cache's reuse stays safe
-  ([ADR 0004](0004-context-buffer-cache.md)) and the context counters keep their
-  meaning.
+- Non-host-dependent final batches commit asynchronously via `MTLSharedEvent`
+  tickets: recycled buffers chain via `encodeWait` on device fills, exported
+  `MA_BUFFER_METAL` descriptors carry `completion_event` / `completion_value`,
+  and host reads or `ma_context_execution_info` wait automatically so memory
+  safety and counter semantics are preserved.
 - `src/runtime/gpu_internal.hpp` becomes a hot shared file. The
   [ownership map](../s1/ownership.md) assigns it to the shared lane.
-- ADR 0006's status line should gain an amendment note when this ADR is
-  accepted, as ADR 0002's did for ADR 0007.
 
 ## Out of scope
 
 - **Metal 4 submission and untracked resources.** They require a measured
   advantage and their own dependency and synchronization tests
   (`docs/implementation-plan-v0.1.md:822`).
-- **Asynchronous compute.** Every route still completes before it returns.
-  Asynchronous I/O submission is a conditional runtime lever with its own ADR
-  (0021).
 - **GPU-planned outputs.** Output planning stays on the host (ADR 0005). Moving
   it onto the GPU would change how failures and budgets surface.
-- **Device fill and scratch size classes.** These are ADR 0010, also X2.

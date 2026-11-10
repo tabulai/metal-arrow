@@ -1,7 +1,7 @@
 #include "ma_msl.h"
 #include "dense_group_reduce.h"
 
-// Mirrors ma_group_reduce_slot. The integer accumulators are two 32-bit
+// Mirrors GroupReduceSlot. The integer accumulators are two 32-bit
 // limbs. The float slot is completed on the host in stable source order.
 struct MADenseSlot {
     atomic_uint first, count, a_lo, a_hi, b_lo, b_hi;

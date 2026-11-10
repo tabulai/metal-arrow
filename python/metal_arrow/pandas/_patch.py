@@ -1,6 +1,6 @@
 """Patches pandas' Arrow-backed arrays so supported row operations run natively.
 
-Patched entry points (pandas 3.x):
+Patched entry points (pandas 2.2+ and 3.x):
 
 - ``ArrowExtensionArray.take``: iloc/loc/reindex with positions, DataFrame
   boolean filtering (pandas turns the mask into positions) and the gather after
@@ -10,15 +10,10 @@ Patched entry points (pandas 3.x):
 - ``ArrowExtensionArray.argsort``: Series and single-key DataFrame sorting.
 - ``pandas.core.sorting.lexsort_indexer`` (and the name bound in
   ``pandas.core.frame``): multi-key DataFrame sorting.
-- ``BaseBlockManager.take``: no behaviour change; scopes the memo that imports
-  one indexer once for all of a frame's columns.
 
 Every patch checks its preconditions and otherwise calls the saved original,
 so unsupported dtypes, options and small inputs keep PyArrow's exact behaviour.
 """
-import contextlib
-import os
-import sys
 import threading
 
 import numpy as np
@@ -30,15 +25,7 @@ from .._context import NativeError, get_context
 from . import _routing as r
 
 _originals = {}
-_relational_patches = {}
-relational_hooks = {}
 _install_lock = threading.Lock()
-_memo = threading.local()
-
-# Promote a pandas version only after it passes the R4 gates on this exact
-# dependency lock and host. Other 3.0.x installations retain the legacy hooks.
-RELEASED_PANDAS = frozenset()
-_PILOT_PANDAS = {"3.0.5", "3.1.1"}
 
 
 # -- dtype guards ------------------------------------------------------------
@@ -73,6 +60,16 @@ def _execution(context):
     return _ffi.GPU if context.metal else _ffi.CPU
 
 
+def _borrow(context):
+    borrow = getattr(context, "borrow", None)
+    return borrow() if borrow is not None else context.lock
+
+
+def _wrap_arrow_array(instance, pa_chunked):
+    maker = getattr(instance, "_from_pyarrow_array", None)
+    return maker(pa_chunked) if maker is not None else type(instance)(pa_chunked)
+
+
 def _gate(op, rows, pa_type, type_check):
     """None when op should run natively, otherwise the fallback reason."""
     reason = r.fallback_reason(op, rows)
@@ -83,25 +80,11 @@ def _gate(op, rows, pa_type, type_check):
     return None
 
 
-class _Delegate(Exception):
-    """An expected admission refusal; pandas owns the result, even in strict mode."""
-
-
 def _run(op, native, fallback):
     """Run native(); on a native error fall back unless strict."""
-    dispatches = 0
     try:
         with r.bypass():
-            if op in r.RELATIONAL:
-                ctx = get_context()
-                with ctx.lock:
-                    before = ctx.counters()["gpu_dispatches"]
-                    result = native()
-                    dispatches = ctx.counters()["gpu_dispatches"] - before
-            else:
-                result = native()
-    except _Delegate as refused:
-        return _fallback(op, str(refused), fallback)
+            result = native()
     except (NativeError, OSError) as error:
         if (isinstance(error, NativeError) and error.status == _ffi.EINVAL
                 and str(error).endswith(": Arrow null count disagrees with bitmap")):
@@ -114,7 +97,7 @@ def _run(op, native, fallback):
             raise
         r.record(op, "fallback", f"native error: {error}")
         return fallback()
-    r.record(op, "native", gpu_dispatches=dispatches)
+    r.record(op, "native")
     return result
 
 
@@ -129,40 +112,6 @@ def _export(context, handle, pa_type):
         return _residency.export(context, handle, pa_type)
     finally:
         context.release("chunked", handle)
-
-
-def _index_column(context, source, indices, mask=None):
-    """Import NumPy positions (optionally with nulls) once per memo scope.
-
-    source is the indexer object pandas passed; within one BlockManager.take
-    every column receives the same object, so its identity keys the memo."""
-    cache = getattr(_memo, "entries", None)
-    memo_key = (id(source), mask is not None)
-    if cache is not None and memo_key in cache:
-        handle = cache[memo_key][1]
-        context.lib.ma_chunked_retain(handle)
-        return handle
-    array = pa.array(np.ascontiguousarray(indices, dtype=np.int64), mask=mask)
-    handle, _ = context.import_chunked(pa.chunked_array([array]))
-    if cache is not None:
-        context.lib.ma_chunked_retain(handle)
-        cache[memo_key] = (source, handle, context)  # strong ref pins id(source)
-    return handle
-
-
-@contextlib.contextmanager
-def _memo_scope():
-    outer = getattr(_memo, "entries", None)
-    if outer is not None:
-        yield
-        return
-    _memo.entries = {}
-    try:
-        yield
-    finally:
-        entries, _memo.entries = _memo.entries, None
-        for _, handle, context in entries.values():
-            context.release("chunked", handle)
 
 
 # -- patched methods -------------------------------------------------------------
@@ -198,16 +147,17 @@ def _take(self, indices, allow_fill=False, fill_value=None):
 
     def native():
         context = get_context()
-        with context.lock:
+        with _borrow(context):
             values, _ = _residency.acquire(context, data)
             positions = None
             try:
-                positions = _index_column(context, indices, indices_array, mask)
+                array = pa.array(np.ascontiguousarray(indices_array, dtype=np.int64), mask=mask)
+                positions, _ = context.import_chunked(pa.chunked_array([array]))
                 handle = context.chunked_take(values, positions, _execution(context))
             finally:
                 context.release("chunked", positions)
                 context.release("chunked", values)
-            return self._from_pyarrow_array(_export(context, handle, data.type))
+            return _wrap_arrow_array(self, _export(context, handle, data.type))
 
     return _run("take", native, original)
 
@@ -225,7 +175,7 @@ def _getitem(self, item):
 
     def native():
         context = get_context()
-        with context.lock:
+        with _borrow(context):
             values, _ = _residency.acquire(context, data)
             selection = None
             try:
@@ -234,7 +184,7 @@ def _getitem(self, item):
             finally:
                 context.release("chunked", selection)
                 context.release("chunked", values)
-            return self._from_pyarrow_array(_export(context, handle, data.type))
+            return _wrap_arrow_array(self, _export(context, handle, data.type))
 
     return _run("filter", native, original)
 
@@ -243,7 +193,12 @@ def _argsort(self, *, ascending=True, kind="quicksort", na_position="last", **kw
     original = lambda: _originals["argsort"](self, ascending=ascending, kind=kind, na_position=na_position,
                                              **kwargs)
     data = self._pa_array
-    if kwargs or na_position not in ("first", "last"):
+    if na_position not in ("first", "last") or any(
+        k not in ("axis", "order", "stable")
+        or (k == "axis" and v not in (-1, 0, None))
+        or (k == "order" and v is not None)
+        for k, v in kwargs.items()
+    ):
         return original()
     reason = _gate("argsort", len(data), data.type, _sortable)
     if reason:
@@ -251,7 +206,7 @@ def _argsort(self, *, ascending=True, kind="quicksort", na_position="last", **kw
 
     def native():
         context = get_context()
-        with context.lock:
+        with _borrow(context):
             values, _ = _residency.acquire(context, data)
             try:
                 column = context.chunked_sort_indices(values, bool(ascending), na_position == "first",
@@ -325,7 +280,7 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
 
     def native():
         context = get_context()
-        with context.lock:
+        with _borrow(context):
             handles = []
             try:
                 for column in columns:
@@ -344,74 +299,17 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
     return _run("lexsort", native, original)
 
 
-def _manager_take(self, *args, **kwargs):
-    with _memo_scope():
-        return _originals["manager_take"](self, *args, **kwargs)
-
-
 # -- installation ----------------------------------------------------------------
-def _pilot_reason():
-    import pandas as pd
-
-    if r.config.chip != "Apple M4 Max":
-        return "host outside the M4 Max pilot"
-    if sys.version_info[:3] != (3, 13, 3):
-        return "unqualified Python version"
-    if pd.__version__ not in _PILOT_PANDAS or (pa.__version__, np.__version__) != ("20.0.0", "2.5.2"):
-        return "unqualified pandas/PyArrow/NumPy versions"
-    if pd.__version__ not in RELEASED_PANDAS and os.environ.get("MA_PANDAS_R4_PILOT") != "1":
-        return "staged candidate (set MA_PANDAS_R4_PILOT=1 before enable)"
-    return None
-
-
-def _install_relational():
-    import importlib
-    import inspect
-
-    try:
-        lib = _ffi.load()
-    except (AttributeError, OSError):
-        relational_hooks.update(dict.fromkeys(r.RELATIONAL, "native library unavailable"))
-        return
-    required = inspect.Parameter.empty
-    hooks = {"frame_filter": ("ma_table_take", "pandas.core.frame", (required, required)),
-             "left_join": ("ma_chunked_left_lookup_i64", "pandas.core.reshape.merge", (required,)),
-             "group_sum": ("ma_chunked_group_sum_i64", "pandas.core.groupby.groupby",
-                           (required, False, 0, True, None, None))}
-    for op, (symbol, module, defaults) in hooks.items():
-        if not hasattr(lib, symbol):
-            relational_hooks[op] = f"missing native symbol {symbol}"
-            continue
-        try:
-            owner, attr, factory, params = importlib.import_module(f"._{op}", __package__).HOOK
-            original = getattr(owner, attr)
-            parameters = inspect.signature(original, follow_wrapped=False).parameters
-        except (ImportError, AttributeError, TypeError, ValueError):
-            relational_hooks[op] = "pandas hook unavailable"
-            continue
-        if (tuple(parameters) != params or getattr(original, "__globals__", {}).get("__name__") != module
-                or any(p.kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
-                       or type(p.default) is not type(default) or p.default != default
-                       for p, default in zip(parameters.values(), defaults))):
-            relational_hooks[op] = "unrecognized pandas hook"
-            continue
-        local = attr in vars(owner)
-        wrapper = factory(original)
-        setattr(owner, attr, wrapper)
-        _relational_patches[op] = (owner, attr, original, wrapper, local)
-        relational_hooks[op] = "installed"
-
-
-def _legacy_311_available(array, manager, sorting):
-    """Check the private methods before enabling the existing routes on 3.1.1."""
+def _signatures_compatible(array, sorting):
+    """Verify the 4 kept entry points match expected pandas 2.2+/3.x signatures."""
     import inspect
 
     signatures = (
-        (array, "take", "pandas.core.arrays.arrow.array", "(self, indices, allow_fill=False, fill_value=None)"),
+        (array, "take", "pandas.core.arrays.arrow.array",
+         "(self, indices, allow_fill=False, fill_value=None)"),
         (array, "__getitem__", "pandas.core.arrays.arrow.array", "(self, item)"),
         (array, "argsort", "pandas.core.arrays.arrow.array",
          "(self, *, ascending=True, kind='quicksort', na_position='last', **kwargs)"),
-        (manager, "take", "pandas.core.internals.managers", "(self, indexer, axis=1, verify=True)"),
         (sorting, "lexsort_indexer", "pandas.core.sorting",
          "(keys, orders=None, na_position='last', key=None, codes_given=False)"),
     )
@@ -434,56 +332,33 @@ def install():
     with _install_lock:
         if _originals:
             return
-        import pandas as pd
-        reason = _pilot_reason()
-        if reason:
-            relational_hooks.update(dict.fromkeys(r.RELATIONAL, reason))
-            if not pd.__version__.startswith("3.0."):
-                return
         import pandas.core.frame as frame
         import pandas.core.sorting as sorting
         from pandas.core.arrays.arrow.array import ArrowExtensionArray
-        from pandas.core.internals.managers import BaseBlockManager
-        if pd.__version__ == "3.1.1" and not _legacy_311_available(ArrowExtensionArray, BaseBlockManager, sorting):
-            relational_hooks.update(dict.fromkeys(r.RELATIONAL, "unrecognized legacy pandas hook"))
+        if not _signatures_compatible(ArrowExtensionArray, sorting):
             return
         _originals.update(take=ArrowExtensionArray.take, getitem=ArrowExtensionArray.__getitem__,
-                          argsort=ArrowExtensionArray.argsort, lexsort=sorting.lexsort_indexer,
-                          manager_take=BaseBlockManager.take)
+                          argsort=ArrowExtensionArray.argsort, lexsort=sorting.lexsort_indexer)
         ArrowExtensionArray.take = _take
         ArrowExtensionArray.__getitem__ = _getitem
         ArrowExtensionArray.argsort = _argsort
         sorting.lexsort_indexer = _lexsort_indexer
         if getattr(frame, "lexsort_indexer", None) is _originals["lexsort"]:
             frame.lexsort_indexer = _lexsort_indexer
-        BaseBlockManager.take = _manager_take
-        if reason is None:
-            _install_relational()
 
 
 def uninstall():
     """Restore pandas' original methods (only call when no other thread is using pandas)."""
     with _install_lock:
         if not _originals:
-            relational_hooks.clear()
             return
         import pandas.core.frame as frame
         import pandas.core.sorting as sorting
         from pandas.core.arrays.arrow.array import ArrowExtensionArray
-        from pandas.core.internals.managers import BaseBlockManager
         ArrowExtensionArray.take = _originals["take"]
         ArrowExtensionArray.__getitem__ = _originals["getitem"]
         ArrowExtensionArray.argsort = _originals["argsort"]
         sorting.lexsort_indexer = _originals["lexsort"]
         if getattr(frame, "lexsort_indexer", None) is _lexsort_indexer:
             frame.lexsort_indexer = _originals["lexsort"]
-        BaseBlockManager.take = _originals["manager_take"]
-        for owner, attr, original, wrapper, local in _relational_patches.values():
-            if getattr(owner, attr) is wrapper:
-                if local:
-                    setattr(owner, attr, original)
-                else:
-                    delattr(owner, attr)
-        _relational_patches.clear()
-        relational_hooks.clear()
         _originals.clear()

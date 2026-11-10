@@ -2,8 +2,11 @@
 #include "ma/detail/column.hpp"
 #include "ma/detail/cpu.hpp"
 #include "ma/detail/gpu.hpp"
+#include "ma/detail/policy.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <limits>
@@ -13,6 +16,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 // Schema-preserving take/filter over native columns and chunk collections.
 // A selection names source rows either as one pick per output row (takes and
@@ -30,6 +34,11 @@ using cpu::add;
 using cpu::multiply;
 
 constexpr uint64_t max_rows = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+
+void check_execution(ma_execution execution) {
+    if (execution != MA_EXECUTION_CPU && execution != MA_EXECUTION_GPU && execution != MA_EXECUTION_AUTO)
+        throw Error(MA_EINVAL, "invalid execution mode");
+}
 
 
 // Adjacent rows of one source, and adjacent null rows, coalesce into one run.
@@ -57,7 +66,7 @@ private:
 
 
 // Fills a run list of a known run count in one generator pass.
-template<class Generate> RunsPtr collect_counted(ma_context* context, uint64_t count, Generate&& generate) {
+template<class Generate> std::shared_ptr<Runs> collect_counted(ma_context* context, uint64_t count, Generate&& generate) {
     auto result = std::make_shared<Runs>();
     result->charge = reserve(context, multiply(count, sizeof(Run), "selection scratch size overflow"));
     result->items.reserve(static_cast<size_t>(count));
@@ -73,7 +82,7 @@ template<class Generate> RunsPtr collect_counted(ma_context* context, uint64_t c
 }
 // The generator runs twice, counting then filling, and must be repeatable.
 // Validation errors therefore surface before scratch or output is reserved.
-template<class Generate> RunsPtr collect(ma_context* context, Generate&& generate) {
+template<class Generate> std::shared_ptr<Runs> collect(ma_context* context, Generate&& generate) {
     uint64_t count = 0;
     auto counter = [&](const Run&) { ++count; };
     Coalescer counting(counter);
@@ -209,6 +218,11 @@ public:
         last_ = &entry->second;
         return last_;
     }
+    const Part* find_resolved(const ArrayData* root) const {
+        if (!root) return nullptr;
+        const auto it = parts_.find(root);
+        return it != parts_.end() ? &it->second : nullptr;
+    }
 private:
     ma_context* context_;
     const Selection& selection_;
@@ -225,11 +239,20 @@ void locate(ma_context* context, const Picks& picks) {
     const unsigned width = count <= 256 ? 1 : 2;
     picks.chunk_charge = reserve(context, multiply(picks.count, width, "selection scratch size overflow"));
     picks.chunk_ids = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(picks.count * width));
-    for (uint64_t index = 0; index < picks.count; ++index) {
-        const auto chunk = picks.valid(index) ? static_cast<uint16_t>(picks.space->find(picks.row(index))) : uint16_t{0};
-        if (width == 1) picks.chunk_ids[index] = static_cast<uint8_t>(chunk);
-        else std::memcpy(picks.chunk_ids.get() + index * 2, &chunk, 2);
-    }
+    uint8_t* out = picks.chunk_ids.get();
+    parallel::parallel_for(picks.count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+        if (width == 1) {
+            for (uint64_t index = begin; index < end; ++index)
+                out[index] = picks.valid(index) ? static_cast<uint8_t>(picks.space->find(picks.row(index))) : uint8_t{0};
+        } else {
+            for (uint64_t index = begin; index < end; ++index) {
+                const auto chunk = picks.valid(index)
+                    ? static_cast<uint16_t>(picks.space->find(picks.row(index)))
+                    : uint16_t{0};
+                std::memcpy(out + index * 2, &chunk, 2);
+            }
+        }
+    });
     picks.chunk_width = width;
 }
 // Calls visit(index, part, local) for every pick in order; part is NULL for a
@@ -295,6 +318,76 @@ template<bool Nulls, unsigned Prefetch, class Visit> void pick_forms(const Picks
 template<unsigned Prefetch = 0, class Visit> void each_pick(const Picks& picks, PickParts& parts, Visit&& visit) {
     if (picks.validity) pick_forms<true, Prefetch>(picks, parts, visit);
     else pick_forms<false, Prefetch>(picks, parts, visit);
+}
+
+inline bool can_parallel_picks(const Picks& picks, const PickParts& parts) noexcept {
+    return picks.count >= 32768 && (parts.flat() != nullptr || parts.table() != nullptr);
+}
+template<bool Nulls, bool Multi, unsigned Width, unsigned Prefetch, class Visit>
+void pick_range_loop(const Picks& picks, const PickParts& parts, uint64_t begin, uint64_t end, Visit& visit) {
+    const auto& chunks = picks.space->chunks();
+    const Part* table = parts.table();
+    const Part* single = Multi ? nullptr : (parts.flat() ? parts.flat() : table);
+    constexpr uint64_t ahead = 32;
+    for (uint64_t index = begin; index < end; ++index) {
+        if constexpr (Prefetch != 0 && (!Multi || Width != 0)) {
+            if (index + ahead < end && (!Nulls || picks.valid(index + ahead))) {
+                const uint64_t row = picks.row(index + ahead);
+                if constexpr (!Multi) {
+                    __builtin_prefetch(single->rows.values + row * Prefetch);
+                } else if constexpr (Width != 0) {
+                    size_t chunk;
+                    if constexpr (Width == 1) {
+                        chunk = picks.chunk_ids[index + ahead];
+                    } else {
+                        uint16_t id;
+                        std::memcpy(&id, picks.chunk_ids.get() + (index + ahead) * 2, 2);
+                        chunk = id;
+                    }
+                    __builtin_prefetch(table[chunk].rows.values +
+                                       (row - static_cast<uint64_t>(chunks.offsets[chunk])) * Prefetch);
+                }
+            }
+        }
+        if constexpr (Nulls) {
+            if (!picks.valid(index)) {
+                visit(index, static_cast<const Part*>(nullptr), uint64_t{0});
+                continue;
+            }
+        }
+        const uint64_t row = picks.row(index);
+        if constexpr (Multi) {
+            size_t chunk;
+            if constexpr (Width == 1) {
+                chunk = picks.chunk_ids[index];
+            } else if constexpr (Width == 2) {
+                uint16_t id;
+                std::memcpy(&id, picks.chunk_ids.get() + index * 2, 2);
+                chunk = id;
+            } else {
+                chunk = picks.space->find(row);
+            }
+            visit(index, &table[chunk], row - static_cast<uint64_t>(chunks.offsets[chunk]));
+        } else {
+            visit(index, single, row);
+        }
+    }
+}
+template<bool Nulls, unsigned Prefetch, class Visit>
+void pick_range_forms(const Picks& picks, const PickParts& parts, uint64_t begin, uint64_t end, Visit& visit) {
+    if (picks.space->chunks().count == 1 || parts.flat())
+        pick_range_loop<Nulls, false, 0, Prefetch>(picks, parts, begin, end, visit);
+    else if (picks.chunk_width == 1)
+        pick_range_loop<Nulls, true, 1, Prefetch>(picks, parts, begin, end, visit);
+    else if (picks.chunk_width == 2)
+        pick_range_loop<Nulls, true, 2, Prefetch>(picks, parts, begin, end, visit);
+    else
+        pick_range_loop<Nulls, true, 0, Prefetch>(picks, parts, begin, end, visit);
+}
+template<unsigned Prefetch = 0, class Visit>
+void each_pick_dense_range(const Picks& picks, const PickParts& parts, uint64_t begin, uint64_t end, Visit&& visit) {
+    if (picks.validity) pick_range_forms<true, Prefetch>(picks, parts, begin, end, visit);
+    else pick_range_forms<false, Prefetch>(picks, parts, begin, end, visit);
 }
 
 struct Node {
@@ -437,18 +530,43 @@ private:
         node.valid_charge = reserve(context_, multiply(words, sizeof(uint64_t), "selection scratch size overflow"));
         node.valid_words = std::make_unique_for_overwrite<uint64_t[]>(static_cast<size_t>(words));
         uint64_t* out = node.valid_words.get();
-        uint64_t word = 0, valid = 0;
-        each_pick(picks, *node.pick_parts, [&](uint64_t index, const Part* part, uint64_t local) {
-            word |= static_cast<uint64_t>(part && part->rows.valid(local)) << (index % 64);
-            if (index % 64 == 63) {
+        uint64_t valid = 0;
+        if (can_parallel_picks(picks, *node.pick_parts)) {
+            const PickParts& const_parts = *node.pick_parts;
+            std::array<uint64_t, parallel::max_lanes> lane_valid{};
+            const unsigned lanes = parallel::parallel_ranges(picks.count, 16384, 64,
+                                                             [&](unsigned lane, uint64_t begin, uint64_t end) {
+                uint64_t word = 0, local_valid = 0;
+                each_pick_dense_range(picks, const_parts, begin, end,
+                                      [&](uint64_t index, const Part* part, uint64_t local) {
+                    word |= static_cast<uint64_t>(part && part->rows.valid(local)) << (index % 64);
+                    if (index % 64 == 63) {
+                        local_valid += static_cast<uint64_t>(std::popcount(word));
+                        out[index / 64] = word;
+                        word = 0;
+                    }
+                });
+                if (end % 64 != 0) {
+                    local_valid += static_cast<uint64_t>(std::popcount(word));
+                    out[end / 64] = word;
+                }
+                lane_valid[lane] = local_valid;
+            });
+            for (unsigned lane = 0; lane < lanes; ++lane) valid += lane_valid[lane];
+        } else {
+            uint64_t word = 0;
+            each_pick(picks, *node.pick_parts, [&](uint64_t index, const Part* part, uint64_t local) {
+                word |= static_cast<uint64_t>(part && part->rows.valid(local)) << (index % 64);
+                if (index % 64 == 63) {
+                    valid += static_cast<uint64_t>(std::popcount(word));
+                    *out++ = word;
+                    word = 0;
+                }
+            });
+            if (picks.count % 64) {
                 valid += static_cast<uint64_t>(std::popcount(word));
-                *out++ = word;
-                word = 0;
+                *out = word;
             }
-        });
-        if (picks.count % 64) {
-            valid += static_cast<uint64_t>(std::popcount(word));
-            *out = word;
         }
         node.nulls = picks.count - valid;
         if (!node.nulls) {
@@ -598,10 +716,23 @@ bool word_bit(const uint64_t* words, uint64_t index) { return ((words[index / 64
 // Fixed-width values of the picks, a typed element at a time, prefetched
 // ahead. Null rows, as the planned validity words say, are zero.
 template<class T> void gather_fixed(const Picks& picks, PickParts& parts, const uint64_t* valid, uint8_t* values) {
+    if (can_parallel_picks(picks, parts)) {
+        const PickParts& const_parts = parts;
+        parallel::parallel_ranges(picks.count, 16384, 64, [&](unsigned, uint64_t begin, uint64_t end) {
+            each_pick_dense_range<sizeof(T)>(picks, const_parts, begin, end,
+                                             [&](uint64_t index, const Part* part, uint64_t local) {
+                T value{};
+                if (part && (!valid || word_bit(valid, index)))
+                    std::memcpy(&value, part->rows.values + local * sizeof(T), sizeof(T));
+                std::memcpy(values + index * sizeof(T), &value, sizeof(T));
+            });
+        });
+        return;
+    }
     auto gather = [&](uint64_t index, const Part* part, uint64_t local) {
         T value{};
-        if (part) std::memcpy(&value, part->rows.values + local * sizeof(T), sizeof(T));
-        if (valid && !word_bit(valid, index)) value = T{};
+        if (part && (!valid || word_bit(valid, index)))
+            std::memcpy(&value, part->rows.values + local * sizeof(T), sizeof(T));
         std::memcpy(values + index * sizeof(T), &value, sizeof(T));
     };
     each_pick<sizeof(T)>(picks, parts, gather);
@@ -609,6 +740,7 @@ template<class T> void gather_fixed(const Picks& picks, PickParts& parts, const 
 struct Wide {
     uint64_t low, high;
 };
+static_assert(sizeof(Wide) == 16);
 
 class Materializer {
 public:
@@ -668,8 +800,29 @@ private:
     void boolean(const Node& node, uint8_t* values) {
         if (!values) return;
         if (const auto* picks = node.selection.picks.get()) {
-            cpu::BitWriter writer(values);
             const uint64_t* valid = node.valid_words.get();
+            if (can_parallel_picks(*picks, *node.pick_parts)) {
+                const PickParts& const_parts = *node.pick_parts;
+                parallel::parallel_ranges(picks->count, 16384, 64, [&](unsigned, uint64_t begin, uint64_t end) {
+                    uint64_t word = 0;
+                    each_pick_dense_range(*picks, const_parts, begin, end,
+                                          [&](uint64_t index, const Part* part, uint64_t local) {
+                        word |= static_cast<uint64_t>(part && cpu::bit(part->rows.values, local)) << (index % 64);
+                        if (index % 64 == 63) {
+                            const uint64_t out_word = valid ? (word & valid[index / 64]) : word;
+                            std::memcpy(values + (index / 64) * 8, &out_word, 8);
+                            word = 0;
+                        }
+                    });
+                    const auto rem = static_cast<unsigned>(end % 64);
+                    if (rem != 0) {
+                        const uint64_t out_word = valid ? (word & valid[end / 64]) : word;
+                        std::memcpy(values + (end / 64) * 8, &out_word, (rem + 7) / 8);
+                    }
+                });
+                return;
+            }
+            cpu::BitWriter writer(values);
             uint64_t word = 0;
             auto flush = [&](uint64_t index, unsigned count) {
                 writer.append(valid ? word & valid[index / 64] : word, count);
@@ -699,6 +852,24 @@ private:
         }
         writer.finish();
     }
+    static void zero_run_nulls(uint64_t width, uint8_t* target, const uint8_t* validity,
+                               uint64_t start, uint64_t length) {
+        switch (width) {
+        case 1: zero_nulls<uint8_t>(target, validity, start, length); break;
+        case 2: zero_nulls<uint16_t>(target, validity, start, length); break;
+        case 4: zero_nulls<uint32_t>(target, validity, start, length); break;
+        case 8: zero_nulls<uint64_t>(target, validity, start, length); break;
+        case 16: zero_nulls<Wide>(target, validity, start, length); break;
+        default:
+            for (uint64_t index = 0; index < length; index += 64) {
+                const auto count = static_cast<unsigned>(std::min<uint64_t>(64, length - index));
+                uint64_t missing = ~cpu::load_bits(validity, start + index, count) & cpu::low_bits(count);
+                for (; missing; missing &= missing - 1)
+                    std::memset(target + (index + static_cast<uint64_t>(std::countr_zero(missing))) * width, 0,
+                                static_cast<size_t>(width));
+            }
+        }
+    }
     // Each output null slot has a zero payload, whatever its source slot held.
     void fixed(const Node& node, uint8_t* values) {
         if (!values) return;
@@ -713,17 +884,83 @@ private:
             case 8: gather_fixed<uint64_t>(*picks, parts, valid, values); break;
             case 16: gather_fixed<Wide>(*picks, parts, valid, values); break;
             default:
-                each_pick(*picks, parts, [&](uint64_t index, const Part* part, uint64_t local) {
-                    uint8_t* target = values + index * width;
-                    if (part && (!valid || word_bit(valid, index)))
-                        std::memcpy(target, part->rows.values + local * width, static_cast<size_t>(width));
-                    else std::memset(target, 0, static_cast<size_t>(width));
-                });
+                if (can_parallel_picks(*picks, parts)) {
+                    const PickParts& const_parts = parts;
+                    parallel::parallel_ranges(picks->count, 16384, 64, [&](unsigned, uint64_t begin, uint64_t end) {
+                        each_pick_dense_range(*picks, const_parts, begin, end,
+                                              [&](uint64_t index, const Part* part, uint64_t local) {
+                            uint8_t* target = values + index * width;
+                            if (part && (!valid || word_bit(valid, index)))
+                                std::memcpy(target, part->rows.values + local * width, static_cast<size_t>(width));
+                            else std::memset(target, 0, static_cast<size_t>(width));
+                        });
+                    });
+                } else {
+                    each_pick(*picks, parts, [&](uint64_t index, const Part* part, uint64_t local) {
+                        uint8_t* target = values + index * width;
+                        if (part && (!valid || word_bit(valid, index)))
+                            std::memcpy(target, part->rows.values + local * width, static_cast<size_t>(width));
+                        else std::memset(target, 0, static_cast<size_t>(width));
+                    });
+                }
             }
             return;
         }
+        const auto& items = node.selection.runs->items;
+        const unsigned lanes = parallel::choose_lanes(node.length, 65536);
+        if (lanes > 1) {
+            struct RunPos {
+                size_t run_index = 0;
+                uint64_t offset_in_run = 0;
+            };
+            std::array<uint64_t, parallel::max_lanes + 1> row_bounds{};
+            std::array<RunPos, parallel::max_lanes> lane_starts{};
+            const uint64_t rows_per_lane = (node.length + lanes - 1) / lanes;
+            for (unsigned lane = 0; lane <= lanes; ++lane)
+                row_bounds[lane] = std::min<uint64_t>(node.length, uint64_t(lane) * rows_per_lane);
+            size_t r_idx = 0;
+            uint64_t r_start_out = 0;
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+                const uint64_t target_out = row_bounds[lane];
+                if (target_out >= node.length) {
+                    lane_starts[lane] = {items.size(), 0};
+                    continue;
+                }
+                while (r_idx < items.size() && r_start_out + items[r_idx].length <= target_out) {
+                    r_start_out += items[r_idx].length;
+                    ++r_idx;
+                }
+                lane_starts[lane] = {r_idx, target_out - r_start_out};
+            }
+            const RunParts& run_parts = *node.run_parts;
+            parallel::run_lanes(lanes, [&](unsigned lane) {
+                uint64_t out_row = row_bounds[lane];
+                const uint64_t out_end = row_bounds[lane + 1];
+                size_t idx = lane_starts[lane].run_index;
+                uint64_t sub_off = lane_starts[lane].offset_in_run;
+                while (out_row < out_end) {
+                    const Run& run = items[idx];
+                    const uint64_t take = std::min<uint64_t>(run.length - sub_off, out_end - out_row);
+                    if (take > 0) {
+                        uint8_t* target = values + out_row * width;
+                        const Part* part = run_parts.find_resolved(run.source);
+                        if (!part) {
+                            std::memset(target, 0, static_cast<size_t>(take * width));
+                        } else {
+                            const uint64_t src_start = run.start + sub_off;
+                            std::memcpy(target, part->rows.values + src_start * width, static_cast<size_t>(take * width));
+                            if (part->rows.validity) zero_run_nulls(width, target, part->rows.validity, src_start, take);
+                        }
+                        out_row += take;
+                    }
+                    ++idx;
+                    sub_off = 0;
+                }
+            });
+            return;
+        }
         uint64_t row = 0;
-        for (const auto& run : node.selection.runs->items) {
+        for (const auto& run : items) {
             uint8_t* target = values + row * width;
             row += run.length;
             const auto* part = (*node.run_parts)(run.source);
@@ -732,22 +969,7 @@ private:
                 continue;
             }
             std::memcpy(target, part->rows.values + run.start * width, static_cast<size_t>(run.length * width));
-            if (!part->rows.validity) continue;
-            switch (width) {
-            case 1: zero_nulls<uint8_t>(target, part->rows.validity, run.start, run.length); break;
-            case 2: zero_nulls<uint16_t>(target, part->rows.validity, run.start, run.length); break;
-            case 4: zero_nulls<uint32_t>(target, part->rows.validity, run.start, run.length); break;
-            case 8: zero_nulls<uint64_t>(target, part->rows.validity, run.start, run.length); break;
-            case 16: zero_nulls<Wide>(target, part->rows.validity, run.start, run.length); break;
-            default:
-                for (uint64_t index = 0; index < run.length; index += 64) {
-                    const auto count = static_cast<unsigned>(std::min<uint64_t>(64, run.length - index));
-                    uint64_t missing = ~cpu::load_bits(part->rows.validity, run.start + index, count) & cpu::low_bits(count);
-                    for (; missing; missing &= missing - 1)
-                        std::memset(target + (index + static_cast<uint64_t>(std::countr_zero(missing))) * width, 0,
-                                    static_cast<size_t>(width));
-                }
-            }
+            if (part->rows.validity) zero_run_nulls(width, target, part->rows.validity, run.start, run.length);
         }
     }
     // Zeroes the copied slots of a run whose source rows are null, a typed
@@ -867,10 +1089,10 @@ public:
     }
     // Logical rows of space, after validate(): 64-bit indices are read in
     // place; narrower ones are widened into charged scratch.
-    PicksPtr picks(ma_context* context, const Space& space) const {
+    std::shared_ptr<Picks> make_picks(ma_context* context, const Space* space) const {
         auto result = std::make_shared<Picks>();
         result->count = length_;
-        result->space = &space;
+        result->space = space;
         result->validity = rows_.validity;
         if (width_ == 8) {
             result->rows = rows_.values; // validated: every valid index is a nonnegative row
@@ -878,19 +1100,59 @@ public:
         }
         result->charge = reserve(context, multiply(length_, sizeof(uint64_t), "selection scratch size overflow"));
         result->storage = std::make_unique_for_overwrite<uint64_t[]>(static_cast<size_t>(length_));
+        uint64_t* dst = result->storage.get();
         visit_integer_type(width_, signed_, [&](auto zero) {
             using T = decltype(zero);
-            for (uint64_t row = 0; row < length_; ++row) {
-                T value;
-                std::memcpy(&value, rows_.values + row * sizeof(T), sizeof(T));
-                result->storage[row] = static_cast<uint64_t>(value); // null slots are never read
-            }
+            parallel::parallel_for(length_, 32768, [&](unsigned, uint64_t begin, uint64_t end) {
+                for (uint64_t row = begin; row < end; ++row) {
+                    T value;
+                    std::memcpy(&value, rows_.values + row * sizeof(T), sizeof(T));
+                    dst[row] = static_cast<uint64_t>(value); // null slots are never read
+                }
+            });
         });
         result->rows = reinterpret_cast<const uint8_t*>(result->storage.get());
         return result;
     }
+    PicksPtr picks(ma_context* context, const Space& space) const {
+        return make_picks(context, &space);
+    }
 private:
     template<class T> void validate_as(uint64_t total, bool nullable_root) const {
+        if (length_ >= 65536) {
+            std::atomic<uint64_t> min_bad_base{UINT64_MAX};
+            parallel::parallel_ranges(length_, 32768, 64, [&](unsigned, uint64_t begin, uint64_t end) {
+                for (uint64_t base = begin; base < end; base += 64) {
+                    if (base >= min_bad_base.load(std::memory_order_relaxed)) break;
+                    const auto count = static_cast<unsigned>(std::min<uint64_t>(64, end - base));
+                    const uint64_t all = cpu::low_bits(count);
+                    const uint64_t valid = rows_.validity ? cpu::load_bits(rows_.validity, base, count) : all;
+                    uint64_t outside = 0;
+                    for (unsigned lane = 0; lane < count; ++lane) {
+                        T value;
+                        std::memcpy(&value, rows_.values + (base + lane) * sizeof(T), sizeof(T));
+                        const auto row = static_cast<uint64_t>(
+                            static_cast<std::conditional_t<std::is_signed_v<T>, int64_t, uint64_t>>(value));
+                        outside |= static_cast<uint64_t>(row >= total) << lane;
+                    }
+                    const uint64_t bad = (outside & valid) | (nullable_root ? 0 : ~valid & all);
+                    if (bad) {
+                        uint64_t cur = min_bad_base.load(std::memory_order_relaxed);
+                        while (base < cur &&
+                               !min_bad_base.compare_exchange_weak(cur, base, std::memory_order_relaxed)) {}
+                        break;
+                    }
+                }
+            });
+            const uint64_t bad_base = min_bad_base.load(std::memory_order_relaxed);
+            if (bad_base != UINT64_MAX) {
+                const auto count = static_cast<unsigned>(std::min<uint64_t>(64, length_ - bad_base));
+                uint64_t index = 0;
+                for (uint64_t row = bad_base; row < bad_base + count; ++row) resolve(row, total, nullable_root, index);
+                throw Error(MA_EBACKEND, "internal index validation disagrees with its scan");
+            }
+            return;
+        }
         for (uint64_t base = 0; base < length_; base += 64) {
             const auto count = static_cast<unsigned>(std::min<uint64_t>(64, length_ - base));
             const uint64_t all = cpu::low_bits(count);
@@ -928,16 +1190,14 @@ template<class Sink> void selection_runs(const ArrayData& values, uint64_t base,
         bits &= ~(cpu::low_bits(length) << lane);
     }
 }
-} // namespace
 
-namespace ma::detail::selection {
-// Rows [begin, begin + values.length) of the logical selection choose rows of
-// values: as runs when they coalesce into fewer bytes of scratch than one pick
-// per row (runs are estimated from run starts, counting each stretch of
-// emitted nulls apart), else as picks. Errors surface in the counting pass,
-// before scratch.
-Selection filter_selection(ma_context* context, const ArrayData& values, const Space& space, uint64_t begin,
-                           const Chunks& selection, uint32_t mode, bool nullable_root) {
+struct MutableSelection {
+    std::shared_ptr<Runs> runs;
+    std::shared_ptr<Picks> picks;
+};
+
+MutableSelection build_filter_selection(ma_context* context, const ArrayData& values, const Space* space, uint64_t begin,
+                                        const Chunks& selection, uint32_t mode, bool nullable_root) {
     const uint64_t end = begin + static_cast<uint64_t>(values.length);
     uint64_t rows = 0, nulls = 0, runs = 0, last_chosen = 0, last_emitted = 0;
     selection_windows(context, selection, begin, end, mode, nullable_root,
@@ -951,19 +1211,19 @@ Selection filter_selection(ma_context* context, const ArrayData& values, const S
     });
     const uint64_t pick_bytes = rows * sizeof(uint64_t) + (nulls ? cpu::bitmap_bytes(rows) : 0);
     if (!rows || pick_bytes >= runs * sizeof(Run)) {
-        return by_runs(collect(context, [&](auto& sink) {
+        return {collect(context, [&](auto& sink) {
             selection_windows(context, selection, begin, end, mode, nullable_root,
                               [&](uint64_t base, unsigned, uint64_t chosen, uint64_t emitted) {
                 selection_runs(values, base, chosen, emitted, sink);
             });
-        }));
+        }), nullptr};
     }
     auto picks = std::make_shared<Picks>();
     picks->charge = reserve(context, pick_bytes);
     picks->storage = std::make_unique_for_overwrite<uint64_t[]>(static_cast<size_t>(rows));
     if (nulls) picks->validity_storage = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(cpu::bitmap_bytes(rows)));
     picks->count = rows;
-    picks->space = &space;
+    picks->space = space;
     uint64_t* out = picks->storage.get();
     cpu::BitWriter valid(picks->validity_storage.get());
     selection_windows(context, selection, begin, end, mode, nullable_root,
@@ -981,7 +1241,21 @@ Selection filter_selection(ma_context* context, const ArrayData& values, const S
         picks->validity = picks->validity_storage.get();
     }
     picks->rows = reinterpret_cast<const uint8_t*>(picks->storage.get());
-    return by_picks(std::move(picks));
+    return {nullptr, std::move(picks)};
+}
+} // namespace
+
+namespace ma::detail::selection {
+// Rows [begin, begin + values.length) of the logical selection choose rows of
+// values: as runs when they coalesce into fewer bytes of scratch than one pick
+// per row (runs are estimated from run starts, counting each stretch of
+// emitted nulls apart), else as picks. Errors surface in the counting pass,
+// before scratch.
+Selection filter_selection(ma_context* context, const ArrayData& values, const Space& space, uint64_t begin,
+                           const Chunks& selection, uint32_t mode, bool nullable_root) {
+    auto built = build_filter_selection(context, values, &space, begin, selection, mode, nullable_root);
+    if (built.runs) return by_runs(std::move(built.runs));
+    return by_picks(std::move(built.picks));
 }
 } // namespace ma::detail::selection
 
@@ -1001,6 +1275,60 @@ ChunkedPtr take_chunked(ma_context* context, const ChunkedView& values, const Ch
     for (const auto& chunk : *indices.chunks)
         outputs.push_back(gather(context, values.schema, by_picks(Indices(context, *chunk).picks(context, space)), fallback));
     return make_chunked(context, values.schema, std::move(outputs));
+}
+
+std::vector<std::vector<size_t>> group_aligned_columns(const std::vector<ChunkedView>& columns) {
+    std::vector<std::vector<size_t>> groups;
+    for (size_t col_idx = 0; col_idx < columns.size(); ++col_idx) {
+        const auto* offsets = columns[col_idx].offsets;
+        bool placed = false;
+        for (auto& group : groups) {
+            const auto* rep_offsets = columns[group[0]].offsets;
+            if (offsets == rep_offsets ||
+                (offsets->size() == rep_offsets->size() && *offsets == *rep_offsets)) {
+                group.push_back(col_idx);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed) groups.push_back({col_idx});
+    }
+    return groups;
+}
+
+std::vector<ChunkedPtr> take_table_columns_cpu(ma_context* context, const TableView& source,
+                                               const ChunkedView& selection) {
+    std::vector<ChunkedPtr> columns(source.columns.size());
+    if (source.columns.empty()) return columns;
+    const auto groups = group_aligned_columns(source.columns);
+    for (const auto& group : groups) {
+        if (group.size() == 1) {
+            const size_t col_idx = group[0];
+            columns[col_idx] = take_chunked(context, source.columns[col_idx], selection);
+            continue;
+        }
+        std::vector<std::vector<std::shared_ptr<const ArrayData>>> group_outputs(group.size());
+        for (auto& out : group_outputs) out.reserve(selection.chunks->size());
+        for (const auto& idx_chunk : *selection.chunks) {
+            auto picks = Indices(context, *idx_chunk).make_picks(context, nullptr);
+            for (size_t g = 0; g < group.size(); ++g) {
+                const auto& col = source.columns[group[g]];
+                const auto col_rows = chunks_of(col);
+                const Space local_space(col_rows);
+                picks->space = &local_space;
+                picks->runs.reset();
+                const ArrayData* fallback = col_rows.count ? col_rows.data[0].get() : nullptr;
+                group_outputs[g].push_back(gather(context, col.schema, by_picks(picks), fallback));
+                picks->runs.reset();
+                picks->space = nullptr;
+            }
+        }
+        for (size_t g = 0; g < group.size(); ++g) {
+            const size_t col_idx = group[g];
+            columns[col_idx] = make_chunked(context, source.columns[col_idx].schema, std::move(group_outputs[g]));
+        }
+    }
+    return columns;
 }
 } // namespace
 
@@ -1047,30 +1375,103 @@ bool every_column_nullable(const TableView& table) {
     return std::all_of(table.columns.begin(), table.columns.end(),
                        [](const ChunkedView& column) { return nullable(*column.schema); });
 }
-uint64_t count_true_valid(ma_context* context, const ArrayData& selection) {
-    const auto length = static_cast<uint64_t>(selection.length);
-    if (!length) return 0;
-    const auto mask = rows_of(context, selection);
-    if (!mask.values) throw Error(MA_EBACKEND, "internal Boolean selection has no values");
-    if (!mask.validity) return cpu::count_set(mask.values, 0, length);
-    uint64_t chosen = 0, row = 0;
-    for (; length - row >= 64; row += 64) {
-        uint64_t values, valid;
-        std::memcpy(&values, mask.values + row / 8, sizeof(values));
-        std::memcpy(&valid, mask.validity + row / 8, sizeof(valid));
-        chosen += std::popcount(values & valid);
+
+uint64_t count_and_bytes(const uint8_t* a, const uint8_t* b, uint64_t num_bytes) noexcept {
+    uint64_t total = 0;
+    uint64_t i = 0;
+#if defined(__ARM_NEON)
+    while (num_bytes - i >= 64) {
+        const uint64_t batch_iters = std::min<uint64_t>((num_bytes - i) / 64, 512);
+        uint16x8_t acc0 = vdupq_n_u16(0);
+        uint16x8_t acc1 = vdupq_n_u16(0);
+        for (uint64_t k = 0; k < batch_iters; ++k, i += 64) {
+            const uint8x16_t v0 = vandq_u8(vld1q_u8(a + i), vld1q_u8(b + i));
+            const uint8x16_t v1 = vandq_u8(vld1q_u8(a + i + 16), vld1q_u8(b + i + 16));
+            const uint8x16_t v2 = vandq_u8(vld1q_u8(a + i + 32), vld1q_u8(b + i + 32));
+            const uint8x16_t v3 = vandq_u8(vld1q_u8(a + i + 48), vld1q_u8(b + i + 48));
+            acc0 = vpadalq_u8(acc0, vaddq_u8(vcntq_u8(v0), vcntq_u8(v1)));
+            acc1 = vpadalq_u8(acc1, vaddq_u8(vcntq_u8(v2), vcntq_u8(v3)));
+        }
+        total += vaddlvq_u16(acc0) + vaddlvq_u16(acc1);
     }
-    const auto tail = static_cast<unsigned>(length - row);
-    if (tail) chosen += std::popcount(cpu::load_bits(mask.values, row, tail) & cpu::load_bits(mask.validity, row, tail));
-    return chosen;
+    for (; num_bytes - i >= 16; i += 16) {
+        total += vaddlvq_u8(vcntq_u8(vandq_u8(vld1q_u8(a + i), vld1q_u8(b + i))));
+    }
+#endif
+    for (; num_bytes - i >= 8; i += 8) {
+        uint64_t wa, wb;
+        std::memcpy(&wa, a + i, sizeof(wa));
+        std::memcpy(&wb, b + i, sizeof(wb));
+        total += static_cast<uint64_t>(std::popcount(wa & wb));
+    }
+    for (; i < num_bytes; ++i) {
+        total += static_cast<uint64_t>(std::popcount(static_cast<uint8_t>(a[i] & b[i])));
+    }
+    return total;
 }
-uint64_t selected_rows(ma_context* context, const ChunkedView& selector, uint32_t mode) {
-    uint64_t rows = 0;
-    for (const auto& chunk : *selector.chunks) {
-        rows += count_true_valid(context, *chunk);
-        if (mode == MA_NULL_SELECTION_EMIT_NULL) rows += static_cast<uint64_t>(chunk->null_count);
+
+uint64_t count_true_valid_range(const Rows& mask, uint64_t offset, uint64_t count) noexcept {
+    if (!count) return 0;
+    if (!mask.validity) return cpu::count_set(mask.values, offset, count);
+    uint64_t result = 0, index = 0;
+    for (; index < count && (offset + index) % 8 != 0; ++index)
+        result += cpu::bit(mask.values, offset + index) && cpu::bit(mask.validity, offset + index);
+    const uint64_t full_bytes = (count - index) / 8;
+    if (full_bytes > 0) {
+        const uint64_t byte_off = (offset + index) / 8;
+        result += count_and_bytes(mask.values + byte_off, mask.validity + byte_off, full_bytes);
+        index += full_bytes * 8;
     }
-    return rows;
+    const auto tail = static_cast<unsigned>(count - index);
+    if (tail)
+        result += static_cast<uint64_t>(std::popcount(cpu::load_bits(mask.values, offset + index, tail) &
+                                                      cpu::load_bits(mask.validity, offset + index, tail)));
+    return result;
+}
+
+uint64_t selected_rows(ma_context* context, const ChunkedView& selector, uint32_t mode) {
+    const auto sel = chunks_of(selector);
+    const uint64_t total_rows = sel.rows();
+    if (!total_rows) return 0;
+    uint64_t emitted_nulls = 0;
+    if (mode == MA_NULL_SELECTION_EMIT_NULL)
+        for (const auto& chunk : *selector.chunks) emitted_nulls += static_cast<uint64_t>(chunk->null_count);
+    if (total_rows < 131072) {
+        uint64_t chosen = 0;
+        for (const auto& chunk : *selector.chunks) {
+            const auto length = static_cast<uint64_t>(chunk->length);
+            if (!length) continue;
+            const auto mask = rows_of(context, *chunk);
+            if (!mask.values) throw Error(MA_EBACKEND, "internal Boolean selection has no values");
+            chosen += count_true_valid_range(mask, 0, length);
+        }
+        return chosen + emitted_nulls;
+    }
+    std::vector<Rows> masks(sel.count);
+    for (size_t i = 0; i < sel.count; ++i) {
+        if (!sel.data[i]->length) continue;
+        masks[i] = rows_of(context, *sel.data[i]);
+        if (!masks[i].values) throw Error(MA_EBACKEND, "internal Boolean selection has no values");
+    }
+    const Space space(sel);
+    std::array<uint64_t, parallel::max_lanes> partials{};
+    const unsigned lanes = parallel::parallel_ranges(total_rows, 65536, 64,
+                                                     [&](unsigned lane, uint64_t begin, uint64_t end) {
+        uint64_t local = 0;
+        size_t c = space.find(begin);
+        for (uint64_t pos = begin; pos < end;) {
+            while (static_cast<uint64_t>(sel.offsets[c + 1]) <= pos) ++c;
+            const uint64_t c_start = static_cast<uint64_t>(sel.offsets[c]);
+            const uint64_t c_end = static_cast<uint64_t>(sel.offsets[c + 1]);
+            const uint64_t step = std::min<uint64_t>(end, c_end) - pos;
+            local += count_true_valid_range(masks[c], pos - c_start, step);
+            pos += step;
+        }
+        partials[lane] = local;
+    });
+    uint64_t chosen = 0;
+    for (unsigned lane = 0; lane < lanes; ++lane) chosen += partials[lane];
+    return chosen + emitted_nulls;
 }
 
 } // namespace
@@ -1088,10 +1489,51 @@ TablePtr filter_table(ma_context* context, const TableView& source, const Chunke
         rows = filtered.rows;
         for (size_t index = 0; index < filtered.columns.size(); ++index)
             columns.push_back(make_chunked(context, source.columns[index].schema, std::move(filtered.columns[index])));
-    } else {
-        rows = selected_rows(context, selector, mode);
-        for (const auto& column : source.columns) columns.push_back(filter_chunked(context, column, selector, mode));
+        return make_table(context, source.schema, std::move(columns), static_cast<int64_t>(rows), {});
     }
+    if (source.columns.empty()) {
+        rows = selected_rows(context, selector, mode);
+        return make_table(context, source.schema, std::move(columns), static_cast<int64_t>(rows), {});
+    }
+    const bool all_nullable = every_column_nullable(source);
+    const auto chosen = chunks_of(selector);
+    const auto groups = group_aligned_columns(source.columns);
+    std::vector<std::vector<std::shared_ptr<const ArrayData>>> col_outputs(source.columns.size());
+    for (size_t col_idx = 0; col_idx < source.columns.size(); ++col_idx)
+        col_outputs[col_idx].reserve(source.columns[col_idx].chunks->size());
+    for (const auto& group : groups) {
+        const auto rep_rows = chunks_of(source.columns[group[0]]);
+        for (size_t m = 0; m < rep_rows.count; ++m) {
+            const auto& rep_chunk = rep_rows.data[m];
+            auto built = build_filter_selection(context, *rep_chunk, nullptr,
+                                                static_cast<uint64_t>(rep_rows.offsets[m]),
+                                                chosen, mode, all_nullable);
+            for (const size_t col_idx : group) {
+                const auto& col = source.columns[col_idx];
+                const auto& col_chunk = (*col.chunks)[m];
+                std::shared_ptr<const ArrayData> out_chunk;
+                if (built.runs) {
+                    if (col_idx != group[0]) {
+                        for (auto& item : built.runs->items)
+                            if (item.source) item.source = col_chunk.get();
+                    }
+                    out_chunk = gather(context, col.schema, by_runs(built.runs), col_chunk.get());
+                } else {
+                    const SingleChunk local(col_chunk);
+                    const Space local_space(local.chunks());
+                    built.picks->space = &local_space;
+                    built.picks->runs.reset();
+                    out_chunk = gather(context, col.schema, by_picks(built.picks), col_chunk.get());
+                    built.picks->runs.reset();
+                    built.picks->space = nullptr;
+                }
+                if (col_idx == 0) rows += static_cast<uint64_t>(out_chunk->length);
+                col_outputs[col_idx].push_back(std::move(out_chunk));
+            }
+        }
+    }
+    for (size_t col_idx = 0; col_idx < source.columns.size(); ++col_idx)
+        columns.push_back(make_chunked(context, source.columns[col_idx].schema, std::move(col_outputs[col_idx])));
     return make_table(context, source.schema, std::move(columns), static_cast<int64_t>(rows), {});
 }
 } // namespace ma::detail::selection
@@ -1125,16 +1567,23 @@ ma_status ma_column_take(ma_context* context, const ma_column* values, const ma_
                          ma_execution execution, ma_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "take output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const SingleChunk source(column_data(values, context));
         const auto& selection = column_data(indices, context);
-        if (gpu) {
-            check_indices_schema(*selection->schema);
-            const OneChunk rows(source.data), chosen(selection);
-            auto outputs = gpu::take(context, {rows.view()}, static_cast<uint64_t>(source.data->length), chosen.view(),
-                                     nullable(*source.data->schema));
-            *out = make_column(context, std::move(outputs[0][0])).release();
-            return;
+        check_indices_schema(*selection->schema);
+        policy::Workload workload{policy::OpKind::Select, static_cast<uint64_t>(selection->length), 0, 1};
+        policy::inspect_array(*source.data, workload);
+        policy::inspect_array(*selection, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                const OneChunk rows(source.data), chosen(selection);
+                auto outputs = gpu::take(context, {rows.view()}, static_cast<uint64_t>(source.data->length),
+                                         chosen.view(), nullable(*source.data->schema));
+                *out = make_column(context, std::move(outputs[0][0])).release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
         }
         const Indices reader(context, *selection);
         reader.validate(static_cast<uint64_t>(source.data->length), nullable(*source.data->schema));
@@ -1148,20 +1597,27 @@ ma_status ma_column_filter(ma_context* context, const ma_column* values, const m
                            uint32_t mode, ma_execution execution, ma_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "filter output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         check_null_selection(mode);
         const auto& source = column_data(values, context);
         const SingleChunk mask(column_data(selection, context));
         check_selection_schema(*mask.data->schema);
         if (mask.data->length != source->length) throw Error(MA_EINVAL, "filter selection length differs from values");
-        if (gpu) {
-            // The CPU scan fails at any null selection row emitted into a non-nullable root.
-            if (mode == MA_NULL_SELECTION_EMIT_NULL && !nullable(*source->schema) && mask.data->null_count)
-                throw Error(MA_EINVAL, "emitted null selection would add a null to a non-nullable root field");
-            const OneChunk rows(source), chosen(mask.data);
-            auto filtered = gpu::filter(context, {rows.view()}, chosen.view(), mode);
-            *out = make_column(context, std::move(filtered.columns[0][0])).release();
-            return;
+        policy::Workload workload{policy::OpKind::Select, static_cast<uint64_t>(source->length), 0, 1};
+        policy::inspect_array(*source, workload);
+        policy::inspect_array(*mask.data, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                // The CPU scan fails at any null selection row emitted into a non-nullable root.
+                if (mode == MA_NULL_SELECTION_EMIT_NULL && !nullable(*source->schema) && mask.data->null_count)
+                    throw Error(MA_EINVAL, "emitted null selection would add a null to a non-nullable root field");
+                const OneChunk rows(source), chosen(mask.data);
+                auto filtered = gpu::filter(context, {rows.view()}, chosen.view(), mode);
+                *out = make_column(context, std::move(filtered.columns[0][0])).release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
         }
         const SingleChunk local(source);
         const Space space(local.chunks());
@@ -1175,14 +1631,22 @@ ma_status ma_chunked_take(ma_context* context, const ma_chunked_column* values,
                           ma_chunked_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "take output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto source = chunked_data(values, context);
         const auto selection = chunked_data(indices, context);
-        if (gpu) {
-            check_indices_schema(*selection.schema);
-            auto outputs = gpu::take(context, {source}, chunks_of(source).rows(), selection, nullable(*source.schema));
-            *out = make_chunked(context, source.schema, std::move(outputs[0])).release();
-            return;
+        check_indices_schema(*selection.schema);
+        policy::Workload workload{policy::OpKind::Select, chunks_of(selection).rows(), 0, 1};
+        policy::inspect_chunked(source, workload);
+        policy::inspect_chunked(selection, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                auto outputs = gpu::take(context, {source}, chunks_of(source).rows(), selection,
+                                         nullable(*source.schema));
+                *out = make_chunked(context, source.schema, std::move(outputs[0])).release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
         }
         validate_indices(context, selection, chunks_of(source).rows(), nullable(*source.schema));
         *out = take_chunked(context, source, selection).release();
@@ -1193,14 +1657,22 @@ ma_status ma_chunked_filter(ma_context* context, const ma_chunked_column* values
                             ma_execution execution, ma_chunked_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "filter output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto source = chunked_data(values, context);
         const auto mask = chunked_data(selection, context);
-        validate_selection(mask, chunks_of(source).rows(), mode, nullable(*source.schema));
-        if (gpu) {
-            auto filtered = gpu::filter(context, {source}, mask, mode);
-            *out = make_chunked(context, source.schema, std::move(filtered.columns[0])).release();
-            return;
+        const uint64_t source_rows = chunks_of(source).rows();
+        validate_selection(mask, source_rows, mode, nullable(*source.schema));
+        policy::Workload workload{policy::OpKind::Select, source_rows, 0, 1};
+        policy::inspect_chunked(source, workload);
+        policy::inspect_chunked(mask, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                auto filtered = gpu::filter(context, {source}, mask, mode);
+                *out = make_chunked(context, source.schema, std::move(filtered.columns[0])).release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
         }
         *out = filter_chunked(context, source, mask, mode).release();
     });
@@ -1209,19 +1681,40 @@ ma_status ma_chunked_filter_count(ma_context* context, const ma_chunked_column* 
                                   ma_execution execution, uint64_t* out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "filter count output pointer is null");
-        const bool on_gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto mask = chunked_data(selection, context);
         check_selection_schema(*mask.schema);
-        *out = on_gpu ? gpu::filter_count(context, mask) : selected_rows(context, mask, MA_NULL_SELECTION_DROP);
+        policy::Workload workload{policy::OpKind::Scan, chunks_of(mask).rows(), 0, 1};
+        policy::inspect_chunked(mask, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                *out = gpu::filter_count(context, mask);
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+        *out = selected_rows(context, mask, MA_NULL_SELECTION_DROP);
     });
 }
 ma_status ma_chunked_combine(ma_context* context, const ma_chunked_column* values, ma_execution execution,
                              ma_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "combine output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto source = chunked_data(values, context);
-        auto result = make_column(context, gpu ? std::move(gpu::combine(context, {source})[0]) : combine(context, source));
+        policy::Workload workload{policy::OpKind::Select, chunks_of(source).rows(), 0, 1};
+        policy::inspect_chunked(source, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                auto result = make_column(context, std::move(gpu::combine(context, {source})[0]));
+                *out = result.release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+        auto result = make_column(context, combine(context, source));
         *out = result.release();
     });
 }
@@ -1229,21 +1722,32 @@ ma_status ma_table_take(ma_context* context, const ma_table* table, const ma_chu
                         ma_execution execution, ma_table** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "take output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto source = table_data(table, context);
         const auto selection = chunked_data(indices, context);
-        std::vector<ChunkedPtr> columns;
-        columns.reserve(source.columns.size());
-        if (gpu) {
-            check_indices_schema(*selection.schema);
-            auto outputs = gpu::take(context, source.columns, static_cast<uint64_t>(source.rows), selection,
-                                     every_column_nullable(source));
-            for (size_t index = 0; index < outputs.size(); ++index)
-                columns.push_back(make_chunked(context, source.columns[index].schema, std::move(outputs[index])));
-        } else {
-            validate_indices(context, selection, static_cast<uint64_t>(source.rows), every_column_nullable(source));
-            for (const auto& column : source.columns) columns.push_back(take_chunked(context, column, selection));
+        check_indices_schema(*selection.schema);
+        const auto complexity = static_cast<uint32_t>(std::max<size_t>(1, source.columns.size()));
+        policy::Workload workload{policy::OpKind::Select, chunks_of(selection).rows(), 0, complexity};
+        policy::inspect_table(source, workload);
+        policy::inspect_chunked(selection, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                auto outputs = gpu::take(context, source.columns, static_cast<uint64_t>(source.rows), selection,
+                                         every_column_nullable(source));
+                std::vector<ChunkedPtr> gpu_columns;
+                gpu_columns.reserve(source.columns.size());
+                for (size_t index = 0; index < outputs.size(); ++index)
+                    gpu_columns.push_back(make_chunked(context, source.columns[index].schema, std::move(outputs[index])));
+                auto result = make_table(context, source.schema, std::move(gpu_columns), selection.offsets->back(),
+                                         *selection.offsets);
+                *out = result.release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
         }
+        validate_indices(context, selection, static_cast<uint64_t>(source.rows), every_column_nullable(source));
+        auto columns = take_table_columns_cpu(context, source, selection);
         auto result = make_table(context, source.schema, std::move(columns), selection.offsets->back(),
                                  *selection.offsets);
         *out = result.release();
@@ -1253,28 +1757,52 @@ ma_status ma_table_filter(ma_context* context, const ma_table* table, const ma_c
                           uint32_t mode, ma_execution execution, ma_table** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "filter output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto source = table_data(table, context);
         const auto mask = chunked_data(selection, context);
         validate_selection(mask, static_cast<uint64_t>(source.rows), mode, every_column_nullable(source));
-        *out = filter_table(context, source, mask, mode, gpu).release();
+        const auto complexity = static_cast<uint32_t>(std::max<size_t>(1, source.columns.size()));
+        policy::Workload workload{policy::OpKind::Select, static_cast<uint64_t>(source.rows), 0, complexity};
+        policy::inspect_table(source, workload);
+        policy::inspect_chunked(mask, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                *out = filter_table(context, source, mask, mode, true).release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+        *out = filter_table(context, source, mask, mode, false).release();
     });
 }
 ma_status ma_table_combine(ma_context* context, const ma_table* table, ma_execution execution, ma_table** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "combine output pointer is null");
-        const bool gpu = cpu::gpu_route(execution);
+        check_execution(execution);
         const auto source = table_data(table, context);
+        const auto complexity = static_cast<uint32_t>(std::max<size_t>(1, source.columns.size()));
+        policy::Workload workload{policy::OpKind::Select, static_cast<uint64_t>(source.rows), 0, complexity};
+        policy::inspect_table(source, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                auto combined = gpu::combine(context, source.columns);
+                std::vector<ChunkedPtr> gpu_columns;
+                gpu_columns.reserve(source.columns.size());
+                for (size_t index = 0; index < combined.size(); ++index)
+                    gpu_columns.push_back(make_chunked(context, source.columns[index].schema,
+                                                       {std::move(combined[index])}));
+                auto result = make_table(context, source.schema, std::move(gpu_columns), source.rows, {});
+                *out = result.release();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
         std::vector<ChunkedPtr> columns;
         columns.reserve(source.columns.size());
-        if (gpu) {
-            auto combined = gpu::combine(context, source.columns);
-            for (size_t index = 0; index < combined.size(); ++index)
-                columns.push_back(make_chunked(context, source.columns[index].schema, {std::move(combined[index])}));
-        } else {
-            for (const auto& column : source.columns)
-                columns.push_back(make_chunked(context, column.schema, {combine(context, column)}));
-        }
+        for (const auto& column : source.columns)
+            columns.push_back(make_chunked(context, column.schema, {combine(context, column)}));
         auto result = make_table(context, source.schema, std::move(columns), source.rows, {});
         *out = result.release();
     });

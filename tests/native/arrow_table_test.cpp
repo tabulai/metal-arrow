@@ -278,8 +278,17 @@ static void validation_preserves_outputs() {
     ma_column* columns[] = {import(ctx, out_of_range), import(ctx, floating), import(ctx, null_index)};
     ma_chunked_column* collections[] = {chunked(ctx, columns[0], {columns[0]}), chunked(ctx, columns[1], {columns[1]}),
                                         chunked(ctx, columns[2], {columns[2]})};
+    static const int64_t six_zeros[6] = {};
+    Fixture fl_child("l", 6, {nullptr, six_zeros});
+    Fixture fl_parent("+w:1", 6, {nullptr});
+    fl_parent.children({&fl_child});
+    auto* fl_col = import(ctx, fl_parent);
+    auto* fl_chunked = chunked(ctx, fl_col, {fl_col});
+    auto* fl_table = table(ctx, {fl_chunked}, 6);
     const auto before = memory(ctx);
-    unchanged(MA_ENOTSUP, ma_table_take(ctx, value, collections[2], MA_EXECUTION_GPU, &sentinel));
+    if (storage_kind != MA_BUFFER_METAL)
+        unchanged(MA_ENOTSUP, ma_table_take(ctx, value, collections[2], MA_EXECUTION_GPU, &sentinel));
+    unchanged(MA_ENOTSUP, ma_table_take(ctx, fl_table, collections[2], MA_EXECUTION_GPU, &sentinel));
     unchanged(MA_EINVAL, ma_table_take(ctx, value, collections[0], MA_EXECUTION_CPU, &sentinel));
     unchanged(MA_EINVAL, ma_table_take(ctx, value, collections[1], MA_EXECUTION_CPU, &sentinel));
     unchanged(MA_EINVAL, ma_table_take(other, value, collections[2], MA_EXECUTION_CPU, &sentinel));
@@ -293,6 +302,9 @@ static void validation_preserves_outputs() {
     const auto rows = read_rows(nulls);
     CHECK(rows.number_valid == std::vector<bool>{false} && rows.words == std::vector<std::string>{""});
     ma_table_release(nulls);
+    ma_table_release(fl_table);
+    ma_chunked_release(fl_chunked);
+    ma_column_release(fl_col);
     ma_table_release(value);
     for (auto* collection : collections) ma_chunked_release(collection);
     for (auto* handle : columns) ma_column_release(handle);

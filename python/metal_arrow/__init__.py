@@ -8,14 +8,79 @@ import pyarrow as pa
 
 from . import _ffi
 from ._context import NativeError, execution_route as _execution, get_context
-from .relational import filter_where, group_max_minus_min, group_sum, group_top_two, left_join_unique
-from ._aggregate import group_aggregate
-from ._correlation import group_corr_squared
-from ._join import join_unique
+from .relational import (
+    Expr,
+    _borrow_context,
+    coalesce,
+    col,
+    count_expr,
+    filter_expr,
+    filter_where,
+    group_max_minus_min,
+    group_sum,
+    group_top_two,
+    if_else,
+    left_join_unique,
+    lit,
+    project,
+    top_k,
+)
+from ._aggregate import group_aggregate, group_corr_squared
+from ._join import join, join_unique
+from ._table import (
+    BufferInfo,
+    Column,
+    GroupBy,
+    Table,
+    column,
+    from_arrow,
+    from_dlpack,
+    from_pandas,
+    from_polars,
+    table,
+)
+from ._dataset import Dataset, DatasetGroupBy, dataset
 
 __version__ = "0.1.0.dev0"
-__all__ = ["take", "filter", "sort_indices", "filter_where", "left_join_unique", "group_sum", "group_top_two",
-           "group_max_minus_min", "group_aggregate", "group_corr_squared", "join_unique", "NativeError", "get_context", "__version__"]
+__all__ = [
+    "BufferInfo",
+    "Column",
+    "Table",
+    "GroupBy",
+    "Dataset",
+    "DatasetGroupBy",
+    "column",
+    "table",
+    "from_arrow",
+    "from_polars",
+    "from_pandas",
+    "from_dlpack",
+    "dataset",
+    "Expr",
+    "col",
+    "lit",
+    "if_else",
+    "coalesce",
+    "take",
+    "filter",
+    "sort_indices",
+    "project",
+    "filter_expr",
+    "count_expr",
+    "top_k",
+    "group_aggregate",
+    "join",
+    "filter_where",
+    "left_join_unique",
+    "group_sum",
+    "group_top_two",
+    "group_max_minus_min",
+    "group_corr_squared",
+    "join_unique",
+    "NativeError",
+    "get_context",
+    "__version__",
+]
 
 
 def _chunked(values):
@@ -23,6 +88,8 @@ def _chunked(values):
         return values
     if isinstance(values, pa.Array):
         return pa.chunked_array([values])
+    if isinstance(values, Column):
+        return values.to_arrow(chunked=True)
     return pa.chunked_array([pa.array(values)])
 
 
@@ -31,7 +98,7 @@ def take(values, indices, execution=None):
     from . import _residency
     values, indices = _chunked(values), _chunked(indices)
     context = get_context()
-    with context.lock:
+    with _borrow_context(context):
         v, _ = _residency.acquire(context, values)
         i = None
         try:
@@ -51,7 +118,7 @@ def filter(values, mask, null_selection="drop", execution=None):
     from . import _residency
     values, mask = _chunked(values), _chunked(mask)
     context = get_context()
-    with context.lock:
+    with _borrow_context(context):
         v, _ = _residency.acquire(context, values)
         m = None
         try:
@@ -73,10 +140,10 @@ def sort_indices(values, ascending=True, nulls_first=False, execution=None):
     from .pandas._patch import _positions
     values = _chunked(values)
     context = get_context()
-    with context.lock:
+    with _borrow_context(context):
         v, _ = _residency.acquire(context, values)
         try:
-            column = context.chunked_sort_indices(v, ascending, nulls_first, _execution(context, execution))
+            col_h = context.chunked_sort_indices(v, ascending, nulls_first, _execution(context, execution))
         finally:
             context.release("chunked", v)
-        return np.asarray(_positions(context, context.wrap_column(column)))
+        return np.asarray(_positions(context, context.wrap_column(col_h)))

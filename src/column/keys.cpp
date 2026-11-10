@@ -1,8 +1,10 @@
 #include "ma/detail/keys.hpp"
 
 #include <array>
+#include <atomic>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <string_view>
 
 namespace ma::detail {
@@ -145,6 +147,49 @@ View view_of(const Located& at, const Classes& classes) {
 }
 
 namespace {
+struct EncodedKey64 {
+    uint64_t value_bits;
+    uint8_t klass;
+};
+
+[[gnu::always_inline]] EncodedKey64 encode_key64(const Key& key, const Located& at, const Classes& classes) {
+    if (at.null()) return {0, classes.null};
+    uint64_t v = 0;
+    const uint64_t w = key.spec.kind == Kind::Dictionary ? 8 : key.spec.width;
+    const uint64_t mask = w >= 8 ? ~uint64_t{0} : ((uint64_t{1} << (w * 8)) - 1);
+    if (key.spec.kind == Kind::Dictionary) {
+        const auto& index = key.schema->layout;
+        const bool is_signed = key.schema->format[0] >= 'a';
+        const uint8_t* bytes = at.values + at.row * index.byte_width;
+        const int64_t code = is_signed ? signed_value(bytes, index.byte_width)
+                                       : static_cast<int64_t>(unsigned_value(bytes, index.byte_width));
+        const uint64_t rank =
+            (*key.ranks->ranks)[key.ranks->base.at(at.array->dictionary.get()) + static_cast<uint64_t>(code)];
+        if (rank == null_rank) return {0, classes.null};
+        v = rank;
+    } else if (key.spec.transform == Transform::Boolean) {
+        v = cpu::bit(at.values, at.row) ? 1u : 0u;
+    } else {
+        std::memcpy(&v, at.values + at.row * w, static_cast<size_t>(w));
+        if (key.spec.transform == Transform::Signed) {
+            v ^= uint64_t{1} << (w * 8 - 1);
+        } else if (key.spec.transform == Transform::Float) {
+            const uint64_t sign = uint64_t{1} << (w * 8 - 1);
+            const uint64_t magnitude = sign - 1;
+            const uint64_t infinity = w == 4 ? 0x7f800000u : 0x7ff0000000000000ULL;
+            if (key.floats != FloatMode::Bitwise) {
+                if ((v & magnitude) > infinity) {
+                    return {0, key.floats == FloatMode::NanMissing ? classes.null : classes.nan};
+                }
+                if (v == sign) v = 0;
+            }
+            v = ((v & sign) ? ~v : (v | sign)) & mask;
+        }
+    }
+    if (key.descending) v = (~v) & mask;
+    return {v, classes.value};
+}
+
 bool before(const View& left, const View& right, uint8_t value_class, bool descending) {
     if (left.klass != right.klass) return left.klass < right.klass;
     if (left.klass != value_class) return false;
@@ -171,28 +216,162 @@ void sort_by(ma_context* context, const Key& key, const Classes& classes, uint64
         }
         return;
     }
-    Cursor cursor(context, key.rows);
+    if (!count) return;
+    const ResolvedRows resolved(context, key.rows);
     if (key.spec.kind == Kind::Bytes) {
-        Scratch<View> views(context, key.rows.length());
-        for (uint64_t row = 0; row < key.rows.length(); ++row) views[row] = view_of(cursor.at(row), classes);
+        const uint64_t total_rows = resolved.length();
+        if (count < total_rows / 4) {
+            auto less = [&](uint64_t a, uint64_t b) {
+                return before(view_of(resolved.at(a), classes), view_of(resolved.at(b), classes), classes.value,
+                              key.descending);
+            };
+            cpu::stable_merge_sort(permutation, scratch, count, less);
+            if (starts) {
+                parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                    for (uint64_t index = begin; index < end; ++index)
+                        starts[index] = index == 0 || less(permutation[index - 1], permutation[index]);
+                });
+            }
+            return;
+        }
+        UninitializedScratch<View> views(context, total_rows);
+        const auto& chunks = resolved.chunks();
+        parallel::parallel_for(total_rows, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+            auto it = std::upper_bound(chunks.begin(), chunks.end(), begin,
+                                       [](uint64_t r, const ResolvedChunk& c) { return r < c.end; });
+            for (uint64_t row = begin; row < end && it != chunks.end();) {
+                const uint64_t stop = std::min(end, it->end);
+                for (; row < stop; ++row) {
+                    views[row] = view_of({it->array, it->validity, it->values, it->data, row - it->begin}, classes);
+                }
+                if (row == it->end) ++it;
+            }
+        });
         auto less = [&](uint64_t a, uint64_t b) { return before(views[a], views[b], classes.value, key.descending); };
         cpu::stable_merge_sort(permutation, scratch, count, less);
-        if (starts)
-            for (uint64_t index = 0; index < count; ++index)
-                starts[index] = index == 0 || less(permutation[index - 1], permutation[index]);
+        if (starts) {
+            parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                for (uint64_t index = begin; index < end; ++index)
+                    starts[index] = index == 0 || less(permutation[index - 1], permutation[index]);
+            });
+        }
         return;
     }
+
     const uint64_t width = record_width(key);
+    // Fast native uint64_t record packing for width <= 8 (value_width <= 7) and
+    // width == 9 (8-byte values + 1-byte class).
+    if (width <= 8) {
+        std::optional<UninitializedScratch<uint64_t>> keys64, keys64_scratch;
+        try {
+            keys64.emplace(context, count);
+            keys64_scratch.emplace(context, count);
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            keys64.reset();
+            keys64_scratch.reset();
+        }
+        if (keys64 && keys64_scratch) {
+            const uint64_t val_bits = (width - 1) * 8;
+            uint64_t* kdata = keys64->data();
+            parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                for (uint64_t index = begin; index < end; ++index) {
+                    const auto enc = encode_key64(key, resolved.at(permutation[index]), classes);
+                    kdata[index] = enc.value_bits | (static_cast<uint64_t>(enc.klass) << val_bits);
+                }
+            });
+            cpu::radix_sort(reinterpret_cast<uint8_t*>(kdata), reinterpret_cast<uint8_t*>(keys64_scratch->data()),
+                            sizeof(uint64_t), width, reinterpret_cast<uint8_t*>(permutation),
+                            reinterpret_cast<uint8_t*>(scratch), sizeof(uint64_t), count);
+            if (starts) {
+                parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                    for (uint64_t index = begin; index < end; ++index)
+                        starts[index] = index == 0 || kdata[index - 1] != kdata[index];
+                });
+            }
+            return;
+        }
+    } else if (width == 9) {
+        UninitializedScratch<uint64_t> keys64(context, count), keys64_scratch(context, count);
+        uint64_t* kdata = keys64.data();
+        std::atomic<bool> has_non_value{false};
+        parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+            bool local_non_val = false;
+            for (uint64_t index = begin; index < end; ++index) {
+                const auto enc = encode_key64(key, resolved.at(permutation[index]), classes);
+                kdata[index] = enc.value_bits;
+                local_non_val |= (enc.klass != classes.value);
+            }
+            if (local_non_val) has_non_value.store(true, std::memory_order_relaxed);
+        });
+        cpu::radix_sort(reinterpret_cast<uint8_t*>(kdata), reinterpret_cast<uint8_t*>(keys64_scratch.data()),
+                        sizeof(uint64_t), sizeof(uint64_t), reinterpret_cast<uint8_t*>(permutation),
+                        reinterpret_cast<uint8_t*>(scratch), sizeof(uint64_t), count);
+        if (!has_non_value.load(std::memory_order_relaxed)) {
+            if (starts) {
+                parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                    for (uint64_t index = begin; index < end; ++index)
+                        starts[index] = index == 0 || kdata[index - 1] != kdata[index];
+                });
+            }
+            return;
+        }
+        UninitializedScratch<uint8_t> klasses(context, count);
+        parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+            for (uint64_t index = begin; index < end; ++index)
+                klasses[index] = encode_key64(key, resolved.at(permutation[index]), classes).klass;
+        });
+        uint64_t hist[3] = {0, 0, 0};
+        for (uint64_t index = 0; index < count; ++index) ++hist[klasses[index]];
+        if (hist[klasses[0]] == count) {
+            if (starts) {
+                parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                    for (uint64_t index = begin; index < end; ++index)
+                        starts[index] = index == 0 || kdata[index - 1] != kdata[index];
+                });
+            }
+            return;
+        }
+        uint64_t offs[3] = {0, hist[0], hist[0] + hist[1]};
+        if (starts) {
+            UninitializedScratch<uint8_t> klasses_sorted(context, count);
+            uint64_t* ksorted = keys64_scratch.data();
+            for (uint64_t index = 0; index < count; ++index) {
+                const uint8_t kl = klasses[index];
+                const uint64_t pos = offs[kl]++;
+                scratch[pos] = permutation[index];
+                ksorted[pos] = kdata[index];
+                klasses_sorted[pos] = kl;
+            }
+            std::memcpy(permutation, scratch, static_cast<size_t>(count * sizeof(uint64_t)));
+            parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+                for (uint64_t index = begin; index < end; ++index) {
+                    starts[index] = index == 0 || klasses_sorted[index - 1] != klasses_sorted[index] ||
+                                    ksorted[index - 1] != ksorted[index];
+                }
+            });
+        } else {
+            for (uint64_t index = 0; index < count; ++index) scratch[offs[klasses[index]]++] = permutation[index];
+            std::memcpy(permutation, scratch, static_cast<size_t>(count * sizeof(uint64_t)));
+        }
+        return;
+    }
+
     const uint64_t bytes = cpu::multiply(count, width, "sort record size overflow");
-    Scratch<uint8_t> records(context, bytes), records_scratch(context, bytes);
-    for (uint64_t index = 0; index < count; ++index)
-        write_record(records.data() + index * width, key, cursor.at(permutation[index]), classes);
+    UninitializedScratch<uint8_t> records(context, bytes), records_scratch(context, bytes);
+    parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+        for (uint64_t index = begin; index < end; ++index)
+            write_record(records.data() + index * width, key, resolved.at(permutation[index]), classes);
+    });
     cpu::radix_sort(records.data(), records_scratch.data(), width, width,
                     reinterpret_cast<uint8_t*>(permutation), reinterpret_cast<uint8_t*>(scratch), sizeof(uint64_t), count);
-    if (starts)
-        for (uint64_t index = 0; index < count; ++index)
-            starts[index] = index == 0 || std::memcmp(records.data() + (index - 1) * width,
-                                                      records.data() + index * width, static_cast<size_t>(width)) != 0;
+    if (starts) {
+        parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+            for (uint64_t index = begin; index < end; ++index)
+                starts[index] = index == 0 || std::memcmp(records.data() + (index - 1) * width,
+                                                          records.data() + index * width, static_cast<size_t>(width)) != 0;
+        });
+    }
 }
 
 void mark_changes(ma_context* context, const Key& key, const Classes& classes, const uint64_t* permutation,
@@ -202,26 +381,45 @@ void mark_changes(ma_context* context, const Key& key, const Classes& classes, c
         if (missing) std::fill(missing, missing + count, uint8_t{1});
         return;
     }
-    Cursor cursor(context, key.rows);
+    const ResolvedRows resolved(context, key.rows);
     if (key.spec.kind == Kind::Bytes) {
-        View previous{};
-        for (uint64_t index = 0; index < count; ++index) {
-            const View current = view_of(cursor.at(permutation[index]), classes);
-            if (index && !same(previous, current, classes.value)) starts[index] = 1;
-            if (missing && current.klass == classes.null) missing[index] = 1;
-            previous = current;
-        }
+        parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+            View previous = begin ? view_of(resolved.at(permutation[begin - 1]), classes) : View{};
+            for (uint64_t index = begin; index < end; ++index) {
+                const View current = view_of(resolved.at(permutation[index]), classes);
+                if (index && !same(previous, current, classes.value)) starts[index] = 1;
+                if (missing && current.klass == classes.null) missing[index] = 1;
+                previous = current;
+            }
+        });
         return;
     }
     const uint64_t width = record_width(key);
-    if (width > max_record_width) throw Error(MA_EBACKEND, "internal key record is wider than expected");
-    std::array<uint8_t, max_record_width> previous{}, current{};
-    for (uint64_t index = 0; index < count; ++index) {
-        write_record(current.data(), key, cursor.at(permutation[index]), classes);
-        if (index && std::memcmp(previous.data(), current.data(), static_cast<size_t>(width)) != 0) starts[index] = 1;
-        if (missing && current[width - 1] == classes.null) missing[index] = 1;
-        std::swap(previous, current);
+    if (width <= 9) {
+        parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+            EncodedKey64 previous = begin ? encode_key64(key, resolved.at(permutation[begin - 1]), classes) : EncodedKey64{};
+            for (uint64_t index = begin; index < end; ++index) {
+                const EncodedKey64 current = encode_key64(key, resolved.at(permutation[index]), classes);
+                if (index && (previous.klass != current.klass || previous.value_bits != current.value_bits))
+                    starts[index] = 1;
+                if (missing && current.klass == classes.null) missing[index] = 1;
+                previous = current;
+            }
+        });
+        return;
     }
+    if (width > max_record_width) throw Error(MA_EBACKEND, "internal key record is wider than expected");
+    parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+        std::array<uint8_t, max_record_width> previous{}, current{};
+        if (begin) write_record(previous.data(), key, resolved.at(permutation[begin - 1]), classes);
+        for (uint64_t index = begin; index < end; ++index) {
+            write_record(current.data(), key, resolved.at(permutation[index]), classes);
+            if (index && std::memcmp(previous.data(), current.data(), static_cast<size_t>(width)) != 0)
+                starts[index] = 1;
+            if (missing && current[width - 1] == classes.null) missing[index] = 1;
+            std::swap(previous, current);
+        }
+    });
 }
 
 std::unique_ptr<DictionaryRanks> rank_dictionaries(ma_context* context, const Rows& rows, const Schema& schema) {
@@ -238,17 +436,17 @@ std::unique_ptr<DictionaryRanks> rank_dictionaries(ma_context* context, const Ro
     const Rows entries{dictionaries.data(), offsets.data(), dictionaries.size()};
     const uint64_t count = entries.length();
     const Key values{entries, spec_of(*schema.dictionary, true), schema.dictionary.get()};
-    Scratch<uint64_t> order(context, count), order_scratch(context, count);
-    Scratch<uint8_t> starts(context, count);
+    UninitializedScratch<uint64_t> order(context, count), order_scratch(context, count);
+    UninitializedScratch<uint8_t> starts(context, count);
     std::iota(order.data(), order.data() + count, uint64_t{0});
     sort_by(context, values, classes_for(MA_NULLS_AT_END), order.data(), order_scratch.data(), count, starts.data());
     result->ranks = std::make_unique<Scratch<uint64_t>>(context, count);
-    Cursor cursor(context, entries);
+    const ResolvedRows resolved(context, entries);
     uint64_t rank = 0;
     bool ranked = false;
     for (uint64_t index = 0; index < count; ++index) {
         const uint64_t entry = order[index];
-        if (cursor.at(entry).null()) {
+        if (resolved.at(entry).null()) {
             (*result->ranks)[entry] = null_rank;
             continue;
         }
@@ -275,7 +473,7 @@ std::shared_ptr<const ArrayData> result_array(ma_context* context, std::shared_p
     result->null_count = static_cast<int64_t>(nulls);
     for (const auto* buffer : {validity.get(), values.get()}) {
         if (!buffer) continue;
-        const auto bytes = read(buffer, context).size;
+        const auto bytes = buffer_size(buffer, context);
         result->copied_bytes = cpu::add(result->copied_bytes, bytes, "result size overflow");
         result->owned_capacity_bytes = cpu::add(result->owned_capacity_bytes, padded_capacity(bytes, context), "result size overflow");
     }

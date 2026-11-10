@@ -5,7 +5,6 @@
 import copy
 import gc
 import importlib.util
-from itertools import cycle
 import mmap
 import operator
 import unittest
@@ -199,30 +198,15 @@ class PolarsSelectionTest(unittest.TestCase):
             else:
                 low, mid, high = 0, 1 << (width - 1), (1 << width) - 1
             s = pl.Series("amount", [mid, low, None, high, mid, low + 1, high - 1], dtype=dtype)
-            # Cover padded predicate slots and the extreme thresholds for which
-            # no larger or smaller key can be represented. Preserve duplicates.
-            small = [(">", high), ("<", low), (">=", high), ("<=", low),
-                     ("!=", mid), ("==", high - 1), (">=", high), (">=", low)]
-            exprs = [comparisons[op](pl.col("amount"), pl.lit(value, dtype=dtype))
-                     .sum().alias(f"p{i}") for i, (op, value) in enumerate(small)]
-            oracle = s.to_frame().select(exprs).row(0)
             for route in self.routes:
-                for op, compare in comparisons.items():
-                    for scalar in (low, mid, high):
-                        with self.subTest(dtype=dtype, route=route, op=op, scalar=scalar):
-                            expected = s.filter(compare(s, scalar))
-                            self.equal(mp.filter_where(s, None, op, scalar, execution=route), expected)
-                            self.assertEqual(mp.count_where(s, None, op, scalar, execution=route), len(expected))
-                # Extrema exercise inclusive boundaries and unsigned scalars
-                # beyond INT64_MAX. Preserve the caller's order and duplicates.
-                specs = [(op, value) for value in (high, low, mid, high - 1, mid)
-                         for op in comparisons]
-                expected = tuple(comparisons[op](s, value).sum() for op, value in specs)
                 with mp.prepare_count_where(s, None, execution=route) as key:
-                    self.assertEqual(key.count_where_many(iter(specs)), expected)
-                    for count in range(2, 9):
-                        with self.subTest(dtype=dtype, route=route, predicates=count):
-                            self.assertEqual(key.count_where_many(small[:count]), oracle[:count])
+                    for op, compare in comparisons.items():
+                        for scalar in (low, mid, high, high - 1):
+                            with self.subTest(dtype=dtype, route=route, op=op, scalar=scalar):
+                                expected = s.filter(compare(s, scalar))
+                                self.equal(mp.filter_where(s, None, op, scalar, execution=route), expected)
+                                self.assertEqual(mp.count_where(s, None, op, scalar, execution=route), len(expected))
+                                self.assertEqual(key.count_where(op, scalar), len(expected))
 
     def test_filter_where_nulls_empty_and_independent_chunks(self):
         key = pl.concat([pl.Series("key", [4, 0, None, -1]), pl.Series("key", [5, 1, None])], rechunk=False)
@@ -363,7 +347,6 @@ class PolarsSelectionTest(unittest.TestCase):
                     self.assertEqual(frame["key"].to_list(), [-1] * 5 + [None])
                     self.assertEqual(prepared.count_where(">", 2), 3)
                     self.assertEqual(prepared.count_where("==", np.int64(0)), 0)
-                    self.assertEqual(prepared.count_where_many([("==", np.int64(0)), (">", 2)]), (0, 3))
                 imports.assert_called_once()
                 exports.assert_not_called()
             with mp.prepare_count_where(frame, "key", execution=route) as fresh:
@@ -406,7 +389,7 @@ class PolarsSelectionTest(unittest.TestCase):
             saved = key.to_list()
             del frame, key, s, arrow, owner
             gc.collect()
-            self.assertEqual(prepared.count_where_many([(">=", 0), ("<", 0), ("==", 0)]), expected)
+            self.assertEqual((prepared.count_where(">=", 0), prepared.count_where("<", 0), prepared.count_where("==", 0)), expected)
         self.assertEqual(exported.to_pylist(), saved)
 
     def test_zero_copy_checks_validity_and_rejects_readonly_aliases(self):
@@ -459,7 +442,7 @@ class PolarsSelectionTest(unittest.TestCase):
         if self.context.metal:
             with mp.prepare_count_where(s.head(0), None, execution="gpu", import_mode="zero_copy", immutable_owner=owner) as prepared:
                 self.assertEqual((prepared.copied_bytes, prepared.zero_copy_bytes), (0, 0))
-                self.assertEqual(prepared.count_where_many([("==", 0), ("!=", 0)]), (0, 0))
+                self.assertEqual((prepared.count_where("==", 0), prepared.count_where("!=", 0)), (0, 0))
 
     def test_auto_import_accounts_for_each_chunk(self):
         from metal_arrow import NativeError
@@ -499,7 +482,7 @@ class PolarsSelectionTest(unittest.TestCase):
         for _ in range(3):
             with mp.prepare_count_where(source, None, execution="gpu", import_mode="zero_copy",
                                         immutable_owner=owner) as key:
-                self.assertEqual(key.count_where_many([(">", 0), ("<=", 0)]), expected)
+                self.assertEqual((key.count_where(">", 0), key.count_where("<=", 0)), expected)
                 self.assertEqual((key.copied_bytes, key.zero_copy_bytes), (0, bitmap_size + values_size))
 
     def test_prepared_count_chunked_integer_limits_and_empty(self):
@@ -556,49 +539,6 @@ class PolarsSelectionTest(unittest.TestCase):
                     mp.prepare_count_where(s, None, execution="gpu")
                 imports.assert_not_called()
 
-    def test_prepared_count_many_chunks_dispatch_and_order(self):
-        rng = np.random.default_rng(20261106)
-        data = rng.integers(-257, 257, size=8300, dtype=np.int32)
-        source = pl.from_arrow(pa.array(data, mask=rng.random(len(data)) < .33)).rename("k")
-        key = pl.concat([source.slice(3, 31), source.slice(50, 8201), source.slice(12, 33)], rechunk=False)
-        self.assertGreater(key.n_chunks(), 1)
-        operators = {"==": operator.eq, ">=": operator.ge, "<": operator.lt,
-                     "!=": operator.ne, ">": operator.gt, "<=": operator.le}
-        thresholds = rng.permutation(np.arange(-512, 512)).tolist()
-        specs = list(zip(cycle(operators), thresholds))
-        for s in (key, key.head(0), pl.Series("k", [None] * 35, dtype=pl.Int32)):
-            expected = tuple(operators[op](s, value).sum() for op, value in specs)
-            for route in self.routes:
-                with mp.prepare_count_where(s, None, execution=route) as prepared:
-                    for count in (*range(10), 513, len(specs)):
-                        with self.subTest(route=route, rows=len(s), predicates=count):
-                            before = self.context.counters()
-                            actual = prepared.count_where_many(specs[:count])
-                            after = self.context.counters()
-                            self.assertIs(type(actual), tuple)
-                            self.assertEqual(actual, expected[:count])
-                            self.assertTrue(all(type(n) is int for n in actual))
-                            dispatches = int(bool(count and len(s) and route == "gpu"))
-                            for counter in ("gpu_dispatches", "gpu_command_buffers"):
-                                self.assertEqual(after[counter] - before[counter], dispatches)
-
-    def test_prepared_count_many_validates_before_dispatch(self):
-        s = pl.Series("k", [1, None, -3], dtype=pl.Int8)
-        for route in self.routes:
-            with mp.prepare_count_where(s, None, execution=route) as prepared:
-                before = self.context.counters()
-                for bad, error in [((">", 128), OverflowError), (("==", True), TypeError),
-                                   (("~", 1), ValueError), ((1,), (ValueError, TypeError))]:
-                    with self.assertRaises(error):
-                        prepared.count_where_many([("==", 1), bad])
-                with self.assertRaises(ValueError):
-                    prepared.count_where_many([("==", 1)] * 1025)
-                after = self.context.counters()
-                self.assertEqual(after["gpu_dispatches"], before["gpu_dispatches"])
-                self.assertEqual(prepared.count_where_many([("==", 1)]), (1,))
-            with self.assertRaises(RuntimeError):
-                prepared.count_where_many([])
-
     def test_prepared_small_counts_tile_and_chunk_tails(self):
         # Mix chunks on either side of SIMD-group and threadgroup boundaries.
         lengths = (255, 256, 257, 2047, 2048, 2049)
@@ -616,16 +556,15 @@ class PolarsSelectionTest(unittest.TestCase):
         comparisons = [(">=", operator.ge, -1), ("!=", operator.ne, 3999), ("==", operator.eq, -512),
                        ("<=", operator.le, -2), (">", operator.gt, 100), ("<", operator.lt, -500),
                        ("==", operator.eq, -512), ("<", operator.lt, -513)]
-        specs = [(op, value) for op, _, value in comparisons]
         exprs = [compare(pl.col("k"), value).sum().alias(f"p{i}")
                  for i, (_, compare, value) in enumerate(comparisons)]
         for key in (full, ragged):
             expected = key.to_frame().select(exprs).row(0)
             for route in self.routes:
                 with mp.prepare_count_where(key, None, execution=route) as prepared:
-                    for count in range(2, 9):
-                        with self.subTest(chunks=key.n_chunks(), route=route, predicates=count):
-                            self.assertEqual(prepared.count_where_many(specs[:count]), expected[:count])
+                    self.assertFalse(hasattr(prepared, "count_where_many"))
+                    actual = tuple(prepared.count_where(op, value) for op, _, value in comparisons)
+                    self.assertEqual(actual, expected)
 
     def test_prepared_count_handle_ownership(self):
         values = np.arange(6, 10, dtype=np.int32)

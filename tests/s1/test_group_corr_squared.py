@@ -113,7 +113,8 @@ class GroupCorrSquaredTest(unittest.TestCase):
         ids = pd.Categorical.from_codes(rng.integers(0, 3, n), ["z", "a", "b", "unused"], ordered=True)
         x = rng.integers(1, 6, n, dtype=np.int32)
         y = rng.integers(1, 16, n, dtype=np.int32)
-        for case, calls in (("dense", 1), ("late dense key", 2), ("sparse prefix", 0), ("late negative key", 1)):
+        for case, expect_gpu_fastpath in (("dense", True), ("late dense key", True),
+                                          ("sparse prefix", False), ("late negative key", False)):
             codes = rng.integers(0, 7, n, dtype=np.int32)
             if case == "sparse prefix":
                 codes[::3] = np.iinfo(np.int32).min
@@ -127,16 +128,18 @@ class GroupCorrSquaredTest(unittest.TestCase):
             expected = groups[["v1", "v2"]].apply(lambda g: exact_r2(g.v1, g.v2)).rename("r2").reset_index()
             for route in routes():
                 with self.subTest(case=case, route=route):
-                    sym = "ma_group_corr_squared_i32"
-                    lib = ma.get_context().lib
-                    probe = (patch.object(lib, sym, wraps=getattr(lib, sym))
-                             if route == "gpu" and hasattr(lib, sym) else nullcontext())
-                    with probe as observed:
+                    ctx = ma.get_context()
+                    sym = "ma_table_group_aggregate"
+                    before = ctx.counters()
+                    with patch.object(ctx.lib, sym, wraps=getattr(ctx.lib, sym)) as observed:
                         result = ma.group_corr_squared(frame, ["id2", "id4"], "v1", "v2", execution=route, output="pandas")
+                    after = ctx.counters()
                     self.assertIsInstance(result.index, pd.RangeIndex)
                     pd.testing.assert_frame_equal(result, expected, rtol=2e-12, atol=1e-22)
-                    if observed is not None:
-                        self.assertEqual(observed.call_count, calls)
+                    self.assertEqual(observed.call_count, 1)
+                    if route == "gpu":
+                        dispatches = after["gpu_dispatches"] - before["gpu_dispatches"]
+                        self.assertGreater(dispatches, 0)
 
     def test_reused_columns_and_named_output(self):
         table = pa.table({"g": pa.array([4, 3, 4, 3, 3, 2], pa.int32()),

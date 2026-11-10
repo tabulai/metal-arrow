@@ -18,16 +18,75 @@ ASCENDING, DESCENDING = 0, 1                  # ma_sort_order
 AT_END, AT_START = 0, 1                       # ma_null_placement
 OK, EINVAL, ENOTSUP, EOVERFLOW, EOOM, ETIMEOUT, EBACKEND, ESTATE = range(8)  # ma_status
 BUFFER_ABI_VERSION = RUNTIME_ABI_VERSION = ARROW_ABI_VERSION = 1
-COUNT_WHERE_MAX_PREDICATES = 1024              # MA_COUNT_WHERE_MAX_PREDICATES
 POISON_UNWRITTEN = 1                          # MA_CONTEXT_POISON_UNWRITTEN
 BUFFER_HOST_READABLE, BUFFER_IMMUTABLE, BUFFER_PRODUCER_COMPLETE = 1, 2, 4  # ma_buffer_view.flags
 COPY_AUTO, COPY_NEVER, COPY_ALWAYS = 0, 1, 2  # ma_copy_policy
 SEGMENT_SUM, SEGMENT_MIN, SEGMENT_MAX = 0, 1, 2  # ma_segment_op
+COMPARE_EQ, COMPARE_NE, COMPARE_LT, COMPARE_LE, COMPARE_GT, COMPARE_GE = range(6)  # ma_compare_op
 OVERFLOW_CHECKED, OVERFLOW_WRAP = 0, 1        # ma_overflow_mode
+NULL_KEYS_MATCH, NULL_KEYS_NEVER = 0, 1       # ma_null_keys
 VALUE_INT32, VALUE_INT64, VALUE_UINT32, VALUE_UINT64, VALUE_FLOAT32, VALUE_FLOAT64 = 1, 2, 3, 4, 5, 6  # ma_value_type
 FACTORIZE_FIRST, FACTORIZE_SORTED = 0, 1      # ma_factorize_order
 NULLS_MASK, NULLS_SENTINEL, NULLS_ENCODE = 0, 1, 2  # ma_factorize_nulls
 EQUIVALENCE_BITWISE, EQUIVALENCE_NUMERIC = 0, 1  # ma_float_equivalence
+
+# ma_expr_op
+(
+    EXPR_COLUMN,
+    EXPR_SCALAR_INT64,
+    EXPR_SCALAR_FLOAT64,
+    EXPR_NEG,
+    EXPR_NOT,
+    EXPR_IS_NULL,
+    EXPR_CAST_INT64,
+    EXPR_CAST_FLOAT64,
+    EXPR_ADD,
+    EXPR_SUB,
+    EXPR_MUL,
+    EXPR_DIV,
+    EXPR_EQ,
+    EXPR_NE,
+    EXPR_LT,
+    EXPR_LE,
+    EXPR_GT,
+    EXPR_GE,
+    EXPR_AND,
+    EXPR_OR,
+    EXPR_SCALAR_BOOL,
+    EXPR_IS_VALID,
+    EXPR_CAST_BOOL,
+    EXPR_CAST_INT32,
+    EXPR_CAST_FLOAT32,
+    EXPR_IF_ELSE,
+    EXPR_COALESCE,
+) = range(27)
+
+# Shared group/top-k flags
+GROUP_DROP_NULL_KEYS = 1                      # MA_GROUP_DROP_NULL_KEYS
+TOP_K_DROP_NULL_ORDER = 2                     # MA_TOP_K_DROP_NULL_ORDER
+
+# ma_agg_op
+(
+    AGG_COUNT_ALL,
+    AGG_COUNT_VALID,
+    AGG_SUM,
+    AGG_MIN,
+    AGG_MAX,
+    AGG_MEAN,
+    AGG_VAR_SAMP,
+    AGG_STD_SAMP,
+    AGG_MEDIAN,
+    AGG_COV_SAMP,
+    AGG_CORR,
+    AGG_REGR_R2,
+    AGG_FIRST,
+    AGG_LAST,
+) = range(14)
+
+# ma_join_kind, ma_join_uniqueness and ma_join_flags
+JOIN_INNER, JOIN_LEFT, JOIN_SEMI, JOIN_ANTI = range(4)
+JOIN_BUILD_ANY, JOIN_BUILD_UNIQUE = 0, 1
+JOIN_WRITABLE_RIGHT_INDEXER = 1
 
 
 class Options(c.Structure):
@@ -68,9 +127,43 @@ class PredicateOptions(c.Structure):  # ma_predicate_options, ma_arrow.h
                 ("flags", c.c_uint32), ("scalar_bits", c.c_uint64), ("reserved", c.c_uint64 * 2)]
 
 
-class GroupSumOptions(c.Structure):  # ma_group_sum_options, ma_arrow.h
+class ExprNode(c.Structure):  # ma_expr_node, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("op", c.c_uint32),
+                ("flags", c.c_uint32), ("lhs", c.c_int64), ("rhs", c.c_int64),
+                ("scalar_bits", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class ProjectOptions(c.Structure):  # ma_project_options, ma_arrow.h
     _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("overflow_mode", c.c_uint32),
                 ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
+
+
+class TopKOptions(c.Structure):  # ma_top_k_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("group_order", c.c_uint32),
+                ("null_placement", c.c_uint32), ("float_equivalence", c.c_uint32), ("flags", c.c_uint32),
+                ("k", c.c_int64), ("max_cardinality", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class AggSpec(c.Structure):  # ma_agg_spec, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("op", c.c_uint32),
+                ("flags", c.c_uint32), ("column", c.c_int64), ("aux_column", c.c_int64),
+                ("reserved", c.c_uint64 * 2)]
+
+
+class GroupAggregateOptions(c.Structure):  # ma_group_aggregate_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("order", c.c_uint32),
+                ("overflow_mode", c.c_uint32), ("float_equivalence", c.c_uint32), ("flags", c.c_uint32),
+                ("max_cardinality", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class JoinOptions(c.Structure):  # ma_join_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("kind", c.c_uint32),
+                ("null_keys", c.c_uint32), ("uniqueness", c.c_uint32), ("flags", c.c_uint32),
+                ("max_output_rows", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class JoinIndexersResult(c.Structure):  # ma_join_indexers_result, ma_arrow.h; handles are ma_column*
+    _fields_ = [("left_indices", c.c_void_p), ("right_indices", c.c_void_p), ("num_rows", c.c_int64)]
 
 
 class ArrowSchema(c.Structure):
@@ -176,7 +269,9 @@ class TableFactorizeResult(c.Structure):  # ma_table_factorize_result, ma_arrow.
 # Sizes of the C layouts (LP64: 8-byte pointers, natural alignment), so a field
 # added, dropped or retyped here without the header changing fails at import.
 for _struct, _size in ((Options, 48), (ExecutionInfo, 72), (ColumnInfo, 56), (ChunkedInfo, 24), (TableInfo, 32),
-                       (SortKey, 16), (PredicateOptions, 40), (GroupSumOptions, 32),
+                       (SortKey, 16), (PredicateOptions, 40), (ExprNode, 56), (ProjectOptions, 32),
+                       (TopKOptions, 56), (AggSpec, 48), (GroupAggregateOptions, 48),
+                       (JoinOptions, 48), (JoinIndexersResult, 24),
                        (ArrowSchema, 72), (ArrowArray, 80), (ArrowArrayStream, 40),
                        (BufferView, 128), (MemoryInfo, 96), (ImportResult, 24), (FixedWidthView, 56),
                        (FixedWidthResult, 32), (SortPairsResult, 24), (CooResult, 40), (CooToCsrOptions, 56),
@@ -223,10 +318,13 @@ def load(path=None):
         "ma_context_execution_info": [v, p(ExecutionInfo)],
         "ma_context_error_copy": [v, c.c_char_p, c.c_uint64],
         "ma_context_trim": [v],
-        "ma_column_import": [v, p(ArrowArray), p(ArrowSchema), v, p(v)],
+        "ma_column_import": [v, p(ArrowArray), p(ArrowSchema), p(ArrowImportOptions), p(v)],
+        "ma_column_import_integer_nocopy": [v, p(ArrowArray), p(ArrowSchema),
+                                            v, c.c_uint64, v, c.c_uint64, p(v)],
         "ma_column_export": [v, p(ArrowArray), p(ArrowSchema)],
         "ma_column_export_schema": [v, p(ArrowSchema)],
         "ma_column_get_info": [v, p(ColumnInfo)],
+        "ma_column_get_values_buffer": [v, p(v)],
         "ma_chunked_create": [v, p(ArrowSchema), p(v), c.c_int64, p(v)],
         "ma_chunked_get_info": [v, p(ChunkedInfo)],
         "ma_chunked_get_chunk": [v, c.c_int64, p(v)],
@@ -239,10 +337,14 @@ def load(path=None):
         "ma_column_filter": [v, v, v, c.c_uint32, c.c_int, p(v)],
         "ma_chunked_take": [v, v, v, c.c_int, p(v)],
         "ma_chunked_filter": [v, v, v, c.c_uint32, c.c_int, p(v)],
+        "ma_chunked_filter_count": [v, v, c.c_int, p(c.c_uint64)],
         "ma_chunked_combine": [v, v, c.c_int, p(v)],
         "ma_table_take": [v, v, v, c.c_int, p(v)],
         "ma_table_filter": [v, v, v, c.c_uint32, c.c_int, p(v)],
+        "ma_table_filter_where": [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)],
+        "ma_chunked_count_where": [v, v, p(PredicateOptions), c.c_int, p(c.c_uint64)],
         "ma_table_combine": [v, v, c.c_int, p(v)],
+        "ma_writable_buffer_data": [v, p(v), p(c.c_uint64)],
         "ma_column_sort_indices": [v, v, c.c_uint32, c.c_uint32, c.c_int, p(v)],
         "ma_chunked_sort_indices": [v, v, c.c_uint32, c.c_uint32, c.c_int, p(v)],
         "ma_table_sort_indices": [v, v, p(SortKey), c.c_int64, c.c_uint32, c.c_int, p(v)],
@@ -294,75 +396,33 @@ def load(path=None):
         "ma_column_dictionary_decode": [v, v, c.c_int, p(v)],
         "ma_chunked_dictionary_decode": [v, v, c.c_int, p(v)],
         "ma_table_dictionary_decode": [v, v, p(c.c_int64), c.c_int64, c.c_int, p(v)],
+        # ma_arrow.h: ABI v1 relational table operators (project, filter_expr, count_expr, top_k, group_aggregate, join).
+        "ma_table_project": [v, v, p(ExprNode), c.c_int64, p(c.c_int64), p(c.c_char_p),
+                             c.c_int64, p(ProjectOptions), c.c_int, p(v)],
+        "ma_table_filter_expr": [v, v, p(ExprNode), c.c_int64, c.c_int64, c.c_uint32,
+                                 p(ProjectOptions), c.c_int, p(v)],
+        "ma_table_count_expr": [v, v, p(ExprNode), c.c_int64, c.c_int64,
+                                p(ProjectOptions), c.c_int, p(c.c_uint64)],
+        "ma_table_top_k": [v, v, p(c.c_int64), c.c_int64, p(SortKey), c.c_int64,
+                           p(TopKOptions), c.c_int, p(v)],
+        "ma_table_group_aggregate": [v, v, p(c.c_int64), c.c_int64, p(AggSpec), p(c.c_char_p),
+                                     c.c_int64, p(GroupAggregateOptions), c.c_int, p(v)],
+        "ma_table_join_indexers": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
+                                   p(JoinOptions), c.c_int, p(JoinIndexersResult)],
+        "ma_table_join": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
+                          c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int, p(v)],
+        "ma_table_join_writable": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
+                                   c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int,
+                                   p(ArrowSchema), p(v), c.c_int64, p(c.c_int64)],
     }
-    # Selection benchmarks also load archived libraries from earlier prototypes.
-    if hasattr(lib, "ma_cpu_segment_median_stddev"):
-        signatures["ma_cpu_segment_median_stddev"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
-                                                     c.c_int, p(FixedWidthResult), p(FixedWidthResult)]
-    if hasattr(lib, "ma_group_layout_codes2"):
-        signatures["ma_group_layout_codes2"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
-                                               c.c_uint32, c.c_uint32, c.c_int, p(v), p(v), p(v)]
-    if hasattr(lib, "ma_group_corr_squared_i32"):
-        signatures["ma_group_corr_squared_i32"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
-                                                  p(FixedWidthView), c.c_uint32, c.c_uint32, c.c_int,
-                                                  p(v), p(FixedWidthResult)]
-    if hasattr(lib, "ma_cpu_segment_corr_squared_i32"):
-        signatures["ma_cpu_segment_corr_squared_i32"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
-                                                        p(FixedWidthView), c.c_int, p(FixedWidthResult)]
-    if hasattr(lib, "ma_group_reduce_i32x2_f64"):
-        signatures["ma_group_reduce_i32x2_f64"] = [v, p(FixedWidthView), p(FixedWidthView), p(FixedWidthView),
-                                                    p(FixedWidthView), c.c_uint32, c.c_int, p(v)]
-    if hasattr(lib, "ma_column_get_values_buffer"):
-        signatures["ma_column_get_values_buffer"] = [v, p(v)]
-    if hasattr(lib, "ma_column_import_integer_nocopy"):
-        signatures["ma_column_import_integer_nocopy"] = [v, p(ArrowArray), p(ArrowSchema),
-                                                         v, c.c_uint64, v, c.c_uint64, p(v)]
-    if hasattr(lib, "ma_table_filter_where"):
-        signatures["ma_table_filter_where"] = [v, v, c.c_int64, p(PredicateOptions), c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_left_lookup_i64"):
-        signatures["ma_chunked_left_lookup_i64"] = [v, v, v, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_left_lookup_i32"):
-        signatures["ma_chunked_left_lookup_i32"] = [v, v, v, c.c_uint32, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_inner_gather_i32"):
-        signatures["ma_chunked_inner_gather_i32"] = [v, v, v, c.c_uint32, p(v), p(c.c_uint32),
-                                                    c.c_uint32, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_inner_gather_i32_writable"):
-        signatures["ma_chunked_inner_gather_i32_writable"] = [
-            v, v, v, c.c_uint32, p(v), p(c.c_uint32), c.c_uint32, c.c_int, p(c.c_uint64), p(v),
-        ]
-    if hasattr(lib, "ma_writable_buffer_data"):
-        signatures["ma_writable_buffer_data"] = [v, p(v), p(c.c_uint64)]
-    if hasattr(lib, "ma_chunked_left_gather_i64"):
-        signatures["ma_chunked_left_gather_i64"] = [v, v, v, v, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_group_sum_i64"):
-        signatures["ma_chunked_group_sum_i64"] = [v, v, v, p(GroupSumOptions), c.c_int, p(v), p(v)]
-    if hasattr(lib, "ma_chunked_group_sum_codes2_i32"):
-        signatures["ma_chunked_group_sum_codes2_i32"] = [
-            v, v, v, v, c.c_uint32, c.c_uint32, c.c_int, p(v), p(v), p(v),
-        ]
-    if hasattr(lib, "ma_chunked_group_sum_codes_i32"):
-        signatures["ma_chunked_group_sum_codes_i32"] = [v, v, v, c.c_uint32, c.c_int, p(v), p(v)]
-    if hasattr(lib, "ma_chunked_group_top2_positions_f64"):
-        signatures["ma_chunked_group_top2_positions_f64"] = [v, v, v, c.c_uint32, c.c_int, p(v)]
-    if hasattr(lib, "ma_chunked_group_max_minus_min_i32"):
-        signatures["ma_chunked_group_max_minus_min_i32"] = [v, v, v, v, c.c_uint32, c.c_int, p(v), p(v)]
-    if hasattr(lib, "ma_chunked_filter_count"):
-        signatures["ma_chunked_filter_count"] = [v, v, c.c_int, p(c.c_uint64)]
-    if hasattr(lib, "ma_chunked_count_where"):
-        signatures["ma_chunked_count_where"] = [v, v, p(PredicateOptions), c.c_int, p(c.c_uint64)]
-    if hasattr(lib, "ma_chunked_count_where_many"):
-        signatures["ma_chunked_count_where_many"] = [v, v, p(p(PredicateOptions)), c.c_int64, c.c_int, p(c.c_uint64)]
     for name, arguments in signatures.items():
         function = getattr(lib, name)
         function.argtypes, function.restype = arguments, c.c_int
     for name in ("ma_context_release", "ma_column_release", "ma_chunked_release", "ma_table_release",
                  "ma_column_retain", "ma_chunked_retain", "ma_table_retain",
-                 "ma_context_retain", "ma_buffer_retain", "ma_buffer_release"):
+                 "ma_context_retain", "ma_buffer_retain", "ma_buffer_release",
+                 "ma_writable_buffer_retain", "ma_writable_buffer_release"):
         function = getattr(lib, name)
         function.argtypes, function.restype = [v], None
-    for name in ("ma_writable_buffer_retain", "ma_writable_buffer_release"):
-        if hasattr(lib, name):
-            function = getattr(lib, name)
-            function.argtypes, function.restype = [v], None
     lib.ma_status_message.argtypes, lib.ma_status_message.restype = [c.c_int], c.c_char_p
     return lib

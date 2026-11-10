@@ -5,23 +5,22 @@ from collections import Counter, defaultdict
 
 from .. import _ffi as f
 
-RELATIONAL = ("frame_filter", "left_join", "group_sum")
-OPERATIONS = ("take", "filter", "argsort", "lexsort", *RELATIONAL)
+OPERATIONS = ("take", "filter", "argsort", "lexsort")
 
 # Conservative row-count thresholds below which the original PyArrow path is
 # faster once conversion is included. bench/pandas_dropin/sweep.py measures
 # replacements; MA_PANDAS_MIN_ROWS overrides every operation.
-DEFAULT_MIN_ROWS = {"take": 1 << 18, "filter": 1 << 18, "argsort": 1 << 15, "lexsort": 1 << 15,
-                    "frame_filter": 1 << 20, "left_join": 1 << 18, "group_sum": 1 << 18}
+DEFAULT_MIN_ROWS = {
+    "take": 1 << 18,
+    "filter": 1 << 18,
+    "argsort": 1 << 15,
+    "lexsort": 1 << 15,
+}
 
 
 def _chip():
-    import subprocess
-    try:
-        return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
-                              text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    from .._native import cpu_brand_string
+    return cpu_brand_string()
 
 
 def _measured_min_rows(machine):

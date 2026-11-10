@@ -143,13 +143,17 @@ ma_status ma_buffer_import(ma_context*, const ma_buffer_view*, ma_copy_policy, m
  * Slice tails are not padding: consumers must obey byte_length exactly. */
 ma_status ma_buffer_export(const ma_buffer*, ma_buffer_view* out);
 
-/* Execution for the raw primitives below: CPU and AUTO run natively on the CPU
- * (AUTO has no measured GPU routing yet). GPU forces the Metal route and never
- * falls back: it needs a Metal-storage context, element-aligned value offsets
- * and fewer than 2^32 rows, otherwise MA_ENOTSUP (always in CPU-only builds).
- * Both routes return identical results, statuses and messages, reject inputs
- * before reserving outputs and complete before return. GPU scratch is Metal
- * storage charged to the context while the call runs. */
+/* Execution for the primitives and Arrow operations: CPU runs on the host
+ * multi-core SIMD engine; AUTO selects between CPU and Metal GPU using a
+ * deterministic cost model over row count, byte volume, operator intensity,
+ * in-flight GPU residency and budget headroom, falling back transparently to
+ * CPU whenever an input requires a CPU-only capability or tight scratch budget.
+ * GPU forces the Metal route and never falls back: it needs a Metal-storage
+ * context, element-aligned value offsets and fewer than 2^32 rows, otherwise
+ * MA_ENOTSUP (always in CPU-only builds). All routes return identical results,
+ * statuses and messages, reject inputs before reserving outputs and complete
+ * (or chain asynchronously on Metal) safely. GPU scratch is charged to the
+ * context while the call runs. */
 
 /* Fixed-width storage view; no logical-type or schema/extension reinterpretation.
  * Accepted widths: 1,2,4,8,16. values_offset is a byte offset into values.
@@ -348,82 +352,6 @@ ma_status ma_cpu_segment_reduce(ma_context*, const ma_fixed_width_view* offsets,
                                 const ma_fixed_width_view* values,
                                 const ma_segment_reduce_options*, ma_execution,
                                 ma_fixed_width_result* out);
-
-/* Native CPU finisher for a grouped row order. offsets and optional positions
- * are unsigned 4/8-byte views without validity. Each nondecreasing offset
- * pair selects positions in [begin,end); NULL positions selects source rows
- * directly. Only positions in this interval must index a source row; rows may
- * repeat. Source width 4 denotes int32, width 8 denotes float64. Nulls and
- * NaNs are skipped. At least one distinct output is required, both float64.
- * Median is null with no observations; its even case averages the two middle
- * values, with negative zero ordered before positive zero. Sample stddev uses
- * n-1 and is null for fewer than two observations. An infinite observation
- * in a defined stddev or opposite infinities in a median midpoint produce a
- * valid quiet NaN. Missing outputs have zero payload. Only CPU/AUTO execute
- * the finisher; callers may compute the positions and offsets on the GPU. */
-ma_status ma_cpu_segment_median_stddev(ma_context*, const ma_fixed_width_view* offsets,
-                                      const ma_fixed_width_view* positions, const ma_fixed_width_view* values,
-                                      ma_execution, ma_fixed_width_result* median, ma_fixed_width_result* stddev);
-
-/* Squared Pearson correlation by segment. Offsets and optional positions
- * have the same unsigned widths, interval and repetition semantics as
- * ma_cpu_segment_median_stddev. The two signed int32 views must have
- * equal lengths. Source and selected row counts must each be < 2^32.
- * Skip a pair if either value is null. Return float64, null for fewer
- * than two complete pairs or a constant coordinate. Moments and centered
- * covariance/variance numerators are exact. CPU/AUTO execution only. */
-ma_status ma_cpu_segment_corr_squared_i32(ma_context*, const ma_fixed_width_view* offsets,
-                                         const ma_fixed_width_view* positions, const ma_fixed_width_view* x,
-                                         const ma_fixed_width_view* y, ma_execution, ma_fixed_width_result* out);
-
-/* Stable GPU grouping of 4/8-byte payloads by two nonnegative int32 codes.
- * Inputs have equal lengths < 2^32, no validity, and element-aligned offsets.
- * Both domains are positive, with product <= 2^20. Every key must be in its
- * declared domain; payload bits (including NaNs) move unchanged. In ascending
- * tuple order, return the reordered payload, G+1 uint64 segment offsets and G
- * uint32 first source rows for the observed groups. Empty input yields [0]
- * offsets. The three output handles must be distinct. Forced GPU execution
- * on Metal is required. CPU/AUTO and unsupported domains return MA_ENOTSUP. */
-ma_status ma_group_layout_codes2(ma_context*, const ma_fixed_width_view* key0, const ma_fixed_width_view* key1,
-                                const ma_fixed_width_view* values, uint32_t cardinality0, uint32_t cardinality1,
-                                ma_execution, ma_buffer** ordered_values, ma_buffer** offsets,
-                                ma_buffer** representatives);
-
-/* Squared Pearson correlation of two int32 measures grouped by two bounded
- * integer codes. key0 uses signed 1/2/4-byte storage; key1, x and y use
- * signed 4-byte storage. All inputs are aligned, non-null and equally long,
- * with fewer than 2^32 rows. Both domains must be positive, product <= 2^20.
- * A key outside its declared domain returns MA_EINVAL. In ascending tuple
- * order, return one uint32 first source row and one float64 result for each
- * observed group. Results are null for n < 2 or either constant measure.
- * All int32 inputs are supported: integer moments and their centered
- * numerators are exact, with rounding only in the final binary64 ratio.
- * Requires forced GPU execution on Metal. Outputs must be disjoint. */
-ma_status ma_group_corr_squared_i32(ma_context*, const ma_fixed_width_view* key0, const ma_fixed_width_view* key1,
-                                   const ma_fixed_width_view* x, const ma_fixed_width_view* y,
-                                   uint32_t cardinality0, uint32_t cardinality1, ma_execution,
-                                   ma_buffer** first_rows, ma_fixed_width_result* r2);
-
-/* One slot per nonnegative group code. For an observed group, first is its
- * zero-based first source row. Vacant slots have zero in every field. */
-typedef struct ma_group_reduce_slot {
-    uint32_t first, count;
-    int64_t sum_a, sum_b;
-    double sum_v;
-} ma_group_reduce_slot;
-/* Fused grouped reductions over contiguous all-valid int32 keys, two int32
- * measures and one float64 measure. All four views have equal length < 2^32.
- * cardinality is in [1, 2^20]. A key outside the domain returns MA_EINVAL.
- * NaN input or a validity bitmap returns MA_ENOTSUP. Binary64 sums follow
- * the same 64-position tree as ma_cpu_segment_reduce, in original row order
- * within each group. Infinities and signed zeros retain IEEE semantics.
- * The forced GPU route uses a stable partition and native CPU binary64
- * reduction. Other execution modes return MA_ENOTSUP. The returned buffer
- * contains cardinality slots and belongs to the caller. */
-ma_status ma_group_reduce_i32x2_f64(ma_context*, const ma_fixed_width_view* keys,
-                                    const ma_fixed_width_view* a, const ma_fixed_width_view* b,
-                                    const ma_fixed_width_view* v, uint32_t cardinality,
-                                    ma_execution, ma_buffer** slots);
 
 #ifdef __cplusplus
 }

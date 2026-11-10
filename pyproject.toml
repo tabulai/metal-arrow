@@ -8,7 +8,7 @@ version = "0.1.0.dev0"
 description = "Arrow-compatible Metal execution on Apple Silicon, with transparent pandas acceleration"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=2", "pyarrow>=20", "pandas>=3.0,<3.1"]
+dependencies = ["numpy>=2", "pyarrow>=20", "pandas>=2.2,<4"]
 
 [project.optional-dependencies]
 test = ["pytest"]
@@ -17,10 +17,10 @@ polars = ["polars>=1.3,<2"]
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 wheel.packages = ["python/metal_arrow"]
-# ctypes only: one wheel serves every CPython 3 version.
-wheel.py-api = "py3"
+# Python 3.11+ Stable ABI (abi3): one compiled extension wheel serves Python >= 3.11.
+wheel.py-api = "cp311"
 build-dir = ".build/wheel"
-build.targets = ["macore"]
+build.targets = ["macore", "_ma_native"]
 install.components = ["python"]
 cmake.build-type = "Release"
 

@@ -806,8 +806,9 @@ class PrimitiveTests(BindingCase):
         self.assertSame(out, (np.array(expected, np.float32), None))
         self.assertSame(primitives.segment_reduce(bounds, values, context=self.context, execution="auto"), out)
         if self.context.metal:
+            self.assertSame(primitives.segment_reduce(bounds, values, context=self.context, execution="gpu"), out)
             with self.assertRaises(NativeError) as raised:
-                primitives.segment_reduce(bounds, values, context=self.context, execution="gpu")
+                primitives.segment_reduce(bounds, values.astype(np.float64), context=self.context, execution="gpu")
             self.assertEqual(raised.exception.status, f.ENOTSUP)
 
     def test_symmetrize_coo_matches_reference(self):

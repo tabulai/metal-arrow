@@ -16,13 +16,15 @@ struct MALeftLookupParams {
     ma_u64 dense_slots;
     ma_u32 probe_chunks;
     ma_u32 build_chunks;
-    ma_u32 null_row_plus_one; // zero when build has no null
+    ma_u32 null_row_plus_one; // zero when build has no null (or match_nulls == 0)
     ma_u32 sorted;            // 0: uint32 dense slots, 1: uint64 sorted positions
     ma_u32 payload_chunks;
     ma_u32 key_width;
+    ma_u32 match_nulls;       // 1: MA_NULL_KEYS_MATCH, 0: MA_NULL_KEYS_NEVER
+    ma_u32 build_nulls;       // null build rows placed at end when sorted == 1
 };
 #ifndef __METAL_VERSION__
-static_assert(sizeof(MALeftLookupParams) == 48);
+static_assert(sizeof(MALeftLookupParams) == 56);
 #endif
 
 struct MAInnerGatherParams {
@@ -44,7 +46,89 @@ struct MAInnerGatherColumn {
     ma_u32 packed_offset;
 };
 #ifndef __METAL_VERSION__
-static_assert(sizeof(MAInnerGatherParams) == 64);
+static_assert(sizeof(MAInnerGatherParams) == 72);
 static_assert(sizeof(MAInnerGatherColumn) == 32);
+#endif
+
+// Kind codes matching ma_join_kind in include/ma_arrow.h.
+#define MA_JOIN_KIND_INNER 0u
+#define MA_JOIN_KIND_LEFT  1u
+#define MA_JOIN_KIND_SEMI  2u
+#define MA_JOIN_KIND_ANTI  3u
+
+// Open-addressed 64-bit hash-bucket multimap + CSR probe/expand.
+// Each slot in `table` is 4 uint32 words: {owner_row_plus_1, key_lo, key_hi, count}.
+// Slots [0, slots) hold valid keys (slots is a power of two >= 2 * build_rows);
+// slot [slots] is the dedicated NULL bucket when match_nulls != 0.
+struct MAMultimapParams {
+    ma_u64 probe_rows;
+    ma_u64 build_rows;
+    ma_u64 out_rows;
+    ma_u64 slots;
+    ma_u32 probe_chunks;
+    ma_u32 build_chunks;
+    ma_u32 key_width;
+    ma_u32 kind;
+    ma_u32 match_nulls;
+    ma_u32 write_slots;
+    ma_u32 write_validity;
+    ma_u32 reserved;
+};
+#ifndef __METAL_VERSION__
+static_assert(sizeof(MAMultimapParams) == 64);
+#endif
+
+// Key transform tags for GPU key packing and sorted equivalence coding.
+#define MA_JOIN_KEY_UNSIGNED 0u
+#define MA_JOIN_KEY_SIGNED   1u
+#define MA_JOIN_KEY_FLOAT    2u
+#define MA_JOIN_KEY_BOOLEAN  3u
+#define MA_JOIN_KEY_NULL     4u
+
+struct MAJoinKeyField {
+    ma_address chunks;
+    ma_u32 count;
+    ma_u32 width;
+    ma_u32 transform;
+    ma_u32 bit_offset;
+    ma_u32 value_bits;
+    ma_u32 has_null_bit;
+    ma_u32 null_bit_offset;
+    ma_u32 reserved;
+};
+struct MAJoinPackKeysParams {
+    ma_u64 rows;
+    ma_u32 num_keys;
+    ma_u32 match_nulls;
+    ma_u32 write_validity;
+    ma_u32 reserved;
+};
+struct MAJoinEquivParams {
+    ma_u64 total_rows;
+    ma_u64 left_rows;
+    ma_u32 num_keys;
+    ma_u32 match_nulls;
+};
+#ifndef __METAL_VERSION__
+static_assert(sizeof(MAJoinKeyField) == 40);
+static_assert(sizeof(MAJoinPackKeysParams) == 24);
+static_assert(sizeof(MAJoinEquivParams) == 24);
+#endif
+
+// Compaction of unique-lookup int64 positions (-1 sentinel) into INNER/SEMI/ANTI
+// indexers, plus identity iota and general fixed-width writable lease gathers.
+struct MALookupCompactParams {
+    ma_u64 probe_rows;
+    ma_u32 want_match;
+    ma_u32 write_right;
+};
+struct MAWritableGatherParams {
+    ma_u64 rows;
+    ma_u32 columns;
+    ma_u32 has_left_indices;
+};
+#ifndef __METAL_VERSION__
+static_assert(sizeof(MALookupCompactParams) == 16);
+static_assert(sizeof(MAWritableGatherParams) == 16);
 #endif
 #endif

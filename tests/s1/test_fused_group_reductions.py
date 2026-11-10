@@ -16,7 +16,7 @@ class FusedGroupReductions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.ctx = ma.get_context()
-        if not cls.ctx.metal or not hasattr(cls.ctx.lib, "ma_group_reduce_i32x2_f64"):
+        if not cls.ctx.metal or not hasattr(cls.ctx.lib, "ma_table_group_aggregate"):
             raise unittest.SkipTest("requires fused GPU reductions")
 
     plan = {"sum_x": ("x", "sum"), "mean_b": ("b", "mean"), "sum_a": ("a", "sum"),
@@ -66,8 +66,6 @@ class FusedGroupReductions(unittest.TestCase):
             self.compare(df, expect_fused=False)
 
     def test_cpu_float_finisher_uses_detached_pandas_snapshots(self):
-        from metal_arrow import _aggregate
-
         rows = 8193
         keys = np.arange(rows, dtype=np.int32) % 23
         a = np.full(rows, -7, dtype=np.int32)
@@ -77,20 +75,19 @@ class FusedGroupReductions(unittest.TestCase):
         for name, original in (("k", keys), ("a", a), ("b", b), ("x", x)):
             self.assertTrue(np.shares_memory(frame[name].to_numpy(copy=False), original))
         expected = ma.group_aggregate(frame, "k", self.plan, execution="cpu")
-        fused = _aggregate.fused_reductions
+        native = self.ctx.lib.ma_table_group_aggregate
 
-        def mutate_after_snapshots(*args, **kwargs):
+        def mutate_after_snapshots(*args):
             # Native inputs have already been captured. A CPU-only float read
             # must still use that snapshot, not the live pandas backing array.
             keys.fill(-12)
             a.fill(np.iinfo(np.int32).min)
             b.fill(np.iinfo(np.int32).max)
             x.fill(np.nan)
-            return fused(*args, **kwargs)
+            return native(*args)
 
         before = self.ctx.counters()
-        with patch.object(_aggregate, "fused_reductions", side_effect=mutate_after_snapshots), \
-                patch.object(_aggregate, "single_reductions", side_effect=AssertionError("unexpected fallback")):
+        with patch.object(self.ctx.lib, "ma_table_group_aggregate", side_effect=mutate_after_snapshots):
             actual = ma.group_aggregate(frame, "k", self.plan, execution="gpu", output="pandas")
         self.assertEqual(self.ctx.counters()["gpu_operations"] - before["gpu_operations"], 1)
         self.assertEqual(actual.columns.tolist(), expected.column_names)

@@ -130,6 +130,14 @@ These use the experimental C ABI from this checkout. AUTO continues to select CP
 
 ### Explicit relational operations
 
+`ABI v1` exposes four orthogonal relational operator families in `ma_arrow.h`
+and `metal_arrow`: `ma.project` (`ma_table_project`), `ma.top_k`
+(`ma_table_top_k`), `ma.group_aggregate` (`ma_table_group_aggregate`) and
+`ma.join` (`ma_table_join_indexers`, `ma_table_join`, `ma_table_join_writable`).
+Convenience wrappers (`left_join_unique`, `join_unique`, `group_sum`,
+`group_top_two`, `group_corr_squared`, `group_max_minus_min`) lower onto those
+four C ABI families.
+
 Given Arrow tables `fact` and `dim`, the three calls below run the integer
 filter, left join and grouped sum from the frozen pandas P2 workload. Each
 also accepts an Arrow table stream producer.
@@ -369,12 +377,7 @@ memory changes. Leaving the `with` block releases the snapshot.
 with mapl.prepare_count_where(frame, "a", execution="gpu") as key:
     above_one = key.count_where(">", 1)   # 2
     below_four = key.count_where("<", 4)  # 2
-    counts = key.count_where_many([(">", 1), ("<", 4), ("==", 4)])  # (2, 2, 1)
 ```
-
-`count_where_many` accepts up to 1,024 comparisons and returns a tuple of
-Python integers in the supplied order. On Metal a nonempty batch reads the
-key in one pass and returns all counts together. Null keys contribute zero.
 
 If a frame already shares its integer key with immutable Python `bytes`,
 Metal can import the key directly. One example is an uncompressed Arrow IPC
@@ -387,7 +390,7 @@ table = pa.ipc.open_file(pa.BufferReader(ipc_bytes)).read_all()
 frame = pl.from_arrow(table, rechunk=False)
 with mapl.prepare_count_where(frame, "amount", execution="gpu",
                               import_mode="auto", immutable_owner=ipc_bytes) as key:
-    counts = key.count_where_many([(">", 0), ("==", 42)])
+    positive = key.count_where(">", 0)
     copied, shared = key.copied_bytes, key.zero_copy_bytes
 ```
 
@@ -413,35 +416,8 @@ PYTHONPATH=python python3 -B -m bench.polars_poc.predicate --rows 16M --density 
 PYTHONPATH=python python3 -B -m bench.polars_poc.filter_count --rows 1M,4M,16M --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.count_where --rows 1M,4M,16M --density 0.5 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --rows 1M,4M,16M --predicates 1,2,3,4,5,6,7,8,10,12,16,24,32,48,64 --repeat 15
-PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --fused --rows 1M,4M,16M --predicates 1,2,4,8,16,32,64,128,256 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --repeat 15
-PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --predicates 2,3,4,5,6,7,8 --warmup 3 --repeat 31
 ```
-
-For batches of two through eight predicates, Metal now compares eight keys per
-lane using one validity byte. At 16.8M rows and eight predicates on the M4 Max,
-this cut zero-copy GPU time from 3.25 to 0.36 ms in a matched sweep. Including
-fresh import and readback, the call took 3.22 ms versus 2.88 ms for one Polars
-query. Polars led throughout the 2–8 range at 4.2M and 16.8M rows in both
-seeded sweeps. The winner at 1.05M rows varied between runs.
-[Measurements and input controls](docs/PROGRESS.md#2026-11-06--small-batches-of-fused-integer-predicates)
-
-In the earlier full-range sweep on a 16.8M-row IPC-backed frame, guarded zero-copy Metal first beat a single
-Polars query at 12 and 14 predicates in two runs. Registering fresh IPC owners
-for the first time put the crossover at 15 for both zero-copy and copying
-Metal imports. All three routes used the same four-chunk key. With ordinary
-single-chunk input, explicitly freezing the key before borrowing it first won
-at a tested size of 24. The normal snapshot first won at 15 in that control.
-[Zero-copy sweep](bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count.md),
-[first-use control](bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-fresh.md)
-and [ordinary-frame control](bench/results/polars-poc/m4-max-2026-11-06-zero-copy-count-ordinary.md).
-
-With a single-chunk 16.8M-row Int64 key on the M4 Max, the fused batch overtook one
-Polars query at nine predicates in the first sweep and ten in the second.
-At 64 predicates, the confirmation medians were 3.57 ms on Metal including
-the import and 20.04 ms in Polars. At 256 they were 4.23 ms and 84.46 ms.
-[Fused benchmark](bench/results/polars-poc/m4-max-2026-11-06-fused-count-many.md)
-and [confirmation run](bench/results/polars-poc/m4-max-2026-11-06-fused-count-many-confirmation.md).
 
 For separate scalar calls on the same 16.8M-row key, the initial snapshot took about
 2 ms. Prepared Metal overtook successive Polars Series sums at two predicates
@@ -475,41 +451,102 @@ includes the comparison itself. At 16.8M rows, fusion reduced the Series
 median from 5.80 to 5.06 ms and the four-column frame from 12.54 to 11.52 ms
 versus building the predicate mask in Polars and passing it to Metal.
 
-## Transparent pandas acceleration (experimental)
+## Pandas integration
 
-`metal_arrow.pandas` speeds up existing pandas code on Arrow-backed dtypes
-(`pd.ArrowDtype`, `dtype_backend="pyarrow"`) without changing it:
+Metal Arrow supports **pandas 2.2+ and pandas 3.x** through two complementary,
+zero-hack layers:
+
+1. **Explicit resident relational pipelines** (`ma.from_pandas(df)` and the
+   public `df.ma` / `s.ma` `pandas.api.extensions` accessors), keeping all
+   intermediate tables and columns in shared Metal/CPU memory until terminal
+   materialization.
+2. **Signature-verified `ArrowExtensionArray` selection and sorting** via
+   `metal_arrow.pandas.enable()`, accelerating `take`, Boolean-mask `filter`,
+   `argsort` and multi-key `lexsort_indexer` on `pd.ArrowDtype` columns without
+   patching private relational or `BlockManager` internals
+   ([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md)).
+
+### Explicit zero-copy relational pipelines (`ma.from_pandas` & `df.ma` / `s.ma`)
+
+Import any pandas `DataFrame` or `Series` into a Metal-resident `ma.Table` or
+`ma.Column` via `ma.from_pandas(df, preserve_index=...)`, or chain operations
+directly from pandas via `import metal_arrow.pandas` and the `df.ma` / `s.ma`
+extension accessors:
 
 ```python
-import metal_arrow.pandas
-metal_arrow.pandas.enable()
+import metal_arrow as ma
+import metal_arrow.pandas  # registers df.ma and s.ma via pandas.api.extensions
+
+result = (
+    orders.ma.filter(ma.col("amount") > 0)
+    .with_columns(net_amount=ma.col("amount") * ma.lit(0.9))
+    .join(customers, on="customer_id", how="left")
+    .groupby("region_id")
+    .agg(total_net=("net_amount", "sum"), order_count=("*", "count_all"))
+    .sort_by("total_net", ascending=False)
+    .top_k(10, order_by=[("total_net", "desc")])
+    .to_pandas()
+)
+```
+
+Equivalent pipelines can start with `ma.from_pandas(orders)` and pass explicit
+`execution="gpu"`, `"cpu"` or `"auto"` per step:
+
+- Intermediate steps return immutable `ma.Table` / `ma.Column` handles without
+  materializing intermediate pandas `DataFrame`s.
+- `preserve_index=False` (default) drops index levels cleanly; `preserve_index=True`
+  materializes `Index` and `MultiIndex` levels as columns; `preserve_index=None`
+  drops unnamed `RangeIndex` while keeping named or non-range indices.
+- `.to_pandas()` materializes native pandas dtypes (`Categorical` with nulls and
+  unused categories preserved, NumPy numeric/temporal dtypes, and version-native
+  strings across pandas 2.x and 3.x).
+- `.to_pandas(arrow_dtypes=True)` exports `pd.ArrowDtype` columns backed by
+  registered native buffers (`_residency`), so subsequent `ma.from_pandas(df_arrow)`
+  imports and `metal_arrow.pandas.enable()` operations reuse resident Metal
+  storage zero-copy without re-copying or re-validating payload bytes.
+
+### Transparent pandas acceleration (`metal_arrow.pandas.enable()`)
+
+`metal_arrow.pandas` accelerates existing pandas selection and sorting on
+Arrow-backed dtypes (`pd.ArrowDtype`, `dtype_backend="pyarrow"`) across pandas
+2.2+ and pandas 3.x without modifying caller code:
+
+```python
+import metal_arrow.pandas as mp
+
+mp.enable()
 # unchanged pandas code: df[mask], df.iloc[pos], df.sort_values([...]), reindex, ...
 ```
 
-`enable()` routes row selection and sorting through four pandas entry points.
+`enable()` installs signature-guarded wrappers on exactly four entry points:
 
 - `ArrowExtensionArray.take`
 - `ArrowExtensionArray.__getitem__` (Boolean mask only)
 - `ArrowExtensionArray.argsort`
 - `pandas.core.sorting.lexsort_indexer`
 
-Each patched call checks its input first. A call runs natively only when its
-dtype, options and size are supported; otherwise pandas' original code runs.
+Private pandas internals — `BaseBlockManager`, `_MergeOperation`,
+`DataFrame._getitem_bool_array`, `SeriesGroupBy` and `Grouping._cache` — are
+never monkeypatched ([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md)).
+Each wrapper verifies the target signature before installation and checks its
+runtime inputs on every call. A call runs natively only when its dtype, options
+and row count are supported; otherwise pandas' original implementation runs.
 Native routes support fixed-width numeric, Boolean, temporal and decimal types,
-plus dictionary-encoded columns for take and filter. Multi-key sorts with NaN
-float keys, string keys or `Categorical` keys keep pandas' own ordering path.
+plus dictionary-encoded columns for `take` and `filter`. Multi-key sorts with
+NaN float keys, string keys or `Categorical` keys keep pandas' own ordering path.
 
-Each call imports foreign inputs afresh so writes through a NumPy or Arrow-pool
-alias are visible. Chained operations can reuse the exact live Arrow object
-returned by the adapter. Rewrapped or sliced results go through the validating
-importer, which can still share eligible native buffers.
-`metal_arrow.pandas.status()` reports native calls, fallbacks, residency hits,
-unregistered imports and copied bytes. Native errors delegate to pandas unless
-`MA_PANDAS_STRICT=1`.
+Each call imports unregistered foreign inputs afresh so writes through a NumPy or
+Arrow-pool alias remain visible. Chained operations and frames exported with
+`.to_pandas(arrow_dtypes=True)` reuse live registered `ChunkedArray` handles in
+`_residency`; sliced or rewrapped results go through the validating importer,
+which still retains eligible native buffers ([ADR 0007](docs/adr/0007-own-export-reimport.md)).
+`metal_arrow.pandas.status()` reports `operations` (`["argsort", "filter", "lexsort", "take"]`),
+native and fallback call counts, fallback reasons, residency hits and native
+context counters. Native errors delegate to pandas unless `MA_PANDAS_STRICT=1`.
 
-The size thresholds for these four routes come from `bench/pandas_dropin/sweep.py`
-and are stored per chip in `python/metal_arrow/pandas/thresholds.json`.
-The M4 Max measurements gave the following thresholds.
+The default row thresholds come from `bench/pandas_dropin/sweep.py` and are
+stored per chip in `python/metal_arrow/pandas/thresholds.json`. The M4 Max
+measurements gave the following thresholds:
 
 | Operation | Native from |
 |---|---|
@@ -518,49 +555,8 @@ The M4 Max measurements gave the following thresholds.
 | Single-key argsort | 4M rows |
 | Series Boolean-mask filter | never (PyArrow was faster at every tested size) |
 
-`MA_PANDAS_MIN_ROWS` overrides all row thresholds. When the frame-level
-filter is ineligible, pandas computes positions and can still use the
-existing per-column take route.
-
-### Relational pilot for ordinary pandas calls
-
-The pilot hooks into three calls in an ordinary pandas filter, left merge
-and grouped sum. The explicit R2 API accepts Arrow tables and lets callers
-request each native operation directly. With R3, pandas evaluates the
-expression below and the adapter handles the eligible parts. [Explicit R2 operations](#explicit-relational-operations)
-
-```python
-selected = fact[fact["amount"] > 0]
-joined = selected.merge(dim, on="customer_id", how="left", sort=False)
-totals = joined.groupby("region_id", sort=False, dropna=True)["amount"].sum(min_count=0)
-```
-
-| Switch | Eligible work | Provisional minimum |
-|---|---|---:|
-| `frame_filter` | Given an aligned Arrow Boolean Series and a frame of Arrow int64 columns, computes the selected row positions and gathers all columns in one native table call. Pandas evaluates the comparison and keeps the row labels. An all-true mask takes pandas' shallow-copy path. | 1,048,576 frame rows |
-| `left_join` | For a left merge on one shared Arrow int64 key with `sort=False`, checks the right keys for uniqueness and computes matching row positions. Pandas assembles the result. Duplicate right keys, including repeated nulls, delegate to pandas. | 262,144 left rows |
-| `group_sum` | Sums one Arrow int64 value column by one in-frame Arrow int64 key with `sort=False`, `dropna=True` and `min_count=0`. It skips missing values and preserves first-seen group order and pandas integer overflow behavior. Other aggregations, options or previously factorized groups use pandas. | 262,144 grouped input rows |
-
-R4 stages the relational hooks on **Apple M4 Max with Python 3.13.3, pandas
-3.0.5 or 3.1.1, PyArrow 20.0.0 and NumPy 2.5.2**. To try the candidate, set
-`MA_PANDAS_R4_PILOT=1` before calling `metal_arrow.pandas.enable()` in a fresh
-process. The switch uses the normal row thresholds. Each hook checks its pandas
-method signature and native library symbol. Ordinary enablement on pandas
-3.0.x retains the previously shipped selection and sorting routes. On
-pandas 3.1.1, ordinary enablement delegates to pandas. The published dependency
-range stays on pandas 3.0.x. To test 3.1.1, use the isolated checkout described
-in the [R4 reproduction instructions](bench/results/pandas-dropin/r4-m4-max-2026-11-06/README.md#reproduction).
-`metal_arrow.pandas.status()["relational_hooks"]` shows which hooks installed
-and why others were skipped. The same status report includes native calls,
-GPU dispatches by route and fallback reasons.
-
-`enable(operations=...)` or `configure(operations=...)` selects the full set
-of active switches. For example, to try the grouped sum alongside the four
-existing selection and sorting routes, call
-`metal_arrow.pandas.enable(operations=["take", "filter", "argsort", "lexsort", "group_sum"])`.
-The pilot thresholds are provisional. The M4 Max reports compare the full
-expression with stock pandas, disable each route in turn, and track the
-release decision separately for each version. [R3 pandas pilot measurements](bench/results/pandas-dropin/r3-m4-max-2026-11-06/README.md) · [R4 qualification](bench/results/pandas-dropin/r4-m4-max-2026-11-06/README.md)
+`MA_PANDAS_MIN_ROWS` (or `mp.enable(min_rows=...)`) overrides row thresholds,
+and `mp.enable(operations=...)` selects any subset of `{"take", "filter", "argsort", "lexsort"}`.
 
 ### Selection and sorting benchmarks
 
@@ -583,12 +579,10 @@ M4 Max, conversions included, outputs checked equal first:
 | 64M | 13,854 ms | 1,824 ms (7.6×) | 1,105 ms (12.5×) |
 
 Correctness evidence: pandas' own suites for Arrow and string extension arrays,
-sort_values, iloc/loc and frame indexing were run with
-`tests/pandas/pandas_suite_plugin.py`. The plugin sets threshold 0 and strict
-mode, so every supported call goes native. The patched run gave the same
-results as an unpatched run: 31,853 passed, 0 differences, with tens of
-thousands of native take, filter and argsort calls. Requires pandas 3.0.x,
-because the patches target its internals.
+`sort_values`, `iloc`/`loc` and frame indexing were run with
+`tests/pandas/pandas_suite_plugin.py` at threshold 0 and strict mode, matching
+unpatched pandas across 31,853 cases, alongside multi-version verification across
+pandas 2.x and pandas 3.x.
 
 ## H2O group-by benchmarks on M4 Max
 

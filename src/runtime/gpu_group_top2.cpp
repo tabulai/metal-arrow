@@ -16,8 +16,8 @@ ColumnPtr group_top2_positions_f64(ma_context* context, const ChunkedView& keys,
     }
     const auto row_groups = groups(rows, MA_GPU_THREADS);
     const auto tiles = groups(cardinality, MA_GPU_THREADS);
-    auto slots = allocate(context, uint64_t{cardinality} * sizeof(MAGroupTop2Slot), Fill::zero);
-    auto starts = allocate(context, (tiles + 1) * sizeof(uint64_t), Fill::unfilled);
+    auto slots = scratch(context, uint64_t{cardinality} * sizeof(MAGroupTop2Slot), Fill::device_zero);
+    auto starts = scratch(context, (tiles + 1) * sizeof(uint64_t), Fill::device_unfilled);
     MAGroupTop2Params params{static_cast<uint32_t>(rows), cardinality, 0, 0};
     {
         std::vector<MTL::Buffer*> resources;
@@ -27,9 +27,9 @@ ColumnPtr group_top2_positions_f64(ma_context* context, const ChunkedView& keys,
         params.value_chunks = value_table.count;
         const bool contiguous = key_table.count == 1 && value_table.count == 1 &&
                                 !key_table.validity && !value_table.validity;
-        const auto totals = allocate(context, tiles * sizeof(uint64_t), Fill::unfilled);
+        const auto totals = scratch(context, tiles * sizeof(uint64_t), Fill::device_unfilled);
         const auto scan = prepare_scan(context, tiles);
-        const auto error = allocate(context, sizeof(uint32_t), Fill::zero);
+        const auto error = scratch(context, sizeof(uint32_t), Fill::device_zero);
         const auto flag = bind_new(error, context);
         const auto table = bind_new(slots, context);
         const std::initializer_list<Binding> input = {bind_new(key_table.entries, context),
@@ -47,11 +47,11 @@ ColumnPtr group_top2_positions_f64(ma_context* context, const ChunkedView& keys,
     std::memcpy(&count, read(starts.get(), context).data + tiles * sizeof(uint64_t), sizeof(count));
     BufferPtr positions;
     if (count) {
-        positions = allocate(context, count * sizeof(uint64_t), Fill::unfilled);
+        positions = allocate(context, count * sizeof(uint64_t), Fill::device_unfilled);
         Batch emit(context);
         emit.dispatch("ma_top2_emit", params, {bind_new(slots, context), bind_new(starts, context),
                       bind_new(positions, context)}, tiles);
-        emit.commit_and_wait();
+        emit.commit_async({positions.get()});
     }
     auto result = relational::finish_top2_positions(context, std::move(positions), count);
     record_gpu(context, 1, 0, 0, 0);

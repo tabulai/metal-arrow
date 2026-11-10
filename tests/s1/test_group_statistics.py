@@ -148,10 +148,11 @@ class GroupStatisticsTest(unittest.TestCase):
         i = np.arange(n, dtype=np.int32)
         plan = {"med": ("v", "median"), "sd": ("v", "std")}
         # The direct layout estimates domains from a prefix then validates all
-        # rows. A later key can need a larger dense domain or the generic path.
-        cases = (("dense", 1), ("integer payload", 1), ("late larger bound", 2),
-                 ("negative in prefix", 0), ("sparse in prefix", 0), ("late negative", 1))
-        for case, expected_calls in cases:
+        # rows. A later key can need a larger dense domain or the general GPU
+        # factorization and CSR path.
+        cases = ("dense", "integer payload", "late larger bound",
+                 "negative in prefix", "sparse in prefix", "late negative")
+        for case in cases:
             k0, k1 = 1 + i // 3 % 7, i * 3 % 5
             k0[-4:] = 0  # First appearances after the prefix, within its domain.
             if case == "late larger bound":
@@ -170,15 +171,17 @@ class GroupStatisticsTest(unittest.TestCase):
             expected = frame.groupby(["a", "b"], sort=False, as_index=False).agg(**plan)
             for route in routes():
                 with self.subTest(case=case, route=route):
-                    lib = ma.get_context().lib
-                    sym = "ma_group_layout_codes2"
-                    probe = (patch.object(lib, sym, wraps=getattr(lib, sym))
-                             if route == "gpu" and hasattr(lib, sym) else nullcontext())
-                    with probe as observed:
+                    ctx = ma.get_context()
+                    sym = "ma_table_group_aggregate"
+                    before = ctx.counters()
+                    with patch.object(ctx.lib, sym, wraps=getattr(ctx.lib, sym)) as observed:
                         result = ma.group_aggregate(frame, ["a", "b"], plan, execution=route, output="pandas")
+                    after = ctx.counters()
                     pd.testing.assert_frame_equal(result, expected, rtol=1e-13, atol=1e-14)
-                    if observed is not None:
-                        self.assertEqual(observed.call_count, expected_calls)
+                    self.assertEqual(observed.call_count, 1)
+                    if route == "gpu":
+                        dispatches = after["gpu_dispatches"] - before["gpu_dispatches"]
+                        self.assertGreater(dispatches, 0)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 #pragma once
 #include "ma/detail/backend.hpp"
+#include "ma/detail/parallel.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -25,8 +26,8 @@ inline bool bit(const uint8_t* bitmap, uint64_t index) {
 inline void set_bit(uint8_t* bitmap, uint64_t index) {
     bitmap[index / 8] |= static_cast<uint8_t>(1u << (index % 8));
 }
-// GPU execution is forced only: AUTO selects the CPU until measured routing
-// constants exist. Callers validate structure before taking a GPU route.
+// Legacy forced-GPU check. Entry points with Workload metadata use
+// policy::resolve_execution so MA_EXECUTION_AUTO applies the cost model.
 inline bool gpu_route(ma_execution execution) {
     if (execution == MA_EXECUTION_GPU) return true;
     if (execution != MA_EXECUTION_CPU && execution != MA_EXECUTION_AUTO)
@@ -43,13 +44,11 @@ inline void require_cpu(ma_execution execution) {
 inline uint64_t count_set(const uint8_t* bitmap, uint64_t offset, uint64_t count) {
     uint64_t result = 0, index = 0;
     for (; index < count && (offset + index) % 8; ++index) result += bit(bitmap, offset + index);
-    for (; count - index >= 64; index += 64) {
-        uint64_t word;
-        std::memcpy(&word, bitmap + (offset + index) / 8, sizeof(word));
-        result += static_cast<uint64_t>(std::popcount(word));
+    const uint64_t full_bytes = (count - index) / 8;
+    if (full_bytes > 0) {
+        result += simd::count_set_bytes(bitmap + (offset + index) / 8, full_bytes);
+        index += full_bytes * 8;
     }
-    for (; count - index >= 8; index += 8)
-        result += static_cast<uint64_t>(std::popcount(bitmap[(offset + index) / 8]));
     for (; index < count; ++index) result += bit(bitmap, offset + index);
     return result;
 }

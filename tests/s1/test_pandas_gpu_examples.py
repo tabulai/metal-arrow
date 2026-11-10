@@ -256,11 +256,13 @@ class PandasGPUExampleTests(unittest.TestCase):
                 positions = session.chunked(pa.chunked_array([indices], pa.int64()))
                 with self.subTest(indices=indices), self.assertRaisesRegex(RuntimeError, r"status 1:"):
                     session.take(table, positions)
-            strings = pd.DataFrame({"text": pd.array(["東京", "β"], dtype=pd.ArrowDtype(pa.string()))})
+            strings = pd.DataFrame({"text": ["東京", "β"]})
             string_table = session.from_pandas(strings)
             positions = session.chunked(pa.chunked_array([[1]], pa.int64()))
+            self.assert_frame(self.call_frame(session, session.take, string_table, positions), strings.iloc[[1]])
+            fixed_list_table = session.table(pa.table({"items": pa.array([[1, 2], [3, 4]], pa.list_(pa.int64(), 2))}))
             with self.assertRaisesRegex(RuntimeError, r"status 2:"):
-                session.take(string_table, positions)
+                session.take(fixed_list_table, positions)
             with self.assertRaisesRegex(RuntimeError, r"status 2:"):
                 session.sort(string_table, [(0, True)])
             self.assert_frame(self.call_frame(session, session.take, table, positions), frame.iloc[[1]])

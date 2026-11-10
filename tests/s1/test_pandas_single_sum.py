@@ -7,7 +7,7 @@ import pyarrow as pa
 
 import metal_arrow as ma
 from metal_arrow import _ffi, _residency
-from metal_arrow._pandas_segment import project_pandas
+from metal_arrow._aggregate import _project_pandas_columns as project_pandas
 
 
 class SingleCategoricalSum(unittest.TestCase):
@@ -24,7 +24,7 @@ class SingleCategoricalSum(unittest.TestCase):
             for route in self.routes():
                 before = dict(_residency.stats)
                 actual = ma.group_sum(frame, "k", "v", execution=route, output="pandas")
-                bytes_per_row = groups.codes.itemsize + 4 if count <= 256 else 16
+                bytes_per_row = groups.codes.itemsize + 4
                 self.assertEqual(_residency.stats["imported_bytes"] - before["imported_bytes"], bytes_per_row * 4)
                 self.assertEqual(_residency.stats["unregistered_imports"] - before["unregistered_imports"], 2)
                 self.assertEqual(actual.k.tolist(), [labels[2], labels[0], labels[1]])

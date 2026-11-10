@@ -315,7 +315,9 @@ inline void ma_encode_dictionary(constant MASortEncodeParams& p, device const MA
     ulong value = 0;
     if (ma_valid(chunk, local)) {
         const ulong rank = ranks[chunk.base + ulong(((device const I*)chunk.values)[local])];
-        if (rank != ~0ul) {
+        if (rank == ~1ul) {
+            klass = p.nan_class;
+        } else if (rank != ~0ul) {
             value = p.descending ? ~rank : rank;
             if (p.compact) value &= 0xfffffffful;
             klass = p.value_class;
@@ -410,3 +412,268 @@ MA_INVERT_SCATTER(ma_invert_rows_scatter_w1, uchar)
 MA_INVERT_SCATTER(ma_invert_rows_scatter_w2, ushort)
 MA_INVERT_SCATTER(ma_invert_rows_scatter_w4, uint)
 MA_INVERT_SCATTER(ma_invert_rows_scatter_w8, ulong)
+
+// ---- variable-width binary and list segments -------------------------------
+
+static inline ulong ma_simd_broadcast_first_u64(ulong value) {
+    uint2 halves = as_type<uint2>(value);
+    halves.x = simd_broadcast_first(halves.x);
+    halves.y = simd_broadcast_first(halves.y);
+    return as_type<ulong>(halves);
+}
+
+static inline long ma_segment_source(constant MASegmentGatherParams& p, device const long* indices, ulong row) {
+    return p.identity ? long(p.index_offset + row) : indices[p.index_offset + row];
+}
+
+template <typename O>
+static inline void ma_segment_lengths(constant MASegmentGatherParams& p, device const long* indices,
+                                      device const MAChunk* chunks, device ulong* lengths, uint row) {
+    if (row >= p.rows) return;
+    const long index = ma_segment_source(p, indices, row);
+    ulong len = 0;
+    if (index >= 0 && p.chunks > 0) {
+        device const MAChunk& chunk = chunks[p.chunks == 1 ? 0 : ma_find(chunks, p.chunks, ulong(index))];
+        const ulong local = ulong(index) - chunk.first;
+        if (ma_valid(chunk, local)) {
+            device const O* offsets = (device const O*)chunk.values;
+            len = ulong(offsets[local + 1]) - ulong(offsets[local]);
+        }
+    }
+    lengths[row] = len;
+}
+
+kernel void ma_segment_lengths_o4(constant MASegmentGatherParams& p [[buffer(0)]],
+                                  device const long* indices [[buffer(1)]],
+                                  device const MAChunk* chunks [[buffer(2)]],
+                                  device ulong* lengths [[buffer(3)]],
+                                  uint row [[thread_position_in_grid]]) {
+    ma_segment_lengths<int>(p, indices, chunks, lengths, row);
+}
+kernel void ma_segment_lengths_o8(constant MASegmentGatherParams& p [[buffer(0)]],
+                                  device const long* indices [[buffer(1)]],
+                                  device const MAChunk* chunks [[buffer(2)]],
+                                  device ulong* lengths [[buffer(3)]],
+                                  uint row [[thread_position_in_grid]]) {
+    ma_segment_lengths<long>(p, indices, chunks, lengths, row);
+}
+
+kernel void ma_write_offsets_o4(constant MASegmentGatherParams& p [[buffer(0)]],
+                                device const ulong* scanned [[buffer(1)]],
+                                device int* out_offsets [[buffer(2)]],
+                                uint tile [[threadgroup_position_in_grid]],
+                                uint tid [[thread_index_in_threadgroup]]) {
+    const ulong index = ulong(tile) * MA_GPU_THREADS + tid;
+    if (index < p.rows) out_offsets[index] = int(scanned[index]);
+}
+kernel void ma_write_offsets_o8(constant MASegmentGatherParams& p [[buffer(0)]],
+                                device const ulong* scanned [[buffer(1)]],
+                                device long* out_offsets [[buffer(2)]],
+                                uint tile [[threadgroup_position_in_grid]],
+                                uint tid [[thread_index_in_threadgroup]]) {
+    const ulong index = ulong(tile) * MA_GPU_THREADS + tid;
+    if (index < p.rows) out_offsets[index] = long(scanned[index]);
+}
+
+template <typename O>
+static inline void ma_binary_copy(constant MASegmentGatherParams& p, device const long* indices,
+                                  device const MAChunk* chunks, device const ulong* scanned,
+                                  device uchar* out_bytes, uint tile, ushort lane, ushort group) {
+    const ulong row = ulong(tile) * MA_GPU_SIMD_GROUPS + group;
+    if (row >= p.rows) return;
+    ulong src_addr = 0;
+    ulong byte_len = 0;
+    ulong dst_off = 0;
+    if (lane == 0) {
+        const long index = ma_segment_source(p, indices, row);
+        if (index >= 0 && p.chunks > 0) {
+            device const MAChunk& chunk = chunks[p.chunks == 1 ? 0 : ma_find(chunks, p.chunks, ulong(index))];
+            const ulong local = ulong(index) - chunk.first;
+            if (ma_valid(chunk, local)) {
+                device const O* offsets = (device const O*)chunk.values;
+                const ulong off0 = ulong(offsets[local]);
+                const ulong off1 = ulong(offsets[local + 1]);
+                byte_len = off1 - off0;
+                if (byte_len > 0) src_addr = chunk.reserved + off0;
+            }
+        }
+        if (byte_len > 0) dst_off = scanned[row];
+    }
+    byte_len = ma_simd_broadcast_first_u64(byte_len);
+    if (byte_len == 0) return;
+    src_addr = ma_simd_broadcast_first_u64(src_addr);
+    dst_off = ma_simd_broadcast_first_u64(dst_off);
+    device const uchar* src = reinterpret_cast<device const uchar*>(src_addr);
+    device uchar* dst = out_bytes + dst_off;
+    for (ulong k = lane; k < byte_len; k += MA_GPU_SIMD_WIDTH) {
+        dst[k] = src[k];
+    }
+}
+
+kernel void ma_binary_copy_o4(constant MASegmentGatherParams& p [[buffer(0)]],
+                              device const long* indices [[buffer(1)]],
+                              device const MAChunk* chunks [[buffer(2)]],
+                              device const ulong* scanned [[buffer(3)]],
+                              device uchar* out_bytes [[buffer(4)]],
+                              uint tile [[threadgroup_position_in_grid]],
+                              ushort lane [[thread_index_in_simdgroup]],
+                              ushort group [[simdgroup_index_in_threadgroup]]) {
+    ma_binary_copy<int>(p, indices, chunks, scanned, out_bytes, tile, lane, group);
+}
+kernel void ma_binary_copy_o8(constant MASegmentGatherParams& p [[buffer(0)]],
+                              device const long* indices [[buffer(1)]],
+                              device const MAChunk* chunks [[buffer(2)]],
+                              device const ulong* scanned [[buffer(3)]],
+                              device uchar* out_bytes [[buffer(4)]],
+                              uint tile [[threadgroup_position_in_grid]],
+                              ushort lane [[thread_index_in_simdgroup]],
+                              ushort group [[simdgroup_index_in_threadgroup]]) {
+    ma_binary_copy<long>(p, indices, chunks, scanned, out_bytes, tile, lane, group);
+}
+
+template <typename O>
+static inline void ma_list_expand_indices(constant MASegmentGatherParams& p, device const long* indices,
+                                          device const MAChunk* chunks, device const ulong* scanned,
+                                          device long* child_indices, uint tile, ushort lane, ushort group) {
+    const ulong row = ulong(tile) * MA_GPU_SIMD_GROUPS + group;
+    if (row >= p.rows) return;
+    ulong child_start = 0;
+    ulong elem_len = 0;
+    ulong dst_off = 0;
+    if (lane == 0) {
+        const long index = ma_segment_source(p, indices, row);
+        if (index >= 0 && p.chunks > 0) {
+            device const MAChunk& chunk = chunks[p.chunks == 1 ? 0 : ma_find(chunks, p.chunks, ulong(index))];
+            const ulong local = ulong(index) - chunk.first;
+            if (ma_valid(chunk, local)) {
+                device const O* offsets = (device const O*)chunk.values;
+                const ulong off0 = ulong(offsets[local]);
+                const ulong off1 = ulong(offsets[local + 1]);
+                elem_len = off1 - off0;
+                if (elem_len > 0) child_start = chunk.reserved + off0;
+            }
+        }
+        if (elem_len > 0) dst_off = scanned[row];
+    }
+    elem_len = ma_simd_broadcast_first_u64(elem_len);
+    if (elem_len == 0) return;
+    child_start = ma_simd_broadcast_first_u64(child_start);
+    dst_off = ma_simd_broadcast_first_u64(dst_off);
+    for (ulong k = lane; k < elem_len; k += MA_GPU_SIMD_WIDTH) {
+        child_indices[dst_off + k] = long(child_start + k);
+    }
+}
+
+kernel void ma_list_expand_indices_o4(constant MASegmentGatherParams& p [[buffer(0)]],
+                                      device const long* indices [[buffer(1)]],
+                                      device const MAChunk* chunks [[buffer(2)]],
+                                      device const ulong* scanned [[buffer(3)]],
+                                      device long* child_indices [[buffer(4)]],
+                                      uint tile [[threadgroup_position_in_grid]],
+                                      ushort lane [[thread_index_in_simdgroup]],
+                                      ushort group [[simdgroup_index_in_threadgroup]]) {
+    ma_list_expand_indices<int>(p, indices, chunks, scanned, child_indices, tile, lane, group);
+}
+kernel void ma_list_expand_indices_o8(constant MASegmentGatherParams& p [[buffer(0)]],
+                                      device const long* indices [[buffer(1)]],
+                                      device const MAChunk* chunks [[buffer(2)]],
+                                      device const ulong* scanned [[buffer(3)]],
+                                      device long* child_indices [[buffer(4)]],
+                                      uint tile [[threadgroup_position_in_grid]],
+                                      ushort lane [[thread_index_in_simdgroup]],
+                                      ushort group [[simdgroup_index_in_threadgroup]]) {
+    ma_list_expand_indices<long>(p, indices, chunks, scanned, child_indices, tile, lane, group);
+}
+
+// ---- packed narrow multi-key sort encoding ---------------------------------
+
+kernel void ma_sort_encode_packed_u64(constant MASortPackParams& p [[buffer(0)]],
+                                      device ulong* out_keys [[buffer(1)]],
+                                      uint row [[thread_position_in_grid]]) {
+    if (row >= p.rows) return;
+    ulong packed = 0;
+    for (uint f = 0; f < p.field_count; ++f) {
+        const MASortPackField field = p.fields[f];
+        const uint class_bits = field.flags & 0x3u;
+        const uint width = (field.flags >> 2) & 0xfu;
+        const uint transform = (field.flags >> 6) & 0x3u;
+        const bool descending = ((field.flags >> 8) & 0x1u) != 0;
+        const bool is_dict = ((field.flags >> 9) & 0x1u) != 0;
+        const bool signed_code = ((field.flags >> 10) & 0x1u) != 0;
+        const uint value_class = (field.flags >> 12) & 0x3u;
+        const uint nan_class = (field.flags >> 14) & 0x3u;
+        const uint null_class = (field.flags >> 16) & 0x3u;
+        const ulong val_mask = field.value_bits >= 64u ? ~0ul : ((1ul << field.value_bits) - 1ul);
+        const ulong cls_mask = class_bits == 0u ? 0ul : ((1ul << class_bits) - 1ul);
+
+        device const MAChunk* chunks = (device const MAChunk*)field.chunks;
+        ulong val = 0;
+        uint cls = null_class;
+        if (field.count > 0) {
+            device const MAChunk& chunk = chunks[field.count == 1 ? 0 : ma_find(chunks, field.count, row)];
+            const ulong local = row - chunk.first;
+            if (ma_valid(chunk, local)) {
+                if (is_dict) {
+                    ulong code = 0;
+                    if (width == 1)
+                        code = signed_code ? ulong(long(((device const char*)chunk.values)[local]))
+                                           : ulong(((device const uchar*)chunk.values)[local]);
+                    else if (width == 2)
+                        code = signed_code ? ulong(long(((device const short*)chunk.values)[local]))
+                                           : ulong(((device const ushort*)chunk.values)[local]);
+                    else if (width == 4)
+                        code = signed_code ? ulong(long(((device const int*)chunk.values)[local]))
+                                           : ulong(((device const uint*)chunk.values)[local]);
+                    else
+                        code = signed_code ? ulong(((device const long*)chunk.values)[local])
+                                           : ((device const ulong*)chunk.values)[local];
+                    device const ulong* ranks = (device const ulong*)field.ranks;
+                    const ulong rank = ranks[chunk.base + code];
+                    if (rank == ~0ul) {
+                        val = 0;
+                        cls = null_class;
+                    } else if (rank == ~1ul) {
+                        val = 0;
+                        cls = nan_class;
+                    } else {
+                        val = (descending ? ~rank : rank) & val_mask;
+                        cls = value_class;
+                    }
+                } else if (transform == MA_TRANSFORM_BOOLEAN) {
+                    val = ma_bit(chunk.values, local) ? 1ul : 0ul;
+                    if (descending) val ^= 1ul;
+                    cls = value_class;
+                } else {
+                    ulong raw = 0;
+                    if (width == 1) raw = ulong(((device const uchar*)chunk.values)[local]);
+                    else if (width == 2) raw = ulong(((device const ushort*)chunk.values)[local]);
+                    else raw = ulong(((device const uint*)chunk.values)[local]);
+                    if (transform == MA_TRANSFORM_SIGNED) {
+                        raw ^= (1ul << (width * 8u - 1u));
+                        val = (descending ? ~raw : raw) & val_mask;
+                        cls = value_class;
+                    } else if (transform == MA_TRANSFORM_FLOAT) {
+                        const ulong sign = 1ul << (width * 8u - 1u);
+                        const ulong mag = sign - 1ul;
+                        const ulong inf = width == 2 ? 0x7c00ul : 0x7f800000ul;
+                        if ((raw & mag) > inf) {
+                            val = 0;
+                            cls = nan_class;
+                        } else {
+                            if (raw == sign) raw = 0;
+                            raw = (raw & sign) ? ~raw : (raw | sign);
+                            val = (descending ? ~raw : raw) & val_mask;
+                            cls = value_class;
+                        }
+                    } else {
+                        val = (descending ? ~raw : raw) & val_mask;
+                        cls = value_class;
+                    }
+                }
+            }
+        }
+        const ulong encoded = val | ((ulong(cls) & cls_mask) << field.value_bits);
+        packed |= (encoded << field.shift);
+    }
+    out_keys[row] = packed;
+}

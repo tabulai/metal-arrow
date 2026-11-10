@@ -55,9 +55,11 @@ inline void ma_histogram_count(constant MAHistogramParams& p, device const K* ke
                                uint index) {
     if (index >= p.count) return;
     const K key = keys[p.key_offset + index];
+    const bool valid = ulong(key) < p.bins;
     const K leader = ma_broadcast_first(key);
-    const bool same = key == leader;
+    const bool same = valid && key == leader;
     const uint lanes = uint(popcount(ulong(simd_ballot(same))));
+    if (!valid) return;
     if (!same) atomic_fetch_add_explicit(&counts[ulong(key) * p.stride], 1, memory_order_relaxed);
     else if (simd_is_first()) atomic_fetch_add_explicit(&counts[ulong(leader) * p.stride], lanes, memory_order_relaxed);
 }
@@ -276,6 +278,7 @@ inline uint ma_run_start(constant MABoundaryParams& p, device const K* keys, ulo
         const uint start = ma_run_start<K>(p, keys, index);                                                      \
         const ulong slot = starts[tile] + ma_tile_exclusive(start, parts, lane, group);                          \
         if (start) output[slot] = index;                                                                         \
+        if (tile == 0 && tid == 0) output[starts[(p.count + MA_GPU_THREADS - 1) / MA_GPU_THREADS]] = p.count;    \
     }
 MA_BOUNDARIES(ma_boundary_count_w1, ma_boundary_emit_w1, uchar)
 MA_BOUNDARIES(ma_boundary_count_w2, ma_boundary_emit_w2, ushort)
@@ -283,7 +286,9 @@ MA_BOUNDARIES(ma_boundary_count_w4, ma_boundary_emit_w4, uint)
 MA_BOUNDARIES(ma_boundary_count_w8, ma_boundary_emit_w8, ulong)
 MA_BOUNDARIES(ma_boundary_count_w16, ma_boundary_emit_w16, ulong2)
 
-// ---- integer segment reductions --------------------------------------------
+// ---- segment reductions ----------------------------------------------------
+
+#define MA_SEGMENT_BLOCK 64ul
 
 // Checks that offsets never decrease, before any per-segment scratch exists.
 template <typename O>
@@ -298,9 +303,9 @@ inline void ma_segment_blocks(constant MASegmentParams& p, device const O* offse
                               device atomic_uint* most, uint segment) {
     if (segment >= p.segments) return;
     const ulong begin = offsets[p.offsets_offset + segment], end = offsets[p.offsets_offset + segment + 1];
-    const ulong count = (end - begin + 63) / 64;
+    const ulong count = end > begin ? (end - begin + 63) / 64 : 0;
     blocks[segment] = count;
-    atomic_fetch_max_explicit(most, uint(count), memory_order_relaxed); // below 2^26 once checked
+    atomic_fetch_max_explicit(most, uint(min(count, ulong(UINT_MAX))), memory_order_relaxed); // below 2^26 once checked
 }
 #define MA_SEGMENT_BLOCKS(ORDER, NAME, O)                                                                        \
     kernel void ORDER(constant MASegmentParams& p [[buffer(0)]], device const O* offsets [[buffer(1)]],         \
@@ -317,7 +322,7 @@ MA_SEGMENT_BLOCKS(ma_segment_order_o8, ma_segment_blocks_o8, ulong)
 
 // The segment owning a block: the last s with starts[s] <= block, which is
 // nonempty because starts[s + 1] > block.
-inline uint ma_segment_of(device const ulong* starts, ulong segments, ulong block) {
+static inline uint ma_segment_of(device const ulong* starts, ulong segments, ulong block) {
     ulong low = 0, high = segments;
     while (high - low > 1) {
         const ulong middle = (low + high) / 2;
@@ -328,52 +333,181 @@ inline uint ma_segment_of(device const ulong* starts, ulong segments, ulong bloc
 }
 // 128-bit two's-complement sums: fewer than 2^32 values below 2^64 in
 // magnitude cannot wrap them.
-inline ulong2 ma_add128(ulong2 left, ulong2 right) {
+static inline ulong2 ma_add128(ulong2 left, ulong2 right) {
     const ulong lo = left.x + right.x;
     return ulong2(lo, left.y + right.y + (lo < left.x ? 1ul : 0ul));
 }
-inline ulong2 ma_wide(int value) { return ulong2(as_type<ulong>(long(value)), value < 0 ? ~0ul : 0ul); }
-inline ulong2 ma_wide(long value) { return ulong2(as_type<ulong>(value), value < 0 ? ~0ul : 0ul); }
-inline ulong2 ma_wide(uint value) { return ulong2(ulong(value), 0); }
-inline ulong2 ma_wide(ulong value) { return ulong2(value, 0); }
+static inline ulong2 ma_wide(int value) { return ulong2(as_type<ulong>(long(value)), value < 0 ? ~0ul : 0ul); }
+static inline ulong2 ma_wide(long value) { return ulong2(as_type<ulong>(value), value < 0 ? ~0ul : 0ul); }
+static inline ulong2 ma_wide(uint value) { return ulong2(ulong(value), 0); }
+static inline ulong2 ma_wide(ulong value) { return ulong2(value, 0); }
 // A min or max travels sign-extended in x, so decoding truncates exactly.
-template <typename T> inline T ma_decode(ulong2 partial) { return T(as_type<long>(partial.x)); }
+template <typename T> static inline T ma_decode(ulong2 partial) { return T(as_type<long>(partial.x)); }
 template <> inline ulong ma_decode<ulong>(ulong2 partial) { return partial.x; }
 template <> inline uint ma_decode<uint>(ulong2 partial) { return uint(partial.x); }
-template <typename T> inline T ma_better(uint op, T left, T right) {
+template <typename T> static inline T ma_better(uint op, T left, T right) {
     return op == MA_SEGMENT_MIN_OP ? (right < left ? right : left) : (left < right ? right : left);
 }
 
-template <typename O, typename T>
-inline void ma_segment_partial(constant MASegmentParams& p, device const O* offsets, device const ulong* starts,
-                               device const T* values, device const uchar* validity, device ulong2* partials,
-                               device uint* counts, device uint* owners, uint block) {
-    if (block >= p.blocks) return;
-    const uint segment = ma_segment_of(starts, p.segments, block);
-    const ulong first = ulong(offsets[p.offsets_offset + segment]) + (block - starts[segment]) * 64;
-    const ulong end = offsets[p.offsets_offset + segment + 1], last = first + 64 < end ? first + 64 : end;
-    ulong2 partial = ulong2(0, 0);
-    T best = T(0);
-    uint valid = 0;
-    for (ulong row = first; row < last; ++row) {
-        if (p.has_validity && !ma_bit(validity, p.validity_bit + row)) continue;
-        const T value = values[p.value_offset + row];
-        if (p.op == MA_SEGMENT_SUM_OP) partial = ma_add128(partial, ma_wide(value));
-        else best = valid ? ma_better<T>(p.op, best, value) : value;
-        ++valid;
-    }
-    if (p.op != MA_SEGMENT_SUM_OP) partial = ma_wide(best);
-    partials[block] = partial;
-    counts[block] = valid;
-    owners[block] = segment;
+static inline int ma_segment_shuffle_down(int value, ushort delta) { return simd_shuffle_down(value, delta); }
+static inline uint ma_segment_shuffle_down(uint value, ushort delta) { return simd_shuffle_down(value, delta); }
+static inline ulong ma_segment_shuffle_down(ulong value, ushort delta) {
+    uint2 halves = as_type<uint2>(value);
+    halves.x = simd_shuffle_down(halves.x, delta);
+    halves.y = simd_shuffle_down(halves.y, delta);
+    return as_type<ulong>(halves);
 }
+static inline long ma_segment_shuffle_down(long value, ushort delta) {
+    return as_type<long>(ma_segment_shuffle_down(as_type<ulong>(value), delta));
+}
+
+// Lane 0 resolves the segment owning `block` and broadcasts [first, last) to all 32 lanes.
+template <typename O>
+static inline uint ma_segment_block_bounds(constant MASegmentParams& p, device const O* offsets,
+                                           device const ulong* starts, ulong block, ushort lane,
+                                           thread ulong& first, thread ulong& last) {
+    uint seg0 = 0;
+    ulong first0 = 0, last0 = 0;
+    if (lane == 0) {
+        seg0 = ma_segment_of(starts, p.segments, block);
+        const ulong begin = ulong(offsets[p.offsets_offset + seg0]);
+        const ulong end = ulong(offsets[p.offsets_offset + seg0 + 1]);
+        const ulong local = block - starts[seg0];
+        first0 = begin + local * MA_SEGMENT_BLOCK;
+        last0 = min(end, first0 + MA_SEGMENT_BLOCK);
+    }
+    const uint segment = ma_broadcast_first(seg0);
+    first = ma_broadcast_first(first0);
+    last = ma_broadcast_first(last0);
+    return segment;
+}
+
+// One 32-lane SIMD group cooperatively reduces one 64-position integer block
+// across two coalesced 32-wide global load rounds.
+template <typename O, typename T>
+static inline void ma_segment_partial(constant MASegmentParams& p, device const O* offsets, device const ulong* starts,
+                                      device const T* values, device const uchar* validity, device ulong2* partials,
+                                      device uint* counts, device uint* owners, uint tile, ushort group, ushort lane) {
+    const ulong block = ulong(tile) * MA_GPU_SIMD_GROUPS + group;
+    if (block >= p.blocks) return;
+    ulong first = 0, last = 0;
+    const uint segment = ma_segment_block_bounds<O>(p, offsets, starts, block, lane, first, last);
+
+    const ulong row0 = first + lane;
+    const bool in0 = row0 < last;
+    const bool active0 = in0 && (!p.has_validity || ma_bit(validity, p.validity_bit + row0));
+    const T v0 = in0 ? values[p.value_offset + row0] : T(0);
+
+    const ulong row1 = first + 32ul + lane;
+    const bool in1 = row1 < last;
+    const bool active1 = in1 && (!p.has_validity || ma_bit(validity, p.validity_bit + row1));
+    const T v1 = in1 ? values[p.value_offset + row1] : T(0);
+
+    const uint valid = simd_sum(uint(active0) + uint(active1));
+    if (valid == 0) {
+        if (lane == 0) {
+            partials[block] = ulong2(0, 0);
+            counts[block] = 0;
+            owners[block] = segment;
+        }
+        return;
+    }
+
+    if (p.op == MA_SEGMENT_SUM_OP) {
+        ulong2 sum = ma_add128(active0 ? ma_wide(v0) : ulong2(0, 0),
+                               active1 ? ma_wide(v1) : ulong2(0, 0));
+        for (ushort offset = 16; offset > 0; offset >>= 1) {
+            const ulong2 other(ma_segment_shuffle_down(sum.x, offset),
+                               ma_segment_shuffle_down(sum.y, offset));
+            sum = ma_add128(sum, other);
+        }
+        if (lane == 0) {
+            partials[block] = sum;
+            counts[block] = valid;
+            owners[block] = segment;
+        }
+    } else {
+        bool has = active0 || active1;
+        T best = (active0 && active1) ? ma_better<T>(p.op, v0, v1) : (active0 ? v0 : v1);
+        for (ushort offset = 16; offset > 0; offset >>= 1) {
+            const bool other_has = simd_shuffle_down(uint(has), offset) != 0;
+            const T other_best = ma_segment_shuffle_down(best, offset);
+            if (other_has) {
+                best = has ? ma_better<T>(p.op, best, other_best) : other_best;
+                has = true;
+            }
+        }
+        if (lane == 0) {
+            partials[block] = ma_wide(best);
+            counts[block] = valid;
+            owners[block] = segment;
+        }
+    }
+}
+
+// One 32-lane SIMD group loads one 64-position float32 block in two coalesced
+// 32-wide rounds, then folds valid values left-to-right from -0.0f via uniform
+// simd_broadcast so every addition matches ADR 0006's tree_sum bit-for-bit.
+template <typename O>
+static inline void ma_segment_partial_f4_impl(constant MASegmentParams& p, device const O* offsets,
+                                              device const ulong* starts, device const float* values,
+                                              device const uchar* validity, device float* partials,
+                                              device uint* counts, device uint* owners,
+                                              uint tile, ushort group, ushort lane) {
+    const ulong block = ulong(tile) * MA_GPU_SIMD_GROUPS + group;
+    if (block >= p.blocks) return;
+    ulong first = 0, last = 0;
+    const uint segment = ma_segment_block_bounds<O>(p, offsets, starts, block, lane, first, last);
+
+    const ulong row0 = first + lane;
+    const bool in0 = row0 < last;
+    const bool active0 = in0 && (!p.has_validity || ma_bit(validity, p.validity_bit + row0));
+    const float v0 = in0 ? values[p.value_offset + row0] : 0.0f;
+
+    const ulong row1 = first + 32ul + lane;
+    const bool in1 = row1 < last;
+    const bool active1 = in1 && (!p.has_validity || ma_bit(validity, p.validity_bit + row1));
+    const float v1 = in1 ? values[p.value_offset + row1] : 0.0f;
+
+    const uint mask0 = uint(ulong(simd_ballot(active0)));
+    const uint mask1 = uint(ulong(simd_ballot(active1)));
+    const uint valid = uint(popcount(mask0) + popcount(mask1));
+
+    float partial = -0.0f;
+    if (mask0 != 0u) {
+        const uint bits0 = as_type<uint>(v0);
+        const ushort stop0 = ushort(32u - clz(mask0));
+        for (ushort k = ushort(ctz(mask0)); k < stop0; ++k) {
+            const float x = as_type<float>(simd_broadcast(bits0, k));
+            if ((mask0 >> k) & 1u) partial = ma_fadd32_ieee(partial, x);
+        }
+    }
+    if (mask1 != 0u) {
+        const uint bits1 = as_type<uint>(v1);
+        const ushort stop1 = ushort(32u - clz(mask1));
+        for (ushort k = ushort(ctz(mask1)); k < stop1; ++k) {
+            const float x = as_type<float>(simd_broadcast(bits1, k));
+            if ((mask1 >> k) & 1u) partial = ma_fadd32_ieee(partial, x);
+        }
+    }
+    if (lane == 0) {
+        partials[block] = partial;
+        counts[block] = valid;
+        owners[block] = segment;
+    }
+}
+
+#define MA_SEGMENT_SIMD_ARGUMENTS                                                                                \
+    uint tile [[threadgroup_position_in_grid]], ushort group [[simdgroup_index_in_threadgroup]],                 \
+        ushort lane [[thread_index_in_simdgroup]]
 #define MA_SEGMENT_PARTIAL(NAME, O, T)                                                                           \
     kernel void NAME(constant MASegmentParams& p [[buffer(0)]], device const O* offsets [[buffer(1)]],          \
                      device const ulong* starts [[buffer(2)]], device const T* values [[buffer(3)]],            \
                      device const uchar* validity [[buffer(4)]], device ulong2* partials [[buffer(5)]],         \
                      device uint* counts [[buffer(6)]], device uint* owners [[buffer(7)]],                       \
-                     uint block [[thread_position_in_grid]]) {                                                   \
-        ma_segment_partial<O, T>(p, offsets, starts, values, validity, partials, counts, owners, block);         \
+                     MA_SEGMENT_SIMD_ARGUMENTS) {                                                                \
+        ma_segment_partial<O, T>(p, offsets, starts, values, validity, partials, counts, owners, tile, group,   \
+                                 lane);                                                                          \
     }
 MA_SEGMENT_PARTIAL(ma_segment_partial_o4_i4, uint, int)
 MA_SEGMENT_PARTIAL(ma_segment_partial_o4_i8, uint, long)
@@ -384,11 +518,23 @@ MA_SEGMENT_PARTIAL(ma_segment_partial_o8_i8, ulong, long)
 MA_SEGMENT_PARTIAL(ma_segment_partial_o8_u4, ulong, uint)
 MA_SEGMENT_PARTIAL(ma_segment_partial_o8_u8, ulong, ulong)
 
+#define MA_SEGMENT_PARTIAL_F4(NAME, O)                                                                           \
+    kernel void NAME(constant MASegmentParams& p [[buffer(0)]], device const O* offsets [[buffer(1)]],          \
+                     device const ulong* starts [[buffer(2)]], device const float* values [[buffer(3)]],        \
+                     device const uchar* validity [[buffer(4)]], device float* partials [[buffer(5)]],          \
+                     device uint* counts [[buffer(6)]], device uint* owners [[buffer(7)]],                       \
+                     MA_SEGMENT_SIMD_ARGUMENTS) {                                                                \
+        ma_segment_partial_f4_impl<O>(p, offsets, starts, values, validity, partials, counts, owners, tile,     \
+                                      group, lane);                                                              \
+    }
+MA_SEGMENT_PARTIAL_F4(ma_segment_partial_o4_f4, uint)
+MA_SEGMENT_PARTIAL_F4(ma_segment_partial_o8_f4, ulong)
+
 // One level of each segment's pairwise tree: node k (a multiple of 2 * stride
 // within its segment) absorbs node k + stride.
 template <typename T>
-inline void ma_segment_level(constant MASegmentParams& p, device const ulong* starts, device ulong2* partials,
-                             device uint* counts, device const uint* owners, uint block) {
+static inline void ma_segment_level(constant MASegmentParams& p, device const ulong* starts, device ulong2* partials,
+                                    device uint* counts, device const uint* owners, uint block) {
     if (block >= p.blocks) return;
     const uint segment = owners[block];
     const ulong local = block - starts[segment], size = starts[segment + 1] - starts[segment];
@@ -402,17 +548,18 @@ inline void ma_segment_level(constant MASegmentParams& p, device const ulong* st
     counts[block] = left_count + right_count;
 }
 // A segment's valid count, from its first block; zero without blocks.
-inline uint ma_segment_valid(device const ulong* starts, device const uint* counts, ulong segment) {
+static inline uint ma_segment_valid(device const ulong* starts, device const uint* counts, ulong segment) {
     return starts[segment] == starts[segment + 1] ? 0 : counts[starts[segment]];
 }
-inline bool ma_segment_null(constant MASegmentParams& p, uint valid) {
+static inline bool ma_segment_null(constant MASegmentParams& p, uint valid) {
     return (p.op != MA_SEGMENT_SUM_OP && valid == 0) || ulong(valid) < p.min_count;
 }
 // Counts null segments per 256 and flags sums outside the 64-bit result type.
 template <typename T, bool SIGNED>
-inline void ma_segment_check(constant MASegmentParams& p, device const ulong* starts, device const ulong2* partials,
-                             device const uint* counts, device ulong* nulls, device atomic_uint* flags,
-                             threadgroup uint* parts, uint tile, uint tid, ushort lane, ushort group) {
+static inline void ma_segment_check(constant MASegmentParams& p, device const ulong* starts,
+                                    device const ulong2* partials, device const uint* counts, device ulong* nulls,
+                                    device atomic_uint* flags, threadgroup uint* parts, uint tile, uint tid,
+                                    ushort lane, ushort group) {
     const ulong segment = ulong(tile) * MA_GPU_THREADS + tid;
     uint null_row = 0;
     if (segment < p.segments) {
@@ -428,8 +575,9 @@ inline void ma_segment_check(constant MASegmentParams& p, device const ulong* st
 }
 // Null segments and empty sums write zero.
 template <typename T>
-inline void ma_segment_write(constant MASegmentParams& p, device const ulong* starts, device const ulong2* partials,
-                             device const uint* counts, device T* output, uint segment) {
+static inline void ma_segment_write(constant MASegmentParams& p, device const ulong* starts,
+                                    device const ulong2* partials, device const uint* counts, device T* output,
+                                    uint segment) {
     if (segment >= p.segments) return;
     const uint valid = ma_segment_valid(starts, counts, segment);
     if (ma_segment_null(p, valid) || valid == 0) output[segment] = T(0);
@@ -463,6 +611,44 @@ kernel void ma_segment_write_sum(constant MASegmentParams& p [[buffer(0)]], devi
                                  device const ulong2* partials [[buffer(2)]], device const uint* counts [[buffer(3)]],
                                  device ulong* output [[buffer(4)]], uint segment [[thread_position_in_grid]]) {
     ma_segment_write<ulong>(p, starts, partials, counts, output, segment);
+}
+
+// Float32 pairwise tree level: odd trailing nodes stay untouched in place, and
+// empty interior blocks contribute their -0.0f partial to the tree.
+kernel void ma_segment_level_f4(constant MASegmentParams& p [[buffer(0)]], device const ulong* starts [[buffer(1)]],
+                                device float* partials [[buffer(2)]], device uint* counts [[buffer(3)]],
+                                device const uint* owners [[buffer(4)]], uint block [[thread_position_in_grid]]) {
+    if (block >= p.blocks) return;
+    const uint segment = owners[block];
+    const ulong local = block - starts[segment], size = starts[segment + 1] - starts[segment];
+    if (local % (2ul * p.stride) != 0 || local + p.stride >= size) return;
+    const uint right = block + p.stride;
+    partials[block] = ma_fadd32_ieee(partials[block], partials[right]);
+    counts[block] = counts[block] + counts[right];
+}
+// Counts null float32 segments per 256; float32 sums never raise MA_EOVERFLOW.
+kernel void ma_segment_check_f4(constant MASegmentParams& p [[buffer(0)]], device const ulong* starts [[buffer(1)]],
+                                device const uint* counts [[buffer(2)]], device ulong* nulls [[buffer(3)]],
+                                MA_TILE_ARGUMENTS) {
+    threadgroup uint parts[MA_GPU_SIMD_GROUPS];
+    const ulong segment = ulong(tile) * MA_GPU_THREADS + tid;
+    uint null_row = 0;
+    if (segment < p.segments) {
+        const uint valid = ma_segment_valid(starts, counts, segment);
+        null_row = ma_segment_null(p, valid) ? 1 : 0;
+    }
+    ma_tile_total(null_row, nulls, parts, tile, tid, lane, group);
+}
+static inline float ma_canonical_f4(float value) {
+    return (as_type<uint>(value) & 0x7fffffffu) > 0x7f800000u ? as_type<float>(0x7fc00000u) : value;
+}
+kernel void ma_segment_write_f4(constant MASegmentParams& p [[buffer(0)]], device const ulong* starts [[buffer(1)]],
+                                device const float* partials [[buffer(2)]], device const uint* counts [[buffer(3)]],
+                                device float* output [[buffer(4)]], uint segment [[thread_position_in_grid]]) {
+    if (segment >= p.segments) return;
+    const uint valid = ma_segment_valid(starts, counts, segment);
+    if (ma_segment_null(p, valid) || valid == 0) output[segment] = 0.0f;
+    else output[segment] = ma_canonical_f4(partials[starts[segment]]);
 }
 // Output words cover whole 32-segment groups; bits past the last segment stay
 // zero, inside the owned allocation's padding.

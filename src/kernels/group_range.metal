@@ -1,9 +1,10 @@
-// Fused group maximum-minus-minimum over independent signed int32 columns.
+// Grouped signed int32 maximum and/or minimum over bounded integer codes.
 #include "ma_msl.h"
 #include "group_range.h"
 
 constant uint ma_range_sign = 0x80000000u;
 constant uint ma_range_observed = 1u, ma_range_zero_max = 2u, ma_range_zero_min = 4u;
+constant ulong ma_range_mask21 = (1ull << 21) - 1ull;
 
 template<bool contiguous>
 inline bool ma_range_read(device const MAChunk* chunks, uint count, uint row, thread int& value) {
@@ -33,8 +34,8 @@ inline void ma_range_update(constant MAGroupRangeParams& p, device const MAChunk
         return;
     }
     device MAGroupRangeSlot& slot = slots[code];
-    const bool valid_a = ma_range_read<contiguous>(maxima, p.max_chunks, row, a);
-    const bool valid_b = ma_range_read<contiguous>(minima, p.min_chunks, row, b);
+    const bool valid_a = p.want_max && ma_range_read<contiguous>(maxima, p.max_chunks, row, a);
+    const bool valid_b = p.want_min && ma_range_read<contiguous>(minima, p.min_chunks, row, b);
     uint flags = !valid_a && !valid_b ? ma_range_observed : 0u;
     if (valid_a) {
         const uint rank = as_type<uint>(a) ^ ma_range_sign;
@@ -62,49 +63,57 @@ kernel void NAME(constant MAGroupRangeParams& p [[buffer(0)]], device const MACh
 MA_RANGE_UPDATE(ma_group_range_contiguous, true)
 MA_RANGE_UPDATE(ma_group_range_chunked, false)
 
-// Scan both counts together: cardinality <= 2^20, so observed counts in the
-// low limb never carry into null counts in the high limb.
+// Scan all three counts together: cardinality <= 2^20 < 2^21, so the three
+// 21-bit fields (observed, null_max, null_min) never carry into each other.
 kernel void ma_group_range_counts(constant MAGroupRangeParams& p [[buffer(0)]],
                                   device MAGroupRangeSlot* slots [[buffer(1)]], device ulong* counts [[buffer(2)]],
                                   uint code [[thread_position_in_grid]]) {
     if (code >= p.cardinality) return;
     device MAGroupRangeSlot& slot = slots[code];
     const uint flags = atomic_load_explicit(&slot.flags, memory_order_relaxed);
-    const bool has_a = atomic_load_explicit(&slot.maximum, memory_order_relaxed) != 0 || (flags & ma_range_zero_max);
-    const bool has_b = atomic_load_explicit(&slot.minimum, memory_order_relaxed) != 0 || (flags & ma_range_zero_min);
+    const bool has_a = p.want_max && (atomic_load_explicit(&slot.maximum, memory_order_relaxed) != 0 || (flags & ma_range_zero_max));
+    const bool has_b = p.want_min && (atomic_load_explicit(&slot.minimum, memory_order_relaxed) != 0 || (flags & ma_range_zero_min));
     const bool observed = has_a || has_b || (flags & ma_range_observed);
-    counts[code] = ulong(observed) | (ulong(observed && !(has_a && has_b)) << 32);
+    const ulong null_a = ulong(observed && p.want_max && !has_a);
+    const ulong null_b = ulong(observed && p.want_min && !has_b);
+    counts[code] = ulong(observed) | (null_a << 21) | (null_b << 42);
 }
 
 kernel void ma_group_range_emit(constant MAGroupRangeParams& p [[buffer(0)]],
                                 device MAGroupRangeSlot* slots [[buffer(1)]], device const ulong* starts [[buffer(2)]],
-                                device int* keys [[buffer(3)]], device long* diffs [[buffer(4)]],
-                                uint code [[thread_position_in_grid]]) {
+                                device int* keys [[buffer(3)]], device int* out_max [[buffer(4)]],
+                                device int* out_min [[buffer(5)]], uint code [[thread_position_in_grid]]) {
     if (code >= p.cardinality) return;
     const ulong start = starts[code];
-    const ulong counts = starts[code + 1] - start;
-    if (!counts) return;
-    const uint output = uint(start);
+    const ulong delta = starts[code + 1] - start;
+    if ((delta & 1ull) == 0) return;
+    const uint output = uint(start & ma_range_mask21);
     keys[output] = int(code);
-    long diff = 0;
-    if (counts == 1) {
-        device MAGroupRangeSlot& slot = slots[code];
-        const uint a = atomic_load_explicit(&slot.maximum, memory_order_relaxed);
-        const uint b = atomic_load_explicit(&slot.minimum, memory_order_relaxed);
-        diff = long(as_type<int>(a ^ ma_range_sign)) - long(as_type<int>(~b ^ ma_range_sign));
+    device MAGroupRangeSlot& slot = slots[code];
+    if (p.want_max) {
+        const bool null_a = ((delta >> 21) & 1ull) != 0;
+        const uint a = null_a ? ma_range_sign : atomic_load_explicit(&slot.maximum, memory_order_relaxed);
+        out_max[output] = as_type<int>(a ^ ma_range_sign);
     }
-    diffs[output] = diff;
+    if (p.want_min) {
+        const bool null_b = ((delta >> 42) & 1ull) != 0;
+        const uint b = null_b ? ~ma_range_sign : atomic_load_explicit(&slot.minimum, memory_order_relaxed);
+        out_min[output] = as_type<int>(~b ^ ma_range_sign);
+    }
 }
 
 kernel void ma_group_range_validity(constant MAGroupRangeParams& p [[buffer(0)]], device const int* keys [[buffer(1)]],
-                                    device const ulong* starts [[buffer(2)]], device uchar* validity [[buffer(3)]],
-                                    uint byte [[thread_position_in_grid]]) {
+                                    device const ulong* starts [[buffer(2)]], device uchar* valid_max [[buffer(3)]],
+                                    device uchar* valid_min [[buffer(4)]], uint byte [[thread_position_in_grid]]) {
     const uint first = byte * 8u;
     if (first >= p.out_count) return;
-    uint bits = 0;
+    uint bits_max = 0, bits_min = 0;
     for (uint i = 0; i < min(p.out_count - first, 8u); ++i) {
         const uint code = uint(keys[first + i]);
-        if (starts[code + 1] - starts[code] == 1) bits |= 1u << i;
+        const ulong delta = starts[code + 1] - starts[code];
+        if (((delta >> 21) & 1ull) == 0) bits_max |= 1u << i;
+        if (((delta >> 42) & 1ull) == 0) bits_min |= 1u << i;
     }
-    validity[byte] = uchar(bits);
+    if (p.want_max) valid_max[byte] = uchar(bits_max);
+    if (p.want_min) valid_min[byte] = uchar(bits_min);
 }

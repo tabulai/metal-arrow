@@ -249,170 +249,25 @@ typedef struct ma_predicate_options {
 ma_status ma_table_filter_where(ma_context*, const ma_table*, int64_t column,
                                 const ma_predicate_options*, ma_execution, ma_table** out);
 
-/* For each int64 probe key return its matching build row, in probe order.
- * Null matches null. The entire build column must be unique (including null)
- * even for an empty probe; duplicates return MA_ENOTSUP. An unmatched row
- * has a null validity bit and -1 in its int64 value slot. The GPU supports
- * fewer than 2^32 rows per side. Checking uniqueness needs budgeted scratch. */
-ma_status ma_chunked_left_lookup_i64(ma_context*, const ma_chunked_column* probe,
-                                     const ma_chunked_column* build, ma_execution, ma_column** out);
+/* Count valid key rows satisfying the same integer comparison. Only the key
+ * column is needed; empty inputs return zero. Output is published on success.
+ * The forced GPU route supports fewer than 2^32 rows. */
+ma_status ma_chunked_count_where(ma_context*, const ma_chunked_column* key,
+                                 const ma_predicate_options*, ma_execution, uint64_t* out);
+/* Explicitly coalesce every column into one chunk, reporting each copy. */
+ma_status ma_table_combine(ma_context*, const ma_table*, ma_execution, ma_table** out);
 
-/* Dense-domain int32 version of the unique lookup, with the same nullable
- * int64 positions and null-key equality. All non-null build keys must be in
- * [0, cardinality); probes outside it are unmatched. cardinality must be
- * positive and at most 2*build_rows+1. Unsupported domains, including a build
- * key outside the declared range, return MA_ENOTSUP without output. Both
- * routes require fewer than 2^32 rows per side and check all build keys,
- * even with no probe rows. Duplicate build keys also return MA_ENOTSUP. */
-ma_status ma_chunked_left_lookup_i32(ma_context*, const ma_chunked_column* probe,
-                                     const ma_chunked_column* build, uint32_t cardinality,
-                                     ma_execution, ma_column** out);
-
-/* Stable unique-right inner join with a fused fixed-width payload gather.
- * Keys obey the int32 lookup contract above, including null-key equality and
- * full-build uniqueness checks when probe is empty. Each payload has the row
- * count of probe (side 0) or build (side 1). Payloads must be plain, non-null
- * fixed-width arrays of 1, 2, 4 or 8 bytes; floating payload bits are preserved.
- * At most 32 payloads are accepted, in output order. The result has one owned
- * chunk per field with the payload's schema, and follows original probe order.
- * Only MA_EXECUTION_GPU is supported. Unsupported payloads/routes return
- * MA_ENOTSUP; malformed pointers, side values or row counts return MA_EINVAL.
- * Failure publishes no output. All inputs must remain alive for the call. */
-ma_status ma_chunked_inner_gather_i32(ma_context*, const ma_chunked_column* probe,
-                                      const ma_chunked_column* build, uint32_t cardinality,
-                                      const ma_chunked_column* const* payloads, const uint32_t* sides,
-                                      uint32_t num_payloads, ma_execution, ma_table** out);
-
-/* Writable ownership variant of the same fused inner join. The GPU finishes
- * before return. out_buffers has num_payloads writable slots; success gives
- * each slot one independent retained lease and sets out_rows. Failure leaves
- * every slot and out_rows unchanged. These output locations must not overlap.
- * A zero-payload join permits NULL slots.
- * Each lease owns a distinct result allocation, never published through the
+/* Private, mutable native output lease for zero-copy consumers (e.g. NumPy/pandas).
+ * Each lease owns a distinct completed allocation, never published through the
  * immutable column/Arrow APIs, and pins its context and budget until release.
- * Consumers may read/write the returned logical bytes while retaining a lease;
- * they must synchronize their own access. Keeping one column does not retain
- * other output columns. Retain/release are thread-safe. Inherited leases are
- * unusable after fork (including release), like all other native handles.
- * No schema is exported: physical types and widths are those of the payloads.
- * Empty columns have a valid lease with a NULL data pointer and zero bytes.
- * No lease may be cast to an immutable ma_buffer or ma_column handle. */
-ma_status ma_chunked_inner_gather_i32_writable(ma_context*, const ma_chunked_column* probe,
-                                               const ma_chunked_column* build, uint32_t cardinality,
-                                               const ma_chunked_column* const* payloads, const uint32_t* sides,
-                                               uint32_t num_payloads, ma_execution, uint64_t* out_rows,
-                                               ma_writable_buffer** out_buffers);
+ * Retain/release are thread-safe. Inherited leases are unusable after fork.
+ * Empty columns have a valid lease with a NULL data pointer and zero bytes. */
 void ma_writable_buffer_retain(ma_writable_buffer*);
 void ma_writable_buffer_release(ma_writable_buffer*);
 /* Both outputs are required, must not overlap and are unchanged on failure. The pointer is valid
  * until the last retained lease is released, even after the caller releases
  * its original context and inputs. Padding beyond bytes must not be accessed. */
 ma_status ma_writable_buffer_data(const ma_writable_buffer*, void** data, uint64_t* bytes);
-
-/* Unique left lookup with one int64 payload aligned by row to build. Returns
- * an unnamed nullable int64 column in probe order. Unmatched rows and null
- * payloads produce nulls. The same full-build uniqueness and null-key rules
- * apply as for ma_chunked_left_lookup_i64. Output is published on success. */
-ma_status ma_chunked_left_gather_i64(ma_context*, const ma_chunked_column* probe,
-                                     const ma_chunked_column* build, const ma_chunked_column* payload,
-                                     ma_execution, ma_column** out);
-
-typedef struct ma_group_sum_options {
-    uint32_t struct_size;
-    uint32_t abi_version;    /* MA_ARROW_ABI_VERSION */
-    uint32_t overflow_mode;  /* ma_overflow_mode */
-    uint32_t flags;          /* zero */
-    uint64_t reserved[2];    /* zero */
-} ma_group_sum_options;
-/* Equal-length int64 inputs, independently chunked. Emit one non-null key
- * and sum in first-observed order, dropping null keys and skipping null
- * values. An observed all-null group sums to zero. CHECKED tests the final
- * mathematical sum for int64 overflow; WRAP returns its low 64 bits. Both
- * output locations must be distinct and are written only on success.
- * Group discovery needs budgeted scratch and can return MA_EOOM before
- * an overflow is known. The GPU supports fewer than 2^32 input rows. */
-ma_status ma_chunked_group_sum_i64(ma_context*, const ma_chunked_column* keys,
-                                   const ma_chunked_column* values, const ma_group_sum_options*,
-                                   ma_execution, ma_column** group_keys, ma_column** sums);
-
-/* Group two categorical code columns and sum signed int32 values without
- * materializing a composite key. The inputs have equal lengths and independent
- * chunk boundaries. Each key uses plain int8, int16 or int32 codes. The
- * payload is plain int32. Each code column must use
- * one consistent dictionary across its chunks. card0 and card1 are positive
- * and their product is at most MA_GROUP_CODES2_MAX_PAIRS. Both routes support
- * fewer than 2^32 rows, so every signed int32 sum fits int64 exactly.
- * A non-null code outside [0, cardinality) is MA_EINVAL, even if its partner
- * is null. Rows with a null key are dropped and null values are skipped.
- * A group with only null values sums to zero. The outputs are the observed
- * code pairs in their input types and first-occurrence order, and their
- * non-null int64 sums.
- * Output locations must be distinct; failure publishes none of them.
- * Unsupported types, cardinalities or row counts return MA_ENOTSUP. */
-#define MA_GROUP_CODES2_MAX_PAIRS 65536u
-ma_status ma_chunked_group_sum_codes2_i32(ma_context*, const ma_chunked_column* key0,
-                                         const ma_chunked_column* key1, const ma_chunked_column* values,
-                                         uint32_t card0, uint32_t card1, ma_execution,
-                                         ma_column** group_key0, ma_column** group_key1, ma_column** sums);
-
-/* Sum int32 values by a single bounded signed int8/int16/int32 code. Emit
- * observed non-null keys in first-appearance order, in the input key width,
- * and their exact int64 sums. Null values contribute zero. Every non-null
- * code must be in [0, cardinality), even beside a null value (MA_EINVAL).
- * Chunks may be independent. Supports 1..256 categories and fewer than 2^32
- * rows. Publish both distinct output locations only on success. */
-#define MA_GROUP_CODE_MAX_GROUPS 256u
-ma_status ma_chunked_group_sum_codes_i32(ma_context*, const ma_chunked_column* keys,
-                                        const ma_chunked_column* values, uint32_t cardinality, ma_execution,
-                                        ma_column** group_keys, ma_column** sums);
-
-/* Return the zero-based uint64 positions of up to two rows per observed key.
- * Groups appear in ascending key order. Within a group, larger values win
- * and ties keep earlier rows. Signed zeros tie, and infinities participate.
- * Skip null keys, null values and NaNs. Every non-null key must be in
- * [0, cardinality), including keys paired with a null or NaN (MA_EINVAL).
- * The independently chunked inputs must have equal lengths, with plain
- * int32 keys and binary64 values. Both routes support fewer than 2^32 rows
- * and cardinality from 1 through MA_GROUP_TOP2_MAX_GROUPS (inclusive).
- * Unsupported types, cardinalities or row counts return MA_ENOTSUP.
- * Scratch is charged to the context budget. Publish the output only on success. */
-#define MA_GROUP_TOP2_MAX_GROUPS 1048576u
-ma_status ma_chunked_group_top2_positions_f64(ma_context*, const ma_chunked_column* keys,
-                                             const ma_chunked_column* values, uint32_t cardinality,
-                                             ma_execution, ma_column** positions);
-
-/* For each observed non-null key, subtract min(min_values) from max(max_values)
- * in int64. Ignore nulls independently in the two value columns. Emit a null
- * difference when either column has no valid value for the group. Outputs are
- * the ascending observed int32 keys and their nullable int64 differences.
- * All three inputs must be plain int32, equally long and independently chunked.
- * A non-null key outside [0, cardinality) returns MA_EINVAL, including rows
- * with two missing values. Both routes support fewer than 2^32 rows and
- * cardinality from 1 through MA_GROUP_MAX_MINUS_MIN_MAX_GROUPS, inclusive.
- * Unsupported types, cardinalities and row counts return MA_ENOTSUP.
- * Scratch is charged to the context. Output locations must be distinct and
- * are written only on success. */
-#define MA_GROUP_MAX_MINUS_MIN_MAX_GROUPS 1048576u
-ma_status ma_chunked_group_max_minus_min_i32(ma_context*, const ma_chunked_column* keys,
-                                            const ma_chunked_column* max_values, const ma_chunked_column* min_values,
-                                            uint32_t cardinality, ma_execution,
-                                            ma_column** group_keys, ma_column** differences);
-
-/* Count valid key rows satisfying the same integer comparison. Only the key
- * column is needed; empty inputs return zero. Output is published on success.
- * The forced GPU route supports fewer than 2^32 rows. */
-ma_status ma_chunked_count_where(ma_context*, const ma_chunked_column* key,
-                                 const ma_predicate_options*, ma_execution, uint64_t* out);
-/* Count multiple predicates on the same key in one pass. predicates points
- * to num_predicates individually versioned options, and out to that many
- * uint64_t slots in the same order. Both arrays may be NULL when the count
- * is zero. Larger batches return MA_ENOTSUP. No counts are written on error. */
-#define MA_COUNT_WHERE_MAX_PREDICATES 1024u
-ma_status ma_chunked_count_where_many(ma_context*, const ma_chunked_column* key,
-                                      const ma_predicate_options* const* predicates, int64_t num_predicates,
-                                      ma_execution, uint64_t* out);
-/* Explicitly coalesce every column into one chunk, reporting each copy. */
-ma_status ma_table_combine(ma_context*, const ma_table*, ma_execution, ma_table** out);
 
 /* Stable sort_indices, pinned to PyArrow 20's comparator. The result is a
  * non-nullable uint64 column of logical row positions; equal keys keep input
@@ -534,6 +389,220 @@ ma_status ma_chunked_dictionary_decode(ma_context*, const ma_chunked_column*, ma
                                        ma_chunked_column** out);
 ma_status ma_table_dictionary_decode(ma_context*, const ma_table*, const int64_t* columns, int64_t num_columns,
                                      ma_execution, ma_table** out);
+
+/* Vectorized column projection and expression filtering over a flat DAG of
+ * expression nodes. Every child index (lhs, rhs, and scalar_bits for IF_ELSE)
+ * must reference an earlier node (< node index), except MA_EXPR_COLUMN where
+ * lhs names an input column in [0, num_columns) and rhs is -1. Unused lhs/rhs
+ * fields must be -1; scalar_bits is zero except on SCALAR_* literal nodes
+ * (SCALAR_BOOL requires 0 or 1) and MA_EXPR_IF_ELSE (where scalar_bits holds
+ * the else-branch node index). Active DAG nodes evaluate eagerly per row; use
+ * MA_OVERFLOW_WRAP when guarding integer division with IF_ELSE or COALESCE.
+ * Output names in ma_table_project must be non-NULL and distinct; root schema
+ * metadata is preserved. Null inputs propagate per row except MA_EXPR_IS_NULL
+ * and MA_EXPR_IS_VALID (always non-null bool), Three-Valued Kleene MA_EXPR_AND
+ * and MA_EXPR_OR, MA_EXPR_IF_ELSE (null when condition or selected branch is
+ * null), and MA_EXPR_COALESCE (first valid operand). Integer arithmetic and
+ * integer casts honor overflow_mode; division by zero returns MA_EINVAL in
+ * CHECKED mode and emits null in WRAP mode. */
+typedef enum ma_expr_op {
+    MA_EXPR_COLUMN = 0,
+    MA_EXPR_SCALAR_INT64 = 1,
+    MA_EXPR_SCALAR_FLOAT64 = 2,
+    MA_EXPR_NEG = 3,
+    MA_EXPR_NOT = 4,
+    MA_EXPR_IS_NULL = 5,
+    MA_EXPR_CAST_INT64 = 6,
+    MA_EXPR_CAST_FLOAT64 = 7,
+    MA_EXPR_ADD = 8,
+    MA_EXPR_SUB = 9,
+    MA_EXPR_MUL = 10,
+    MA_EXPR_DIV = 11,
+    MA_EXPR_EQ = 12,
+    MA_EXPR_NE = 13,
+    MA_EXPR_LT = 14,
+    MA_EXPR_LE = 15,
+    MA_EXPR_GT = 16,
+    MA_EXPR_GE = 17,
+    MA_EXPR_AND = 18,
+    MA_EXPR_OR = 19,
+    MA_EXPR_SCALAR_BOOL = 20,
+    MA_EXPR_IS_VALID = 21,
+    MA_EXPR_CAST_BOOL = 22,
+    MA_EXPR_CAST_INT32 = 23,
+    MA_EXPR_CAST_FLOAT32 = 24,
+    MA_EXPR_IF_ELSE = 25,
+    MA_EXPR_COALESCE = 26
+} ma_expr_op;
+typedef struct ma_expr_node {
+    uint32_t struct_size;
+    uint32_t abi_version; /* MA_ARROW_ABI_VERSION */
+    uint32_t op;          /* ma_expr_op */
+    uint32_t flags;       /* zero */
+    int64_t lhs;          /* input column index or left/condition child node, else -1 */
+    int64_t rhs;          /* right/then child node, else -1 */
+    uint64_t scalar_bits; /* literal bits for SCALAR_* ops, else-node index for IF_ELSE, else zero */
+    uint64_t reserved[2]; /* zero */
+} ma_expr_node;
+typedef struct ma_project_options {
+    uint32_t struct_size;
+    uint32_t abi_version;   /* MA_ARROW_ABI_VERSION */
+    uint32_t overflow_mode; /* ma_overflow_mode */
+    uint32_t flags;         /* zero */
+    uint64_t reserved[2];   /* zero */
+} ma_project_options;
+ma_status ma_table_project(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                           const int64_t* output_nodes, const char* const* output_names,
+                           int64_t num_outputs, const ma_project_options*, ma_execution, ma_table** out);
+/* Filter a table by a Boolean expression node in nodes[predicate_node] without
+ * materializing an intermediate mask column on GPU. Output order, schema,
+ * null_selection rules and per-column chunking match ma_table_filter. */
+ma_status ma_table_filter_expr(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                               int64_t predicate_node, uint32_t null_selection, const ma_project_options*,
+                               ma_execution, ma_table** out);
+/* Count rows where nodes[predicate_node] evaluates to valid true, dropping null
+ * predicate results. Empty tables return zero. */
+ma_status ma_table_count_expr(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                              int64_t predicate_node, const ma_project_options*, ma_execution, uint64_t* out);
+
+/* Shared group/order flags for ma_table_top_k and ma_table_group_aggregate. */
+enum {
+    MA_GROUP_DROP_NULL_KEYS = 1u,
+    MA_TOP_K_DROP_NULL_ORDER = 2u
+};
+
+/* Global (num_group_keys == 0) or grouped (num_group_keys >= 1) stable Top-K
+ * selection ordered by order_keys (at least one). Ties preserve input row
+ * order. When MA_GROUP_DROP_NULL_KEYS is set, rows with any null group key
+ * (or NaN float key under MA_FLOAT_EQUIVALENCE_NUMERIC) are excluded. When
+ * MA_TOP_K_DROP_NULL_ORDER is set, rows with any null order key (or NaN float
+ * order key under MA_FLOAT_EQUIVALENCE_NUMERIC) are excluded before ranking.
+ * When max_cardinality > 0 with a single non-dictionary integer group key,
+ * valid keys must lie in [0, max_cardinality) (else MA_EINVAL). */
+typedef struct ma_top_k_options {
+    uint32_t struct_size;
+    uint32_t abi_version;       /* MA_ARROW_ABI_VERSION */
+    uint32_t group_order;       /* ma_factorize_order */
+    uint32_t null_placement;    /* ma_null_placement */
+    uint32_t float_equivalence; /* ma_float_equivalence */
+    uint32_t flags;             /* subset of MA_GROUP_DROP_NULL_KEYS | MA_TOP_K_DROP_NULL_ORDER */
+    int64_t k;                  /* >= 0 */
+    uint64_t max_cardinality;   /* 0 for unbounded, or explicit [0, max_cardinality) domain */
+    uint64_t reserved[2];       /* zero */
+} ma_top_k_options;
+ma_status ma_table_top_k(ma_context*, const ma_table*, const int64_t* group_keys, int64_t num_group_keys,
+                         const ma_sort_key* order_keys, int64_t num_order_keys,
+                         const ma_top_k_options*, ma_execution, ma_table** out);
+
+/* Grouped (num_keys >= 1) or whole-table (num_keys == 0, emitting 1 row)
+ * relational aggregation. Key columns must be distinct; output columns are the
+ * group keys (preserving field names, dictionary types and field metadata)
+ * followed by num_aggs aggregate columns named by agg_names (all output column
+ * names must be distinct). For MA_AGG_COUNT_ALL, column and aux_column must be
+ * -1; for binary ops (COV_SAMP, CORR, REGR_R2), both column and aux_column name
+ * input columns; for all other ops, column names an input column and aux_column
+ * must be -1. When max_cardinality > 0 with a single non-dictionary integer
+ * key, valid keys must lie in [0, max_cardinality) (else MA_EINVAL). */
+typedef enum ma_agg_op {
+    MA_AGG_COUNT_ALL = 0,
+    MA_AGG_COUNT_VALID = 1,
+    MA_AGG_SUM = 2,
+    MA_AGG_MIN = 3,
+    MA_AGG_MAX = 4,
+    MA_AGG_MEAN = 5,
+    MA_AGG_VAR_SAMP = 6,
+    MA_AGG_STD_SAMP = 7,
+    MA_AGG_MEDIAN = 8,
+    MA_AGG_COV_SAMP = 9,
+    MA_AGG_CORR = 10,
+    MA_AGG_REGR_R2 = 11,
+    MA_AGG_FIRST = 12,
+    MA_AGG_LAST = 13
+} ma_agg_op;
+typedef struct ma_agg_spec {
+    uint32_t struct_size;
+    uint32_t abi_version; /* MA_ARROW_ABI_VERSION */
+    uint32_t op;          /* ma_agg_op */
+    uint32_t flags;       /* zero */
+    int64_t column;       /* input column index, or -1 for COUNT_ALL */
+    int64_t aux_column;   /* second input column index for binary aggs, else -1 */
+    uint64_t reserved[2]; /* zero */
+} ma_agg_spec;
+typedef struct ma_group_aggregate_options {
+    uint32_t struct_size;
+    uint32_t abi_version;       /* MA_ARROW_ABI_VERSION */
+    uint32_t order;             /* ma_factorize_order */
+    uint32_t overflow_mode;     /* ma_overflow_mode */
+    uint32_t float_equivalence; /* ma_float_equivalence */
+    uint32_t flags;             /* 0 or MA_GROUP_DROP_NULL_KEYS */
+    uint64_t max_cardinality;   /* 0 for unbounded, or explicit [0, max_cardinality) domain */
+    uint64_t reserved[2];       /* zero */
+} ma_group_aggregate_options;
+ma_status ma_table_group_aggregate(ma_context*, const ma_table*, const int64_t* keys, int64_t num_keys,
+                                   const ma_agg_spec* aggs, const char* const* agg_names, int64_t num_aggs,
+                                   const ma_group_aggregate_options*, ma_execution, ma_table** out);
+
+/* Relational equi-join indexers, materialized table join, and private writable
+ * join output leases. Key lists must be non-empty, equal-length, distinct per
+ * side, and compatible per key pair. When uniqueness is MA_JOIN_BUILD_UNIQUE,
+ * duplicate active right keys return MA_ENOTSUP. In ma_table_join_indexers:
+ * - SEMI and ANTI return non-null int64 left_indices and right_indices == NULL;
+ * - LEFT with MA_JOIN_BUILD_UNIQUE preserves left row order 1-to-1, setting
+ *   left_indices == NULL and returning int64 right_indices (nullable when
+ *   unmatched rows exist, with -1 stored in unmatched payload slots);
+ * - all other INNER and LEFT joins return both int64 left_indices and
+ *   right_indices (nullable with -1 on unmatched LEFT rows).
+ * In ma_table_join and ma_table_join_writable, SEMI and ANTI emit left's schema
+ * and columns; INNER and LEFT emit all left columns followed by non-key right
+ * columns, applying left_suffix / right_suffix (empty string allowed when no
+ * collision exists) to colliding names; collided names that remain duplicate
+ * return MA_EINVAL. When MA_JOIN_WRITABLE_RIGHT_INDEXER is set (valid only on
+ * ma_table_join_writable with MA_JOIN_LEFT, MA_JOIN_BUILD_UNIQUE and
+ * num_leases == 1; returns MA_EINVAL on ma_table_join and
+ * ma_table_join_indexers), payload columns and suffixes are ignored and
+ * out_leases[0] receives a private int64 right-indexer buffer of left.num_rows
+ * entries (-1 for unmatched rows) without allocating a validity bitmap. */
+typedef enum ma_join_kind {
+    MA_JOIN_INNER = 0,
+    MA_JOIN_LEFT = 1,
+    MA_JOIN_SEMI = 2,
+    MA_JOIN_ANTI = 3
+} ma_join_kind;
+typedef enum ma_join_uniqueness {
+    MA_JOIN_BUILD_ANY = 0,
+    MA_JOIN_BUILD_UNIQUE = 1
+} ma_join_uniqueness;
+typedef enum ma_join_flags {
+    MA_JOIN_WRITABLE_RIGHT_INDEXER = 1u << 0
+} ma_join_flags;
+typedef struct ma_join_options {
+    uint32_t struct_size;
+    uint32_t abi_version;     /* MA_ARROW_ABI_VERSION */
+    uint32_t kind;            /* ma_join_kind */
+    uint32_t null_keys;       /* ma_null_keys */
+    uint32_t uniqueness;      /* ma_join_uniqueness */
+    uint32_t flags;           /* 0 or MA_JOIN_WRITABLE_RIGHT_INDEXER */
+    uint64_t max_output_rows; /* 0 for unbounded, else MA_EOVERFLOW above limit */
+    uint64_t reserved[2];     /* zero */
+} ma_join_options;
+typedef struct ma_join_indexers_result {
+    ma_column* left_indices;
+    ma_column* right_indices;
+    int64_t num_rows;
+} ma_join_indexers_result;
+ma_status ma_table_join_indexers(ma_context*, const ma_table* left, const ma_table* right,
+                                 const int64_t* left_keys, const int64_t* right_keys, int64_t num_keys,
+                                 const ma_join_options*, ma_execution, ma_join_indexers_result* out);
+ma_status ma_table_join(ma_context*, const ma_table* left, const ma_table* right,
+                        const int64_t* left_keys, const int64_t* right_keys, int64_t num_keys,
+                        const char* left_suffix, const char* right_suffix,
+                        const ma_join_options*, ma_execution, ma_table** out);
+ma_status ma_table_join_writable(ma_context*, const ma_table* left, const ma_table* right,
+                                 const int64_t* left_keys, const int64_t* right_keys, int64_t num_keys,
+                                 const char* left_suffix, const char* right_suffix,
+                                 const ma_join_options*, ma_execution,
+                                 struct ArrowSchema* out_schema, ma_writable_buffer** out_leases,
+                                 int64_t num_leases, int64_t* out_num_rows);
 
 #ifdef __cplusplus
 }

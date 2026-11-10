@@ -1,23 +1,57 @@
-"""Experimental, explicit Polars selection via Metal Arrow.
+"""Polars zero-copy bridges, relational operators, IO source, and namespace plugin via Metal Arrow.
 
 ``take``, ``filter`` and ``filter_where`` select rows of numeric Series
 and DataFrames. ``filter_count`` returns the number of rows kept by a Boolean
 mask for any eager Series or DataFrame. ``count_where`` counts matches directly
 from an integer column. Use ``prepare_count_where`` to reuse a key snapshot.
+
+Phase 6 adds zero-copy Arrow PyCapsule bridges (``from_polars``, ``to_polars``),
+relational table operators (``project``, ``with_columns``, ``filter_expr``,
+``count_expr``, ``group_aggregate``, ``join``, ``sort_by``, ``top_k``), the
+Polars lazy IO source ``scan_metal`` with column and slice pushdown, and the
+``df.ma`` / ``s.ma`` / ``lf.ma`` custom Polars namespaces.
 """
 
+from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 import ctypes as c
-from numbers import Integral
+import inspect
+import json
+from numbers import Integral, Real
 import os
+import threading
+import warnings
 from weakref import finalize
 
 import polars as pl
 import pyarrow as pa
 
 import metal_arrow as ma
-from . import _ffi
+from . import _ffi, relational
+from ._aggregate import _group_keys, _parse_aggregates
 from ._context import get_context
 
+__all__ = [
+    "PreparedCountWhere",
+    "count_expr",
+    "count_where",
+    "filter",
+    "filter_count",
+    "filter_expr",
+    "filter_where",
+    "from_polars",
+    "group_aggregate",
+    "join",
+    "prepare_count_where",
+    "project",
+    "register_plugin",
+    "scan_metal",
+    "sort_by",
+    "take",
+    "to_polars",
+    "top_k",
+    "with_columns",
+]
 
 _INTEGER_BITS = {pl.Int8: 8, pl.Int16: 16, pl.Int32: 32, pl.Int64: 64,
                  pl.UInt8: 8, pl.UInt16: 16, pl.UInt32: 32, pl.UInt64: 64}
@@ -25,13 +59,38 @@ _INTEGERS = frozenset(_INTEGER_BITS)
 _NUMERIC = _INTEGERS | frozenset((pl.Float32, pl.Float64))
 _EXECUTIONS = (None, "cpu", "gpu", "auto")
 _COMPARISONS = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5}  # ma_compare_op
+_POLARS_CMP_OPS = {
+    "Eq": ("==", "=="),
+    "NotEq": ("!=", "!="),
+    "Lt": ("<", ">"),
+    "LtEq": ("<=", ">="),
+    "Gt": (">", "<"),
+    "GtEq": (">=", "<="),
+}
+_MISSING = object()
+
+
+def _borrow(context):
+    """Borrow a live native context without serializing concurrent callers."""
+    borrow = getattr(context, "borrow", None)
+    return borrow() if borrow is not None else nullcontext()
+
+
+def _check_execution(execution):
+    if execution not in _EXECUTIONS:
+        raise ValueError("execution must be None, 'cpu', 'gpu' or 'auto'")
 
 
 def _check_input(values, execution):
-    if execution not in _EXECUTIONS:
-        raise ValueError("execution must be None, 'cpu', 'gpu' or 'auto'")
+    _check_execution(execution)
     if not isinstance(values, (pl.Series, pl.DataFrame)):
         raise TypeError("values must be a Polars Series or DataFrame")
+
+
+def _check_dataframe(df, execution):
+    _check_execution(execution)
+    if not isinstance(df, pl.DataFrame):
+        raise TypeError("df must be a Polars DataFrame")
 
 
 def _values(values, execution):
@@ -81,7 +140,7 @@ def _convert(column, selection, op, execution):
     # mutable NumPy buffer, so the residency cache cannot assume it is immutable.
     context = get_context()
     arrow_values = pa.chunked_array(column)
-    with context.lock:
+    with _borrow(context):
         values, _ = context.import_chunked(arrow_values)
         try:
             selector, _ = context.import_chunked(selection)
@@ -108,7 +167,7 @@ def _table_select(columns, selection, op, execution):
     results = []
     if op == "filter_where" and not hasattr(context.lib, "ma_table_filter_where"):
         raise ma.NativeError(_ffi.ENOTSUP, "filter_where requires a library built with integer predicate support")
-    with context.lock:
+    with _borrow(context):
         handles, table, selector, output = [], None, None, None
         try:
             for column in arrow_columns:
@@ -217,7 +276,7 @@ def _count_chunked(column, operation, execution, *options):
     context = get_context()
     native = _count_function(context, operation)
     arrow_column = pa.chunked_array(column)
-    with context.lock:
+    with _borrow(context):
         handle, _ = context.import_chunked(arrow_column)
         try:
             return _native_count(context, native, handle, ma._execution(context, execution), *options)
@@ -294,12 +353,11 @@ def count_where(values, column, op, value, *, execution=None):
 
 
 def _release_prepared_key(context, handle):
-    # A child process must neither touch the parent's GPU nor acquire a lock
-    # that another thread might have held at fork. The native column retains
-    # its own context reference until release, even after Context.close().
+    # A child process must never touch the parent's GPU or release inherited
+    # handles. ma_chunked_release is thread-safe and retains its own context
+    # reference until release, even after Context.close().
     if context.pid == os.getpid():
-        with context.lock:
-            context.release("chunked", handle)
+        context.release("chunked", handle)
 
 
 def _witnessed_buffer(buffer, offset, length, owners):
@@ -375,13 +433,16 @@ class PreparedCountWhere:
         _check_input(values, execution)
         key = _predicate_key(values, column)
         self._dtype = key.dtype
+        self._lock = threading.RLock()
         context = self._context = get_context()
         self._native = _count_function(context, "count_where")
         self._route = ma._execution(context, execution)
         if self._route == _ffi.GPU and not context.metal:
             raise ma.NativeError(_ffi.ENOTSUP, "preparing a GPU count requires a Metal context")
         arrow_key = pa.chunked_array(key)
-        with context.lock:
+        if context.handle is None:
+            raise RuntimeError("cannot prepare a count in a closed context")
+        with _borrow(context):
             if context.handle is None:
                 raise RuntimeError("cannot prepare a count in a closed context")
             self._handle, self._copied_bytes, self._zero_copy_bytes = _import_prepared_key(
@@ -412,34 +473,14 @@ class PreparedCountWhere:
         """Count valid key rows satisfying the given integer comparison."""
         self._check_open()
         options = _predicate_options(self._dtype, op, value)
-        with self._context.lock:
+        with self._lock, _borrow(self._context):
             self._check_open()  # close may have run before the lock was acquired
             return _native_count(self._context, self._native, self._handle, self._route, c.byref(options))
 
-    def count_where_many(self, predicates):
-        """Count up to 1024 (operator, integer) pairs in one pass over this snapshot.
-
-        Return a tuple in input order, including a count for each duplicate.
-        Null keys contribute zero to every count. An empty batch returns ().
-        """
-        self._check_open()
-        native = _count_function(self._context, "count_where_many")
-        options = []
-        for pair in predicates:
-            if len(options) == _ffi.COUNT_WHERE_MAX_PREDICATES:
-                raise ValueError(f"at most {_ffi.COUNT_WHERE_MAX_PREDICATES} predicates are supported per batch")
-            op, value = pair
-            options.append(c.pointer(_predicate_options(self._dtype, op, value)))
-        pointers = (c.POINTER(_ffi.PredicateOptions) * len(options))(*options)
-        counts = (c.c_uint64 * len(options))()
-        with self._context.lock:
-            self._check_open()
-            self._context.check(native(self._context.handle, self._handle, pointers, len(options), self._route, counts))
-        return tuple(counts)
-
     def close(self):
         """Release the native key. Repeated calls are safe."""
-        self._finalizer()
+        with self._lock:
+            self._finalizer()
 
     def __enter__(self):
         self._check_open()
@@ -476,3 +517,845 @@ def prepare_count_where(values, column, *, execution=None, import_mode="snapshot
     """
     return PreparedCountWhere(values, column, execution=execution, import_mode=import_mode,
                               immutable_owner=immutable_owner)
+
+
+# -- Phase 6: Zero-Copy Bridges & Full Relational Operators -------------------
+
+
+class _StreamOnlyView:
+    """Expose only __arrow_c_stream__ so Polars preserves multi-chunk Column layout zero-copy."""
+
+    __slots__ = ("_obj",)
+
+    def __init__(self, obj):
+        self._obj = obj
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        return self._obj.__arrow_c_stream__(requested_schema)
+
+
+def _polars_to_compat_arrow(data):
+    """Export Polars view-backed types (String/Binary/Categorical) as standard Arrow layouts, keeping chunks."""
+    compat = pl.CompatLevel.oldest()
+    if isinstance(data, pl.DataFrame):
+        return data.to_arrow(compat_level=compat)
+    if isinstance(data, pl.Series):
+        chunks = data.get_chunks()
+        if len(chunks) <= 1:
+            return data.to_arrow(compat_level=compat)
+        arrow_chunks = [ch.to_arrow(compat_level=compat) for ch in chunks]
+        return pa.chunked_array(arrow_chunks, type=arrow_chunks[0].type)
+    raise TypeError("data must be a Polars DataFrame or Series")
+
+
+def from_polars(data, *, context=None, execution=None):
+    """Import a Polars DataFrame or Series into a resident Metal Arrow Table or Column."""
+    _check_execution(execution)
+    from ._table import Column, Table, column as _make_column, from_arrow as _table_from_arrow, from_polars as _table_from_polars
+
+    if isinstance(data, (Table, Column)):
+        return data
+    if not isinstance(data, (pl.DataFrame, pl.Series)):
+        raise TypeError("data must be a Polars DataFrame or Series")
+    try:
+        out = _table_from_polars(data, context=context, execution=execution)
+    except ma.NativeError as err:
+        if err.status != _ffi.ENOTSUP:
+            raise
+        arrow_obj = _polars_to_compat_arrow(data)
+        if isinstance(data, pl.Series):
+            return _make_column(arrow_obj, name=data.name or "", context=context, execution=execution)
+        return _table_from_arrow(arrow_obj, context=context, execution=execution)
+    if isinstance(data, pl.Series) and isinstance(out, Column):
+        target_name = data.name or ""
+        if getattr(out, "name", "") != target_name:
+            if hasattr(out, "rename"):
+                out = out.rename(target_name)
+            else:
+                out = _make_column(out, name=target_name, context=context, execution=execution)
+    return out
+
+
+def to_polars(data, *, rechunk=False):
+    """Export a Metal Arrow Table or Column to a Polars DataFrame or Series via Arrow PyCapsules."""
+    from ._table import Column, Table
+
+    if isinstance(data, Table):
+        if getattr(data, "num_columns", 1) == 0:
+            return pl.DataFrame()
+        out = pl.DataFrame(data)
+        return out.rechunk() if rechunk else out
+    if isinstance(data, Column):
+        target_name = getattr(data, "name", "") or ""
+        if getattr(data, "num_chunks", 1) > 1 and not rechunk:
+            out = pl.Series(target_name, _StreamOnlyView(data))
+        else:
+            try:
+                out = pl.Series(target_name, data)
+            except Exception:
+                out = pl.Series(target_name, _StreamOnlyView(data))
+        if out.name != target_name:
+            out = out.rename(target_name)
+        return out.rechunk() if rechunk else out
+    if isinstance(data, pl.DataFrame):
+        return data.rechunk() if rechunk else data
+    if isinstance(data, pl.Series):
+        return data.rechunk() if rechunk else data
+    if isinstance(data, (pa.Table, pa.RecordBatch, pa.Array, pa.ChunkedArray)):
+        return pl.from_arrow(data, rechunk=rechunk)
+    raise TypeError("data must be a Metal Arrow Table or Column")
+
+
+def _run_relational(execution, fn):
+    try:
+        return fn(execution)
+    except ma.NativeError as err:
+        if execution is None and err.status == _ffi.ENOTSUP:
+            return fn("auto")
+        raise
+
+
+def _normalize_expr_mapping(expressions, named_exprs):
+    merged = {}
+    if expressions is not None:
+        if isinstance(expressions, Mapping):
+            merged.update(expressions)
+        elif isinstance(expressions, str):
+            merged[expressions] = expressions
+        elif isinstance(expressions, Sequence):
+            for item in expressions:
+                if isinstance(item, str):
+                    merged[item] = item
+                elif (isinstance(item, relational.Expr) and isinstance(item._ast, tuple)
+                      and len(item._ast) == 2 and item._ast[0] == "col" and isinstance(item._ast[1], str)):
+                    merged[item._ast[1]] = item
+                else:
+                    raise TypeError(f"unsupported positional projection entry {item!r}")
+        else:
+            raise ValueError("expressions must be a mapping or sequence of column expressions")
+    merged.update(named_exprs)
+    if not merged:
+        raise ValueError("expressions must be a non-empty mapping from output names to expressions")
+    if any(not isinstance(k, str) for k in merged):
+        raise TypeError("projected output column names must be strings")
+    return merged
+
+
+def _collect_expr_columns(expr, out_names):
+    if isinstance(expr, relational.Expr):
+        expr = expr._ast
+    if isinstance(expr, str):
+        if expr not in out_names:
+            out_names.append(expr)
+        return
+    if isinstance(expr, (bool, Integral, Real)):
+        return
+    if not isinstance(expr, (tuple, list)) or not expr:
+        raise TypeError(f"unsupported expression node {expr!r}")
+    tag = expr[0]
+    if tag == "col" and len(expr) == 2 and isinstance(expr[1], str):
+        if expr[1] not in out_names:
+            out_names.append(expr[1])
+        return
+    if tag == "lit" and len(expr) == 2:
+        val = expr[1]
+        if isinstance(val, (bool, Integral, Real)) and not isinstance(val, str):
+            return
+        raise TypeError("literal expression requires a bool, int or float scalar")
+    if tag == "if_else" and len(expr) == 4:
+        _collect_expr_columns(expr[1], out_names)
+        _collect_expr_columns(expr[2], out_names)
+        _collect_expr_columns(expr[3], out_names)
+        return
+    if tag == "coalesce" and len(expr) == 3:
+        _collect_expr_columns(expr[1], out_names)
+        _collect_expr_columns(expr[2], out_names)
+        return
+    if isinstance(tag, str) and tag in relational._UNARY_OPS and len(expr) == 2:
+        _collect_expr_columns(expr[1], out_names)
+        return
+    if isinstance(tag, str) and tag in relational._BINARY_OPS and len(expr) == 3:
+        _collect_expr_columns(expr[1], out_names)
+        _collect_expr_columns(expr[2], out_names)
+        return
+    if len(expr) == 3 and isinstance(expr[1], str) and expr[1] in relational._BINARY_OPS:
+        _collect_expr_columns(expr[0], out_names)
+        _collect_expr_columns(expr[2], out_names)
+        return
+    raise ValueError(f"unrecognized expression specification {expr!r}")
+
+
+def _as_ma_expr(predicate):
+    if isinstance(predicate, relational.Expr):
+        return predicate
+    return relational.Expr(relational._unwrap_expr(predicate))
+
+
+def _ensure_columns_exist(df_columns, needed):
+    col_set = set(df_columns)
+    for name in needed:
+        if name not in col_set:
+            raise pl.exceptions.ColumnNotFoundError(name)
+
+
+def _zero_col_table(num_rows):
+    from ._table import Table
+
+    ctx = get_context()
+    with _borrow(ctx):
+        handle = ctx.table_create([], int(num_rows))
+    try:
+        return Table._from_handle(ctx, handle) if hasattr(Table, "_from_handle") else Table(handle, context=ctx)
+    except Exception:
+        ctx.release("table", handle)
+        raise
+
+
+def project(df, expressions=None, *, overflow="checked", execution=None, **named_exprs):
+    """Evaluate a DAG of Metal Arrow expressions over a Polars DataFrame."""
+    _check_dataframe(df, execution)
+    relational._project_options(overflow)
+    expr_map = _normalize_expr_mapping(expressions, named_exprs)
+    ref_cols = []
+    for expr in expr_map.values():
+        _collect_expr_columns(expr, ref_cols)
+    _ensure_columns_exist(df.columns, ref_cols)
+
+    def _exec(mode):
+        if ref_cols:
+            tbl = from_polars(df.select(ref_cols), execution=mode)
+            out_tbl = tbl.project(expr_map, overflow=overflow, execution=mode)
+            return to_polars(out_tbl)
+        if df.width > 0:
+            # Scalar-only projection: pass one light column or zero-col table to preserve df.height.
+            pa_tbl = df.select(df.columns[:1]).to_arrow(compat_level=pl.CompatLevel.oldest())
+            return pl.from_arrow(ma.project(pa_tbl, expr_map, overflow=overflow, execution=mode))
+        empty_pa = pa.Table.from_pydict({}, schema=pa.schema([]))
+        return pl.from_arrow(ma.project(empty_pa, expr_map, overflow=overflow, execution=mode))
+
+    return _run_relational(execution, _exec)
+
+
+def with_columns(df, expressions=None, *, overflow="checked", execution=None, **named_exprs):
+    """Compute new or replacement columns in Metal while preserving unreferenced Polars columns zero-copy."""
+    _check_dataframe(df, execution)
+    computed = project(df, expressions, overflow=overflow, execution=execution, **named_exprs)
+    if df.width == 0:
+        return computed
+    return df.with_columns([computed.get_column(name) for name in computed.columns])
+
+
+def filter_expr(df, predicate, *, null_selection="drop", overflow="checked", execution=None):
+    """Filter a Polars DataFrame by a Boolean Metal Arrow expression."""
+    _check_dataframe(df, execution)
+    if null_selection not in ("drop", "emit_null"):
+        raise ValueError("null_selection must be 'drop' or 'emit_null'")
+    relational._project_options(overflow)
+    pred = _as_ma_expr(predicate)
+    ref_cols = []
+    _collect_expr_columns(pred, ref_cols)
+    _ensure_columns_exist(df.columns, ref_cols)
+
+    def _exec(mode):
+        tbl = from_polars(df, execution=mode)
+        if hasattr(tbl, "filter_expr"):
+            out_tbl = tbl.filter_expr(pred, null_selection=null_selection, overflow=overflow, execution=mode)
+        else:
+            out_tbl = tbl.filter(pred, null_selection=null_selection, overflow=overflow, execution=mode)
+        return to_polars(out_tbl)
+
+    return _run_relational(execution, _exec)
+
+
+def count_expr(df, predicate, *, overflow="checked", execution=None):
+    """Count rows in a Polars DataFrame where a Boolean Metal Arrow expression is valid true."""
+    _check_dataframe(df, execution)
+    relational._project_options(overflow)
+    pred = _as_ma_expr(predicate)
+    ref_cols = []
+    _collect_expr_columns(pred, ref_cols)
+    _ensure_columns_exist(df.columns, ref_cols)
+
+    def _exec(mode):
+        if ref_cols:
+            tbl = from_polars(df.select(ref_cols), execution=mode)
+            sig = inspect.signature(tbl.count)
+            kwargs = {"execution": mode}
+            if "overflow" in sig.parameters:
+                kwargs["overflow"] = overflow
+            elif overflow != "checked":
+                return ma.count_expr(tbl, pred, overflow=overflow, execution=mode)
+            return int(tbl.count(pred, **kwargs))
+        if df.width > 0:
+            pa_tbl = df.select(df.columns[:1]).to_arrow(compat_level=pl.CompatLevel.oldest())
+            return int(ma.count_expr(pa_tbl, pred, overflow=overflow, execution=mode))
+        return 0
+
+    return _run_relational(execution, _exec)
+
+
+def _normalize_aggregates(aggregates, named_aggregates):
+    merged = {}
+    if aggregates is not None:
+        if not isinstance(aggregates, Mapping):
+            raise ValueError("aggregates must map output names to (column, operation) or (x, y, operation) specs")
+        merged.update(aggregates)
+    merged.update(named_aggregates)
+    if not merged:
+        raise ValueError("aggregates must map output names to (column, operation) or (x, y, operation) specs")
+    return merged
+
+
+def group_aggregate(df, by, aggregates=None, *, order="first", drop_null_keys=True,
+                    overflow="checked", float_equivalence="numeric", max_cardinality=0,
+                    execution=None, **named_aggregates):
+    """Grouped or global aggregation on a Polars DataFrame via Metal Arrow."""
+    _check_dataframe(df, execution)
+    agg_map = _normalize_aggregates(aggregates, named_aggregates)
+    keys = _group_keys(by)
+    if by is not None and not keys:
+        raise ValueError("by must contain one or more distinct column names, or None for global aggregation")
+    _, measures, checked_only = _parse_aggregates(keys, agg_map)
+    needed = list(dict.fromkeys((*keys, *measures, *checked_only)))
+    _ensure_columns_exist(df.columns, needed)
+    proj_cols = list(dict.fromkeys((*keys, *measures)))
+
+    def _exec(mode):
+        if proj_cols:
+            tbl = from_polars(df.select(proj_cols), execution=mode)
+            gb_sig = inspect.signature(tbl.groupby)
+            all_opts = {
+                "order": order,
+                "drop_null_keys": drop_null_keys,
+                "overflow": overflow,
+                "float_equivalence": float_equivalence,
+                "max_cardinality": max_cardinality,
+                "execution": mode,
+            }
+            gb_kwargs = {k: v for k, v in all_opts.items() if k in gb_sig.parameters}
+            gb = tbl.groupby(*keys, **gb_kwargs)
+            agg_sig = inspect.signature(gb.agg)
+            agg_kwargs = {k: v for k, v in all_opts.items() if k in agg_sig.parameters}
+            out_tbl = gb.agg(agg_map, **agg_kwargs)
+            return to_polars(out_tbl)
+        # Global COUNT_ALL with no measure columns: preserve exact df.height even on 0-column frames.
+        if df.width > 0:
+            pa_tbl = df.select(df.columns[:1]).to_arrow(compat_level=pl.CompatLevel.oldest())
+        else:
+            pa_tbl = _zero_col_table(df.height)
+        return pl.from_arrow(
+            ma.group_aggregate(
+                pa_tbl, None, agg_map, order=order, drop_null_keys=drop_null_keys,
+                overflow=overflow, float_equivalence=float_equivalence,
+                max_cardinality=max_cardinality, execution=mode,
+            )
+        )
+
+    return _run_relational(execution, _exec)
+
+
+def join(left, right, on, *, right_on=None, how="inner", null_keys="never",
+         uniqueness="any", suffixes=("_x", "_y"), max_output_rows=0, execution=None):
+    """Equi-join two Polars DataFrames (or resident Metal Arrow Tables) via Metal Arrow."""
+    _check_execution(execution)
+    from ._table import Table
+
+    if isinstance(left, pl.LazyFrame):
+        left = left.collect()
+    if isinstance(right, pl.LazyFrame):
+        right = right.collect()
+    if not isinstance(left, (pl.DataFrame, Table)) or not isinstance(right, (pl.DataFrame, Table)):
+        raise TypeError("left and right must be Polars DataFrames or Metal Arrow Tables")
+
+    def _exec(mode):
+        l_tbl = left if isinstance(left, Table) else from_polars(left, execution=mode)
+        r_tbl = right if isinstance(right, Table) else from_polars(right, execution=mode)
+        out_tbl = l_tbl.join(
+            r_tbl,
+            on=on,
+            right_on=right_on,
+            how=how,
+            null_keys=null_keys,
+            uniqueness=uniqueness,
+            suffixes=suffixes,
+            max_output_rows=max_output_rows,
+            execution=mode,
+        )
+        return to_polars(out_tbl)
+
+    return _run_relational(execution, _exec)
+
+
+def _invoke_table_sort(tbl, keys, asc_list, *, nulls_first, execution):
+    sig = inspect.signature(tbl.sort_by)
+    by_arg = keys[0] if len(keys) == 1 else keys
+    asc_arg = asc_list[0] if len(asc_list) == 1 else asc_list
+    kwargs = {"execution": execution}
+    if "ascending" in sig.parameters:
+        kwargs["ascending"] = asc_arg
+    elif "descending" in sig.parameters:
+        kwargs["descending"] = [not a for a in asc_list] if len(asc_list) > 1 else (not asc_list[0])
+    if "nulls_first" in sig.parameters:
+        kwargs["nulls_first"] = nulls_first
+    elif "nulls_last" in sig.parameters:
+        kwargs["nulls_last"] = not nulls_first
+    elif "nulls" in sig.parameters:
+        kwargs["nulls"] = "first" if nulls_first else "last"
+    return tbl.sort_by(by_arg, **kwargs)
+
+
+def sort_by(data, by=None, *, descending=False, nulls_last=True, execution=None):
+    """Stable sort of a Polars DataFrame or Series via Metal Arrow."""
+    _check_execution(execution)
+    if not isinstance(nulls_last, bool):
+        raise TypeError("nulls_last must be a bool")
+
+    if isinstance(data, pl.Series):
+        if by is not None:
+            if not isinstance(by, str):
+                raise TypeError("by must be None or the Series name")
+            if by != data.name:
+                raise pl.exceptions.ColumnNotFoundError(by)
+        if isinstance(descending, bool):
+            desc = descending
+        elif isinstance(descending, (list, tuple)) and len(descending) == 1 and isinstance(descending[0], bool):
+            desc = descending[0]
+        else:
+            raise TypeError("descending must be a bool for Series sort")
+        tmp_name = "__ma_series_sort__"
+        tmp_df = data.to_frame(tmp_name)
+
+        def _exec_series(mode):
+            tbl = from_polars(tmp_df, execution=mode)
+            sorted_tbl = _invoke_table_sort(tbl, [tmp_name], [not desc], nulls_first=not nulls_last, execution=mode)
+            return to_polars(sorted_tbl).get_column(tmp_name).rename(data.name)
+
+        return _run_relational(execution, _exec_series)
+
+    if isinstance(data, pl.DataFrame):
+        if data.width == 0:
+            if by is not None and by != [] and by != ():
+                raise pl.exceptions.ColumnNotFoundError(str(by))
+            return data.clone()
+        if by is None:
+            keys = list(data.columns)
+        elif isinstance(by, str):
+            keys = [by]
+        elif isinstance(by, Sequence):
+            keys = list(by)
+        else:
+            raise TypeError("by must be a column name or sequence of column names")
+        if not keys:
+            raise ValueError("by must specify at least one column")
+        if any(not isinstance(k, str) for k in keys):
+            raise TypeError("sort column names must be strings")
+        _ensure_columns_exist(data.columns, keys)
+
+        if isinstance(descending, bool):
+            asc_list = [not descending] * len(keys)
+        elif isinstance(descending, Sequence) and not isinstance(descending, (str, bytes)):
+            if any(not isinstance(d, bool) for d in descending):
+                raise TypeError("descending entries must be bool")
+            if len(descending) != len(keys):
+                raise ValueError(f"descending length ({len(descending)}) must match by length ({len(keys)})")
+            asc_list = [not d for d in descending]
+        else:
+            raise TypeError("descending must be a bool or sequence of bools")
+
+        def _exec_df(mode):
+            tbl = from_polars(data, execution=mode)
+            sorted_tbl = _invoke_table_sort(tbl, keys, asc_list, nulls_first=not nulls_last, execution=mode)
+            return to_polars(sorted_tbl)
+
+        return _run_relational(execution, _exec_df)
+
+    raise TypeError("data must be a Polars DataFrame or Series")
+
+
+def top_k(df, k, order_by, *, by=None, group_order="first", nulls="last",
+          float_equivalence="numeric", drop_null_keys=True, drop_null_order=True,
+          max_cardinality=0, execution=None):
+    """Select up to k ordered rows globally or per group on a Polars DataFrame."""
+    _check_dataframe(df, execution)
+
+    def _exec(mode):
+        tbl = from_polars(df, execution=mode)
+        out_tbl = tbl.top_k(
+            k,
+            order_by,
+            by=by,
+            group_order=group_order,
+            nulls=nulls,
+            float_equivalence=float_equivalence,
+            drop_null_keys=drop_null_keys,
+            drop_null_order=drop_null_order,
+            max_cardinality=max_cardinality,
+            execution=mode,
+        )
+        return to_polars(out_tbl)
+
+    return _run_relational(execution, _exec)
+
+
+# -- Polars IO Source Plugin (scan_metal) -------------------------------------
+
+
+def _extract_polars_int(node):
+    if not isinstance(node, dict) or "Literal" not in node:
+        return None
+    lit = node["Literal"]
+    if not isinstance(lit, dict):
+        return None
+    if "Dyn" in lit and isinstance(lit["Dyn"], dict) and "Int" in lit["Dyn"]:
+        return int(lit["Dyn"]["Int"])
+    for key in ("Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Int128"):
+        if key in lit and isinstance(lit[key], int):
+            return int(lit[key])
+    return None
+
+
+def _try_parse_int_comparison(predicate, pa_schema):
+    """Parse a simple Polars integer-column scalar comparison (e.g. pl.col('v') > 10) when exact."""
+    try:
+        raw = predicate.meta.serialize(format="json")
+        tree = json.loads(raw)
+    except Exception:
+        return None
+    bin_node = tree.get("BinaryExpr") if isinstance(tree, dict) else None
+    if not isinstance(bin_node, dict):
+        return None
+    op_tag = bin_node.get("op")
+    if op_tag not in _POLARS_CMP_OPS:
+        return None
+    lhs, rhs = bin_node.get("left"), bin_node.get("right")
+    col_name, scalar, cmp_op = None, None, None
+    if isinstance(lhs, dict) and isinstance(lhs.get("Column"), str):
+        val = _extract_polars_int(rhs)
+        if val is not None:
+            col_name, scalar, cmp_op = lhs["Column"], val, _POLARS_CMP_OPS[op_tag][0]
+    elif isinstance(rhs, dict) and isinstance(rhs.get("Column"), str):
+        val = _extract_polars_int(lhs)
+        if val is not None:
+            col_name, scalar, cmp_op = rhs["Column"], val, _POLARS_CMP_OPS[op_tag][1]
+    if col_name is None:
+        return None
+    idx = pa_schema.get_field_index(col_name)
+    if idx < 0:
+        return None
+    dtype = pa_schema.field(idx).type
+    if not pa.types.is_integer(dtype):
+        return None
+    if pa.types.is_signed_integer(dtype):
+        lo, hi = -(1 << (dtype.bit_width - 1)), (1 << (dtype.bit_width - 1)) - 1
+    else:
+        lo, hi = 0, (1 << dtype.bit_width) - 1
+    if not (lo <= scalar <= hi):
+        return None
+    return col_name, cmp_op, scalar
+
+
+def _materialize_dataset_or_table(obj, execution):
+    from ._table import Table, table as _make_table
+
+    if isinstance(obj, Table):
+        return obj
+    if hasattr(obj, "to_table"):
+        sig = inspect.signature(obj.to_table)
+        if "execution" in sig.parameters:
+            return obj.to_table(execution=execution)
+        return obj.to_table()
+    return _make_table(obj, execution=execution)
+
+
+def scan_metal(source, *, execution=None):
+    """Create a Polars LazyFrame backed by a Metal Arrow Table, Dataset, DataFrame, or Arrow Table.
+
+    Pushes column projection (``with_columns``), pre-filter row slicing
+    (``n_rows``), and eligible integer predicates directly into Metal before
+    exporting batches zero-copy into Polars' streaming/lazy engine.
+    """
+    _check_execution(execution)
+    from polars.io.plugins import register_io_source
+    from ._dataset import Dataset
+    from ._table import Table, from_arrow as _table_from_arrow
+
+    if isinstance(source, pl.DataFrame):
+        pl_schema = source.schema
+        base = from_polars(source, execution=execution)
+    elif isinstance(source, pa.Table):
+        pl_schema = pl.DataFrame(pa.Table.from_batches([], schema=source.schema)).schema
+        base = _table_from_arrow(source, execution=execution)
+    elif isinstance(source, (Table, Dataset)):
+        pl_schema = pl.DataFrame(pa.Table.from_batches([], schema=source.schema)).schema
+        base = source
+    else:
+        raise TypeError("source must be a Metal Arrow Table or Dataset, Polars DataFrame, or PyArrow Table")
+
+    def _io_source(with_columns, predicate, n_rows, batch_size):
+        cur = base
+        # 1. Column projection pushdown in Metal / Dataset before materializing unprojected columns.
+        if with_columns is not None:
+            if len(with_columns) == 0:
+                yield pl.DataFrame()
+                return
+            cur = cur.select(*with_columns)
+
+        # 2. Slice pushdown (Polars passes n_rows only for pre-predicate row limits).
+        if n_rows is not None:
+            if hasattr(cur, "head"):
+                cur = cur.head(n_rows)
+            else:
+                cur = _materialize_dataset_or_table(cur, execution).head(n_rows)
+
+        # 3.Predicate pushdown for exact integer comparisons on Dataset/Table, else post-filter batch.
+        pushed_predicate = False
+        if predicate is not None:
+            parsed = _try_parse_int_comparison(predicate, cur.schema)
+            if parsed is not None:
+                col_name, cmp_op, scalar = parsed
+                try:
+                    if isinstance(cur, Dataset):
+                        op_fn = {
+                            "==": lambda e, v: e == v,
+                            "!=": lambda e, v: e != v,
+                            "<": lambda e, v: e < v,
+                            "<=": lambda e, v: e <= v,
+                            ">": lambda e, v: e > v,
+                            ">=": lambda e, v: e >= v,
+                        }[cmp_op]
+                        cur = cur.filter(op_fn(ma.col(col_name), scalar))
+                        pushed_predicate = True
+                    else:
+                        cur = _run_relational(
+                            execution,
+                            lambda mode: cur.filter_where(col_name, cmp_op, scalar, execution=mode),
+                        )
+                        pushed_predicate = True
+                except ma.NativeError:
+                    pushed_predicate = False
+
+        tbl = _materialize_dataset_or_table(cur, execution)
+        batch = to_polars(tbl)
+        if predicate is not None and not pushed_predicate:
+            batch = batch.filter(predicate)
+
+        if batch_size is not None and batch_size > 0 and len(batch) > batch_size:
+            for start in range(0, len(batch), batch_size):
+                yield batch.slice(start, batch_size)
+        else:
+            yield batch
+
+    return register_io_source(_io_source, schema=pl_schema)
+
+
+# -- Polars Custom Namespaces (df.ma, s.ma, lf.ma) ----------------------------
+
+
+class _DataFrameMetalNamespace:
+    """Custom Polars DataFrame namespace registered as ``df.ma``."""
+
+    def __init__(self, df):
+        self._df = df
+
+    def to_metal(self, *, context=None, execution=None):
+        return from_polars(self._df, context=context, execution=execution)
+
+    def project(self, expressions=None, *, overflow="checked", execution=None, **named_exprs):
+        return project(self._df, expressions, overflow=overflow, execution=execution, **named_exprs)
+
+    def with_columns(self, expressions=None, *, overflow="checked", execution=None, **named_exprs):
+        return with_columns(self._df, expressions, overflow=overflow, execution=execution, **named_exprs)
+
+    def filter(self, mask_or_predicate, *, null_selection="drop", overflow="checked", execution=None):
+        if isinstance(mask_or_predicate, relational.Expr):
+            return filter_expr(self._df, mask_or_predicate, null_selection=null_selection,
+                               overflow=overflow, execution=execution)
+        return filter(self._df, mask_or_predicate, execution=execution)
+
+    def filter_expr(self, predicate, *, null_selection="drop", overflow="checked", execution=None):
+        return filter_expr(self._df, predicate, null_selection=null_selection,
+                           overflow=overflow, execution=execution)
+
+    def filter_where(self, column, op, value, *, execution=None):
+        return filter_where(self._df, column, op, value, execution=execution)
+
+    def count_expr(self, predicate, *, overflow="checked", execution=None):
+        return count_expr(self._df, predicate, overflow=overflow, execution=execution)
+
+    def count_where(self, column, op, value, *, execution=None):
+        return count_where(self._df, column, op, value, execution=execution)
+
+    def group_aggregate(self, by, aggregates=None, *, order="first", drop_null_keys=True,
+                        overflow="checked", float_equivalence="numeric", max_cardinality=0,
+                        execution=None, **named_aggregates):
+        return group_aggregate(
+            self._df,
+            by,
+            aggregates,
+            order=order,
+            drop_null_keys=drop_null_keys,
+            overflow=overflow,
+            float_equivalence=float_equivalence,
+            max_cardinality=max_cardinality,
+            execution=execution,
+            **named_aggregates,
+        )
+
+    def join(self, right, on, *, right_on=None, how="inner", null_keys="never",
+             uniqueness="any", suffixes=("_x", "_y"), max_output_rows=0, execution=None):
+        return join(
+            self._df,
+            right,
+            on,
+            right_on=right_on,
+            how=how,
+            null_keys=null_keys,
+            uniqueness=uniqueness,
+            suffixes=suffixes,
+            max_output_rows=max_output_rows,
+            execution=execution,
+        )
+
+    def sort_by(self, by=None, *, descending=False, nulls_last=True, execution=None):
+        return sort_by(self._df, by=by, descending=descending, nulls_last=nulls_last, execution=execution)
+
+    def top_k(self, k, order_by, *, by=None, group_order="first", nulls="last",
+              float_equivalence="numeric", drop_null_keys=True, drop_null_order=True,
+              max_cardinality=0, execution=None):
+        return top_k(
+            self._df,
+            k,
+            order_by,
+            by=by,
+            group_order=group_order,
+            nulls=nulls,
+            float_equivalence=float_equivalence,
+            drop_null_keys=drop_null_keys,
+            drop_null_order=drop_null_order,
+            max_cardinality=max_cardinality,
+            execution=execution,
+        )
+
+    def take(self, indices, *, execution=None):
+        return take(self._df, indices, execution=execution)
+
+
+class _SeriesMetalNamespace:
+    """Custom Polars Series namespace registered as ``s.ma``."""
+
+    def __init__(self, series):
+        self._s = series
+
+    def to_metal(self, *, context=None, execution=None):
+        return from_polars(self._s, context=context, execution=execution)
+
+    def take(self, indices, *, execution=None):
+        return take(self._s, indices, execution=execution)
+
+    def filter(self, mask, *, execution=None):
+        return filter(self._s, mask, execution=execution)
+
+    def filter_where(self, op_or_column, value_or_op, value=_MISSING, *, execution=None):
+        if value is _MISSING:
+            return filter_where(self._s, None, op_or_column, value_or_op, execution=execution)
+        return filter_where(self._s, op_or_column, value_or_op, value, execution=execution)
+
+    def count_where(self, op_or_column, value_or_op, value=_MISSING, *, execution=None):
+        if value is _MISSING:
+            return count_where(self._s, None, op_or_column, value_or_op, execution=execution)
+        return count_where(self._s, op_or_column, value_or_op, value, execution=execution)
+
+    def sort(self, descending=False, *, nulls_last=True, execution=None):
+        return sort_by(self._s, descending=descending, nulls_last=nulls_last, execution=execution)
+
+    def to_dlpack(self, *, metal=False, context=None, execution=None):
+        col = self.to_metal(context=context, execution=execution)
+        if getattr(col, "num_chunks", 1) != 1:
+            col = col.combine_chunks(execution=execution)
+        return col.metal_dlpack() if metal else col
+
+
+class _LazyFrameMetalNamespace:
+    """Custom Polars LazyFrame namespace registered as ``lf.ma``."""
+
+    def __init__(self, lf):
+        self._lf = lf
+
+    def collect_metal(self, *, context=None, execution=None, **collect_kwargs):
+        df = self._lf.collect(**collect_kwargs)
+        return from_polars(df, context=context, execution=execution)
+
+    def group_aggregate(self, by, aggregates=None, *, order="first", drop_null_keys=True,
+                        overflow="checked", float_equivalence="numeric", max_cardinality=0,
+                        execution=None, **named_aggregates):
+        agg_map = _normalize_aggregates(aggregates, named_aggregates)
+        keys = _group_keys(by)
+        if by is not None and not keys:
+            raise ValueError("by must contain one or more distinct column names, or None for global aggregation")
+        _, measures, checked_only = _parse_aggregates(keys, agg_map)
+        needed = list(dict.fromkeys((*keys, *measures, *checked_only)))
+        lf = self._lf.select(needed) if needed else self._lf
+        return group_aggregate(
+            lf.collect(),
+            by,
+            agg_map,
+            order=order,
+            drop_null_keys=drop_null_keys,
+            overflow=overflow,
+            float_equivalence=float_equivalence,
+            max_cardinality=max_cardinality,
+            execution=execution,
+        )
+
+    def join(self, right, on, *, right_on=None, how="inner", null_keys="never",
+             uniqueness="any", suffixes=("_x", "_y"), max_output_rows=0, execution=None):
+        left_df = self._lf.collect()
+        if isinstance(right, pl.LazyFrame):
+            right = right.collect()
+        return join(
+            left_df,
+            right,
+            on,
+            right_on=right_on,
+            how=how,
+            null_keys=null_keys,
+            uniqueness=uniqueness,
+            suffixes=suffixes,
+            max_output_rows=max_output_rows,
+            execution=execution,
+        )
+
+    def top_k(self, k, order_by, *, by=None, group_order="first", nulls="last",
+              float_equivalence="numeric", drop_null_keys=True, drop_null_order=True,
+              max_cardinality=0, execution=None):
+        return top_k(
+            self._lf.collect(),
+            k,
+            order_by,
+            by=by,
+            group_order=group_order,
+            nulls=nulls,
+            float_equivalence=float_equivalence,
+            drop_null_keys=drop_null_keys,
+            drop_null_order=drop_null_order,
+            max_cardinality=max_cardinality,
+            execution=execution,
+        )
+
+
+def register_plugin(name="ma"):
+    """Register Metal Arrow custom namespaces on Polars DataFrame, Series, and LazyFrame."""
+    if not isinstance(name, str) or not name:
+        raise ValueError("plugin namespace name must be a non-empty string")
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r".*overriding existing custom namespace.*",
+            category=UserWarning,
+        )
+        pl.api.register_dataframe_namespace(name)(_DataFrameMetalNamespace)
+        pl.api.register_series_namespace(name)(_SeriesMetalNamespace)
+        pl.api.register_lazyframe_namespace(name)(_LazyFrameMetalNamespace)
+
+
+register_plugin("ma")

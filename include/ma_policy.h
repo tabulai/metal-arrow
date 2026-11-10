@@ -10,4 +10,8 @@ typedef enum ma_overflow_mode {
     MA_OVERFLOW_CHECKED = 0, MA_OVERFLOW_WRAP = 1
 } ma_overflow_mode;
 
+typedef enum ma_null_keys {
+    MA_NULL_KEYS_MATCH = 0, MA_NULL_KEYS_NEVER = 1
+} ma_null_keys;
+
 #endif

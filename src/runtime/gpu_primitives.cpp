@@ -31,11 +31,19 @@ uint64_t bit_offset(const ma_buffer* buffer, ma_context* context, uint64_t bit) 
 }
 BufferPtr allocate(ma_context* context, uint64_t bytes, Fill fill) {
     auto reservation = reserve(context, padded_capacity(bytes, context));
-    return allocate_reserved(context, reservation, bytes, fill);
+    return allocate_reserved(context, reservation, bytes, device_fill(fill));
+}
+BufferPtr scratch(ma_context* context, uint64_t bytes, Fill fill) {
+    return allocate_scratch(context, bytes, device_fill(fill));
 }
 Binding bind_new(const ma_buffer* buffer, ma_context* context) {
-    if (device_view(buffer, context).offset != 0) throw Error(MA_EBACKEND, "new GPU buffer does not start its resource");
-    return bind(buffer, context);
+    const auto view = device_view(buffer, context);
+    if (is_scratch_slice(buffer)) {
+        if (view.offset % 256 != 0) throw Error(MA_EBACKEND, "scratch GPU slice is not 256-byte aligned");
+        return {static_cast<MTL::Buffer*>(view.resource), view.offset, buffer};
+    }
+    if (view.offset != 0) throw Error(MA_EBACKEND, "new GPU buffer does not start its resource");
+    return {static_cast<MTL::Buffer*>(view.resource), 0, buffer};
 }
 uint32_t word(const ma_buffer* buffer, ma_context* context, uint64_t index) {
     uint32_t value;
@@ -68,8 +76,8 @@ void take(ma_context* context, const ma_fixed_width_view& values, const ma_fixed
         params.value_validity_bit = bit_offset(values.validity, context, values.validity_bit_offset);
 
     const uint64_t tiles = groups(rows, MA_GPU_THREADS);
-    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
-    auto null_counts = allocate(context, multiply(tiles, sizeof(uint32_t), "take scratch size overflow"), Fill::unfilled);
+    auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
+    auto null_counts = scratch(context, multiply(tiles, sizeof(uint32_t), "take scratch size overflow"), Fill::unfilled);
     const Binding none = bind_new(flags, context); // stands in for absent optional buffers; never read
     const Binding index_values = bind(indices.values, context);
     const Binding index_validity = indices.validity ? bind(indices.validity, context) : none;
@@ -97,9 +105,9 @@ void take(ma_context* context, const ma_fixed_width_view& values, const ma_fixed
     if (null_count != 0)
         capacity = add(capacity, padded_capacity(validity_bytes, context), "take combined output capacity overflow");
     auto reservation = reserve(context, capacity);
-    auto result_values = allocate_reserved(context, reservation, output_bytes, Fill::unfilled);
+    auto result_values = allocate_reserved(context, reservation, output_bytes, Fill::device_unfilled);
     BufferPtr result_validity;
-    if (null_count != 0) result_validity = allocate_reserved(context, reservation, validity_bytes, Fill::unfilled);
+    if (null_count != 0) result_validity = allocate_reserved(context, reservation, validity_bytes, Fill::device_unfilled);
     {
         Batch batch(context);
         batch.dispatch(kernel("ma_take_gather_w", width).c_str(), params,
@@ -126,9 +134,9 @@ BufferPtr exclusive_scan_u64(ma_context* context, const ma_buffer* values, uint6
     }
     const MAScanParams params{length, element_offset(values, context, byte_offset, sizeof(uint64_t)),
                               groups(length, MA_SCAN_TILE), include_total ? 1u : 0u, 0};
-    auto sums = allocate(context, multiply(params.tiles + 1, sizeof(uint64_t), "scan scratch size overflow"),
-                         Fill::unfilled);
-    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    auto sums = scratch(context, multiply(params.tiles + 1, sizeof(uint64_t), "scan scratch size overflow"),
+                        Fill::unfilled);
+    auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
     const Binding input = bind(values, context);
     {
         Batch batch(context);
@@ -220,8 +228,8 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
     if (count == 0) {
         auto reservation = reserve(context, add(padded_capacity(0, context), padded_capacity(0, context),
                                                 "sort output capacity overflow"));
-        auto sorted_keys = allocate_reserved(context, reservation, 0, Fill::zero);
-        auto sorted_values = allocate_reserved(context, reservation, 0, Fill::zero);
+        auto sorted_keys = allocate_reserved(context, reservation, 0, Fill::device_zero);
+        auto sorted_values = allocate_reserved(context, reservation, 0, Fill::device_zero);
         out = {sorted_keys.release(), sorted_values.release(), 0};
         record_gpu(context, 1, 0, 0, 0);
         return;
@@ -233,8 +241,8 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
                                element_offset(keys.values, context, keys.values_offset, key_width),
                                values ? element_offset(values->values, context, values->values_offset, value_width) : 0,
                                static_cast<uint32_t>(tiles), 0, key_bits, digits, values ? 0u : 1u, 0};
-    auto histogram = allocate(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    auto histogram = scratch(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+    auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
     const Binding input_keys = bind(keys.values, context);
     // Without values the first pass writes source positions and never reads this.
     const Binding input_values = values ? bind(values->values, context) : bind_new(flags, context);
@@ -253,19 +261,19 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
     const MAScanParams scan = radix_offset_scan(tiles);
     BufferPtr offsets, offset_sums, key_scratch, value_scratch;
     if (!passes.empty()) {
-        offsets = allocate(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
-                           Fill::unfilled);
-        offset_sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
-                               Fill::unfilled);
+        offsets = scratch(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
+                          Fill::unfilled);
+        offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+                              Fill::unfilled);
     }
     if (passes.size() > 1) {
-        key_scratch = allocate(context, key_bytes, Fill::unfilled);
-        value_scratch = allocate(context, value_bytes, Fill::unfilled);
+        key_scratch = scratch(context, key_bytes, Fill::unfilled);
+        value_scratch = scratch(context, value_bytes, Fill::unfilled);
     }
     auto reservation = reserve(context, add(padded_capacity(key_bytes, context), padded_capacity(value_bytes, context),
                                             "sort output capacity overflow"));
-    auto sorted_keys = allocate_reserved(context, reservation, key_bytes, Fill::unfilled);
-    auto sorted_values = allocate_reserved(context, reservation, value_bytes, Fill::unfilled);
+    auto sorted_keys = allocate_reserved(context, reservation, key_bytes, Fill::device_unfilled);
+    auto sorted_values = allocate_reserved(context, reservation, value_bytes, Fill::device_unfilled);
     {
         Batch batch(context);
         const Binding output_keys = bind_new(sorted_keys, context), output_values = bind_new(sorted_values, context);
@@ -299,10 +307,10 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
     const uint32_t digits = (key_bits + 7) / 8;
     // With a permutation so far, sort the keys in its order.
     BufferPtr gathered;
-    if (positions) gathered = allocate(context, multiply(count, key_width, "sort scratch size overflow"), Fill::unfilled);
+    if (positions) gathered = scratch(context, multiply(count, key_width, "sort scratch size overflow"), Fill::unfilled);
     const ma_buffer* source = positions ? gathered.get() : keys;
-    auto histogram = allocate(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-    auto flags = allocate(context, sizeof(uint32_t), Fill::zero);
+    auto histogram = scratch(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+    auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
     MARadixParams params{count, 0, 0, static_cast<uint32_t>(tiles), 0, key_bits, digits, positions ? 0u : 1u, 0};
     {
         Batch batch(context);
@@ -324,17 +332,17 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
     if (passes.empty()) return; // every digit shared: the order stands
 
     const MAScanParams scan = radix_offset_scan(tiles);
-    auto offsets = allocate(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
-                            Fill::unfilled);
-    auto offset_sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
-                                Fill::unfilled);
+    auto offsets = scratch(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
+                           Fill::unfilled);
+    auto offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+                               Fill::unfilled);
     const uint64_t key_bytes = multiply(count, key_width, "sort scratch size overflow");
     const uint64_t position_bytes = multiply(count, sizeof(uint64_t), "sort output size overflow");
-    auto final_keys = allocate(context, key_bytes, Fill::unfilled);
+    auto final_keys = scratch(context, key_bytes, Fill::unfilled);
     BufferPtr key_scratch, value_scratch;
     if (passes.size() > 1) {
-        key_scratch = allocate(context, key_bytes, Fill::unfilled);
-        value_scratch = allocate(context, position_bytes, Fill::unfilled);
+        key_scratch = scratch(context, key_bytes, Fill::unfilled);
+        value_scratch = scratch(context, position_bytes, Fill::unfilled);
     }
     auto sorted = allocate(context, position_bytes, Fill::unfilled);
     {
@@ -361,19 +369,19 @@ BufferPtr invert_permutation(ma_context* context, const ma_fixed_width_view& per
     const MAPermuteParams params{count, count,
                                  element_offset(permutation.values, context, permutation.values_offset, width)};
     const uint64_t seen_bytes = multiply(groups(count, 32), sizeof(uint32_t), "inversion scratch size overflow");
-    // Each check initializes both from the host.
-    auto seen = allocate(context, seen_bytes, Fill::unfilled);
-    auto flags = allocate(context, 2 * sizeof(uint32_t), Fill::unfilled);
+    // Each check initializes both on the GPU via blit fills.
+    auto seen = scratch(context, seen_bytes, Fill::unfilled);
+    auto flags = scratch(context, 2 * sizeof(uint32_t), Fill::unfilled);
     const Binding source = bind(permutation.values, context);
     const std::string check = kernel("ma_invert_check_w", width);
     // Returns the error bits and the first out-of-range row among `rows`.
     const auto run_check = [&](uint64_t rows) {
-        const uint32_t initial[2] = {0, UINT32_MAX};
-        std::memcpy(mutable_data(flags.get()), initial, sizeof(initial));
-        std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(seen_bytes));
         MAPermuteParams step = params;
         step.rows = rows;
         Batch batch(context);
+        batch.fill(flags.get(), 0, sizeof(uint32_t), 0x00);
+        batch.fill(flags.get(), sizeof(uint32_t), sizeof(uint32_t), 0xff);
+        batch.fill(seen.get(), 0, seen_bytes, 0x00);
         batch.dispatch(check.c_str(), step, {source, bind_new(seen, context), bind_new(flags, context)},
                        groups(rows, MA_GPU_THREADS));
         batch.commit_and_wait();

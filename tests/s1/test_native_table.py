@@ -23,6 +23,56 @@ class TableInfo(c.Structure):
                 ("num_rows", c.c_int64), ("num_columns", c.c_int64), ("num_ranges", c.c_int64)]
 
 
+class ExprNode(c.Structure):
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
+                ("op", c.c_uint32), ("flags", c.c_uint32),
+                ("lhs", c.c_int64), ("rhs", c.c_int64),
+                ("scalar_bits", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class ProjectOptions(c.Structure):
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
+                ("overflow_mode", c.c_uint32), ("flags", c.c_uint32),
+                ("reserved", c.c_uint64 * 2)]
+
+
+class SortKey(c.Structure):
+    _fields_ = [("column", c.c_int64), ("order", c.c_uint32), ("reserved", c.c_uint32)]
+
+
+class TopKOptions(c.Structure):
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
+                ("group_order", c.c_uint32), ("null_placement", c.c_uint32),
+                ("float_equivalence", c.c_uint32), ("flags", c.c_uint32),
+                ("k", c.c_int64), ("max_cardinality", c.c_uint64),
+                ("reserved", c.c_uint64 * 2)]
+
+
+class AggSpec(c.Structure):
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
+                ("op", c.c_uint32), ("flags", c.c_uint32),
+                ("column", c.c_int64), ("aux_column", c.c_int64),
+                ("reserved", c.c_uint64 * 2)]
+
+
+class GroupAggregateOptions(c.Structure):
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
+                ("order", c.c_uint32), ("overflow_mode", c.c_uint32),
+                ("float_equivalence", c.c_uint32), ("flags", c.c_uint32),
+                ("max_cardinality", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class JoinOptions(c.Structure):
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
+                ("kind", c.c_uint32), ("null_keys", c.c_uint32),
+                ("uniqueness", c.c_uint32), ("flags", c.c_uint32),
+                ("max_output_rows", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class JoinIndexersResult(c.Structure):
+    _fields_ = [("left_indices", c.c_void_p), ("right_indices", c.c_void_p), ("num_rows", c.c_int64)]
+
+
 def rechunk(rng, column):
     """The same rows under new random boundaries; slices keep shared dictionaries."""
     whole = column.combine_chunks() if column.num_chunks != 1 else column.chunk(0)
@@ -79,6 +129,19 @@ class NativeTableCase(NativeSelectionCase):
             "ma_table_take": [v, v, v, c.c_int, p(v)],
             "ma_table_filter": [v, v, v, c.c_uint32, c.c_int, p(v)],
             "ma_table_combine": [v, v, c.c_int, p(v)],
+            "ma_table_project": [v, v, p(ExprNode), c.c_int64, p(c.c_int64), p(c.c_char_p),
+                                 c.c_int64, p(ProjectOptions), c.c_int, p(v)],
+            "ma_table_top_k": [v, v, p(c.c_int64), c.c_int64, p(SortKey), c.c_int64,
+                               p(TopKOptions), c.c_int, p(v)],
+            "ma_table_group_aggregate": [v, v, p(c.c_int64), c.c_int64, p(AggSpec), p(c.c_char_p),
+                                         c.c_int64, p(GroupAggregateOptions), c.c_int, p(v)],
+            "ma_table_join_indexers": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
+                                       p(JoinOptions), c.c_int, p(JoinIndexersResult)],
+            "ma_table_join": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
+                              c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int, p(v)],
+            "ma_table_join_writable": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
+                                       c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int,
+                                       p(ArrowSchema), p(v), c.c_int64, p(c.c_int64)],
         }
         for name, arguments in signatures.items():
             function = getattr(cls.lib, name)
@@ -395,7 +458,8 @@ class NativeTableTests(NativeTableCase):
         self.assertEqual((start.value, length.value), (-1, -1))
         valid = self.native_chunks(pa.chunked_array([[1]], pa.int64()))
         beyond = self.native_chunks(pa.chunked_array([[2]], pa.int64()))
-        self.rejected(lambda out: self.lib.ma_table_take(self.context, handle, valid, GPU, out), ENOTSUP)
+        fixed_list = self.native_table(pa.table({"a": [1, 2], "b": pa.array([[1, 2], [3, 4]], pa.list_(pa.int64(), 2))}))
+        self.rejected(lambda out: self.lib.ma_table_take(self.context, fixed_list, valid, GPU, out), ENOTSUP)
         self.rejected(lambda out: self.lib.ma_table_take(self.context, handle, beyond, CPU, out), EINVAL)
         self.rejected(lambda out: self.lib.ma_table_take(self.context, foreign, valid, CPU, out), EINVAL)
         self.rejected(lambda out: self.lib.ma_table_filter(self.context, handle, valid, DROP, CPU, out), EINVAL)

@@ -35,7 +35,13 @@
 //   Unknown version, flags and reserved fields -> MA_ENOTSUP:
 //   ma_buffer_view             EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   kind ENOTSUP
 //   ma_predicate_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op ENOTSUP; scalar out of range EINVAL
-//   ma_group_sum_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   overflow_mode ENOTSUP
+//   ma_expr_node               EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op ENOTSUP; bad child/scalar EINVAL
+//   ma_project_options         EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   overflow_mode ENOTSUP
+//   ma_top_k_options           EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   group_order, null_placement, float_equivalence
+//                                                                  ENOTSUP; k < 0 EINVAL
+//   ma_agg_spec                EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op ENOTSUP; bad column/aux_column EINVAL
+//   ma_group_aggregate_options EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   order, overflow_mode, float_equivalence ENOTSUP
+//   ma_join_options            EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   kind, null_keys, uniqueness ENOTSUP
 //   ma_fixed_width_view        EINVAL  ENOTSUP  -        ENOTSUP   byte_width outside 1,2,4,8,16 ENOTSUP
 //                                                                  (take indices: EINVAL); a supported width
 //                                                                  the argument refuses EINVAL
@@ -187,6 +193,10 @@ void release(const ma_table_factorize_result& value) {
     ma_column_release(value.codes);
     ma_table_release(value.uniques);
     ma_column_release(value.representatives);
+}
+void release(const ma_join_indexers_result& value) {
+    ma_column_release(value.left_indices);
+    ma_column_release(value.right_indices);
 }
 // Runs call(&output): a successful result is released, a failure must have
 // left the output alone.
@@ -638,23 +648,24 @@ void factorize_options(const Fixtures& f) {
     valid.order = MA_FACTORIZE_FIRST;
     valid.null_policy = MA_FACTORIZE_NULLS_MASK;
     valid.float_equivalence = MA_FLOAT_EQUIVALENCE_BITWISE;
-    // Factorization has no GPU route: forced GPU is refused before the options.
+    // Factorization validates its options before checking GPU capability;
+    // dictionary encode still has no GPU route and refuses forced GPU up front.
     const struct {
         Entry entry;
         bool encodes;
         std::function<ma_status(const T*, M)> call;
     } entries[] = {
-        {{"ma_column_factorize", ctx, true, false}, false,
+        {{"ma_column_factorize", ctx, true, true}, false,
          [&](const T* o, M m) {
              return produce<ma_factorize_result>(
                  [&](ma_factorize_result* out) { return ma_column_factorize(ctx, f.key_column, o, m, out); });
          }},
-        {{"ma_chunked_factorize", ctx, true, false}, false,
+        {{"ma_chunked_factorize", ctx, true, true}, false,
          [&](const T* o, M m) {
              return produce<ma_factorize_result>(
                  [&](ma_factorize_result* out) { return ma_chunked_factorize(ctx, f.chunked, o, m, out); });
          }},
-        {{"ma_table_factorize", ctx, true, false}, false,
+        {{"ma_table_factorize", ctx, true, true}, false,
          [&](const T* o, M m) {
              return produce<ma_table_factorize_result>([&](ma_table_factorize_result* out) {
                  return ma_table_factorize(ctx, f.table, &first, 1, o, m, out);
@@ -713,50 +724,252 @@ void predicate_options(const Fixtures& f) {
         else CHECK(count.untouched());
         return status;
     });
-    predicate_option_probes({"ma_chunked_count_where_many", f.ctx, true, true}, [&](const ma_predicate_options* options, ma_execution mode) {
-        // An invalid second predicate must leave both output slots untouched.
-        const ma_predicate_options first{sizeof(first), MA_ARROW_ABI_VERSION, MA_COMPARE_EQ, 0, 5, {0, 0}};
-        const ma_predicate_options* predicates[] = {&first, options};
-        uint64_t counts[] = {UINT64_MAX, UINT64_MAX};
-        const auto status = ma_chunked_count_where_many(f.ctx, f.chunked, predicates, 2, mode, counts);
-        if (status == MA_OK) CHECK(counts[0] == 1 && counts[1] == 3);
-        else CHECK(counts[0] == UINT64_MAX && counts[1] == UINT64_MAX);
+}
+
+void project_options(const Fixtures& f) {
+    const Entry entry{"ma_table_project", f.ctx, true, true};
+    const ma_expr_node valid_node{sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_COLUMN, 0, 0, -1, 0, {0, 0}};
+    const ma_project_options valid_opts{sizeof(ma_project_options), MA_ARROW_ABI_VERSION, MA_OVERFLOW_CHECKED, 0, {0, 0}};
+    const int64_t out_node = 0;
+    const char* out_name = "out";
+
+    const auto opts_call = [&](const ma_project_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_project(f.ctx, f.table, &valid_node, 1, &out_node, &out_name, 1, opts, mode, out);
+        });
+    };
+    tag_probes(entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, opts_call);
+    changed(entry, "options.flags", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.flags = 1; }, opts_call);
+    changed(entry, "options.reserved[0]", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.reserved[0] = 1; }, opts_call);
+    changed(entry, "options.reserved[1]", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.reserved[1] = 1; }, opts_call);
+    changed(entry, "options.overflow_mode 2", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.overflow_mode = 2; }, opts_call);
+
+    const auto node_call = [&](const ma_expr_node* node, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_project(f.ctx, f.table, node, 1, &out_node, &out_name, 1, &valid_opts, mode, out);
+        });
+    };
+    tag_probes(entry, valid_node, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, node_call);
+    changed(entry, "node.flags", MA_ENOTSUP, valid_node, [](ma_expr_node& v) { v.flags = 1; }, node_call);
+    changed(entry, "node.reserved[0]", MA_ENOTSUP, valid_node, [](ma_expr_node& v) { v.reserved[0] = 1; }, node_call);
+    changed(entry, "node.reserved[1]", MA_ENOTSUP, valid_node, [](ma_expr_node& v) { v.reserved[1] = 1; }, node_call);
+    changed(entry, "node.op 27", MA_ENOTSUP, valid_node, [](ma_expr_node& v) { v.op = 27; }, node_call);
+    changed(entry, "node.rhs != -1 on column", MA_EINVAL, valid_node, [](ma_expr_node& v) { v.rhs = 0; }, node_call);
+    changed(entry, "node.scalar_bits != 0 on column", MA_EINVAL, valid_node, [](ma_expr_node& v) { v.scalar_bits = 1; }, node_call);
+    changed(entry, "scalar_bool > 1", MA_EINVAL, valid_node,
+            [](ma_expr_node& v) {
+                v.op = MA_EXPR_SCALAR_BOOL;
+                v.lhs = -1;
+                v.scalar_bits = 2;
+            },
+            node_call);
+
+    const ma_expr_node bool_nodes[2] = {
+        valid_node,
+        {sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_IS_VALID, 0, 0, -1, 0, {0, 0}},
+    };
+    const Entry filt_entry{"ma_table_filter_expr", f.ctx, true, true};
+    const auto filt_opts_call = [&](const ma_project_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_expr(f.ctx, f.table, bool_nodes, 2, 1, MA_NULL_SELECTION_DROP, opts, mode, out);
+        });
+    };
+    tag_probes(filt_entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, filt_opts_call);
+    changed(filt_entry, "options.flags", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.flags = 1; }, filt_opts_call);
+    changed(filt_entry, "options.reserved[0]", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.reserved[0] = 1; }, filt_opts_call);
+    changed(filt_entry, "options.reserved[1]", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.reserved[1] = 1; }, filt_opts_call);
+    changed(filt_entry, "options.overflow_mode 2", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.overflow_mode = 2; }, filt_opts_call);
+
+    probe(filt_entry, "null_selection 2", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_expr(f.ctx, f.table, bool_nodes, 2, 1, 2u, &valid_opts, mode, out);
+        });
+    });
+    probe(filt_entry, "predicate_node out of range", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_expr(f.ctx, f.table, bool_nodes, 2, 2, MA_NULL_SELECTION_DROP, &valid_opts, mode, out);
+        });
+    });
+    probe(filt_entry, "non-Boolean predicate_node", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_expr(f.ctx, f.table, bool_nodes, 2, 0, MA_NULL_SELECTION_DROP, &valid_opts, mode, out);
+        });
+    });
+
+    const Entry cnt_entry{"ma_table_count_expr", f.ctx, true, true};
+    const auto cnt_opts_call = [&](const ma_project_options* opts, ma_execution mode) {
+        Out<uint64_t> count;
+        const auto status = ma_table_count_expr(f.ctx, f.table, bool_nodes, 2, 1, opts, mode, &count.value);
+        if (status == MA_OK) CHECK(count.value == 3);
+        else CHECK(count.untouched());
         return status;
+    };
+    tag_probes(cnt_entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, cnt_opts_call);
+    changed(cnt_entry, "options.flags", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.flags = 1; }, cnt_opts_call);
+    changed(cnt_entry, "options.reserved[0]", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.reserved[0] = 1; }, cnt_opts_call);
+    changed(cnt_entry, "options.reserved[1]", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.reserved[1] = 1; }, cnt_opts_call);
+    changed(cnt_entry, "options.overflow_mode 2", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.overflow_mode = 2; }, cnt_opts_call);
+    probe(cnt_entry, "non-Boolean predicate_node", MA_EINVAL, [&](ma_execution mode) {
+        Out<uint64_t> count;
+        const auto st = ma_table_count_expr(f.ctx, f.table, bool_nodes, 2, 0, &valid_opts, mode, &count.value);
+        CHECK(count.untouched());
+        return st;
+    });
+    probe(cnt_entry, "negative predicate_node", MA_EINVAL, [&](ma_execution mode) {
+        Out<uint64_t> count;
+        const auto st = ma_table_count_expr(f.ctx, f.table, bool_nodes, 2, -1, &valid_opts, mode, &count.value);
+        CHECK(count.untouched());
+        return st;
     });
 }
 
-void group_sum_options(const Fixtures& f) {
-    using T = ma_group_sum_options;
-    const Entry entry{"ma_chunked_group_sum_i64", f.ctx, true, true};
-    const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_OVERFLOW_CHECKED, 0, {0, 0}};
-    const int64_t data[] = {3, 1, 3};
-    ma_column* column = import_column(f.ctx, "l", data);
-    ArrowSchema schema{};
-    CHECK(ma_column_export_schema(column, &schema) == MA_OK);
-    ma_chunked_column* chunked = nullptr;
-    CHECK(ma_chunked_create(f.ctx, &schema, &column, 1, &chunked) == MA_OK);
-    schema.release(&schema);
-    ma_column_release(column);
-    const auto call = [&](const T* options, ma_execution mode) {
-        Out<ma_column*> keys, sums;
-        auto status = ma_chunked_group_sum_i64(f.ctx, chunked, chunked, options, mode, &keys.value, &sums.value);
-        if (status == MA_OK) {
-            release(keys.value);
-            release(sums.value);
-        } else CHECK(keys.untouched() && sums.untouched());
-        return status;
+void top_k_options(const Fixtures& f) {
+    using T = ma_top_k_options;
+    const Entry entry{"ma_table_top_k", f.ctx, true, true};
+    const int64_t gkey = 0;
+    const ma_sort_key okey{0, MA_SORT_DESCENDING, 0};
+    const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_FACTORIZE_FIRST, MA_NULLS_AT_END,
+                  MA_FLOAT_EQUIVALENCE_NUMERIC, 0, 1, 0, {0, 0}};
+    const auto call = [&](const T* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_top_k(f.ctx, f.table, &gkey, 1, &okey, 1, opts, mode, out);
+        });
     };
     tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
-    changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+    changed(entry, "flags 4", MA_ENOTSUP, valid, [](T& v) { v.flags = 4; }, call);
     changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
     changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
-    changed(entry, "unknown overflow_mode", MA_ENOTSUP, valid, [](T& v) { v.overflow_mode = 2; }, call);
-    probe(entry, "aliased outputs", MA_EINVAL, [&](ma_execution mode) {
-        return produce<ma_column*>([&](ma_column** out) {
-            return ma_chunked_group_sum_i64(f.ctx, chunked, chunked, &valid, mode, out, out);
+    changed(entry, "group_order 2", MA_ENOTSUP, valid, [](T& v) { v.group_order = 2; }, call);
+    changed(entry, "null_placement 2", MA_ENOTSUP, valid, [](T& v) { v.null_placement = 2; }, call);
+    changed(entry, "float_equivalence 2", MA_ENOTSUP, valid, [](T& v) { v.float_equivalence = 2; }, call);
+    changed(entry, "k -1", MA_EINVAL, valid, [](T& v) { v.k = -1; }, call);
+
+    const auto sort_call = [&](const ma_sort_key* sk, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_top_k(f.ctx, f.table, &gkey, 1, sk, 1, &valid, mode, out);
         });
-    });
-    ma_chunked_release(chunked);
+    };
+    changed(entry, "order_key.reserved", MA_EINVAL, okey, [](ma_sort_key& v) { v.reserved = 1; }, sort_call);
+    changed(entry, "order_key.order 2", MA_EINVAL, okey, [](ma_sort_key& v) { v.order = 2; }, sort_call);
+}
+
+void group_aggregate_options(const Fixtures& f) {
+    const Entry entry{"ma_table_group_aggregate", f.ctx, true, true};
+    const int64_t gkey = 0;
+    const ma_agg_spec valid_agg{sizeof(ma_agg_spec), MA_ARROW_ABI_VERSION, MA_AGG_SUM, 0, 0, -1, {0, 0}};
+    const char* agg_name = "sum";
+    const ma_group_aggregate_options valid_opts{sizeof(ma_group_aggregate_options), MA_ARROW_ABI_VERSION,
+                                                MA_FACTORIZE_FIRST, MA_OVERFLOW_CHECKED,
+                                                MA_FLOAT_EQUIVALENCE_NUMERIC, 0, 0, {0, 0}};
+    const auto opts_call = [&](const ma_group_aggregate_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_group_aggregate(f.ctx, f.table, &gkey, 1, &valid_agg, &agg_name, 1, opts, mode, out);
+        });
+    };
+    tag_probes(entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, opts_call);
+    changed(entry, "options.flags 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    changed(entry, "options.reserved[0]", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.reserved[0] = 1; }, opts_call);
+    changed(entry, "options.reserved[1]", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.reserved[1] = 1; }, opts_call);
+    changed(entry, "options.order 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.order = 2; }, opts_call);
+    changed(entry, "options.overflow_mode 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.overflow_mode = 2; }, opts_call);
+    changed(entry, "options.float_equivalence 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.float_equivalence = 2; }, opts_call);
+
+    const auto agg_call = [&](const ma_agg_spec* spec, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_group_aggregate(f.ctx, f.table, &gkey, 1, spec, &agg_name, 1, &valid_opts, mode, out);
+        });
+    };
+    tag_probes(entry, valid_agg, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, agg_call);
+    changed(entry, "agg.flags", MA_ENOTSUP, valid_agg, [](ma_agg_spec& v) { v.flags = 1; }, agg_call);
+    changed(entry, "agg.reserved[0]", MA_ENOTSUP, valid_agg, [](ma_agg_spec& v) { v.reserved[0] = 1; }, agg_call);
+    changed(entry, "agg.reserved[1]", MA_ENOTSUP, valid_agg, [](ma_agg_spec& v) { v.reserved[1] = 1; }, agg_call);
+    changed(entry, "agg.op 14", MA_ENOTSUP, valid_agg, [](ma_agg_spec& v) { v.op = 14; }, agg_call);
+    changed(entry, "agg.aux_column != -1 on unary", MA_EINVAL, valid_agg, [](ma_agg_spec& v) { v.aux_column = 0; }, agg_call);
+}
+
+void join_options(const Fixtures& f) {
+    using T = ma_join_options;
+    const int32_t rvals[] = {5, 7};
+    Producer rprod("i", rvals, 2);
+    rprod.schema.name = "rkey";
+    rprod.schema.flags = 0;
+    ma_column* rcol = nullptr;
+    CHECK(ma_column_import(f.ctx, &rprod.array, &rprod.schema, nullptr, &rcol) == MA_OK);
+    ArrowSchema rfield{};
+    CHECK(ma_column_export_schema(rcol, &rfield) == MA_OK);
+    ma_chunked_column* rchunked = nullptr;
+    CHECK(ma_chunked_create(f.ctx, &rfield, &rcol, 1, &rchunked) == MA_OK);
+    ArrowSchema* rchildren[] = {&rfield};
+    ArrowSchema rroot{};
+    rroot.format = "+s";
+    rroot.n_children = 1;
+    rroot.children = rchildren;
+    rroot.release = [](ArrowSchema* self) { self->release = nullptr; };
+    ma_table* rtable = nullptr;
+    CHECK(ma_table_create(f.ctx, &rroot, &rchunked, 1, 2, &rtable) == MA_OK);
+    rfield.release(&rfield);
+    ma_chunked_release(rchunked);
+    ma_column_release(rcol);
+
+    const int64_t k0 = 0;
+    const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_JOIN_INNER, MA_NULL_KEYS_NEVER,
+                  MA_JOIN_BUILD_UNIQUE, 0, 0, {0, 0}};
+
+    const auto run_suite = [&](const char* name, auto call) {
+        const Entry entry{name, f.ctx, true, true};
+        tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+        changed(entry, "flags 2", MA_ENOTSUP, valid, [](T& v) { v.flags = 2; }, call);
+        changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+        changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+        changed(entry, "kind 4", MA_ENOTSUP, valid, [](T& v) { v.kind = 4; }, call);
+        changed(entry, "null_keys 2", MA_ENOTSUP, valid, [](T& v) { v.null_keys = 2; }, call);
+        changed(entry, "uniqueness 2", MA_ENOTSUP, valid, [](T& v) { v.uniqueness = 2; }, call);
+    };
+
+    const auto call_indexers = [&](const T* opts, ma_execution mode) {
+        return produce<ma_join_indexers_result>([&](ma_join_indexers_result* out) {
+            return ma_table_join_indexers(f.ctx, f.table, rtable, &k0, &k0, 1, opts, mode, out);
+        });
+    };
+    const auto call_join = [&](const T* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_join(f.ctx, f.table, rtable, &k0, &k0, 1, "_l", "_r", opts, mode, out);
+        });
+    };
+    const auto call_writable = [&](const T* opts, ma_execution mode) {
+        Out<ma_writable_buffer*> lease;
+        Out<int64_t> rows;
+        ArrowSchema schema{};
+        const ma_status st = ma_table_join_writable(f.ctx, f.table, rtable, &k0, &k0, 1, "_l", "_r",
+                                                    opts, mode, &schema, &lease.value, 1, &rows.value);
+        if (st == MA_OK) {
+            if (schema.release) schema.release(&schema);
+            ma_writable_buffer_release(lease.value);
+        } else {
+            CHECK(lease.untouched() && rows.untouched() && !schema.release);
+        }
+        return st;
+    };
+
+    run_suite("ma_table_join_indexers", call_indexers);
+    run_suite("ma_table_join", call_join);
+    run_suite("ma_table_join_writable", call_writable);
+
+    const T right_idx_valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_JOIN_LEFT, MA_NULL_KEYS_MATCH,
+                            MA_JOIN_BUILD_UNIQUE, MA_JOIN_WRITABLE_RIGHT_INDEXER, 0, {0, 0}};
+    changed({"ma_table_join_indexers", f.ctx, true, true}, "WRITABLE_RIGHT_INDEXER", MA_EINVAL,
+            right_idx_valid, [](T&) {}, call_indexers);
+    changed({"ma_table_join", f.ctx, true, true}, "WRITABLE_RIGHT_INDEXER", MA_EINVAL,
+            right_idx_valid, [](T&) {}, call_join);
+    const Entry writable_entry{"ma_table_join_writable", f.ctx, true, true};
+    probe(writable_entry, "WRITABLE_RIGHT_INDEXER valid", MA_OK,
+          [&](ma_execution mode) { return call_writable(&right_idx_valid, mode); });
+    changed(writable_entry, "WRITABLE_RIGHT_INDEXER INNER", MA_ENOTSUP, right_idx_valid,
+            [](T& v) { v.kind = MA_JOIN_INNER; }, call_writable);
+    changed(writable_entry, "WRITABLE_RIGHT_INDEXER BUILD_ANY", MA_ENOTSUP, right_idx_valid,
+            [](T& v) { v.uniqueness = MA_JOIN_BUILD_ANY; }, call_writable);
+
+    ma_table_release(rtable);
 }
 
 void sort_keys(const Fixtures& f) {
@@ -830,7 +1043,10 @@ int main(int argc, char** argv) {
         import_options(fixtures);
         factorize_options(fixtures);
         predicate_options(fixtures);
-        group_sum_options(fixtures);
+        project_options(fixtures);
+        top_k_options(fixtures);
+        group_aggregate_options(fixtures);
+        join_options(fixtures);
         sort_keys(fixtures);
         scalar_enums(fixtures);
     }

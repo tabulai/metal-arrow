@@ -1,7 +1,13 @@
+#include "ma/detail/gpu.hpp"
 #include "ma/detail/keys.hpp"
+#include "ma/detail/policy.hpp"
+#include "ma/detail/relational_group.hpp"
 
+#include <array>
+#include <cstring>
 #include <limits>
 #include <numeric>
+#include <optional>
 
 // Factorization and dictionary encoding by sorted grouping. A stable sort by
 // identity records makes equal key tuples contiguous, earliest row first; a
@@ -16,6 +22,11 @@ using cpu::add;
 using cpu::multiply;
 
 constexpr uint64_t missing_code = std::numeric_limits<uint64_t>::max();
+
+void check_execution(ma_execution execution) {
+    if (execution != MA_EXECUTION_CPU && execution != MA_EXECUTION_GPU && execution != MA_EXECUTION_AUTO)
+        throw Error(MA_EINVAL, "invalid execution mode");
+}
 
 ma_factorize_options options_of(const ma_factorize_options* input, bool encoding) {
     ma_factorize_options result{};
@@ -68,18 +79,452 @@ Keys keys_for(const std::vector<const ChunkedView*>& columns, const ma_factorize
 }
 
 struct Factorization {
-    std::unique_ptr<Scratch<uint64_t>> codes;           // per row: code, or missing_code
-    std::unique_ptr<Scratch<uint64_t>> representatives; // per code: first-occurrence row
+    std::unique_ptr<UninitializedScratch<uint64_t>> codes;           // per row: code, or missing_code
+    std::unique_ptr<UninitializedScratch<uint64_t>> representatives; // per code: first-occurrence row
     uint64_t uniques = 0, missing = 0;
 };
-Factorization factorize_rows(ma_context* context, const Keys& keys, uint64_t count, const ma_factorize_options& options) {
+
+inline uint64_t mix64(uint64_t x) noexcept {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ull;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return x;
+}
+
+void sort_and_remap_representatives(ma_context* context, const Keys& keys, uint64_t count,
+                                    Factorization& result) {
+    if (result.uniques <= 1) return;
     const auto classes = classes_for(MA_NULLS_AT_END);
+    auto& codes = *result.codes;
+    auto& representatives = *result.representatives;
+    UninitializedScratch<uint64_t> scratch(context, result.uniques);
+    UninitializedScratch<uint64_t> remap(context, result.uniques);
+    for (auto key = keys.ordering.rbegin(); key != keys.ordering.rend(); ++key)
+        sort_by(context, *key, classes, representatives.data(), scratch.data(), result.uniques, nullptr);
+    for (uint64_t code = 0; code < result.uniques; ++code)
+        remap[codes[representatives[code]]] = code;
+    uint64_t* codes_ptr = codes.data();
+    const uint64_t* remap_ptr = remap.data();
+    parallel::parallel_for(count, 32768, [&](unsigned, uint64_t begin, uint64_t end) {
+        for (uint64_t row = begin; row < end; ++row) {
+            if (codes_ptr[row] != missing_code) codes_ptr[row] = remap_ptr[codes_ptr[row]];
+        }
+    });
+}
+
+struct HashSlot {
+    uint64_t key;
+    uint64_t code;
+};
+
+template<uint64_t Width, bool IsFloat, bool NanMissing>
+void scan_hash_fixed(ma_context* context, const ResolvedRows& resolved, uint64_t count, bool encode_nulls,
+                     uint64_t* codes_ptr, Factorization& result) {
+    constexpr uint64_t kSentinelKey = std::numeric_limits<uint64_t>::max();
+    uint64_t cap = count < 512 ? std::max<uint64_t>(64, std::bit_ceil(count * 2)) : uint64_t{1024};
+    auto slots = std::make_unique<UninitializedScratch<HashSlot>>(context, cap);
+    std::memset(slots->data(), 0xFF, static_cast<size_t>(cap * sizeof(HashSlot)));
+
+    uint64_t reps_cap = std::min<uint64_t>(count, 512);
+    auto reps_buf = std::make_unique<UninitializedScratch<uint64_t>>(context, reps_cap);
+
+    uint64_t uniques = 0, missing = 0, table_entries = 0;
+    uint64_t sentinel_key_code = missing_code;
+    uint64_t null_key_code = missing_code;
+
+    auto push_rep = [&](uint64_t row) -> uint64_t {
+        if (uniques == reps_cap) {
+            const uint64_t next_cap = std::min<uint64_t>(count, std::max<uint64_t>(reps_cap * 2, 64));
+            auto next_reps = std::make_unique<UninitializedScratch<uint64_t>>(context, next_cap);
+            if (uniques)
+                std::memcpy(next_reps->data(), reps_buf->data(), static_cast<size_t>(uniques * sizeof(uint64_t)));
+            reps_buf = std::move(next_reps);
+            reps_cap = next_cap;
+        }
+        const uint64_t assigned = uniques++;
+        (*reps_buf)[assigned] = row;
+        return assigned;
+    };
+
+    auto grow_table = [&]() {
+        const uint64_t next_cap = multiply(cap, 2, "factorize hash capacity overflow");
+        auto next_slots = std::make_unique<UninitializedScratch<HashSlot>>(context, next_cap);
+        HashSlot* dst = next_slots->data();
+        std::memset(dst, 0xFF, static_cast<size_t>(next_cap * sizeof(HashSlot)));
+        const uint64_t next_mask = next_cap - 1;
+        const HashSlot* src = slots->data();
+        for (uint64_t i = 0; i < cap; ++i) {
+            const uint64_t k = src[i].key;
+            if (k == kSentinelKey) continue;
+            uint64_t pos = mix64(k) & next_mask;
+            while (dst[pos].key != kSentinelKey) pos = (pos + 1) & next_mask;
+            dst[pos] = src[i];
+        }
+        slots = std::move(next_slots);
+        cap = next_cap;
+    };
+
+    auto lookup_or_insert = [&](uint64_t val, uint64_t row) -> uint64_t {
+        if (val == kSentinelKey) {
+            if (sentinel_key_code == missing_code) sentinel_key_code = push_rep(row);
+            return sentinel_key_code;
+        }
+        uint64_t mask = cap - 1;
+        HashSlot* table = slots->data();
+        uint64_t pos = mix64(val) & mask;
+        for (;;) {
+            const uint64_t existing = table[pos].key;
+            if (existing == val) return table[pos].code;
+            if (existing == kSentinelKey) break;
+            pos = (pos + 1) & mask;
+        }
+        const uint64_t assigned = push_rep(row);
+        table[pos] = {val, assigned};
+        ++table_entries;
+        if (table_entries * 2 >= cap) grow_table();
+        return assigned;
+    };
+
+    auto handle_missing = [&](uint64_t row) -> uint64_t {
+        if (encode_nulls) {
+            if (null_key_code == missing_code) null_key_code = push_rep(row);
+            return null_key_code;
+        }
+        ++missing;
+        return missing_code;
+    };
+
+    auto extract_value = [&](const uint8_t* ptr, uint64_t& out_val) noexcept -> bool {
+        if constexpr (Width == 2) {
+            uint16_t v;
+            std::memcpy(&v, ptr, 2);
+            out_val = v;
+            return true;
+        } else if constexpr (Width == 4) {
+            uint32_t v;
+            std::memcpy(&v, ptr, 4);
+            if constexpr (IsFloat && NanMissing) {
+                if ((v & 0x7fffffffu) > 0x7f800000u) return false;
+                if (v == 0x80000000u) v = 0;
+            }
+            out_val = v;
+            return true;
+        } else {
+            uint64_t v;
+            std::memcpy(&v, ptr, 8);
+            if constexpr (IsFloat && NanMissing) {
+                if ((v & 0x7fffffffffffffffull) > 0x7ff0000000000000ull) return false;
+                if (v == 0x8000000000000000ull) v = 0;
+            }
+            out_val = v;
+            return true;
+        }
+    };
+
+    for (const auto& c : resolved.chunks()) {
+        const uint64_t len = c.end - c.begin;
+        if (!c.validity) {
+            for (uint64_t i = 0; i < len; ++i) {
+                const uint64_t row = c.begin + i;
+                uint64_t val = 0;
+                if (!extract_value(c.values + i * Width, val)) {
+                    codes_ptr[row] = handle_missing(row);
+                } else {
+                    codes_ptr[row] = lookup_or_insert(val, row);
+                }
+            }
+        } else {
+            for (uint64_t i = 0; i < len; ++i) {
+                const uint64_t row = c.begin + i;
+                if (!cpu::bit(c.validity, i)) {
+                    codes_ptr[row] = handle_missing(row);
+                    continue;
+                }
+                uint64_t val = 0;
+                if (!extract_value(c.values + i * Width, val)) {
+                    codes_ptr[row] = handle_missing(row);
+                } else {
+                    codes_ptr[row] = lookup_or_insert(val, row);
+                }
+            }
+        }
+    }
+
+    slots.reset();
+    result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, uniques);
+    if (uniques)
+        std::memcpy(result.representatives->data(), reps_buf->data(), static_cast<size_t>(uniques * sizeof(uint64_t)));
+    reps_buf.reset();
+    result.uniques = uniques;
+    result.missing = missing;
+}
+
+bool try_factorize_single(ma_context* context, const Keys& keys, uint64_t count,
+                          const ma_factorize_options& options, Factorization& result) {
+    if (keys.identity.size() != 1) return false;
+    const Key& key = keys.identity[0];
+    if (count == 0) {
+        result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, 0);
+        result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, 0);
+        result.uniques = 0;
+        result.missing = 0;
+        return true;
+    }
+    const bool encode_nulls = options.null_policy == MA_FACTORIZE_NULLS_ENCODE;
+    if (key.spec.kind == Kind::Null) {
+        result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, count);
+        uint64_t* codes_ptr = result.codes->data();
+        if (encode_nulls) {
+            parallel::parallel_for(count, 65536, [&](unsigned, uint64_t begin, uint64_t end) {
+                std::memset(codes_ptr + begin, 0, static_cast<size_t>((end - begin) * sizeof(uint64_t)));
+            });
+            result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, 1);
+            (*result.representatives)[0] = 0;
+            result.uniques = 1;
+            result.missing = 0;
+        } else {
+            parallel::parallel_for(count, 65536, [&](unsigned, uint64_t begin, uint64_t end) {
+                std::memset(codes_ptr + begin, 0xFF, static_cast<size_t>((end - begin) * sizeof(uint64_t)));
+            });
+            result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, 0);
+            result.uniques = 0;
+            result.missing = count;
+        }
+        return true;
+    }
+    if (key.spec.kind != Kind::Fixed) return false;
+
+    const uint64_t width = key.spec.width;
+    if (key.spec.transform == Transform::Boolean) {
+        ResolvedRows resolved(context, key.rows);
+        result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, count);
+        uint64_t* codes_ptr = result.codes->data();
+        std::array<int32_t, 3> lut{-1, -1, -1};
+        std::array<uint64_t, 3> reps_buf{};
+        uint64_t uniques = 0, missing = 0;
+        for (const auto& c : resolved.chunks()) {
+            const uint64_t len = c.end - c.begin;
+            if (!c.validity) {
+                for (uint64_t i = 0; i < len; ++i) {
+                    const unsigned b = cpu::bit(c.values, i) ? 1u : 0u;
+                    int32_t code = lut[b];
+                    if (code < 0) {
+                        code = static_cast<int32_t>(uniques);
+                        lut[b] = code;
+                        reps_buf[uniques++] = c.begin + i;
+                    }
+                    codes_ptr[c.begin + i] = static_cast<uint64_t>(code);
+                }
+            } else {
+                for (uint64_t i = 0; i < len; ++i) {
+                    const uint64_t row = c.begin + i;
+                    if (!cpu::bit(c.validity, i)) {
+                        if (encode_nulls) {
+                            int32_t code = lut[2];
+                            if (code < 0) {
+                                code = static_cast<int32_t>(uniques);
+                                lut[2] = code;
+                                reps_buf[uniques++] = row;
+                            }
+                            codes_ptr[row] = static_cast<uint64_t>(code);
+                        } else {
+                            codes_ptr[row] = missing_code;
+                            ++missing;
+                        }
+                        continue;
+                    }
+                    const unsigned b = cpu::bit(c.values, i) ? 1u : 0u;
+                    int32_t code = lut[b];
+                    if (code < 0) {
+                        code = static_cast<int32_t>(uniques);
+                        lut[b] = code;
+                        reps_buf[uniques++] = row;
+                    }
+                    codes_ptr[row] = static_cast<uint64_t>(code);
+                }
+            }
+        }
+        result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, uniques);
+        for (uint64_t i = 0; i < uniques; ++i) (*result.representatives)[i] = reps_buf[i];
+        result.uniques = uniques;
+        result.missing = missing;
+        if (options.order == MA_FACTORIZE_SORTED) sort_and_remap_representatives(context, keys, count, result);
+        return true;
+    }
+
+    if (width == 1) {
+        ResolvedRows resolved(context, key.rows);
+        result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, count);
+        uint64_t* codes_ptr = result.codes->data();
+        std::array<int32_t, 257> lut;
+        lut.fill(-1);
+        std::array<uint64_t, 257> reps_buf{};
+        uint64_t uniques = 0, missing = 0;
+        for (const auto& c : resolved.chunks()) {
+            const uint64_t len = c.end - c.begin;
+            if (!c.validity) {
+                for (uint64_t i = 0; i < len; ++i) {
+                    const unsigned b = c.values[i];
+                    int32_t code = lut[b];
+                    if (code < 0) {
+                        code = static_cast<int32_t>(uniques);
+                        lut[b] = code;
+                        reps_buf[uniques++] = c.begin + i;
+                    }
+                    codes_ptr[c.begin + i] = static_cast<uint64_t>(code);
+                }
+            } else {
+                for (uint64_t i = 0; i < len; ++i) {
+                    const uint64_t row = c.begin + i;
+                    if (!cpu::bit(c.validity, i)) {
+                        if (encode_nulls) {
+                            int32_t code = lut[256];
+                            if (code < 0) {
+                                code = static_cast<int32_t>(uniques);
+                                lut[256] = code;
+                                reps_buf[uniques++] = row;
+                            }
+                            codes_ptr[row] = static_cast<uint64_t>(code);
+                        } else {
+                            codes_ptr[row] = missing_code;
+                            ++missing;
+                        }
+                        continue;
+                    }
+                    const unsigned b = c.values[i];
+                    int32_t code = lut[b];
+                    if (code < 0) {
+                        code = static_cast<int32_t>(uniques);
+                        lut[b] = code;
+                        reps_buf[uniques++] = row;
+                    }
+                    codes_ptr[row] = static_cast<uint64_t>(code);
+                }
+            }
+        }
+        result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, uniques);
+        if (uniques)
+            std::memcpy(result.representatives->data(), reps_buf.data(), static_cast<size_t>(uniques * sizeof(uint64_t)));
+        result.uniques = uniques;
+        result.missing = missing;
+        if (options.order == MA_FACTORIZE_SORTED) sort_and_remap_representatives(context, keys, count, result);
+        return true;
+    }
+
+    if (width != 2 && width != 4 && width != 8) return false;
+
+    ResolvedRows resolved(context, key.rows);
+    if (width == 2 && count >= 16384) {
+        try {
+            result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, count);
+            uint64_t* codes_ptr = result.codes->data();
+            auto lut = std::make_unique<UninitializedScratch<int32_t>>(context, 65536);
+            std::memset(lut->data(), 0xFF, 65536 * sizeof(int32_t));
+            int32_t* lut_ptr = lut->data();
+            auto reps_buf = std::make_unique<UninitializedScratch<uint64_t>>(context, std::min<uint64_t>(count, 65537));
+            uint64_t* reps_ptr = reps_buf->data();
+            int32_t null_code = -1;
+            uint64_t uniques = 0, missing = 0;
+            for (const auto& c : resolved.chunks()) {
+                const uint64_t len = c.end - c.begin;
+                if (!c.validity) {
+                    for (uint64_t i = 0; i < len; ++i) {
+                        uint16_t v;
+                        std::memcpy(&v, c.values + i * 2, 2);
+                        int32_t code = lut_ptr[v];
+                        if (code < 0) {
+                            code = static_cast<int32_t>(uniques);
+                            lut_ptr[v] = code;
+                            reps_ptr[uniques++] = c.begin + i;
+                        }
+                        codes_ptr[c.begin + i] = static_cast<uint64_t>(code);
+                    }
+                } else {
+                    for (uint64_t i = 0; i < len; ++i) {
+                        const uint64_t row = c.begin + i;
+                        if (!cpu::bit(c.validity, i)) {
+                            if (encode_nulls) {
+                                if (null_code < 0) {
+                                    null_code = static_cast<int32_t>(uniques);
+                                    reps_ptr[uniques++] = row;
+                                }
+                                codes_ptr[row] = static_cast<uint64_t>(null_code);
+                            } else {
+                                codes_ptr[row] = missing_code;
+                                ++missing;
+                            }
+                            continue;
+                        }
+                        uint16_t v;
+                        std::memcpy(&v, c.values + i * 2, 2);
+                        int32_t code = lut_ptr[v];
+                        if (code < 0) {
+                            code = static_cast<int32_t>(uniques);
+                            lut_ptr[v] = code;
+                            reps_ptr[uniques++] = row;
+                        }
+                        codes_ptr[row] = static_cast<uint64_t>(code);
+                    }
+                }
+            }
+            lut.reset();
+            result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, uniques);
+            if (uniques)
+                std::memcpy(result.representatives->data(), reps_ptr, static_cast<size_t>(uniques * sizeof(uint64_t)));
+            reps_buf.reset();
+            result.uniques = uniques;
+            result.missing = missing;
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            result = Factorization{};
+            return false;
+        }
+        if (options.order == MA_FACTORIZE_SORTED) sort_and_remap_representatives(context, keys, count, result);
+        return true;
+    }
+
+    try {
+        result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, count);
+        uint64_t* codes_ptr = result.codes->data();
+        const bool is_float = key.spec.transform == Transform::Float;
+        const bool nan_missing = key.floats == FloatMode::NanMissing;
+        if (width == 2) {
+            scan_hash_fixed<2, false, false>(context, resolved, count, encode_nulls, codes_ptr, result);
+        } else if (width == 4) {
+            if (is_float && nan_missing)
+                scan_hash_fixed<4, true, true>(context, resolved, count, encode_nulls, codes_ptr, result);
+            else
+                scan_hash_fixed<4, false, false>(context, resolved, count, encode_nulls, codes_ptr, result);
+        } else {
+            if (is_float && nan_missing)
+                scan_hash_fixed<8, true, true>(context, resolved, count, encode_nulls, codes_ptr, result);
+            else
+                scan_hash_fixed<8, false, false>(context, resolved, count, encode_nulls, codes_ptr, result);
+        }
+    } catch (const Error& err) {
+        if (err.status != MA_EOOM) throw;
+        result = Factorization{};
+        return false;
+    }
+    if (options.order == MA_FACTORIZE_SORTED) sort_and_remap_representatives(context, keys, count, result);
+    return true;
+}
+
+Factorization factorize_rows(ma_context* context, const Keys& keys, uint64_t count, const ma_factorize_options& options) {
     Factorization result;
-    result.codes = std::make_unique<Scratch<uint64_t>>(context, count);
+    if (try_factorize_single(context, keys, count, options, result)) return result;
+
+    const auto classes = classes_for(MA_NULLS_AT_END);
+    result.codes = std::make_unique<UninitializedScratch<uint64_t>>(context, count);
     auto& codes = *result.codes;
     {
-        Scratch<uint64_t> permutation(context, count), scratch(context, count);
-        std::iota(permutation.data(), permutation.data() + count, uint64_t{0});
+        UninitializedScratch<uint64_t> permutation(context, count), scratch(context, count);
+        uint64_t* perm_ptr = permutation.data();
+        parallel::parallel_for(count, 32768, [&](unsigned, uint64_t begin, uint64_t end) {
+            std::iota(perm_ptr + begin, perm_ptr + end, begin);
+        });
         for (auto key = keys.identity.rbegin(); key != keys.identity.rend(); ++key)
             sort_by(context, *key, classes, permutation.data(), scratch.data(), count, nullptr);
         Scratch<uint8_t> starts(context, count);
@@ -101,10 +546,11 @@ Factorization factorize_rows(ma_context* context, const Keys& keys, uint64_t cou
             codes[row] = result.uniques - 1;
         }
     }
-    result.representatives = std::make_unique<Scratch<uint64_t>>(context, result.uniques);
+    result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, result.uniques);
     auto& representatives = *result.representatives;
-    Scratch<uint64_t> remap(context, result.uniques);
-    std::fill(remap.data(), remap.data() + result.uniques, missing_code);
+    UninitializedScratch<uint64_t> remap(context, result.uniques);
+    if (result.uniques)
+        std::memset(remap.data(), 0xFF, static_cast<size_t>(result.uniques * sizeof(uint64_t)));
     // Scanning rows in order meets every group first at its earliest row.
     uint64_t next = 0;
     for (uint64_t row = 0; row < count; ++row) {
@@ -115,13 +561,18 @@ Factorization factorize_rows(ma_context* context, const Keys& keys, uint64_t cou
     }
     if (options.order == MA_FACTORIZE_SORTED) {
         // A stable comparator sort of first-occurrence representatives: ties keep that order.
-        Scratch<uint64_t> scratch(context, result.uniques);
+        UninitializedScratch<uint64_t> scratch(context, result.uniques);
         for (auto key = keys.ordering.rbegin(); key != keys.ordering.rend(); ++key)
             sort_by(context, *key, classes, representatives.data(), scratch.data(), result.uniques, nullptr);
         for (uint64_t code = 0; code < result.uniques; ++code) remap[codes[representatives[code]]] = code;
     }
-    for (uint64_t row = 0; row < count; ++row)
-        if (codes[row] != missing_code) codes[row] = remap[codes[row]];
+    uint64_t* codes_ptr = codes.data();
+    const uint64_t* remap_ptr = remap.data();
+    parallel::parallel_for(count, 32768, [&](unsigned, uint64_t begin, uint64_t end) {
+        for (uint64_t row = begin; row < end; ++row) {
+            if (codes_ptr[row] != missing_code) codes_ptr[row] = remap_ptr[codes_ptr[row]];
+        }
+    });
     return result;
 }
 
@@ -135,19 +586,39 @@ std::shared_ptr<const ArrayData> codes_array(ma_context* context, const Factoriz
     if (validity_bytes) capacity = add(capacity, padded_capacity(validity_bytes, context), "code capacity overflow");
     auto reservation = reserve(context, capacity);
     BufferPtr values, validity;
-    if (bytes) values = allocate_reserved(context, reservation, bytes);
-    if (validity_bytes) validity = allocate_reserved(context, reservation, validity_bytes);
-    for (uint64_t row = 0; row < count; ++row) {
-        const uint64_t code = (*factors.codes)[row];
-        if (code == missing_code) {
-            if (null_policy == MA_FACTORIZE_NULLS_SENTINEL) {
-                const int64_t sentinel = -1;
-                std::memcpy(mutable_data(values.get()) + row * 8, &sentinel, 8);
-            }
-            continue;
+    if (bytes) values = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+    if (validity_bytes) validity = allocate_reserved(context, reservation, validity_bytes, Fill::unfilled);
+    if (count > 0) {
+        uint8_t* val_ptr = mutable_data(values.get());
+        uint8_t* valid_ptr = validity ? mutable_data(validity.get()) : nullptr;
+        const uint64_t* src_codes = factors.codes->data();
+        const int64_t missing_fill = null_policy == MA_FACTORIZE_NULLS_SENTINEL ? int64_t{-1} : int64_t{0};
+        if (!factors.missing) {
+            parallel::parallel_for(count, 65536, [&](unsigned, uint64_t begin, uint64_t end) {
+                std::memcpy(val_ptr + begin * 8, src_codes + begin,
+                            static_cast<size_t>((end - begin) * sizeof(uint64_t)));
+            });
+        } else {
+            parallel::parallel_ranges(count, 32768, 64, [&](unsigned, uint64_t begin, uint64_t end) {
+                for (uint64_t base = begin; base < end; base += 64) {
+                    const auto block = static_cast<unsigned>(std::min<uint64_t>(64, end - base));
+                    uint64_t valid_word = 0;
+                    for (unsigned lane = 0; lane < block; ++lane) {
+                        const uint64_t code = src_codes[base + lane];
+                        if (code == missing_code) {
+                            std::memcpy(val_ptr + (base + lane) * 8, &missing_fill, 8);
+                        } else {
+                            std::memcpy(val_ptr + (base + lane) * 8, &code, 8);
+                            valid_word |= uint64_t{1} << lane;
+                        }
+                    }
+                    if (valid_ptr) {
+                        const size_t nbytes = block == 64 ? 8u : static_cast<size_t>((block + 7) / 8);
+                        std::memcpy(valid_ptr + (base / 64) * 8, &valid_word, nbytes);
+                    }
+                }
+            });
         }
-        std::memcpy(mutable_data(values.get()) + row * 8, &code, 8);
-        if (validity) cpu::set_bit(mutable_data(validity.get()), row);
     }
     Schema type;
     type.format = "l";
@@ -155,12 +626,13 @@ std::shared_ptr<const ArrayData> codes_array(ma_context* context, const Factoriz
     return result_array(context, result_schema(type, null_policy == MA_FACTORIZE_NULLS_MASK ? ARROW_FLAG_NULLABLE : 0),
                         count, masked ? factors.missing : 0, std::move(validity), std::move(values));
 }
-std::shared_ptr<const ArrayData> positions_array(ma_context* context, const Scratch<uint64_t>& rows, uint64_t count) {
+std::shared_ptr<const ArrayData> positions_array(ma_context* context, const UninitializedScratch<uint64_t>& rows,
+                                                 uint64_t count) {
     const uint64_t bytes = multiply(count, sizeof(uint64_t), "position output size overflow");
     BufferPtr values;
     if (bytes) {
         auto reservation = reserve(context, padded_capacity(bytes, context));
-        values = allocate_reserved(context, reservation, bytes);
+        values = allocate_reserved(context, reservation, bytes, Fill::unfilled);
         std::memcpy(mutable_data(values.get()), rows.data(), static_cast<size_t>(bytes));
     }
     Schema type;
@@ -174,9 +646,8 @@ struct Factorized {
     std::shared_ptr<const ArrayData> positions;
     uint64_t uniques;
 };
-Factorized factorize(ma_context* context, const std::vector<const ChunkedView*>& columns, uint64_t count,
-                     const ma_factorize_options& options) {
-    const auto keys = keys_for(columns, options);
+Factorized factorize_with_keys(ma_context* context, const Keys& keys, uint64_t count,
+                               const ma_factorize_options& options) {
     const auto factors = factorize_rows(context, keys, count, options);
     Factorized result;
     result.codes = make_column(context, codes_array(context, factors, count, options.null_policy));
@@ -247,22 +718,47 @@ void check_encodable(const Schema& schema, const ma_factorize_options& options) 
 std::shared_ptr<const ArrayData> indices_chunk(ma_context* context, const std::shared_ptr<const Schema>& schema,
                                                const Factorization& factors, uint64_t begin, uint64_t length,
                                                const std::shared_ptr<const ArrayData>& dictionary) {
+    const uint64_t* src_codes = factors.codes->data() + begin;
     uint64_t nulls = 0;
-    for (uint64_t row = begin; row < begin + length; ++row) nulls += (*factors.codes)[row] == missing_code;
+    if (factors.missing) {
+        std::array<uint64_t, parallel::max_lanes> partials{};
+        const unsigned lanes = parallel::parallel_for(length, 65536, [&](unsigned lane, uint64_t b, uint64_t e) {
+            uint64_t local_nulls = 0;
+            for (uint64_t i = b; i < e; ++i) local_nulls += src_codes[i] == missing_code;
+            partials[lane] = local_nulls;
+        });
+        for (unsigned lane = 0; lane < lanes; ++lane) nulls += partials[lane];
+    }
     const uint64_t bytes = multiply(length, sizeof(int32_t), "index output size overflow");
     const uint64_t validity_bytes = nulls ? cpu::bitmap_bytes(length) : 0;
     uint64_t capacity = bytes ? padded_capacity(bytes, context) : 0;
     if (validity_bytes) capacity = add(capacity, padded_capacity(validity_bytes, context), "index capacity overflow");
     auto reservation = reserve(context, capacity);
     BufferPtr values, validity;
-    if (bytes) values = allocate_reserved(context, reservation, bytes);
-    if (validity_bytes) validity = allocate_reserved(context, reservation, validity_bytes);
-    for (uint64_t row = 0; row < length; ++row) {
-        const uint64_t code = (*factors.codes)[begin + row];
-        if (code == missing_code) continue;
-        const auto index = static_cast<int32_t>(code);
-        std::memcpy(mutable_data(values.get()) + row * 4, &index, 4);
-        if (validity) cpu::set_bit(mutable_data(validity.get()), row);
+    if (bytes) values = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+    if (validity_bytes) validity = allocate_reserved(context, reservation, validity_bytes, Fill::unfilled);
+    if (length > 0) {
+        uint8_t* val_ptr = mutable_data(values.get());
+        uint8_t* valid_ptr = validity ? mutable_data(validity.get()) : nullptr;
+        parallel::parallel_ranges(length, 32768, 64, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t base = b; base < e; base += 64) {
+                const auto block = static_cast<unsigned>(std::min<uint64_t>(64, e - base));
+                uint64_t valid_word = 0;
+                for (unsigned lane = 0; lane < block; ++lane) {
+                    const uint64_t code = src_codes[base + lane];
+                    int32_t index = 0;
+                    if (code != missing_code) {
+                        index = static_cast<int32_t>(code);
+                        valid_word |= uint64_t{1} << lane;
+                    }
+                    std::memcpy(val_ptr + (base + lane) * 4, &index, 4);
+                }
+                if (valid_ptr) {
+                    const size_t nbytes = block == 64 ? 8u : static_cast<size_t>((block + 7) / 8);
+                    std::memcpy(valid_ptr + (base / 64) * 8, &valid_word, nbytes);
+                }
+            }
+        });
     }
     auto result = std::make_shared<ArrayData>();
     result->schema = schema;
@@ -358,10 +854,30 @@ ma_status ma_column_factorize(ma_context* context, const ma_column* column, cons
                               ma_execution execution, ma_factorize_result* out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "factorize output pointer is null");
-        cpu::require_cpu(execution);
+        check_execution(execution);
         const auto settings = options_of(options, false);
         const OneChunk source(column_data(column, context));
-        auto result = factorize(context, {&source.view}, static_cast<uint64_t>(source.offsets[1]), settings);
+        const auto count = static_cast<uint64_t>(source.offsets[1]);
+        const auto parsed_keys = keys_for({&source.view}, settings);
+        policy::Workload workload{policy::OpKind::Factorize, count, 0, 1};
+        policy::inspect_array(*source.chunks[0], workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                GpuOperationScope gpu_scope(context, true);
+                auto result = gpu::factorize_table(context, {&source.view}, count, settings);
+                const OneChunk rep_one(result.positions);
+                auto taken = gpu::take(context, {source.view}, count, rep_one.view, false);
+                flush_async_gpu(context);
+                auto uniques = make_column(context, std::move(taken[0][0]));
+                *out = {result.codes.release(), uniques.release(), result.representatives.release(),
+                        static_cast<int64_t>(result.uniques)};
+                gpu_scope.complete();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+        auto result = factorize_with_keys(context, parsed_keys, count, settings);
         auto uniques = make_column(context, take_rows(context, source.view, *result.positions, source.view.schema, false));
         *out = {result.codes.release(), uniques.release(), result.representatives.release(),
                 static_cast<int64_t>(result.uniques)};
@@ -371,10 +887,30 @@ ma_status ma_chunked_factorize(ma_context* context, const ma_chunked_column* col
                                ma_execution execution, ma_factorize_result* out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "factorize output pointer is null");
-        cpu::require_cpu(execution);
+        check_execution(execution);
         const auto settings = options_of(options, false);
         const auto source = chunked_data(column, context);
-        auto result = factorize(context, {&source}, rows_of(source).length(), settings);
+        const auto count = rows_of(source).length();
+        const auto parsed_keys = keys_for({&source}, settings);
+        policy::Workload workload{policy::OpKind::Factorize, count, 0, 1};
+        policy::inspect_chunked(source, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                GpuOperationScope gpu_scope(context, true);
+                auto result = gpu::factorize_table(context, {&source}, count, settings);
+                const OneChunk rep_one(result.positions);
+                auto taken = gpu::take(context, {source}, count, rep_one.view, false);
+                flush_async_gpu(context);
+                auto uniques = make_column(context, std::move(taken[0][0]));
+                *out = {result.codes.release(), uniques.release(), result.representatives.release(),
+                        static_cast<int64_t>(result.uniques)};
+                gpu_scope.complete();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+        auto result = factorize_with_keys(context, parsed_keys, count, settings);
         auto uniques = make_column(context, take_rows(context, source, *result.positions, source.schema, false));
         *out = {result.codes.release(), uniques.release(), result.representatives.release(),
                 static_cast<int64_t>(result.uniques)};
@@ -384,13 +920,47 @@ ma_status ma_table_factorize(ma_context* context, const ma_table* table, const i
                              const ma_factorize_options* options, ma_execution execution, ma_table_factorize_result* out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "factorize output pointer is null");
-        cpu::require_cpu(execution);
+        check_execution(execution);
         const auto settings = options_of(options, false);
         const auto source = table_data(table, context);
         const auto listed = column_list(source, columns, num_columns);
         std::vector<const ChunkedView*> keys;
+        keys.reserve(listed.size());
         for (const auto index : listed) keys.push_back(&source.columns[index]);
-        auto result = factorize(context, keys, static_cast<uint64_t>(source.rows), settings);
+        const auto count = static_cast<uint64_t>(source.rows);
+        const auto parsed_keys = keys_for(keys, settings);
+        policy::Workload workload{policy::OpKind::Factorize, count, 0, static_cast<uint32_t>(keys.size())};
+        for (const auto* key : keys) policy::inspect_chunked(*key, workload);
+        if (policy::resolve_execution(context, execution, workload)) {
+            try {
+                GpuOperationScope gpu_scope(context, true);
+                auto result = gpu::factorize_table(context, keys, count, settings);
+                std::vector<ChunkedView> key_views;
+                key_views.reserve(keys.size());
+                for (const auto* key : keys) key_views.push_back(*key);
+                const OneChunk rep_one(result.positions);
+                auto taken = gpu::take(context, key_views, count, rep_one.view, false);
+                flush_async_gpu(context);
+                auto root = std::make_shared<Schema>();
+                root->format = "+s";
+                root->layout = {LayoutKind::Struct};
+                std::vector<ChunkedPtr> uniques;
+                uniques.reserve(keys.size());
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    root->children.push_back(keys[i]->schema);
+                    uniques.push_back(make_chunked(context, keys[i]->schema, {std::move(taken[i][0])}));
+                }
+                auto unique_table = make_table(context, std::move(root), std::move(uniques),
+                                               static_cast<int64_t>(result.uniques), {});
+                *out = {result.codes.release(), unique_table.release(), result.representatives.release(),
+                        static_cast<int64_t>(result.uniques)};
+                gpu_scope.complete();
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+        auto result = factorize_with_keys(context, parsed_keys, count, settings);
         auto root = std::make_shared<Schema>();
         root->format = "+s";
         root->layout = {LayoutKind::Struct};

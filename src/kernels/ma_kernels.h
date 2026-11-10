@@ -15,11 +15,13 @@
 typedef ulong ma_u64;
 typedef uint ma_u32;
 typedef device const uchar* ma_address; // a Metal 3 GPU address written by the host
+typedef device uchar* ma_mutable_address;
 #else
 #include <cstdint>
 typedef uint64_t ma_u64;
 typedef uint32_t ma_u32;
 typedef uint64_t ma_address;
+typedef uint64_t ma_mutable_address;
 #endif
 
 // Every kernel runs 256-thread threadgroups of eight 32-lane SIMD groups. The
@@ -329,27 +331,79 @@ struct MAPredicateCountParams {
     ma_u32 reserved;
 };
 
-// Fused small-batch comparison. Bindings: 1 chunk table, 2 zeroed counts.
-// Chunk table offsets and work.words are measured in MA_COUNT_SIMD_ROWS tiles.
-#define MA_INLINE_PREDICATES 8u
-#define MA_COUNT_LANE_ROWS 8u
-#define MA_COUNT_SIMD_ROWS (MA_GPU_SIMD_WIDTH * MA_COUNT_LANE_ROWS)
-struct MAInlinePredicateParams {
-    MAFilterCountParams work;
-    ma_u64 scalars[MA_INLINE_PREDICATES];
-    ma_u32 equality; // bit i selects ==, otherwise <=; the host handles complements
-    ma_u32 count;
+// Vectorized projection node evaluation over MAChunk tables.
+// Bindings: 1 lhs chunk table, 2 rhs chunk table, 3 out values (or bool words),
+// 4 out validity bytes, 5 atomic uint[2] {error_flags, null_count}.
+struct MAProjectParams {
+    ma_u64 rows;
+    ma_u64 scalar_bits;
+    ma_u32 op;
+    ma_u32 lhs_chunks;
+    ma_u32 rhs_chunks;
+    ma_u32 lhs_type;
+    ma_u32 rhs_type;
+    ma_u32 out_type;
+    ma_u32 overflow_mode;
+    ma_u32 reserved;
 };
 
-// Larger batches partition valid keys into 2 * distinct + 1 disjoint bins:
-// the gaps between sorted thresholds and the equalities at those thresholds.
-// Bindings: 1 chunk table, 2 sorted normalized ulong thresholds, 3 zeroed bins.
-#define MA_PREDICATE_MAX_THRESHOLDS 1024u
-struct MAPredicateBinsParams {
-    MAFilterCountParams work;
-    ma_u64 flip; // flip the high bit after widening signed keys
-    ma_u32 distinct;
-    ma_u32 first_step; // largest power of two <= distinct
+// Descriptor-driven filter null counting over arbitrary column counts and
+// multi-chunk inputs. Bindings: 1 mask chunk table, 2 selected words,
+// 3 MAFilterNullColumn descriptors, 4 tile-major uint null counts.
+struct MAFilterNullColumn {
+    ma_address chunks;
+    ma_u32 count;
+    ma_u32 reserved;
+};
+struct MAFilterNullParams {
+    ma_u64 rows;
+    ma_u32 tiles;
+    ma_u32 columns;
+    ma_u32 mask_chunks;
+    ma_u32 emit_nulls;
+};
+
+// Descriptor-driven multi-column filter scatter and multi-chunk single-column
+// scatter / validity fragments.
+struct MAFilterScatterColumn {
+    ma_address chunks;
+    ma_mutable_address output;
+    ma_u64 reserved;
+    ma_u32 count;
+    ma_u32 width;
+};
+struct MAFilterScatterParams {
+    ma_u64 rows;
+    ma_u32 mask_chunks;
+    ma_u32 chunks;
+    ma_u32 emit_nulls;
+    ma_u32 columns;
+};
+
+// Variable-width binary and list segment length gather, offset write, byte
+// copy, and child index expansion.
+struct MASegmentGatherParams {
+    ma_u64 rows;
+    ma_u64 index_offset;
+    ma_u32 chunks;
+    ma_u32 identity;
+};
+
+// Packed multi-key sort encoding for consecutive narrow keys (<= 64 total bits).
+#define MA_SORT_PACK_MAX_FIELDS 16u
+struct MASortPackField {
+    ma_address chunks;
+    ma_address ranks;
+    ma_u32 count;
+    ma_u32 shift;
+    ma_u32 value_bits;
+    ma_u32 flags;
+};
+struct MASortPackParams {
+    ma_u64 rows;
+    ma_u32 field_count;
+    ma_u32 reserved;
+    MASortPackField fields[MA_SORT_PACK_MAX_FIELDS];
 };
 
 #endif

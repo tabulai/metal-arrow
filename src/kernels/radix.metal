@@ -76,18 +76,25 @@ MA_RADIX_TILE_HISTOGRAM(ma_radix_tile_k4, uint)
 MA_RADIX_TILE_HISTOGRAM(ma_radix_tile_k8, ulong)
 
 template <typename K, typename V>
-inline void ma_radix_scatter(constant MARadixParams& p, device const K* keys, device const V* values,
-                             device const ulong* offsets, device K* out_keys, device V* out_values,
-                             threadgroup uint* running, threadgroup uint* group_counts, uint tile, uint tid,
-                             ushort lane, ushort group) {
-    running[tid] = 0; // thread tid alone owns digit tid's running count
+static inline void ma_radix_scatter(constant MARadixParams& p, device const K* keys, device const V* values,
+                                    device const ulong* offsets, device K* out_keys, device V* out_values,
+                                    threadgroup ulong* bucket_base, threadgroup ushort* group_counts,
+                                    threadgroup ushort* round_base, threadgroup uchar* stage_digit,
+                                    threadgroup uchar* stage_buf, uint tile, uint tid, ushort lane, ushort group) {
+    bucket_base[tid] = offsets[ulong(tid) * p.tiles + tile];
     for (uint round = 0; round < MA_RADIX_ROUNDS; ++round) {
-        const ulong index = ulong(tile) * MA_RADIX_TILE + round * MA_GPU_THREADS + tid;
-        const bool active = index < p.count;
+        const ulong round_start = ulong(tile) * MA_RADIX_TILE + ulong(round) * MA_GPU_THREADS;
+        if (round_start >= p.count) break;
+        const uint active_count = uint(min(ulong(MA_GPU_THREADS), p.count - round_start));
+        const ulong index = round_start + tid;
+        const bool active = tid < active_count;
         const K key = active ? keys[p.key_offset + index] : K(0);
-        const uint digit = uint((key >> p.shift) & 255) ^ p.flip;
-        for (uint other = 0; other < MA_GPU_SIMD_GROUPS; ++other) group_counts[other * MA_RADIX_BUCKETS + tid] = 0;
+        const V val = active ? (p.iota_values ? V(index) : values[p.value_offset + index]) : V(0);
+        const uint digit = active ? (uint((key >> p.shift) & 255u) ^ p.flip) : 0u;
+        for (uint other = 0; other < MA_GPU_SIMD_GROUPS; ++other)
+            group_counts[other * MA_RADIX_BUCKETS + tid] = 0;
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
         // Active lanes sharing this lane's digit: intersect the ballots of every digit bit.
         ulong same = ulong(simd_ballot(active));
         for (uint bit = 0; bit < 8; ++bit) {
@@ -95,25 +102,73 @@ inline void ma_radix_scatter(constant MARadixParams& p, device const K* keys, de
             const ulong vote = ulong(simd_ballot(set));
             same &= set ? vote : ~vote;
         }
-        const uint rank = popcount(same & ((1ul << lane) - 1ul));
-        if (active && rank == 0) group_counts[group * MA_RADIX_BUCKETS + digit] = popcount(same);
+        const ushort rank_in_simd = ushort(popcount(same & ((1ul << lane) - 1ul)));
+        if (active && rank_in_simd == 0)
+            group_counts[group * MA_RADIX_BUCKETS + digit] = ushort(popcount(same));
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        // Thread tid turns digit tid's per-group counts into exclusive positions.
-        uint before = running[tid];
+
+        // Thread tid turns digit tid's per-group counts into exclusive offsets.
+        ushort bucket_total = 0;
         for (uint other = 0; other < MA_GPU_SIMD_GROUPS; ++other) {
-            const uint count = group_counts[other * MA_RADIX_BUCKETS + tid];
-            group_counts[other * MA_RADIX_BUCKETS + tid] = before;
-            before += count;
+            const ushort count = group_counts[other * MA_RADIX_BUCKETS + tid];
+            group_counts[other * MA_RADIX_BUCKETS + tid] = bucket_total;
+            bucket_total += count;
         }
-        running[tid] = before;
+        const ushort simd_excl = ushort(simd_prefix_exclusive_sum(uint(bucket_total)));
+        const ushort simd_total = ushort(simd_sum(uint(bucket_total)));
+        threadgroup ushort* simd_totals = (threadgroup ushort*)stage_buf;
+        if (lane == 0) simd_totals[group] = simd_total;
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        ushort group_base = 0;
+        for (ushort g = 0; g < group; ++g) group_base += simd_totals[g];
+        round_base[tid] = group_base + simd_excl;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint local_pos = 0;
         if (active) {
-            const ulong position = offsets[ulong(digit) * p.tiles + tile] +
-                                   group_counts[group * MA_RADIX_BUCKETS + digit] + rank;
-            out_keys[position] = key;
-            out_values[position] = p.iota_values ? V(index) : values[p.value_offset + index];
+            const ushort rank_in_bucket = group_counts[group * MA_RADIX_BUCKETS + digit] + rank_in_simd;
+            local_pos = uint(round_base[digit] + rank_in_bucket);
+            stage_digit[local_pos] = uchar(digit);
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup); // before the next round clears group counts
+
+        if (sizeof(K) + sizeof(V) <= 16) {
+            threadgroup K* stage_keys = (threadgroup K*)stage_buf;
+            threadgroup V* stage_vals = (threadgroup V*)(stage_buf + MA_GPU_THREADS * sizeof(K));
+            if (active) {
+                stage_keys[local_pos] = key;
+                stage_vals[local_pos] = val;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (active) {
+                const uint d = uint(stage_digit[tid]);
+                const ulong dst = bucket_base[d] + ulong(tid - uint(round_base[d]));
+                out_keys[dst] = stage_keys[tid];
+                out_values[dst] = stage_vals[tid];
+            }
+        } else {
+            threadgroup K* stage_keys = (threadgroup K*)stage_buf;
+            if (active) stage_keys[local_pos] = key;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            uint d = 0;
+            ulong dst = 0;
+            K sorted_key = K(0);
+            if (active) {
+                d = uint(stage_digit[tid]);
+                dst = bucket_base[d] + ulong(tid - uint(round_base[d]));
+                sorted_key = stage_keys[tid];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            threadgroup V* stage_vals = (threadgroup V*)stage_buf;
+            if (active) stage_vals[local_pos] = val;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (active) {
+                out_keys[dst] = sorted_key;
+                out_values[dst] = stage_vals[tid];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        bucket_base[tid] += ulong(bucket_total);
     }
 }
 #define MA_RADIX_SCATTER(NAME, KEY, VALUE)                                                                 \
@@ -122,10 +177,14 @@ inline void ma_radix_scatter(constant MARadixParams& p, device const K* keys, de
                      device KEY* out_keys [[buffer(4)]], device VALUE* out_values [[buffer(5)]],          \
                      uint tile [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]], \
                      ushort lane [[thread_index_in_simdgroup]], ushort group [[simdgroup_index_in_threadgroup]]) { \
-        threadgroup uint running[MA_RADIX_BUCKETS];                                                         \
-        threadgroup uint group_counts[MA_GPU_SIMD_GROUPS * MA_RADIX_BUCKETS];                               \
-        ma_radix_scatter<KEY, VALUE>(p, keys, values, offsets, out_keys, out_values, running, group_counts, \
-                                     tile, tid, lane, group);                                               \
+        threadgroup ulong bucket_base[MA_RADIX_BUCKETS];                                                   \
+        threadgroup ushort group_counts[MA_GPU_SIMD_GROUPS * MA_RADIX_BUCKETS];                            \
+        threadgroup ushort round_base[MA_RADIX_BUCKETS];                                                   \
+        threadgroup uchar stage_digit[MA_GPU_THREADS];                                                     \
+        alignas(16) threadgroup uchar stage_buf[4096];                                                     \
+        ma_radix_scatter<KEY, VALUE>(p, keys, values, offsets, out_keys, out_values, bucket_base,          \
+                                     group_counts, round_base, stage_digit, stage_buf, tile, tid, lane,    \
+                                     group);                                                               \
     }
 MA_RADIX_SCATTER(ma_radix_scatter_k4_v1, uint, uchar)
 MA_RADIX_SCATTER(ma_radix_scatter_k4_v2, uint, ushort)

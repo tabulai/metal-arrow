@@ -7,28 +7,29 @@ points in [`ma_arrow.h`](../../include/ma_arrow.h) run Metal kernels:
 
 | Family | Entry points | GPU layouts |
 |---|---|---|
-| Selection | `ma_{column,chunked,table}_{take,filter}`, `ma_{chunked,table}_combine` | null, Boolean, fixed-width (any width, zero included) and struct trees, including dictionary codes |
+| Selection | `ma_{column,chunked,table}_{take,filter}`, `ma_{chunked,table}_combine` | null, Boolean, fixed-width (any width, zero included), variable-width binary / UTF-8 (`z`, `Z`, `u`, `U`), variable-length list (`+l`, `+L`) and struct trees, including dictionary codes |
 | Predicate filter | `ma_table_filter_where` | One plain signed or unsigned 8–64 bit integer key. Payloads follow the selection rules. |
-| Unique left lookup | `ma_chunked_left_lookup_i64` | Two plain int64 keys. Returns nullable int64 build positions in probe order. |
-| Unique left gather | `ma_chunked_left_gather_i64` | Two plain int64 keys and one int64 right payload. Returns the matched payload in probe order. |
-| Grouped sum | `ma_chunked_group_sum_i64` | Independently chunked int64 keys and values. Returns keys and sums in first-observed order. |
+| Projection | `ma_table_project` | Expression DAG over integer, float32 and Boolean columns, comparisons, casts and Kleene logic (float64 arithmetic runs on CPU). |
+| Top-k / group top-k | `ma_table_top_k` | Global or grouped top-k rows over GPU-sortable keys and GPU-selectable table columns, with GPU group factorization and specialized dense int32 group top-2 float64 fast path. |
+| Grouped aggregation | `ma_table_group_aggregate` | Multi-aggregate grouping (`COUNT_ALL`, `COUNT_VALID`, `SUM`, `MEAN`, `MIN`, `MAX`, `VAR_SAMP`, `STD_SAMP`, `MEDIAN`, `CORR`, `COV_SAMP`, `FIRST`, `LAST`), including wait-free inline-key int64 hash reductions (with optional null-key retention), GPU multi-key factorization + CSR segmented reductions, two-key layout stats and int32 extrema/correlation fast paths. |
+| Relational joins | `ma_table_join_indexers`, `ma_table_join`, `ma_table_join_writable` | `INNER`, `LEFT`, `SEMI` and `ANTI` joins (`BUILD_ANY` GPU hash-bucket CSR multimap + 2-pass probe and `BUILD_UNIQUE` dense/sorted lookup), GPU multi-column key packing / equivalence coding, fused int64 left gather, fused int32 inner gather, and zero-copy `MA_JOIN_WRITABLE_RIGHT_INDEXER` leases. |
+| Factorization | `ma_{column,chunked,table}_factorize` | numeric, temporal, decimal, Boolean and null keys (`FIRST` / `SORTED`, `MASK` / `SENTINEL` / `ENCODE`, `BITWISE` / `NUMERIC`). |
 | Filter count | `ma_chunked_filter_count` | Boolean mask, nulls dropped. Returns a scalar row count. |
 | Predicate count | `ma_chunked_count_where` | One plain signed or unsigned 8–64 bit integer key. Counts valid rows satisfying a scalar comparison. |
-| Batched predicate count | `ma_chunked_count_where_many` | One integer key, up to 1,024 comparisons, one count per comparison in caller order. |
-| Sorting | `ma_{column,chunked,table}_sort_indices` | numeric, temporal, decimal, Boolean, dictionary and null keys |
+| Sorting | `ma_{column,chunked,table}_sort_indices` | numeric, temporal, decimal, Boolean, dictionary and null keys (with narrow `<= 64`-bit multi-key packing and shared-memory staged radix scatter) |
 | Inversion | `ma_{column,chunked}_invert_permutation` | every index type the CPU accepts |
 
 Every result equals the native CPU route's: output chunking, buffer bytes
 including null slots, null counts, the copied, owned-capacity and empty-array
 accounting, the identity of retained dictionaries, statuses and diagnostics.
 Validation shared with the CPU route runs first. Then a GPU route returns
-`MA_ENOTSUP`, with no fallback, for layouts it does not cover (variable-width,
-list, union and run-end trees for selection; string and binary keys, fixed-size
-binaries included, for sorting). It does the same for a context without Metal
-storage, for 2^32 or more rows, and for value offsets that are not
-element-aligned. Index and selection data are checked on the GPU, so on CPU
-storage an invalid index meets `MA_ENOTSUP` first. AUTO still selects the CPU. Factorization
-and dictionary encode/decode stay CPU-only. The decision record is
+`MA_ENOTSUP`, with no fallback, for layouts it does not cover (fixed-size list,
+union and run-end trees for selection; string and binary keys, fixed-size
+binaries included, for sorting and standalone factorization). It does the same
+for a context without Metal storage, for 2^32 or more rows, and for value
+offsets that are not element-aligned. Index and selection data are checked on
+the GPU, so on CPU storage an invalid index meets `MA_ENOTSUP` first. AUTO still
+selects the CPU. Dictionary encode/decode stay CPU-only. The decision record is
 [ADR 0005](../adr/0005-chunk-tables-and-host-planned-outputs.md).
 
 ## Chunk tables
@@ -45,27 +46,32 @@ the reads.
 
 ## Routes
 
-The materializing selection routes check data and count nulls on the GPU, then plan their outputs on
+The materializing selection routes check data and count nulls on the GPU (skipping
+the GPU null-count kernel when a segment cannot introduce selection nulls and
+every nonempty source chunk has `null_count == 0`), then plan their outputs on
 the host as the CPU builder does. The host sums each node's per-threadgroup null
 counts, sizes its validity and values buffers, retains a dictionary, and computes
 copied bytes, page-padded capacity and empty arrays. It reserves each output
 array tree atomically, in the CPU builder's order, so admission failures surface
-in the same order. A final command buffer gathers the payloads. Gathers write
-every logical byte (null slots are zero; bit words have one owning thread), so
-outputs skip the zero fill.
+in the same order. A final command buffer gathers the payloads and commits
+asynchronously via `MTLSharedEvent` (`Batch::commit_async`), so chained GPU
+operations wait on the GPU (`encodeWait`) without an intermediate host stall
+while host/Arrow reads synchronize automatically. Gathers write every logical
+byte (null slots are zero; bit words have one owning thread), and padding/poison
+fills execute on device via `MTLBlitCommandEncoder::fillBuffer`.
 
 | Route | Command buffers |
 |---|---|
-| take | (1) index check to global rows, first failing row per kind, dictionary chunk tracking, null counts; (2) gathers |
-| filter / filter_where | Eligible fixed-width filters use two batches. The first packs selection words and scans counts. The second writes the selected values. The general path uses three batches for selection and scan, compaction and null counts, then gathers. |
+| take | (1) index check to global rows, first failing row per kind, dictionary chunk tracking, null counts (when needed); (2) gathers (`commit_async`) |
+| filter / filter_where | Eligible fixed-width filters use two batches. The first packs selection words and scans counts. The second writes the selected values (`commit_async`). The general path uses three batches for selection and scan, compaction and null counts, then gathers (`commit_async`). |
 | filter_count / count_where | One reduction dispatch in one command buffer for a nonempty mask or key. Empty inputs return zero with no dispatch. |
-| count_where_many | One dispatch in one command buffer for the entire nonempty batch. Zero rows or zero predicates require no dispatch. |
-| combine | (1) null counts; (2) gathers |
-| Unique left lookup | Build and check a dense row index, probe it, then pack validity if needed. Sparse keys add a signed sort and adjacent-duplicate check before probing. |
-| Unique left gather | Build and check the same index, then probe and write values, packed validity and the null count in one dispatch. The host omits the bitmap if every output row is valid. |
-| Grouped sum | One tiled reduction for keys in [0, 255]. Other keys restart the reduction in a hash table that grows on demand. The host checks the final sums and materializes groups in first-observed order. |
-| sort_indices | per key, least significant first: (1) record encoding; then per radix key (2) a gather by the current positions and the digit histograms and (3) every needed digit pass; one more to write the identity when no key reorders anything |
-| invert permutation | (1) check: seen bitmap, first negative and out-of-range rows, null counts; (2) the scatter, or, when a repeat and a range failure both occur, a recheck of the rows before the range failure, which then reports the first failure |
+| combine | (1) single command buffer (`commit_async`): host sums exact `ArrayData::null_count` (guarded by an invariant check) and gathers every column directly |
+| project | One command buffer evaluating each non-column DAG node into owned output/scratch buffers, plus optional packed validity bitmaps (`commit_async` when no checked-overflow or newly-nullable root readback is needed). |
+| top_k | Specialized dense int32 / float64 top-2 runs tiled selection and compaction on the GPU before `gpu::take`; general GPU top-k sorts keys on the GPU and gathers the selected prefix. |
+| group_aggregate | Specialized physical fast paths (dense/hashed int64/codes sums, dense int32x2 + float64 reduction, int32 extrema `MIN`/`MAX`, int32 correlation moments, two-key ordered layout) dispatch directly on Metal; general group shapes sort/segment and reduce. |
+| join / join_indexers / join_writable | `BUILD_UNIQUE` builds and checks a dense or sorted row index, then probes indexers, gathers one int64 left payload directly, or runs fused int32 inner gather (with optional aligned RHS record packing); `BUILD_ANY` composes factorization/CSR with `gpu::take`. |
+| sort_indices | Two command buffers across all keys: (1) record encoding and global digit histograms for every slice across all active keys; (2) all needed LSD radix passes across active slices (`commit_async`), or a single iota dispatch when all keys are constant. Falls back automatically to sequential per-key sorting when a tight memory budget rejects the fused workspace with `MA_EOOM`. |
+| invert permutation | (1) check: seen bitmap, first negative and out-of-range rows, null counts; (2) the scatter (`commit_async`), or, when a repeat and a range failure both occur, a recheck of the rows before the range failure, which then reports the first failure |
 
 **Take.** Indices become global source rows, with -1 for a null index. The
 kernel records the first row failing each check: a null index into a
@@ -135,7 +141,8 @@ physical bitmap, so the final word of each chunk is bounded by its own row
 count. Each threadgroup sums locally and adds its subtotal to one 32-bit
 counter. The existing forced-GPU row limit bounds that counter. The synchronous
 call returns the result as a 64-bit count. GPU scratch occupies 48 bytes per
-nonempty chunk plus a four-byte result, in two page-rounded allocations.
+nonempty chunk plus a four-byte result, suballocated from a shared `256 KiB`
+arena slab when headroom permits (or page-rounded under tight budgets).
 The CPU route accumulates directly into a 64-bit count.
 
 **Integer predicate count.** `ma_chunked_count_where` takes the same comparison
@@ -145,29 +152,19 @@ The threadgroup reduction, scalar readback and GPU row limit are shared with
 the Boolean count. This route needs only the chunk descriptors and a four-byte
 result. The CPU route also accumulates matches directly.
 
-**Batched integer predicate counts.** The single-predicate case uses the
-scalar kernel. For two through eight predicates, each lane reads up to eight
-consecutive keys and the validity byte covering them. It counts the set bits
-where both validity and the comparison match. The kernel reduces these counts
-within each threadgroup. The host expresses all six operators using equality
-or an inclusive upper bound and, when needed, subtracts the result from the
-number of valid rows. It handles the integer type's minimum before applying
-that complement.
-For nine through 1,024 predicates, the host sorts the distinct thresholds.
-The kernel locates each valid key by binary search and increments a
-threadgroup-local histogram. Separate bins count equality with a threshold
-and values between adjacent thresholds, including the two end intervals.
-After one readback, a prefix sum of the bins gives exact counts for all six
-operators, including repeated predicates and signed and unsigned extrema.
-The CPU batch reference shares the threshold ordering and result reconstruction.
-
 **Combine.** One identity segment per column covers every row in order, and the
-nonempty chunks are its referenced chunks.
+nonempty chunks are its referenced chunks. Because every internal chunk already
+maintains an exact `ArrayData::null_count`, `combine` sums those counts on the
+host (guarded by a permanent invariant check) and submits a single gather
+command buffer with no GPU null-count pre-pass (or two command buffers when
+variable-width binary or list offset lengths are scanned first).
 
 **Sort.** Each key is encoded on the GPU into the CPU's byte-normalized record:
 signs flipped, floats ordered with -0 tied to +0, descending keys inverted,
-and a class for values, NaN and nulls set by the null placement. The record is
-split into 4- or 8-byte radix keys:
+and a class for values, NaN and nulls set by the null placement. Consecutive
+narrow keys whose total value + class width fits in `<= 64` bits are packed
+into a single `uint64_t` radix slice; standalone keys are split into 4- or
+8-byte radix keys:
 
 | Key | Radix keys, least significant first |
 |---|---|
@@ -178,10 +175,15 @@ split into 4- or 8-byte radix keys:
 | dictionary, up to 2^32 ranked entries | rank with class above it, 40 bits |
 | larger dictionaries | rank, then class |
 
-A class key is dropped when every row has the same class. Each radix key
-stably reorders the shared positions through the raw sort primitive, which
-gathers the key by the current positions first. Null keys are all ties and are
-skipped. Dictionary ranks still come from the CPU's dictionary ranking.
+Batch 1 encodes every active key's radix slices and computes all global digit
+histograms at once (since digit frequencies are invariant under permutation).
+After a single host synchronization to drop constant class keys and constant
+digits, Batch 2 gathers each subsequent slice by the running permutation and
+executes all active LSD radix passes back-to-back in a single command buffer.
+When a tight memory budget rejects the simultaneous multi-key workspace with
+`MA_EOOM`, `sort_indices` falls back to encoding and sorting one key at a time.
+Null keys are all ties and are skipped. Dictionary ranks still come from the
+CPU's dictionary ranking.
 
 **Inversion.** A seen bitmap finds repeats. The seen bitmap is also the output
 validity, and unwritten rows are null with a zero payload. When a repeat and a
@@ -190,18 +192,20 @@ failure decides which comes first, as for the raw primitive.
 
 ## Accounting
 
-GPU scratch is Metal storage charged to the context while the call runs, each
-allocation page-rounded:
+GPU scratch is Metal storage charged to the context while the call runs. Small
+scratch allocations (`<= 32 KiB` padded) suballocate 256-byte-aligned slices
+from `256 KiB` `ArenaSlab`s when budget and cache headroom permit, falling back to
+page-rounded allocations under tight budgets; larger scratch allocations are
+page-rounded:
 
 | Route | Scratch |
 |---|---|
-| every route | a chunk table (48 bytes per nonempty chunk) per read node; 4 bytes per 256 rows per output node with nulls |
-| take | 8 bytes per index row; per dictionary column, 4 bytes per index chunk plus 4 bytes per (index chunk, value chunk) pair |
-| filter | multi-chunk: 16 bytes per selection row, 8 per scan tile and 8 per selected row; single-chunk: 20 bytes per 32-row word, 8 per 1024-word scan tile and, except on direct scatter, 8 per selected row, plus small totals. The fused prototype adds 48 bytes per column and 4 bytes per column per 8192 input rows; the shared four-column scatter can use another 192 bytes. Allocations are page-rounded |
+| every route | a chunk table (48 bytes per nonempty chunk) per read node; 4 bytes per 256 rows per output node when GPU null counting is needed |
+| take | 8 bytes per index row; per dictionary column, 4 bytes per index chunk plus 4 bytes per (index chunk, value chunk) pair; variable-width binary and list nodes add `8 * (rows + 1)` scanned offset scratch (plus child indices for lists) |
+| filter | multi-chunk: 16 bytes per selection row, 8 per scan tile and 8 per selected row; packed-word path: 12 bytes per 32-row word, 8 per 1024-word scan tile and, except on direct scatter, 8 per selected row, plus optional null-count tiles for nullable columns only and descriptor-driven multi-column scatter tables |
 | filter_where | Nonempty inputs use the packed word, scan and output scratch described above across all chunk layouts. The adapter imports each input column once. |
 | filter_count / count_where | One chunk table and one four-byte counter for nonempty input. |
-| count_where_many | One chunk table. Small batches use four bytes per predicate for counters. Larger batches use eight bytes per distinct threshold and four bytes per histogram bin (twice the distinct threshold count plus one). |
-| sort_indices | per key, 4 or 8 bytes per row per radix key and 8 per dictionary entry, plus the raw sort's scratch and a gathered copy of the key |
+| sort_indices | fused path: every active key's encoded radix slices (with narrow `<= 64`-bit multi-key packing) and digit histograms plus shared radix ping-pong buffers; under tight budgets, falls back to one key's radix slices and raw sort scratch at a time |
 | invert permutation | one bit per row and 4 bytes per 256 rows |
 
 A budget that admits the CPU route can therefore reject the GPU route with
@@ -356,9 +360,11 @@ speedup is claimed.
 
 - AUTO still needs measured routing constants, Polars baselines and the M1
   Ultra reference host.
-- Variable-width, list, union and run-end layouts have no GPU gather. Strings
-  and binaries cannot be GPU sort keys. Factorization and dictionary
+- Fixed-size list, union and run-end layouts have no GPU gather. Strings and
+  binaries cannot be GPU sort or standalone factorization keys. Dictionary
   encode/decode remain CPU-only.
-- Host planning costs two or three synchronous command buffers per selection
-  call, and sorting one per key plus up to two per radix key.
+- Host planning costs one synchronous pre-pass (plus an async gather submission)
+  per fixed-width selection call (or an additional offset-scan pass per
+  variable-width/list level), and multi-key sorting uses two command buffers
+  overall (with async final submission).
 - Dictionary ranking for sort keys runs on the CPU.

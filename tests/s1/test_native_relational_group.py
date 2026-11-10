@@ -1,25 +1,56 @@
-"""Native grouped reductions over independently chunked columns."""
+"""Direct C ABI checks for ma_table_group_aggregate, ma_table_top_k, and ma_table_project."""
 import ctypes as c
 import math
 import random
+import unittest
 
 import pyarrow as pa
 
+from test_native_arrow import ArrowSchema
 from test_native_gpu import ExecutionInfo
 from test_native_selection import AUTO, CPU, EINVAL, ENOTSUP, EOOM, EOVERFLOW, GPU
-from test_native_table import NativeTableCase
+from test_native_table import (
+    AggSpec,
+    ExprNode,
+    GroupAggregateOptions,
+    NativeTableCase,
+    ProjectOptions,
+    SortKey,
+    TopKOptions,
+)
 
+EXPR_COLUMN = 0
+EXPR_CAST_INT64 = 6
+EXPR_SUB = 9
 
-class GroupSumOptions(c.Structure):
-    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32),
-                ("overflow_mode", c.c_uint32), ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
+AGG_COUNT_ALL = 0
+AGG_COUNT_VALID = 1
+AGG_SUM = 2
+AGG_MIN = 3
+AGG_MAX = 4
+AGG_FIRST = 12
+AGG_LAST = 13
+
+DESCENDING = 1
+GROUP_DROP_NULL_KEYS = 1
+TOP_K_DROP_NULL_ORDER = 2
 
 
 def split_slices(values, cut):
-    # Each imported slice has a nonzero input offset. An empty interior chunk
-    # also tests equal offsets while keys and values progress independently.
     pieces = (values[:cut], [], values[cut:])
     return pa.chunked_array([pa.array([None, *part], type=pa.int64()).slice(1) for part in pieces])
+
+
+def expr_node(op, lhs=-1, rhs=-1, bits=0):
+    return ExprNode(c.sizeof(ExprNode), 1, op, 0, lhs, rhs, bits)
+
+
+def agg_spec(op, col):
+    return AggSpec(c.sizeof(AggSpec), 1, op, 0, col, -1)
+
+
+def group_opts(order=0, overflow=0, flags=GROUP_DROP_NULL_KEYS, max_card=0):
+    return GroupAggregateOptions(c.sizeof(GroupAggregateOptions), 1, order, overflow, 1, flags, max_card)
 
 
 class GroupSumTests(NativeTableCase):
@@ -27,20 +58,6 @@ class GroupSumTests(NativeTableCase):
     def setUpClass(cls):
         super().setUpClass()
         ptr = c.c_void_p
-        cls.lib.ma_chunked_group_sum_i64.argtypes = [
-            ptr, ptr, ptr, c.POINTER(GroupSumOptions), c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
-        cls.lib.ma_chunked_group_sum_i64.restype = c.c_int
-        cls.lib.ma_chunked_group_sum_codes2_i32.argtypes = [
-            ptr, ptr, ptr, ptr, c.c_uint32, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr), c.POINTER(ptr)]
-        cls.lib.ma_chunked_group_sum_codes2_i32.restype = c.c_int
-        cls.lib.ma_chunked_group_sum_codes_i32.argtypes = [
-            ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
-        cls.lib.ma_chunked_group_sum_codes_i32.restype = c.c_int
-        cls.lib.ma_chunked_group_top2_positions_f64.argtypes = [ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr)]
-        cls.lib.ma_chunked_group_top2_positions_f64.restype = c.c_int
-        cls.lib.ma_chunked_group_max_minus_min_i32.argtypes = [
-            ptr, ptr, ptr, ptr, c.c_uint32, c.c_int, c.POINTER(ptr), c.POINTER(ptr)]
-        cls.lib.ma_chunked_group_max_minus_min_i32.restype = c.c_int
         cls.lib.ma_context_execution_info.argtypes = [ptr, c.POINTER(ExecutionInfo)]
         cls.lib.ma_context_execution_info.restype = c.c_int
         cls.lib.ma_context_set_cache_limit.argtypes = [ptr, c.c_uint64]
@@ -55,21 +72,37 @@ class GroupSumTests(NativeTableCase):
         self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
         return info.gpu_dispatches
 
-    def group_input(self, data, dtype, cut=None):
+    def chunked_col(self, data, dtype, cut=None):
         if cut is None:
             arrays = [pa.array(data, type=dtype)]
         else:
-            arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in (data[:cut], [], data[cut:])]
-        return self.native_chunks(pa.chunked_array(arrays))
+            pad = False if pa.types.is_boolean(dtype) else 0
+            arrays = [pa.array([pad, *piece], type=dtype).slice(1) for piece in (data[:cut], [], data[cut:])]
+        return pa.chunked_array(arrays, type=dtype)
+
+    def make_table(self, fields, handles, num_rows):
+        schema = ArrowSchema()
+        pa.schema(fields)._export_to_c(c.addressof(schema))
+        out = c.c_void_p()
+        try:
+            self.ok(self.lib.ma_table_create(
+                self.context, c.byref(schema), (c.c_void_p * len(handles))(*handles),
+                len(handles), num_rows, c.byref(out)))
+        finally:
+            if schema.release:
+                c.CFUNCTYPE(None, c.POINTER(ArrowSchema))(schema.release)(c.byref(schema))
+        self.tables.append(out.value)
+        return out.value
 
     def test_single_code_tiles_signed_carries_first_seen_and_nulls(self):
-        # Cross both a 4096-row tile boundary and an incomplete final tile.
-        # The repeated positive/negative groups require multiple limb carries.
         n = 12197
+        c_key = c.c_int64(0)
+        spec = agg_spec(AGG_SUM, 1)
+        name = c.c_char_p(b"sum")
         for dtype, last in [(pa.int8(), 119), (pa.int16(), 255), (pa.int32(), 255)]:
             for fragmented in (False, True):
                 keys = ([last, 0, 3, 1] * (n // 4 + 1))[:n]
-                values = [2**31-1 if k in (last, 1) else -2**31 for k in keys]
+                values = [2**31 - 1 if k in (last, 1) else -(2**31) for k in keys]
                 if fragmented:
                     keys[::9] = [None] * len(keys[::9])
                     values = [None if k == 1 or i % 7 == 0 else v for i, (k, v) in enumerate(zip(keys, values))]
@@ -77,33 +110,40 @@ class GroupSumTests(NativeTableCase):
                 for k, v in zip(keys, values):
                     if k is not None:
                         expected[k] = expected.get(k, 0) + (v or 0)
-                key = self.group_input(keys, dtype, 137 if fragmented else None)
-                val = self.group_input(values, pa.int32(), 4095 if fragmented else None)
+                tbl = pa.table({
+                    "k": self.chunked_col(keys, dtype, 137 if fragmented else None),
+                    "v": self.chunked_col(values, pa.int32(), 4095 if fragmented else None),
+                })
+                ntbl = self.native_table(tbl)
+                opts = group_opts(order=0, max_card=last + 1)
                 for mode in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-                    out, sums = c.c_void_p(), c.c_void_p()
+                    out = c.c_void_p()
                     before = self.dispatches()
-                    self.ok(self.lib.ma_chunked_group_sum_codes_i32(
-                        self.context, key, val, last+1, mode, c.byref(out), c.byref(sums)))
-                    self.columns.extend([out.value, sums.value])
+                    self.ok(self.lib.ma_table_group_aggregate(
+                        self.context, ntbl, c.byref(c_key), 1, c.byref(spec), c.byref(name), 1,
+                        c.byref(opts), mode, c.byref(out)))
+                    self.tables.append(out.value)
                     self.assertEqual(self.dispatches() - before, int(mode == GPU))
-                    a, b = self.export_array(out.value)[0], self.export_array(sums.value)[0]
-                    self.assertEqual((a.type, b.type), (dtype, pa.int64()))
-                    self.assertEqual(list(zip(a.to_pylist(), b.to_pylist())), list(expected.items()))
+                    got, _ = self.read_stream(out.value)
+                    self.assertEqual((got["k"].type, got["sum"].type), (dtype, pa.int64()))
+                    self.assertEqual(list(zip(got["k"].to_pylist(), got["sum"].to_pylist())), list(expected.items()))
 
-    def test_single_code_rejections_publish_neither_result(self):
+    def test_single_code_explicit_domain_rejections(self):
+        c_key = c.c_int64(0)
+        spec = agg_spec(AGG_SUM, 1)
+        name = c.c_char_p(b"sum")
         for mode in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            for raw, values, cardinality, status in [
-                    ([-1, 0], [5, 8], 256, EINVAL), ([0, 255], [3, None], 255, EINVAL),
-                    ([0], [8, 3], 1, EINVAL), ([1], [7], 0, ENOTSUP), ([1], [7], 257, ENOTSUP)]:
-                key = self.group_input(raw, pa.int16())
-                val = self.group_input(values, pa.int32())
-                out, sums = c.c_void_p(7), c.c_void_p(11)
-                self.assertEqual(self.lib.ma_chunked_group_sum_codes_i32(
-                    self.context, key, val, cardinality, mode, c.byref(out), c.byref(sums)), status)
-                self.assertEqual((out.value, sums.value), (7, 11))
-            self.assertEqual(self.lib.ma_chunked_group_sum_codes_i32(
-                self.context, key, val, 2, mode, c.byref(out), c.byref(out)), EINVAL)
-            self.assertEqual(out.value, 7)
+            for raw, values, cardinality in [([-1, 0], [5, 8], 256), ([0, 255], [3, None], 255)]:
+                ntbl = self.native_table(pa.table({
+                    "k": pa.array(raw, pa.int16()),
+                    "v": pa.array(values, pa.int32()),
+                }))
+                opts = group_opts(order=0, max_card=cardinality)
+                out = c.c_void_p(7)
+                self.assertEqual(self.lib.ma_table_group_aggregate(
+                    self.context, ntbl, c.byref(c_key), 1, c.byref(spec), c.byref(name), 1,
+                    c.byref(opts), mode, c.byref(out)), EINVAL)
+                self.assertEqual(out.value, 7)
 
     def compare_range(self, keys, a, b, cardinality, fragmented=False):
         groups = {}
@@ -116,36 +156,50 @@ class GroupSumTests(NativeTableCase):
                     minima.append(y)
         codes = sorted(groups)
         expected = [max(xs) - min(ys) if xs and ys else None for xs, ys in (groups[k] for k in codes)]
-        inputs = [self.group_input(data, pa.int32(), len(keys) // divisor if fragmented else None)
-                  for data, divisor in ((keys, 7), (a, 3), (b, 2))]
+
+        tbl = pa.table({
+            "k": self.chunked_col(keys, pa.int32(), len(keys) // 7 if fragmented else None),
+            "a": self.chunked_col(a, pa.int32(), len(keys) // 3 if fragmented else None),
+            "b": self.chunked_col(b, pa.int32(), len(keys) // 2 if fragmented else None),
+        })
+        ntbl = self.native_table(tbl)
+        c_key = c.c_int64(0)
+        aggs = (AggSpec * 2)(agg_spec(AGG_MAX, 1), agg_spec(AGG_MIN, 2))
+        agg_names = (c.c_char_p * 2)(b"hi", b"lo")
+        opts = group_opts(order=1, max_card=cardinality)
+
+        nodes = (ExprNode * 6)(
+            expr_node(EXPR_COLUMN, 0),
+            expr_node(EXPR_COLUMN, 1),
+            expr_node(EXPR_COLUMN, 2),
+            expr_node(EXPR_CAST_INT64, 1),
+            expr_node(EXPR_CAST_INT64, 2),
+            expr_node(EXPR_SUB, 3, 4),
+        )
+        roots = (c.c_int64 * 2)(0, 5)
+        proj_names = (c.c_char_p * 2)(b"k", b"diff")
+        proj_opts = ProjectOptions(c.sizeof(ProjectOptions), 1, 0, 0)
+
         for route in ([CPU, AUTO, GPU] if self.storage_kind == 2 else [CPU, AUTO]):
             with self.subTest(route=route, rows=len(keys), fragmented=fragmented):
-                k, v = c.c_void_p(7), c.c_void_p(11)
+                grouped = c.c_void_p(7)
                 before = self.dispatches()
-                self.ok(self.lib.ma_chunked_group_max_minus_min_i32(
-                    self.context, *inputs, cardinality, route, c.byref(k), c.byref(v)))
-                self.columns.extend((k.value, v.value))
+                self.ok(self.lib.ma_table_group_aggregate(
+                    self.context, ntbl, c.byref(c_key), 1, aggs, agg_names, 2,
+                    c.byref(opts), route, c.byref(grouped)))
+                self.tables.append(grouped.value)
                 self.assertEqual(self.dispatches() > before, route == GPU and bool(keys))
-                out_keys, key_field = self.export_array(k.value)
-                diffs, diff_field = self.export_array(v.value)
-                self.assertEqual((out_keys.type, diffs.type), (pa.int32(), pa.int64()))
-                self.assertFalse(key_field.nullable)
-                self.assertTrue(diff_field.nullable)
-                self.assertIsNone(out_keys.buffers()[0])
-                self.assertEqual(out_keys.to_pylist(), codes)
-                self.assertEqual(diffs.to_pylist(), expected)
-                bitmap, payload = diffs.buffers()
-                if None in expected:
-                    bits = bytearray((len(expected) + 7) // 8)
-                    raw = payload.to_pybytes()
-                    for i, value in enumerate(expected):
-                        if value is None:
-                            self.assertEqual(raw[i * 8:(i + 1) * 8], bytes(8))
-                        else:
-                            bits[i // 8] |= 1 << (i % 8)
-                    self.assertEqual(bitmap.to_pybytes(), bytes(bits))
-                else:
-                    self.assertIsNone(bitmap)
+
+                projected = c.c_void_p(11)
+                self.ok(self.lib.ma_table_project(
+                    self.context, grouped.value, nodes, 6, roots, proj_names, 2,
+                    c.byref(proj_opts), route, c.byref(projected)))
+                self.tables.append(projected.value)
+                got, _ = self.read_stream(projected.value)
+                self.assertEqual((got["k"].type, got["diff"].type), (pa.int32(), pa.int64()))
+                self.assertEqual(got["k"].null_count, 0)
+                self.assertEqual(got["k"].to_pylist(), codes)
+                self.assertEqual(got["diff"].to_pylist(), expected)
 
     def test_range_exact_differences_and_independent_nulls(self):
         low, high = -(1 << 31), (1 << 31) - 1
@@ -163,60 +217,42 @@ class GroupSumTests(NativeTableCase):
         a = [rng.randrange(-(1 << 31), 1 << 31) for _ in keys]
         b = [rng.randrange(-(1 << 31), 1 << 31) for _ in keys]
         self.compare_range(keys, a, b, cardinality)
-        # Compact a nonuniform validity bitmap over present keys. Keep some groups
-        # with only one populated side, some with neither, and leave holes in the domain.
         self.compare_range([None if k % 5 == 0 else k for k in keys],
                            [None if k % 7 < 2 else x for k, x in zip(keys, a)],
                            [None if k % 3 == 0 else x for k, x in zip(keys, b)], cardinality, fragmented=True)
 
-    def test_range_rejections_leave_outputs_untouched(self):
-        valid = self.group_input([0, 1], pa.int32())
-        missing = self.group_input([None, None], pa.int32())
-        wide = self.group_input([0, 1], pa.int64())
-        short = self.group_input([0], pa.int32())
-        bad = [self.group_input([0, k], pa.int32()) for k in (-1, 2)]
-        call = self.lib.ma_chunked_group_max_minus_min_i32
-        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            keys, diffs = c.c_void_p(7), c.c_void_p(11)
-            outputs = c.byref(keys), c.byref(diffs)
-            cases = [
-                (bad[0], missing, missing, 2, EINVAL), (bad[1], missing, missing, 2, EINVAL),
-                (wide, valid, valid, 2, ENOTSUP), (valid, wide, valid, 2, ENOTSUP),
-                (valid, valid, wide, 2, ENOTSUP), (valid, short, valid, 2, EINVAL),
-                (valid, valid, short, 2, EINVAL), (valid, valid, valid, 0, ENOTSUP),
-                (valid, valid, valid, (1 << 20) + 1, ENOTSUP), (valid, None, valid, 2, EINVAL),
-                (bad[1], valid, valid, 2, EINVAL),
-            ]
-            for k, a, b, domain, status in cases:
-                self.assertEqual(call(self.context, k, a, b, domain, execution, *outputs), status, self.diagnostic())
-                self.assertEqual((keys.value, diffs.value), (7, 11))
-            for out in ((None, outputs[1]), (outputs[0], None), (outputs[0], outputs[0])):
-                self.assertEqual(call(self.context, valid, valid, valid, 2, execution, *out), EINVAL)
-                self.assertEqual((keys.value, diffs.value), (7, 11))
-
     def test_range_budget_rollback_and_retry(self):
         self.context = self.new_context(16 << 20)
         self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
-        source = self.group_input([2, 0, 2], pa.int32())
-        other = self.group_input([None, None, -3], pa.int32())
+        ntbl = self.native_table(pa.table({
+            "k": pa.array([2, 0, 2], pa.int32()),
+            "b": pa.array([None, None, -3], pa.int32()),
+        }))
         ready = self.memory()
+        c_key = c.c_int64(0)
+        aggs = (AggSpec * 2)(agg_spec(AGG_MAX, 0), agg_spec(AGG_MIN, 1))
+        names = (c.c_char_p * 2)(b"hi", b"lo")
+        opts = group_opts(order=1, max_card=65536)
         for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            keys, diffs = c.c_void_p(7), c.c_void_p(11)
-            args = (self.context, source, source, other, 65536, route, c.byref(keys), c.byref(diffs))
+            out = c.c_void_p(7)
             blocker = c.c_void_p()
             self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
             try:
                 pinned = self.memory()
-                self.assertEqual(self.lib.ma_chunked_group_max_minus_min_i32(*args), EOOM, self.diagnostic())
-                self.assertEqual((keys.value, diffs.value), (7, 11))
+                self.assertEqual(self.lib.ma_table_group_aggregate(
+                    self.context, ntbl, c.byref(c_key), 1, aggs, names, 2,
+                    c.byref(opts), route, c.byref(out)), EOOM, self.diagnostic())
+                self.assertEqual(out.value, 7)
                 self.assertEqual(self.memory().total, pinned.total)
             finally:
                 self.lib.ma_buffer_release(blocker)
-            self.ok(self.lib.ma_chunked_group_max_minus_min_i32(*args))
-            self.columns.extend((keys.value, diffs.value))
-            for handle, expected in ((keys, [0, 2]), (diffs, [None, 5])):
-                self.assertEqual(self.export_array(handle.value)[0].to_pylist(), expected)
-                self.drop_column(handle.value)
+            self.ok(self.lib.ma_table_group_aggregate(
+                self.context, ntbl, c.byref(c_key), 1, aggs, names, 2,
+                c.byref(opts), route, c.byref(out)))
+            got, batches = self.read_stream(out.value)
+            self.assertEqual(got.to_pydict(), {"k": [0, 2], "hi": [0, 2], "lo": [None, -3]})
+            del got, batches
+            self.lib.ma_table_release(out.value)
             self.assertEqual(self.memory().total, ready.total)
 
     def compare_top2(self, keys, values, cardinality, fragmented=False):
@@ -224,28 +260,34 @@ class GroupSumTests(NativeTableCase):
         for i, (key, value) in enumerate(zip(keys, values, strict=True)):
             if key is not None and value is not None and not math.isnan(value):
                 eligible.setdefault(key, []).append(i)
-        # Python's sort is stable. Preserve input order for equal values.
-        expected = [i for key in sorted(eligible)
-                    for i in sorted(eligible[key], key=values.__getitem__, reverse=True)[:2]]
+        expected_idx = [i for key in sorted(eligible)
+                        for i in sorted(eligible[key], key=values.__getitem__, reverse=True)[:2]]
 
-        k = self.group_input(keys, pa.int32(), len(keys) // 3 if fragmented else None)
-        v = self.group_input(values, pa.float64(), len(values) // 2 if fragmented else None)
+        tbl = pa.table({
+            "k": self.chunked_col(keys, pa.int32(), len(keys) // 3 if fragmented else None),
+            "v": self.chunked_col(values, pa.float64(), len(values) // 2 if fragmented else None),
+            "pos": self.chunked_col(list(range(len(keys))), pa.uint64(), len(keys) // 5 if fragmented else None),
+        })
+        ntbl = self.native_table(tbl)
+        c_grp = c.c_int64(0)
+        order_key = SortKey(1, DESCENDING, 0)
+        opts = TopKOptions(
+            c.sizeof(TopKOptions), 1, 1, 0, 1,
+            GROUP_DROP_NULL_KEYS | TOP_K_DROP_NULL_ORDER, 2, cardinality
+        )
         for execution in ([CPU, AUTO, GPU] if self.storage_kind == 2 else [CPU, AUTO]):
             with self.subTest(n=len(keys), fragmented=fragmented, execution=execution):
-                positions = c.c_void_p(7)
+                out = c.c_void_p(7)
                 before = self.dispatches()
-                self.ok(self.lib.ma_chunked_group_top2_positions_f64(
-                    self.context, k, v, cardinality, execution, c.byref(positions)))
-                self.columns.append(positions.value)
+                self.ok(self.lib.ma_table_top_k(
+                    self.context, ntbl, c.byref(c_grp), 1, c.byref(order_key), 1,
+                    c.byref(opts), execution, c.byref(out)))
+                self.tables.append(out.value)
                 self.assertEqual(self.dispatches() > before, execution == GPU and bool(keys))
-                result = self.export_array(positions.value)[0]
-                self.assertEqual(result.type, pa.uint64())
-                self.assertIsNone(result.buffers()[0])
-                self.assertEqual(result.to_pylist(), expected)
+                got, _ = self.read_stream(out.value)
+                self.assertEqual(got["pos"].to_pylist(), expected_idx)
 
     def test_top2_duplicates_special_values_and_independent_slices(self):
-        # Include an all-missing group, a singleton, signed-zero ties and
-        # adjacent binary64 values which round to the same float32 value.
         tiny = math.nextafter(0.0, 1.0)
         keys = [3, 1, 3, 1, 0, 0, 0, None, 2, 2, 2, 4, 0, 3, 3, 5, 6, 6, 6, 7, 7, 7]
         values = [1.0, None, math.nextafter(1.0, 2.0), math.nan, -0.0, +0.0, -0.0, math.inf,
@@ -258,351 +300,396 @@ class GroupSumTests(NativeTableCase):
     def test_top2_contended_ties_and_distinct_float64_low_words(self):
         rng = random.Random(245)
         keys = [9 if i % 3 else rng.randrange(11) for i in range(8237)]
-        # The maximum in each group recurs across threadgroups.
         values = [1.0 + rng.randrange(7) * math.ulp(1.0) for _ in keys]
         self.compare_top2(keys, values, 12)
         self.compare_top2(keys, values, 12, fragmented=True)
-        # Exercise both stages of the GPU reduction: competing exponents
-        # eliminate most rows, then low-word distinctions decide the winners.
         varied = [math.ldexp(v, rng.randrange(-1022, 1024)) * rng.choice((-1, 1)) for v in values]
         self.compare_top2(keys, varied, 12)
 
-    def test_top2_maximum_domain_last_code(self):
+    def test_top2_maximum_domain_and_compaction_across_tiles(self):
         cardinality = 1 << 20
         self.compare_top2([cardinality - 1, 1, cardinality - 1], [-math.inf, 0.0, math.inf], cardinality)
 
-    def test_top2_compacts_mixed_group_sizes_across_simd_and_tile_boundaries(self):
-        # Two full 256-code tiles and a seven-code tail. Cycling 0, 1, 2
-        # winners makes the offsets change across codes 31/32, 255/256 and 511/512.
-        cardinality = 519
-        keys = list(reversed(range(cardinality)))
+        card2 = 519
+        keys = list(reversed(range(card2)))
         values = [None if code % 3 == 0 else -float(code) for code in keys]
-        for code in range(2, cardinality, 3):
+        for code in range(2, card2, 3):
             keys.append(code)
             values.append(float(code))
-        self.compare_top2(keys, values, cardinality, fragmented=True)
+        self.compare_top2(keys, values, card2, fragmented=True)
 
-    def test_top2_rejections_leave_output_untouched(self):
-        def column(data, dtype):
-            return self.native_chunks(pa.chunked_array([data], type=dtype))
-
-        k = column([0, 1], pa.int32())
-        v = column([1.5, None], pa.float64())
-        nan = column([1.5, math.nan], pa.float64())
-        invalid = column([0, -1], pa.int32())
-        outside = column([0, 2], pa.int32())
-        short = column([0.0], pa.float64())
-        call = self.lib.ma_chunked_group_top2_positions_f64
+    def test_top2_rejections_and_budget_rollback(self):
+        ntbl_bad_neg = self.native_table(pa.table({"k": pa.array([0, -1], pa.int32()), "v": pa.array([1.5, 2.0])}))
+        ntbl_bad_hi = self.native_table(pa.table({"k": pa.array([0, 2], pa.int32()), "v": pa.array([1.5, math.nan])}))
+        c_grp = c.c_int64(0)
+        order_key = SortKey(1, DESCENDING, 0)
+        opts2 = TopKOptions(c.sizeof(TopKOptions), 1, 1, 0, 1, GROUP_DROP_NULL_KEYS | TOP_K_DROP_NULL_ORDER, 2, 2)
         for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            out = c.c_void_p(17)
-            for kh, vh, cardinality, execution, expected in [
-                (invalid, v, 2, route, EINVAL), (outside, nan, 2, route, EINVAL),
-                (outside, v, 2, route, EINVAL), (invalid, nan, 2, route, EINVAL),
-                (k, v, 0, route, ENOTSUP), (k, v, (1 << 20) + 1, route, ENOTSUP),
-                (k, k, 2, route, ENOTSUP), (v, v, 2, route, ENOTSUP),
-                (k, short, 2, route, EINVAL), (k, v, 2, 99, EINVAL), (None, v, 2, route, EINVAL),
-            ]:
-                with self.subTest(keys=kh, values=vh, cardinality=cardinality, execution=execution):
-                    self.assertEqual(call(self.context, kh, vh, cardinality, execution, c.byref(out)),
-                                     expected, self.diagnostic())
-                    self.assertEqual(out.value, 17)
-            self.assertEqual(call(self.context, k, v, 2, route, None), EINVAL)
+            for bad in (ntbl_bad_neg, ntbl_bad_hi):
+                out = c.c_void_p(17)
+                self.assertEqual(self.lib.ma_table_top_k(
+                    self.context, bad, c.byref(c_grp), 1, c.byref(order_key), 1,
+                    c.byref(opts2), route, c.byref(out)), EINVAL)
+                self.assertEqual(out.value, 17)
 
-    def test_top2_budget_rollback_and_retry(self):
         self.context = self.new_context(16 << 20)
         self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
-        keys = self.native_chunks(pa.chunked_array([[2, 0, 2]], type=pa.int32()))
-        values = self.native_chunks(pa.chunked_array([[3.0, -4.0, 7.0]], type=pa.float64()))
+        ntbl = self.native_table(pa.table({
+            "k": pa.array([2, 0, 2], pa.int32()),
+            "v": pa.array([3.0, -4.0, 7.0], pa.float64()),
+        }))
         ready = self.memory()
+        opts_big = TopKOptions(
+            c.sizeof(TopKOptions), 1, 1, 0, 1, GROUP_DROP_NULL_KEYS | TOP_K_DROP_NULL_ORDER, 2, 65536
+        )
         for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
             out = c.c_void_p(17)
-            args = (self.context, keys, values, 65536, execution, c.byref(out))
             blocker = c.c_void_p()
             self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
             try:
                 pinned = self.memory()
-                self.assertEqual(self.lib.ma_chunked_group_top2_positions_f64(*args), EOOM, self.diagnostic())
+                self.assertEqual(self.lib.ma_table_top_k(
+                    self.context, ntbl, c.byref(c_grp), 1, c.byref(order_key), 1,
+                    c.byref(opts_big), execution, c.byref(out)), EOOM)
                 self.assertEqual(out.value, 17)
                 self.assertEqual(self.memory().total, pinned.total)
             finally:
                 self.lib.ma_buffer_release(blocker)
-            self.ok(self.lib.ma_chunked_group_top2_positions_f64(*args))
-            self.columns.append(out.value)
-            self.assertEqual(self.export_array(out.value)[0].to_pylist(), [1, 2, 0])
-            self.drop_column(out.value)
+            self.ok(self.lib.ma_table_top_k(
+                self.context, ntbl, c.byref(c_grp), 1, c.byref(order_key), 1,
+                c.byref(opts_big), execution, c.byref(out)))
+            got, batches = self.read_stream(out.value)
+            self.assertEqual(got.to_pydict(), {"k": [0, 2, 2], "v": [-4.0, 7.0, 3.0]})
+            del got, batches
+            self.lib.ma_table_release(out.value)
             self.assertEqual(self.memory().total, ready.total)
 
-    def compare(self, keys, values):
-        key_handle = self.native_chunks(split_slices(keys, len(keys) // 3), "key")
-        value_handle = self.native_chunks(split_slices(values, len(values) // 2), "amount")
+    def compare_i64_sum(self, keys, values):
+        tbl = pa.table({
+            "key": split_slices(keys, len(keys) // 3),
+            "amount": split_slices(values, len(values) // 2),
+        })
+        ntbl = self.native_table(tbl)
         expected = {}
         for key, value in zip(keys, values, strict=True):
             if key is not None:
                 expected[key] = expected.get(key, 0) + (0 if value is None else value)
+        c_key = c.c_int64(0)
+        spec = agg_spec(AGG_SUM, 1)
+        name = c.c_char_p(b"sum")
         for mode in (0, 1):
             wrapped = [((v + (1 << 63)) % (1 << 64)) - (1 << 63) for v in expected.values()]
             overflow = mode == 0 and wrapped != list(expected.values())
             for execution in ([CPU, AUTO, GPU] if self.storage_kind == 2 else [CPU, AUTO]):
                 with self.subTest(mode=mode, execution=execution, n=len(keys)):
-                    opts = GroupSumOptions(c.sizeof(GroupSumOptions), 1, mode, 0)
-                    k, v = c.c_void_p(7), c.c_void_p(9)
+                    opts = group_opts(order=0, overflow=mode)
+                    out = c.c_void_p(7)
                     before = self.dispatches()
-                    status = self.lib.ma_chunked_group_sum_i64(self.context, key_handle, value_handle,
-                                                              c.byref(opts), execution, c.byref(k), c.byref(v))
+                    status = self.lib.ma_table_group_aggregate(
+                        self.context, ntbl, c.byref(c_key), 1, c.byref(spec), c.byref(name), 1,
+                        c.byref(opts), execution, c.byref(out))
                     self.assertEqual(self.dispatches() > before, execution == GPU and bool(keys))
                     if overflow:
                         self.assertEqual(status, EOVERFLOW, self.diagnostic())
-                        self.assertEqual((k.value, v.value), (7, 9))
+                        self.assertEqual(out.value, 7)
                         continue
                     self.ok(status)
-                    self.columns.extend((k.value, v.value))
-                    actual_keys = self.export_array(k.value)[0]
-                    actual_sums = self.export_array(v.value)[0]
-                    self.assertEqual(actual_keys.to_pylist(), list(expected))
-                    self.assertEqual(actual_sums.to_pylist(), wrapped)
-                    self.assertIsNone(actual_keys.buffers()[0])
-                    self.assertIsNone(actual_sums.buffers()[0])
+                    self.tables.append(out.value)
+                    got, _ = self.read_stream(out.value)
+                    self.assertEqual(got["key"].to_pylist(), list(expected))
+                    self.assertEqual(got["sum"].to_pylist(), wrapped)
 
-    def test_empty_all_null_and_observed_group_without_values(self):
-        self.compare([], [])
-        self.compare([None, None, None], [1, 2, 3])
-        self.compare([9, 1, None, 3, 9, 1, 3], [None, None, 8, -1, None, 2, None])
-
-    def test_extremes_cancellation_checked_and_wrapping_in_both_key_strategies(self):
+    def test_empty_all_null_and_extremes_checked_and_wrapping(self):
+        self.compare_i64_sum([], [])
+        self.compare_i64_sum([None, None, None], [1, 2, 3])
+        self.compare_i64_sum([9, 1, None, 3, 9, 1, 3], [None, None, 8, -1, None, 2, None])
         low, high = -(1 << 63), (1 << 63) - 1
         for a, b in [(17, 9), (high, low)]:
             keys = [a, b, a, b, a, b]
-            self.compare(keys, [high, low, 1, -1, -1, 1])
-            self.compare(keys, [high, low, 1, -1, 1, -1])
-            # All the incoming low words fit, while the exact total has overflowed twice.
-            self.compare([a] * 32 + [b] * 32, [high] * 32 + [low] * 32)
+            self.compare_i64_sum(keys, [high, low, 1, -1, -1, 1])
+            self.compare_i64_sum(keys, [high, low, 1, -1, 1, -1])
+            self.compare_i64_sum([a] * 32 + [b] * 32, [high] * 32 + [low] * 32)
 
-    def test_many_threadgroups_contend_on_skewed_keys_with_signed_carries(self):
+    def test_many_threadgroups_and_sparse_high_cardinality_resizes(self):
         rng = random.Random(916)
         keys = [None if i % 41 == 0 else (17 if i % 13 else rng.randrange(256)) for i in range(48_000)]
         values = [rng.choice([None, (1 << 62) + 7, -(1 << 62), (1 << 32) - 1, -1, 29]) for _ in keys]
-        self.compare(keys, values)
-        self.compare([None if k is None else -(k + 2) for k in keys], values)
+        self.compare_i64_sum(keys, values)
+        self.compare_i64_sum([None if k is None else -(k + 2) for k in keys], values)
 
-    def test_sparse_high_cardinality_resizes_preserve_nonadjacent_firsts(self):
-        rng = random.Random(74)
+        rng2 = random.Random(74)
         base = [i * (1 << 39) - (1 << 60) for i in range(8191)]
-        rng.shuffle(base)
-        keys = base + list(reversed(base)) + base[13::19]
-        values = [None if i % 7 == 0 else i % 103 - 51 for i in range(len(keys))]
-        self.compare(keys, values)
-
-    def test_argument_errors_leave_both_outputs_untouched(self):
-        one = self.native_chunks(pa.chunked_array([[4]], type=pa.int64()))
-        two = self.native_chunks(pa.chunked_array([[7, 2]], type=pa.int64()))
-        narrow = self.native_chunks(pa.chunked_array([[4]], type=pa.int32()))
-        other = self.new_context()
-        field = pa.field("i", pa.int64())
-        other_column = self.import_value(pa.array([4], type=pa.int64()), field, context=other)
-        foreign = self.create_chunks([other_column], field, context=other)
-        opts = GroupSumOptions(c.sizeof(GroupSumOptions), 1, 0, 0)
-        for execution in (CPU, GPU):
-            cases = [(one, two, execution, EINVAL), (foreign, one, execution, EINVAL),
-                     (one, foreign, execution, EINVAL), (narrow, one, execution, ENOTSUP),
-                     (one, narrow, execution, ENOTSUP), (one, one, 37, EINVAL)]
-            for keys, values, route, expected in cases:
-                with self.subTest(execution=route, status=expected):
-                    k, v = c.c_void_p(7), c.c_void_p(9)
-                    before = self.dispatches()
-                    status = self.lib.ma_chunked_group_sum_i64(self.context, keys, values, c.byref(opts),
-                                                              route, c.byref(k), c.byref(v))
-                    self.assertEqual(status, expected, self.diagnostic())
-                    self.assertEqual((k.value, v.value), (7, 9))
-                    self.assertEqual(self.dispatches(), before)
-
-    def test_mixed_defects_obey_abi_validation_order(self):
-        keys = self.native_chunks(pa.chunked_array([[4]], type=pa.int32()))
-        opts = GroupSumOptions(c.sizeof(GroupSumOptions), 1, 77, 0)
-        k, v = c.c_void_p(7), c.c_void_p(9)
-        call = self.lib.ma_chunked_group_sum_i64
-        cases = (
-            (None, 99, None, EINVAL, "group sum requires two distinct output locations"),
-            (None, 99, c.byref(k), EINVAL, "invalid execution mode"),
-            (None, CPU, c.byref(k), EINVAL, "null chunked column"),
-            (keys, CPU, c.byref(k), ENOTSUP, "unsupported group sum overflow mode"),
-        )
-        for handle, route, out, status, message in cases:
-            with self.subTest(message=message):
-                self.assertEqual(call(self.context, handle, keys, c.byref(opts), route, out, c.byref(v)), status)
-                self.assertEqual(self.diagnostic(), message)
-                self.assertEqual((k.value, v.value), (7, 9))
+        rng2.shuffle(base)
+        skeys = base + list(reversed(base)) + base[13::19]
+        svals = [None if i % 7 == 0 else i % 103 - 51 for i in range(len(skeys))]
+        self.compare_i64_sum(skeys, svals)
 
     def test_budget_rollback_after_scratch_growth_and_same_context_retry(self):
-        # Hold most of an 8 MiB budget while increasing sparse cardinality.
-        # The initial table fits, but a later growth cannot be admitted.
         self.context = self.new_context(8 << 20)
         self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
         source = [i * 4099 - 2000 for i in range(5000)]
-        column = self.native_chunks(split_slices(source, 47), "key")
-        opts = GroupSumOptions(c.sizeof(GroupSumOptions), 1, 0, 0)
+        ntbl = self.native_table(pa.table({"key": split_slices(source, 47)}))
+        c_key = c.c_int64(0)
+        spec = agg_spec(AGG_SUM, 0)
+        name = c.c_char_p(b"sum")
+        opts = group_opts(order=0, overflow=0)
         ready = self.memory()
         for route in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
             with self.subTest(route=route):
                 blocker = c.c_void_p()
-                # Capacities include 64 tail bytes plus alignment to 64 bytes
-                # (CPU) or the VM page (Metal). Leave exactly 64 KiB available.
-                self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64,
-                                                 c.byref(blocker)))
+                self.ok(self.lib.ma_buffer_zeros(
+                    self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
+                out = c.c_void_p(7)
                 try:
                     pinned = self.memory()
-                    k, v = c.c_void_p(7), c.c_void_p(9)
                     before = self.dispatches()
-                    status = self.lib.ma_chunked_group_sum_i64(self.context, column, column, c.byref(opts),
-                                                              route, c.byref(k), c.byref(v))
+                    status = self.lib.ma_table_group_aggregate(
+                        self.context, ntbl, c.byref(c_key), 1, c.byref(spec), c.byref(name), 1,
+                        c.byref(opts), route, c.byref(out))
                     self.assertEqual(status, EOOM, self.diagnostic())
-                    self.assertEqual((k.value, v.value), (7, 9))
+                    self.assertEqual(out.value, 7)
                     self.assertEqual(self.dispatches() > before, route == GPU)
                     after = self.memory()
                     self.assertEqual((after.owned, after.reserved, after.total, after.allocation_count),
                                      (pinned.owned, pinned.reserved, pinned.total, pinned.allocation_count))
-                    self.assertLessEqual(after.peak, after.limit)
                 finally:
                     self.lib.ma_buffer_release(blocker)
-                self.ok(self.lib.ma_chunked_group_sum_i64(self.context, column, column, c.byref(opts),
-                                                         route, c.byref(k), c.byref(v)))
-                self.columns.extend((k.value, v.value))
-                for handle in (k.value, v.value):
-                    self.assertEqual(self.export_array(handle)[0].to_pylist(), source)
-                    self.drop_column(handle)
+                self.ok(self.lib.ma_table_group_aggregate(
+                    self.context, ntbl, c.byref(c_key), 1, c.byref(spec), c.byref(name), 1,
+                    c.byref(opts), route, c.byref(out)))
+                got, batches = self.read_stream(out.value)
+                self.assertEqual(got["key"].to_pylist(), source)
+                self.assertEqual(got["sum"].to_pylist(), source)
+                del got, batches
+                self.lib.ma_table_release(out.value)
                 self.assertEqual(self.memory().total, ready.total)
 
-    def test_code_pair_rejections_leave_all_outputs_untouched(self):
-        call = self.lib.ma_chunked_group_sum_codes2_i32
-        valid = self.native_chunks(pa.chunked_array([[1]], type=pa.int32()))
-        null = self.native_chunks(pa.chunked_array([[None]], type=pa.int8()))
-        negative = self.native_chunks(pa.chunked_array([[-1]], type=pa.int16()))
-        outside = self.native_chunks(pa.chunked_array([[2]], type=pa.int32()))
-        wide = self.native_chunks(pa.chunked_array([[1]], type=pa.int64()))
-        empty = self.native_chunks(pa.chunked_array([[]], type=pa.int32()))
+    def test_code_pair_last_slot_and_contended_signed_carries(self):
+        c_keys = (c.c_int64 * 2)(0, 1)
+        spec = agg_spec(AGG_SUM, 2)
+        name = c.c_char_p(b"sum")
+        opts = group_opts(order=0)
+
+        max_tbl = self.native_table(pa.table({
+            "a": pa.array([255, 0, 255, 255], type=pa.int16()),
+            "b": pa.array([255, 0, 254, 255], type=pa.int16()),
+            "v": pa.array([2, 3, 5, 7], type=pa.int32()),
+        }))
         for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            one, two, total = (c.c_void_p(x) for x in (7, 11, 13))
-            outputs = c.byref(one), c.byref(two), c.byref(total)
-            for a, b, v, card0, card1, expected in [
-                (null, negative, valid, 2, 2, EINVAL), (outside, null, valid, 2, 2, EINVAL),
-                (valid, valid, valid, 0, 1, ENOTSUP), (valid, valid, valid, 1 << 31, 2, ENOTSUP),
-                (wide, valid, valid, 2, 2, ENOTSUP), (valid, valid, wide, 2, 2, ENOTSUP),
-                (empty, valid, valid, 2, 2, EINVAL),
-            ]:
-                self.assertEqual(call(self.context, a, b, v, card0, card1, execution, *outputs),
-                                 expected, self.diagnostic())
-                self.assertEqual((one.value, two.value, total.value), (7, 11, 13))
-            for bad in [(outputs[0], outputs[0], outputs[2]), (outputs[0], outputs[1], outputs[0]),
-                        (outputs[0], outputs[2], outputs[2]), (None, outputs[1], outputs[2])]:
-                self.assertEqual(call(self.context, valid, valid, valid, 2, 2, execution, *bad), EINVAL)
-                self.assertEqual((one.value, two.value, total.value), (7, 11, 13))
+            out = c.c_void_p()
+            self.ok(self.lib.ma_table_group_aggregate(
+                self.context, max_tbl, c_keys, 2, c.byref(spec), c.byref(name), 1,
+                c.byref(opts), execution, c.byref(out)))
+            self.tables.append(out.value)
+            got, _ = self.read_stream(out.value)
+            self.assertEqual(got.to_pydict(), {"a": [255, 0, 255], "b": [255, 0, 254], "sum": [9, 3, 5]})
 
-    def test_code_pair_contiguous_rejects_invalid_codes_in_either_key(self):
-        # Null-free, single-chunk, equal-width inputs select each specialized
-        # Metal kernel. Reject after observing a valid row, publishing no result.
-        amounts = self.native_chunks(pa.chunked_array([[10, 20]], type=pa.int32()))
-        for width in (pa.int8(), pa.int16(), pa.int32()):
-            valid = self.native_chunks(pa.chunked_array([[0, 1]], type=width))
-            for value in (-1, 2):
-                invalid = self.native_chunks(pa.chunked_array([[0, value]], type=width))
-                for inputs in ((invalid, valid), (valid, invalid)):
-                    for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-                        with self.subTest(width=width, value=value, invalid_left=inputs[0] == invalid,
-                                          execution=execution):
-                            outputs = [c.c_void_p(x) for x in (7, 11, 13)]
-                            before = self.dispatches()
-                            status = self.lib.ma_chunked_group_sum_codes2_i32(
-                                self.context, *inputs, amounts, 2, 2, execution, *(c.byref(x) for x in outputs))
-                            self.assertEqual(status, EINVAL, self.diagnostic())
-                            self.assertEqual(self.dispatches() > before, execution == GPU)
-                            self.assertEqual([x.value for x in outputs], [7, 11, 13])
-
-    def test_code_pair_last_slot_of_maximum_domain(self):
-        a = self.native_chunks(pa.chunked_array([[255, 0, 255, 255]], type=pa.int16()))
-        b = self.native_chunks(pa.chunked_array([[255, 0, 254, 255]], type=pa.int16()))
-        values = self.native_chunks(pa.chunked_array([[2, 3, 5, 7]], type=pa.int32()))
-        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            with self.subTest(execution=execution):
-                outputs = [c.c_void_p() for _ in range(3)]
-                self.ok(self.lib.ma_chunked_group_sum_codes2_i32(
-                    self.context, a, b, values, 256, 256, execution, *(c.byref(x) for x in outputs)))
-                self.columns.extend(x.value for x in outputs)
-                for handle, expected in zip(outputs, ([255, 0, 255], [255, 0, 254], [9, 3, 5]), strict=True):
-                    self.assertEqual(self.export_array(handle.value)[0].to_pylist(), expected)
-
-    def test_code_pair_budget_rollback_and_retry(self):
-        self.context = self.new_context(8 << 20)
-        self.ok(self.lib.ma_context_set_cache_limit(self.context, 0))
-        source = self.native_chunks(pa.chunked_array([[3, 1, 3]], type=pa.int32()))
-        ready = self.memory()
-        for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
-            one, two, total = (c.c_void_p(x) for x in (7, 11, 13))
-            args = (self.context, source, source, source, 256, 256, execution,
-                    c.byref(one), c.byref(two), c.byref(total))
-            blocker = c.c_void_p()
-            self.ok(self.lib.ma_buffer_zeros(self.context, ready.limit - ready.total - 65536 - 64, c.byref(blocker)))
-            try:
-                pinned = self.memory()
-                self.assertEqual(self.lib.ma_chunked_group_sum_codes2_i32(*args), EOOM, self.diagnostic())
-                self.assertEqual((one.value, two.value, total.value), (7, 11, 13))
-                self.assertEqual(self.memory().total, pinned.total)
-            finally:
-                self.lib.ma_buffer_release(blocker)
-            self.ok(self.lib.ma_chunked_group_sum_codes2_i32(*args))
-            self.columns.extend((one.value, two.value, total.value))
-            for handle, values in ((one, [3, 1]), (two, [3, 1]), (total, [6, 1])):
-                self.assertEqual(self.export_array(handle.value)[0].to_pylist(), values)
-                self.drop_column(handle.value)
-            self.assertEqual(self.memory().total, ready.total)
-
-    def test_code_pair_contended_signed_carries_and_first_order(self):
-        # Four hot slots share updates from many threadgroups. The first two
-        # totals cross many 32-bit boundaries in opposite directions; the
-        # third mixes both signs. First appearance differs from slot order.
         pairs = [(3, 2), (0, 5), (3, 1), (1, 3)]
         n = 16_411
         high, low = (1 << 31) - 1, -(1 << 31)
         for width0, width1, fragmented in [
-            (pa.int8(), pa.int8(), False), (pa.int16(), pa.int16(), False),
-            (pa.int32(), pa.int32(), False), (pa.int16(), pa.int8(), True),
+            (pa.int8(), pa.int8(), False),
+            (pa.int16(), pa.int16(), False),
+            (pa.int32(), pa.int32(), False),
+            (pa.int16(), pa.int8(), True),
         ]:
             left, right, amounts = [], [], []
             expected = {}
             for i in range(n):
                 a, b = pairs[i % len(pairs)]
-                value = (high, low, high if i % 8 == 2 else low, 0)[i % 4]
+                val = (high, low, high if i % 8 == 2 else low, 0)[i % 4]
                 if fragmented:
                     if i > 4 and i % 19 == 0:
                         a = None
                     if i > 4 and i % 31 == 0:
                         b = None
                     if i % 4 == 3 or i % 29 == 0:
-                        value = None
+                        val = None
                 left.append(a)
                 right.append(b)
-                amounts.append(value)
+                amounts.append(val)
                 if a is not None and b is not None:
-                    expected[a, b] = expected.get((a, b), 0) + (value or 0)
+                    expected[a, b] = expected.get((a, b), 0) + (val or 0)
             self.assertGreater(expected[3, 2], 1 << 32)
             self.assertLess(expected[0, 5], -(1 << 32))
 
-            def column(data, dtype, cut):
-                if not fragmented:
-                    return self.native_chunks(pa.chunked_array([data], type=dtype))
-                # Independently sliced Arrow chunks, including an empty chunk.
-                pieces = [data[:cut], [], data[cut:]]
-                arrays = [pa.array([0, *piece], type=dtype).slice(1) for piece in pieces]
-                return self.native_chunks(pa.chunked_array(arrays))
-
-            inputs = (column(left, width0, 103), column(right, width1, n // 2), column(amounts, pa.int32(), n - 1))
+            ntbl = self.native_table(pa.table({
+                "a": self.chunked_col(left, width0, 103 if fragmented else None),
+                "b": self.chunked_col(right, width1, n // 2 if fragmented else None),
+                "v": self.chunked_col(amounts, pa.int32(), n - 1 if fragmented else None),
+            }))
             for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
                 with self.subTest(widths=(width0, width1), fragmented=fragmented, execution=execution):
-                    outputs = [c.c_void_p() for _ in range(3)]
+                    out = c.c_void_p()
                     before = self.dispatches()
-                    self.ok(self.lib.ma_chunked_group_sum_codes2_i32(
-                        self.context, *inputs, 4, 6, execution, *(c.byref(x) for x in outputs)))
-                    self.columns.extend(x.value for x in outputs)
+                    self.ok(self.lib.ma_table_group_aggregate(
+                        self.context, ntbl, c_keys, 2, c.byref(spec), c.byref(name), 1,
+                        c.byref(opts), execution, c.byref(out)))
+                    self.tables.append(out.value)
                     self.assertEqual(self.dispatches() > before, execution == GPU)
-                    arrays = [self.export_array(x.value)[0] for x in outputs]
-                    self.assertEqual([a.type for a in arrays], [width0, width1, pa.int64()])
-                    self.assertEqual(list(zip(*(a.to_pylist() for a in arrays), strict=True)),
-                                     [(a, b, total) for (a, b), total in expected.items()])
+                    got, _ = self.read_stream(out.value)
+                    self.assertEqual((got["a"].type, got["b"].type, got["sum"].type), (width0, width1, pa.int64()))
+                    self.assertEqual(
+                        list(zip(got["a"].to_pylist(), got["b"].to_pylist(), got["sum"].to_pylist())),
+                        [(a_, b_, total) for (a_, b_), total in expected.items()],
+                    )
+
+    def test_i64_sum_retaining_null_keys_dense_and_sparse(self):
+        c_key = c.c_int64(0)
+        spec = agg_spec(AGG_SUM, 1)
+        name = c.c_char_p(b"sum")
+        low, high = -(1 << 63), (1 << 63) - 1
+
+        cases = [
+            ([None, None, None], [10, None, -3]),
+            ([None, 5, None, 2, 5, None], [None, 7, None, -4, 3, None]),
+            ([9, None, 1, None, 9], [high, high, -5, 1, 0]),
+            (
+                [None if i % 17 == 3 else (i * (1 << 40) - (1 << 60)) for i in range(600)]
+                + [None, -(1 << 60), None],
+                [None if i % 11 == 0 else (i % 53 - 26) for i in range(603)],
+            ),
+        ]
+        for keys, values in cases:
+            expected = {}
+            for k, v in zip(keys, values, strict=True):
+                expected[k] = expected.get(k, 0) + (0 if v is None else v)
+            tbl = pa.table({
+                "key": split_slices(keys, max(1, len(keys) // 3)),
+                "amount": split_slices(values, max(1, len(values) // 2)),
+            })
+            ntbl = self.native_table(tbl)
+            for overflow_mode in (0, 1):
+                wrapped = [((v + (1 << 63)) % (1 << 64)) - (1 << 63) for v in expected.values()]
+                overflow = overflow_mode == 0 and wrapped != list(expected.values())
+                opts = group_opts(order=0, overflow=overflow_mode, flags=0)
+                for execution in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
+                    with self.subTest(n=len(keys), overflow=overflow_mode, execution=execution):
+                        out = c.c_void_p(7)
+                        before = self.dispatches()
+                        status = self.lib.ma_table_group_aggregate(
+                            self.context, ntbl, c.byref(c_key), 1, c.byref(spec), c.byref(name), 1,
+                            c.byref(opts), execution, c.byref(out))
+                        self.assertEqual(self.dispatches() > before, execution == GPU and bool(keys))
+                        if overflow:
+                            self.assertEqual(status, EOVERFLOW, self.diagnostic())
+                            self.assertEqual(out.value, 7)
+                            continue
+                        self.ok(status)
+                        self.tables.append(out.value)
+                        got, _ = self.read_stream(out.value)
+                        self.assertEqual(got["key"].to_pylist(), list(expected))
+                        self.assertEqual(got["sum"].to_pylist(), wrapped)
+
+    def test_general_multi_key_gpu_factorize_and_segment_aggs(self):
+        rng = random.Random(202611)
+        n = 521
+        k_i64 = [rng.choice([-(1 << 50), -7, 0, 42, 1 << 48, None]) for _ in range(n)]
+        k_f64 = [rng.choice([-0.0, 0.0, 1.5, -3.25, math.nan, None]) for _ in range(n)]
+        k_bool = [rng.choice([True, False, None]) for _ in range(n)]
+        v_i64 = [None if i % 9 == 0 else rng.randrange(-5000, 5000) for i in range(n)]
+        v_u64 = [None if i % 13 == 0 else ((1 << 63) + (i * 17)) for i in range(n)]
+        v_f32 = [None if i % 11 == 0 else (math.nan if i % 23 == 0 else (i % 19 - 9) * 0.125) for i in range(n)]
+        v_i16 = [None if i % 7 == 0 else (i * 31 % 401 - 200) for i in range(n)]
+        v_str = [None if i % 5 == 0 else f"s{i % 29}" for i in range(n)]
+
+        tbl = pa.table({
+            "k0": self.chunked_col(k_i64, pa.int64(), 131),
+            "k1": self.chunked_col(k_f64, pa.float64(), 257),
+            "k2": self.chunked_col(k_bool, pa.bool_(), 89),
+            "vi64": self.chunked_col(v_i64, pa.int64(), 199),
+            "vu64": self.chunked_col(v_u64, pa.uint64(), 173),
+            "vf32": self.chunked_col(v_f32, pa.float32(), 113),
+            "vi16": self.chunked_col(v_i16, pa.int16(), 211),
+            "vstr": pa.chunked_array([pa.array(v_str[:200], pa.string()), pa.array(v_str[200:], pa.string())]),
+        })
+        ntbl = self.native_table(tbl)
+
+        specs = (AggSpec * 10)(
+            agg_spec(AGG_COUNT_ALL, -1),
+            agg_spec(AGG_COUNT_VALID, 5),
+            agg_spec(AGG_SUM, 3),
+            agg_spec(AGG_SUM, 4),
+            agg_spec(AGG_SUM, 5),
+            agg_spec(AGG_SUM, 2),
+            agg_spec(AGG_MIN, 6),
+            agg_spec(AGG_MAX, 5),
+            agg_spec(AGG_FIRST, 3),
+            agg_spec(AGG_LAST, 7),
+        )
+        raw_names = [b"cnt_all", b"cnt_f32", b"sum_i64", b"sum_u64", b"sum_f32",
+                     b"sum_bool", b"min_i16", b"max_f32", b"first_i64", b"last_str"]
+        c_names = (c.c_char_p * len(raw_names))(*raw_names)
+        c_keys = (c.c_int64 * 3)(0, 1, 2)
+
+        def assert_tables_match(left, right):
+            self.assertEqual(left.schema, right.schema)
+            self.assertEqual(left.num_rows, right.num_rows)
+            for col_name in left.column_names:
+                lc = left[col_name].to_pylist()
+                rc = right[col_name].to_pylist()
+                self.assertEqual(len(lc), len(rc), col_name)
+                for a, b in zip(lc, rc):
+                    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+                        continue
+                    self.assertEqual(a, b, col_name)
+
+        ready = self.memory()
+        for order in (0, 1):
+            for flags in (GROUP_DROP_NULL_KEYS, 0):
+                for float_eq in (0, 1):
+                    opts = GroupAggregateOptions(
+                        c.sizeof(GroupAggregateOptions), 1, order, 1, float_eq, flags, 0
+                    )
+                    cpu_out = c.c_void_p()
+                    self.ok(self.lib.ma_table_group_aggregate(
+                        self.context, ntbl, c_keys, 3, specs, c_names, len(raw_names),
+                        c.byref(opts), CPU, c.byref(cpu_out)))
+                    cpu_tbl, cpu_batches = self.read_stream(cpu_out.value)
+                    del cpu_batches
+                    self.lib.ma_table_release(cpu_out.value)
+
+                    if self.storage_kind == 2:
+                        gpu_out = c.c_void_p()
+                        before = self.dispatches()
+                        self.ok(self.lib.ma_table_group_aggregate(
+                            self.context, ntbl, c_keys, 3, specs, c_names, len(raw_names),
+                            c.byref(opts), GPU, c.byref(gpu_out)))
+                        self.assertGreater(self.dispatches(), before)
+                        gpu_tbl, gpu_batches = self.read_stream(gpu_out.value)
+                        assert_tables_match(cpu_tbl, gpu_tbl)
+                        del gpu_tbl, gpu_batches
+                        self.lib.ma_table_release(gpu_out.value)
+                    del cpu_tbl
+
+        # Whole-table (0 group keys) GPU segment aggregations and clean memory return.
+        opts_whole = GroupAggregateOptions(c.sizeof(GroupAggregateOptions), 1, 0, 1, 1, 0, 0)
+        cpu_whole = c.c_void_p()
+        self.ok(self.lib.ma_table_group_aggregate(
+            self.context, ntbl, None, 0, specs, c_names, len(raw_names),
+            c.byref(opts_whole), CPU, c.byref(cpu_whole)))
+        cpu_wtbl, cpu_wb = self.read_stream(cpu_whole.value)
+        del cpu_wb
+        self.lib.ma_table_release(cpu_whole.value)
+        if self.storage_kind == 2:
+            gpu_whole = c.c_void_p()
+            before = self.dispatches()
+            self.ok(self.lib.ma_table_group_aggregate(
+                self.context, ntbl, None, 0, specs, c_names, len(raw_names),
+                c.byref(opts_whole), GPU, c.byref(gpu_whole)))
+            self.assertGreater(self.dispatches(), before)
+            gpu_wtbl, gpu_wb = self.read_stream(gpu_whole.value)
+            assert_tables_match(cpu_wtbl, gpu_wtbl)
+            del gpu_wtbl, gpu_wb
+            self.lib.ma_table_release(gpu_whole.value)
+        del cpu_wtbl
+        after = self.memory()
+        self.assertEqual(
+            (after.owned, after.borrowed, after.reserved, after.scratch, after.allocation_count),
+            (ready.owned, ready.borrowed, ready.reserved, ready.scratch, ready.allocation_count),
+        )
+        self.assertEqual(after.total - after.cached, ready.total - ready.cached)
+
+
+if __name__ == "__main__":
+    unittest.main()

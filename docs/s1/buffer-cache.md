@@ -21,9 +21,26 @@ time per call.
 - **What is cached.** Owned Metal storage, when its last reference goes away:
   the buffer handle, slices and exports. Live storage is never cached, and
   borrowed or CPU storage never is.
-- **Reuse.** An allocation of exactly the same page-rounded capacity takes the
-  most recently cached buffer, under a new allocation ID. Charged capacities
-  are identical to a fresh allocation.
+- **Two-tier reuse.**
+  - **Tier 1 (`256 KiB` `ArenaSlab` scratch suballocator).** Internal GPU scratch
+    allocations up to `32 KiB` (padded + `256`-byte aligned, `logical <= 32,704`
+    bytes) suballocate 256B-aligned slices from persistent `256 KiB` shared
+    `MTLBuffer` arena slabs (`allocate_scratch` / `gpu::scratch`) when the
+    context has at least `256 KiB` of cache limit and `4 MiB` of budget headroom;
+    tight budgets transparently fall back to regular page-rounded allocation. An
+    active slab charges `256 KiB` to `owned_bytes`; once its last slice releases,
+    it transitions to `cached_bytes` inside the same LRU eviction list as
+    whole-buffer entries.
+  - **Tier 2 (exact capacity + bounded `<= 1.5x` over-fit for `>= 1 MiB`).**
+    Page-rounded `allocate_reserved` calls check exact `equal_range(capacity)`
+    first (most recently cached buffer, under a new allocation ID). When no
+    exact match exists and `capacity >= 1 MiB`, `allocate_reserved` falls back
+    to `lower_bound(capacity)` bounded at `<= 1.5x` (`capacity + (capacity >> 1)`),
+    picking the most recently cached buffer at that matched physical capacity.
+    `owned_capacity()` continues to report deterministic `logical_capacity` for
+    Arrow export accounting, while `owned_bytes` and `cached_bytes` charge the
+    physical `MTLBuffer` capacity. Allocations below `1 MiB` remain exact-match
+    only.
 - **Contents.** Reused storage reads like new storage (below).
 - **Large paged-out buffers.** Before initializing an exclusively checked-out
   owned buffer of at least 256 MiB, the Metal backend samples eight interior VM
@@ -56,36 +73,50 @@ time per call.
   cached without changing the limit or re-enabling automatic growth. Releasing
   the last context handle frees the cache; buffers that
   outlive their context free their storage directly.
+- **In-flight `MTLSharedEvent` safety.** Asynchronous GPU batches record their
+  `MTLSharedEvent` ticket on every touched owned `MTLBuffer` and `ArenaSlab`.
+  Reusing an in-flight buffer with a device fill chains `encodeWait` on the GPU
+  before the blit encoder runs; reusing it for a host fill or mutating it on the
+  CPU waits on that event first. Exported `MA_BUFFER_METAL` descriptors surface
+  incomplete producers via `completion_event` / `completion_value` (omitting
+  `MA_BUFFER_PRODUCER_COMPLETE`), and `ma_buffer_import` preserves that event
+  across contexts.
 - **CPU storage** never caches: the limit is 0 and a nonzero limit returns
   `MA_ENOTSUP`. Reused heap memory is already cheap there.
 
 Admission precedes reuse, so under budget pressure a reservation may evict the
-very buffer it would have reused. Reuse is safe because every route completes
-its GPU work before returning, so no command references storage once it can be
-released.
+very buffer it would have reused.
 
-## Initial contents and poisoning
+## Initial contents, GPU device fills and poisoning
 
 New storage has a fill policy. Padding from the logical end to the capacity is
 zero either way, so the Arrow padding guarantee holds for reused storage too:
 
-- **`zero`**, the default, zeroes the whole capacity.
-- **`unfilled`** is reserved for producers that write every logical byte, and
-  leaves those bytes uninitialized. It is used for every GPU route output, the
-  scratch that kernels overwrite, the raw CPU primitives' outputs, and copies
-  from host memory or imported descriptors.
+- **`zero`**, the default for host allocations (`ma_buffer_zeros`), zeroes the
+  whole capacity on the CPU (`host_fill_bytes`).
+- **`unfilled`** is reserved for host producers that write every logical byte
+  (CPU primitives, `ma_buffer_copy_from_host`, CPU chunk tables), zeroing only
+  trailing padding on the CPU.
+- **`device_zero`** and **`device_unfilled`** are used by GPU routes for
+  accumulators, scratch and GPU outputs. Instead of faulting or zeroing unified
+  memory on the CPU (`host_fill_bytes == 0`), initialization is deferred into a
+  `MTLBlitCommandEncoder::fillBuffer` pass at the start of the first `Batch`
+  command buffer that consumes the allocation (zeroing capacity for
+  `device_zero`, or zeroing `[logical, capacity)` padding and filling `[0, logical)`
+  with `0xA5` when `MA_CONTEXT_POISON_UNWRITTEN` is set for `device_unfilled`).
+  If a buffer is read on the host before any GPU batch claims it, the pending
+  fill materializes on the CPU transparently.
 
-Accumulators (error flags, digit histograms) and column-level builders keep
-`zero`.
+The context flag `MA_CONTEXT_POISON_UNWRITTEN` fills unfilled bytes with 0xA5
+(via CPU `memset` on host paths and `MTLBlitCommandEncoder::fillBuffer` on GPU
+paths). A producer that skips a byte then differs from the CPU oracle or the
+expected value, instead of passing by reading zeroed or stale memory. The
+forced-GPU tests run with it.
 
-The context flag `MA_CONTEXT_POISON_UNWRITTEN` fills unfilled bytes with 0xA5.
-A producer that skips a byte then differs from the CPU oracle or the expected
-value, instead of passing by reading zeroed or stale memory. The forced-GPU
-tests run with it.
-
-`ma_context_execution_info` adds `native_allocations` (new CPU or Metal
-allocations) and `cached_reuses` (cache hits), so tests and benchmarks can
-assert where storage came from.
+`ma_context_execution_info` reports `native_allocations` (new CPU or Metal
+allocations), `cached_reuses` (cache and arena slab hits) and `host_fill_bytes`
+(bytes zeroed on the host CPU), so tests and benchmarks can assert where storage
+and initialization came from.
 
 Discarding dead cached contents retains the Metal resource object and its full
 budget charge. It does not make a live allocation purgeable, change snapshot
@@ -99,6 +130,12 @@ fails, the unpublished allocation is freed and its pending charge is unwound.
 `tests/native/buffer_cache_test.cpp` checks, on Metal storage:
 
 - reuse by exact capacity with a new identity, most recently cached first;
+- Tier 1 `ArenaSlab` 256B-aligned scratch suballocation, accounting, eviction
+  and trimming;
+- Tier 2 bounded `<= 1.5x` over-fit reuse for `>= 1 MiB` buffers (preserving
+  deterministic `owned_capacity`) and rejection above `1.5x` or below `1 MiB`;
+- `MA_BUFFER_METAL` descriptor export and cross-context import with in-flight
+  `MTLSharedEvent` completion synchronization;
 - zeroed and re-padded contents after dirty reuse, and poison hidden by
   complete producers;
 - eviction order under budget pressure, including the admission-before-reuse
@@ -121,7 +158,7 @@ host-pointer refresh, rejection of retained raw owners and malformed resources,
 and the fork guard. These checks run with Metal validation as well. Existing cache
 tests continue to cover initialization, retained slices/exports and budget rollback.
 
-`tests/native/gpu_test.cpp` now poisons every context. A new steady-state case
+`tests/native/gpu_test.cpp` now poisons every context. A steady-state case
 requires each route to allocate nothing new on its second and third calls.
 `tests/s1/test_native_gpu.py` checks warm reuse, cached accounting and trimming
 through the C ABI. Three existing Metal-storage assertions that expected
@@ -182,14 +219,12 @@ is not measured. AUTO still selects the CPU.
 
 ## Limits and next steps
 
-- Reuse needs an identical page-rounded capacity, so shapes that vary between
-  calls allocate fresh storage. Size classes or slab sub-allocation of small
-  buffers would widen reuse, at a measured memory cost.
+- Allocations between `64 KiB` and `1 MiB` still match exact page-rounded
+  capacities, while `< 64 KiB` scratch suballocates from `1 MiB` arena slabs
+  and `>= 1 MiB` buffers allow bounded `<= 1.5x` over-fit reuse.
 - Admission precedes reuse. Capacity-aware reservations would let a reservation
   claim cached storage instead of evicting it under pressure.
 - Page sampling can miss a paged-out region, and pages may change state after
   sampling. The policy handles only explicit sampled evidence on large idle
   buffers; it does not pin pages or eliminate every source of driver latency.
-- Asynchronous submission must track completion before storage can be
-  recycled.
 - `scratch_bytes` is still not tracked separately from owned and reserved bytes.

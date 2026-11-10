@@ -168,8 +168,7 @@ class RelationalApiTest(unittest.TestCase):
         expected = {"a": [256, 0, 1, 256, 0], "b": [256, 0, 1, 0, 256], "v": [2**32-2, 0, -9, 3, -3]}
         for route in (["cpu", "gpu"] if get_context().metal else ["cpu"]):
             for overflow in ("checked", "wrap"):
-                with patch("metal_arrow.relational._dense_category_sum", side_effect=AssertionError("dense route")):
-                    out = rel.group_sum(table, ["a", "b"], "v", execution=route, overflow=overflow)
+                out = rel.group_sum(table, ["a", "b"], "v", execution=route, overflow=overflow)
                 self.assertEqual(out.to_pydict(), expected)
                 self.assertTrue(out["b"].type.ordered)
                 self.assertEqual(out.schema.metadata, {b"batch": b"42"})
@@ -185,14 +184,13 @@ class RelationalApiTest(unittest.TestCase):
         a = pa.chunked_array([chunk([0, 95], range(96)), chunk([94, 95], range(1, 97))])
         b = pa.chunked_array([chunk([12, 13, 14, 15], range(96))])
         v = pa.array([5, 2, 3, 4], type=pa.int32())
-        with patch("metal_arrow.relational._sparse_category_sum", side_effect=AssertionError("sparse route")):
-            baseline = rel.group_sum(pa.table({"a": a, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
-            self.assertEqual(baseline["a"].type.index_type, pa.int8())
-            disjoint = pa.chunked_array([chunk([0, 95], range(96)), chunk([0, 95], range(96, 192))])
-            out = rel.group_sum(pa.table({"a": disjoint, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
-            self.assertEqual(out["a"].type.index_type, pa.int16())
-            self.assertEqual(out["a"].chunk(0).dictionary.to_pylist(), list(range(192)))
-            self.assertEqual(out.to_pydict(), {"a": [0, 95, 96, 191], "b": [12, 13, 14, 15], "v": [5, 2, 3, 4]})
+        baseline = rel.group_sum(pa.table({"a": a, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
+        self.assertEqual(baseline["a"].type.index_type, pa.int8())
+        disjoint = pa.chunked_array([chunk([0, 95], range(96)), chunk([0, 95], range(96, 192))])
+        out = rel.group_sum(pa.table({"a": disjoint, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
+        self.assertEqual(out["a"].type.index_type, pa.int16())
+        self.assertEqual(out["a"].chunk(0).dictionary.to_pylist(), list(range(192)))
+        self.assertEqual(out.to_pydict(), {"a": [0, 95, 96, 191], "b": [12, 13, 14, 15], "v": [5, 2, 3, 4]})
         ordered = pa.chunked_array([chunk([0, 1], [0, 1], True), chunk([0, 1], [1, 0], True)])
         with self.assertRaisesRegex(ValueError, "ordered categorical chunks"):
             rel.group_sum(pa.table({"a": ordered, "b": b, "v": v}), ["a", "b"], "v", execution="cpu")
@@ -282,17 +280,17 @@ class RelationalApiTest(unittest.TestCase):
             self.skipTest("fused Python routing requires Metal")
         left = pa.table({"id": [None, 5, 0, -8]})
         right = pa.table({"id": [None, 5, -8], "qty": [3, None, -(1 << 63)]})
-        with patch.object(context.lib, "ma_chunked_left_gather_i64", create=True, return_value=f.EOOM) as fused:
+        with patch.object(context.lib, "ma_table_join", create=True, return_value=f.EOOM) as fused:
             data = rel.left_join_unique(left, right, "id", execution="gpu")
             self.assertEqual(data["qty"].to_pylist(), [3, None, None, -(1 << 63)])
             fused.assert_called_once()
-        with patch.object(context.lib, "ma_chunked_left_gather_i64", create=True, side_effect=AssertionError("fused")):
+        with patch.object(context.lib, "ma_table_join", create=True, side_effect=AssertionError("fused")):
             multi = right.append_column("other", right["qty"])
             self.assertEqual(rel.left_join_unique(left, multi, "id", execution="gpu")["qty"].to_pylist(),
                              data["qty"].to_pylist())
             self.assertEqual(rel.left_join_unique(left, right, "id", execution="cpu")["qty"].to_pylist(),
                              data["qty"].to_pylist())
-        with patch.object(context.lib, "ma_chunked_left_gather_i64", create=True, new=None):
+        with patch.object(context.lib, "ma_table_join", create=True, new=None):
             self.assertTrue(rel.left_join_unique(left, right, "id", execution="gpu").equals(data))
 
     def test_duplicate_precedes_early_payload_import_failure(self):
@@ -313,7 +311,7 @@ class RelationalApiTest(unittest.TestCase):
                     return original_import(column)
 
                 with patch.object(context, "import_chunked", side_effect=fail_payload):
-                    with patch.object(context.lib, "ma_chunked_left_gather_i64", create=True,
+                    with patch.object(context.lib, "ma_table_join", create=True,
                                       side_effect=AssertionError("payload was not imported")):
                         with self.assertRaisesRegex(rel.NativeError, "unique build keys") as error:
                             rel.left_join_unique(left, right, "id", execution="gpu")

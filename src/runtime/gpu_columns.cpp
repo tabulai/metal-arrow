@@ -5,7 +5,9 @@
 #include <bit>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <optional>
+#include <unordered_map>
 
 // Column, chunk and table GPU routes. Kernels read columns through chunk
 // tables (MAChunk), so one dispatch covers any number of chunks. Each route
@@ -21,6 +23,11 @@ using cpu::multiply;
 static_assert(MA_COMPARE_EQ == MA_PRED_EQ && MA_COMPARE_NE == MA_PRED_NE && MA_COMPARE_LT == MA_PRED_LT &&
               MA_COMPARE_LE == MA_PRED_LE && MA_COMPARE_GT == MA_PRED_GT && MA_COMPARE_GE == MA_PRED_GE,
               "Metal predicate operators must match the public ABI");
+static_assert(sizeof(MAFilterNullColumn) == 16 && sizeof(MAFilterNullParams) == 24 &&
+              sizeof(MAFilterScatterColumn) == 32 && sizeof(MAFilterScatterParams) == 24 &&
+              sizeof(MASegmentGatherParams) == 24 && sizeof(MASortPackField) == 32 &&
+              sizeof(MASortPackParams) == 528,
+              "Phase 3 kernel parameter and descriptor sizes must match MSL");
 
 // ---- chunk tables -----------------------------------------------------------
 
@@ -52,9 +59,13 @@ Table make_table(ma_context* context, const std::vector<const ArrayData*>& array
         table.chunks.push_back(index);
     }
     table.count = static_cast<uint32_t>(entries.size());
-    table.entries = allocate(context, std::max<uint64_t>(entries.size(), 1) * sizeof(MAChunk), Fill::zero);
-    if (!entries.empty())
+    table.entries = allocate_scratch(context, std::max<uint64_t>(entries.size(), 1) * sizeof(MAChunk), Fill::unfilled);
+    if (!entries.empty()) {
         std::memcpy(mutable_data(table.entries.get()), entries.data(), entries.size() * sizeof(MAChunk));
+    } else {
+        const MAChunk empty{};
+        std::memcpy(mutable_data(table.entries.get()), &empty, sizeof(empty));
+    }
     return table;
 }
 std::vector<const ArrayData*> arrays_of(const std::vector<ArrayPtr>& chunks) {
@@ -66,13 +77,17 @@ std::vector<const ArrayData*> arrays_of(const std::vector<ArrayPtr>& chunks) {
 
 // ---- selection ----------------------------------------------------------------
 
-const char* const selection_layouts = "GPU selection supports fixed-width, Boolean, null and struct columns";
+const char* const selection_layouts =
+    "GPU selection supports fixed-width, binary, Boolean, null, list and struct columns";
 
 bool selectable(const Schema& schema) {
     switch (schema.layout.kind) {
     case LayoutKind::Null:
     case LayoutKind::Boolean:
-    case LayoutKind::Fixed: return true;
+    case LayoutKind::Fixed:
+    case LayoutKind::Binary: return true;
+    case LayoutKind::List:
+        return schema.children.size() == 1 && selectable(*schema.children[0]);
     case LayoutKind::Struct:
         return std::all_of(schema.children.begin(), schema.children.end(),
                            [](const auto& child) { return selectable(*child); });
@@ -83,26 +98,102 @@ bool has_dictionary(const Schema& schema) {
     return schema.dictionary || std::any_of(schema.children.begin(), schema.children.end(),
                                             [](const auto& child) { return has_dictionary(*child); });
 }
-// Typed gathers need element alignment; other widths copy bytes.
+// Typed gathers and offset tables need element alignment; other widths copy bytes.
 uint64_t alignment(const Schema& schema) {
+    if (schema.layout.kind == LayoutKind::Binary || schema.layout.kind == LayoutKind::List)
+        return schema.layout.offset_width;
     const uint64_t width = schema.layout.byte_width;
     if (schema.layout.kind != LayoutKind::Fixed) return 1;
     return width == 2 || width == 4 || width == 8 || width == 16 ? width : 1;
 }
 
+namespace {
+bool has_direct_dictionary(const Schema& schema) {
+    if (schema.dictionary) return true;
+    if (schema.layout.kind != LayoutKind::Struct) return false;
+    return std::any_of(schema.children.begin(), schema.children.end(),
+                       [](const auto& child) { return has_direct_dictionary(*child); });
+}
+bool has_segments(const Schema& schema) {
+    if (schema.layout.kind == LayoutKind::Binary || schema.layout.kind == LayoutKind::List) return true;
+    return std::any_of(schema.children.begin(), schema.children.end(),
+                       [](const auto& child) { return has_segments(*child); });
+}
+Table make_node_table(ma_context* context, const Schema& schema, const std::vector<const ArrayData*>& arrays,
+                      const int64_t* first, const int64_t* child_first, std::vector<MTL::Buffer*>& resources) {
+    Table table;
+    const uint64_t align = alignment(schema);
+    std::vector<MAChunk> entries;
+    for (size_t index = 0; index < arrays.size(); ++index) {
+        const ArrayData& array = *arrays[index];
+        if (!array.length) continue;
+        MAChunk entry{};
+        entry.first = static_cast<uint64_t>(first[index]);
+        entry.rows = static_cast<uint64_t>(array.length);
+        if (array.buffers.size() > 1 && array.buffers[1]) {
+            const ma_buffer* values = array.buffers[1].get();
+            if (device_view(values, context).offset % align)
+                throw Error(MA_ENOTSUP, "GPU routes require element-aligned value offsets");
+            entry.values = address(values, context);
+            resources.push_back(resource(values, context));
+        }
+        if (!array.buffers.empty() && array.buffers[0]) {
+            entry.validity = address(array.buffers[0].get(), context);
+            resources.push_back(resource(array.buffers[0].get(), context));
+            table.validity = true;
+        }
+        if (schema.layout.kind == LayoutKind::Binary && array.buffers.size() > 2 && array.buffers[2]) {
+            entry.reserved = address(array.buffers[2].get(), context);
+            resources.push_back(resource(array.buffers[2].get(), context));
+        } else if (schema.layout.kind == LayoutKind::List && child_first) {
+            entry.reserved = static_cast<uint64_t>(child_first[index]);
+        }
+        entries.push_back(entry);
+        table.chunks.push_back(index);
+    }
+    table.count = static_cast<uint32_t>(entries.size());
+    table.entries = allocate_scratch(context, std::max<uint64_t>(entries.size(), 1) * sizeof(MAChunk), Fill::unfilled);
+    if (!entries.empty()) {
+        std::memcpy(mutable_data(table.entries.get()), entries.data(), entries.size() * sizeof(MAChunk));
+    } else {
+        const MAChunk empty{};
+        std::memcpy(mutable_data(table.entries.get()), &empty, sizeof(empty));
+    }
+    return table;
+}
+} // namespace
+
 Node make_node(ma_context* context, std::shared_ptr<const Schema> schema, std::vector<const ArrayData*> arrays,
                const int64_t* first, std::vector<MTL::Buffer*>& resources) {
     Node node;
     node.schema = std::move(schema);
-    if (node.schema->layout.kind != LayoutKind::Null)
-        node.table = make_table(context, arrays, first, alignment(*node.schema), resources);
-    if (node.schema->layout.kind == LayoutKind::Struct)
-        for (size_t child = 0; child < node.schema->children.size(); ++child) {
-            std::vector<const ArrayData*> parts;
-            parts.reserve(arrays.size());
-            for (const auto* array : arrays) parts.push_back(array->children[child].get());
-            node.children.push_back(make_node(context, node.schema->children[child], std::move(parts), first, resources));
+    const auto kind = node.schema->layout.kind;
+    if (kind == LayoutKind::List) {
+        std::vector<int64_t> child_first(arrays.size() + 1, 0);
+        std::vector<const ArrayData*> parts;
+        parts.reserve(arrays.size());
+        for (size_t i = 0; i < arrays.size(); ++i) {
+            const ArrayData* child = arrays[i]->children[0].get();
+            parts.push_back(child);
+            child_first[i + 1] = static_cast<int64_t>(
+                add(static_cast<uint64_t>(child_first[i]), static_cast<uint64_t>(child->length),
+                    "list child row offset overflow"));
         }
+        node.table = make_node_table(context, *node.schema, arrays, first, child_first.data(), resources);
+        node.children.push_back(
+            make_node(context, node.schema->children[0], std::move(parts), child_first.data(), resources));
+    } else {
+        if (kind != LayoutKind::Null)
+            node.table = make_node_table(context, *node.schema, arrays, first, nullptr, resources);
+        if (kind == LayoutKind::Struct)
+            for (size_t child = 0; child < node.schema->children.size(); ++child) {
+                std::vector<const ArrayData*> parts;
+                parts.reserve(arrays.size());
+                for (const auto* array : arrays) parts.push_back(array->children[child].get());
+                node.children.push_back(
+                    make_node(context, node.schema->children[child], std::move(parts), first, resources));
+            }
+    }
     node.arrays = std::move(arrays);
     return node;
 }
@@ -125,25 +216,49 @@ MAGatherParams gather_params(const Segment& segment, const Node& node) {
 Binding index_binding(const Segment& segment, const Node& node, ma_context* context) {
     return bind_new(segment.indices ? segment.indices : node.table.entries.get(), context); // identity: unread
 }
+int64_t global_at(const BufferPtr& indices, ma_context* context, uint64_t row) {
+    int64_t value;
+    std::memcpy(&value, read(indices.get(), context).data + row * sizeof(value), sizeof(value));
+    return value;
+}
+uint64_t position_at(const BufferPtr& positions, ma_context* context, uint64_t row) {
+    uint64_t value;
+    std::memcpy(&value, read(positions.get(), context).data + row * sizeof(value), sizeof(value));
+    return value;
+}
+// The chunk holding a logical row, skipping empty chunks, as the CPU finds it.
+size_t chunk_of(const ChunkedView& column, uint64_t row) {
+    const auto& offsets = *column.offsets;
+    return static_cast<size_t>(std::upper_bound(offsets.begin(), offsets.end(), static_cast<int64_t>(row)) -
+                               offsets.begin() - 1);
+}
 } // namespace
 
 void count(Out& out, const Node& node, const Segment& segment, Batch& batch, ma_context* context) {
     out.node = &node;
     out.length = segment.rows;
+    const bool source_nulls = node.table.validity &&
+        std::any_of(node.arrays.begin(), node.arrays.end(),
+                    [](const ArrayData* array) { return array && array->length && array->null_count != 0; });
     if (node.schema->layout.kind == LayoutKind::Null) {
         out.nulls = segment.rows;
-    } else if (segment.rows && (segment.nulls || node.table.validity)) {
+    } else if (segment.rows && (segment.nulls || source_nulls)) {
         const uint64_t tiles = groups(segment.rows, MA_GPU_THREADS);
-        out.counts = allocate(context, multiply(tiles, sizeof(uint32_t), "selection scratch size overflow"),
-                              Fill::unfilled);
+        out.counts = scratch(context, multiply(tiles, sizeof(uint32_t), "selection scratch size overflow"),
+                             Fill::unfilled);
         batch.dispatch("ma_count_nulls", gather_params(segment, node),
                        {index_binding(segment, node, context), bind_new(node.table.entries, context),
                         bind_new(out.counts, context)},
                        tiles);
     }
-    out.children.resize(node.children.size());
-    for (size_t child = 0; child < node.children.size(); ++child)
-        count(out.children[child], node.children[child], segment, batch, context);
+    if (node.schema->layout.kind == LayoutKind::Struct) {
+        out.children.resize(node.children.size());
+        for (size_t child = 0; child < node.children.size(); ++child)
+            count(out.children[child], node.children[child], segment, batch, context);
+    } else if (node.schema->layout.kind == LayoutKind::List) {
+        out.children.resize(1);
+        out.children[0].node = &node.children[0];
+    }
 }
 
 void retain_dictionary(Out& out, const Segment& segment, ma_context* context) {
@@ -159,8 +274,200 @@ void retain_dictionary(Out& out, const Segment& segment, ma_context* context) {
     if (!out.dictionary) out.empty_dictionary = empty_array(context, node.schema->dictionary);
 }
 
-// Sizes and accounting exactly as the CPU planner computes them.
-void plan(Out& out, const Segment& segment, ma_context* context) {
+namespace {
+struct SegState {
+    BufferPtr lengths;
+    Scan scan;
+    BufferPtr scanned_offsets;
+    uint64_t total = 0;
+    BufferPtr child_indices;
+    Segment child_segment;
+};
+using SegStateMap = std::unordered_map<const Out*, SegState>;
+
+void init_empty_out_tree(Out& out, const Node& node) {
+    out.node = &node;
+    out.length = 0;
+    out.nulls = 0;
+    out.children.resize(node.children.size());
+    for (size_t i = 0; i < node.children.size(); ++i)
+        init_empty_out_tree(out.children[i], node.children[i]);
+}
+
+void collect_segment_level(Out& out, const Segment& seg,
+                           std::vector<std::pair<Out*, const Segment*>>& level_nodes) {
+    const auto kind = out.node->schema->layout.kind;
+    if (kind == LayoutKind::Binary || kind == LayoutKind::List) {
+        level_nodes.emplace_back(&out, &seg);
+    } else if (kind == LayoutKind::Struct) {
+        for (auto& child : out.children) collect_segment_level(child, seg, level_nodes);
+    }
+}
+
+void prepare_segment_trees(ma_context* context,
+                           std::vector<std::pair<Out*, const Segment*>> frontier,
+                           const std::vector<MTL::Buffer*>& resources,
+                           SegStateMap& seg_states) {
+    while (!frontier.empty()) {
+        std::vector<std::pair<Out*, const Segment*>> level_nodes;
+        for (const auto& [out, seg] : frontier) collect_segment_level(*out, *seg, level_nodes);
+        if (level_nodes.empty()) break;
+
+        bool any_nonempty = false;
+        for (const auto& [out, seg] : level_nodes) {
+            seg_states.try_emplace(out);
+            if (out->length > 0) any_nonempty = true;
+        }
+        if (any_nonempty) {
+            auto scan_flags = scratch(context, sizeof(uint32_t), Fill::zero);
+            {
+                Batch scan_batch(context);
+                scan_batch.use(resources);
+                for (const auto& [out, seg] : level_nodes) {
+                    if (!out->length) continue;
+                    auto& st = seg_states.at(out);
+                    const uint32_t off_w = out->node->schema->layout.offset_width;
+                    st.lengths = scratch(context,
+                                         multiply(out->length, sizeof(uint64_t), "selection scratch size overflow"),
+                                         Fill::unfilled);
+                    st.scan = prepare_scan(context, out->length);
+                    st.scanned_offsets = scratch(
+                        context,
+                        multiply(add(out->length, 1, "offset count overflow"), sizeof(uint64_t),
+                                 "selection scratch size overflow"),
+                        Fill::unfilled);
+                    const MASegmentGatherParams gp{out->length, seg->offset, out->node->table.count,
+                                                   seg->indices ? 0u : 1u};
+                    scan_batch.dispatch(off_w == 4 ? "ma_segment_lengths_o4" : "ma_segment_lengths_o8", gp,
+                                        {index_binding(*seg, *out->node, context),
+                                         bind_new(out->node->table.entries, context), bind_new(st.lengths, context)},
+                                        groups(out->length, MA_GPU_THREADS));
+                    encode_scan(scan_batch, context, st.scan, bind_new(st.lengths, context),
+                                bind_new(st.scanned_offsets, context), bind_new(scan_flags, context));
+                }
+                scan_batch.commit_and_wait();
+            }
+            if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW)
+                throw Error(MA_EOVERFLOW, "selected segment size overflow");
+            for (const auto& [out, seg] : level_nodes) {
+                if (!out->length) continue;
+                auto& st = seg_states.at(out);
+                st.lengths.reset();
+                st.scan.sums.reset();
+                st.total = position_at(st.scanned_offsets, context, out->length);
+                const uint32_t off_w = out->node->schema->layout.offset_width;
+                if (off_w == 4 && st.total > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
+                    throw Error(MA_EOVERFLOW, "selected values exceed 32-bit Arrow offsets");
+                if (st.total > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+                    throw Error(MA_EOVERFLOW, "selected values exceed 64-bit Arrow offsets");
+                if (out->node->schema->layout.kind == LayoutKind::List && st.total > 0)
+                    require_gpu(context, st.total);
+            }
+        }
+
+        struct ChildDictTrack {
+            Out* list_out = nullptr;
+            BufferPtr dummy_index, first_valid, referenced;
+            uint32_t chunks = 0;
+        };
+        std::vector<ChildDictTrack> tracks;
+        std::vector<std::pair<Out*, const Segment*>> next_frontier;
+        bool any_child_expand = false;
+        for (const auto& [out, seg] : level_nodes) {
+            if (out->node->schema->layout.kind != LayoutKind::List) continue;
+            auto& st = seg_states.at(out);
+            st.child_segment.fallback = seg->fallback;
+            if (st.total == 0) {
+                st.child_segment.rows = 0;
+                st.child_segment.nulls = false;
+                init_empty_out_tree(out->children[0], out->node->children[0]);
+                next_frontier.emplace_back(&out->children[0], &st.child_segment);
+            } else {
+                any_child_expand = true;
+            }
+        }
+        if (any_child_expand) {
+            {
+                Batch child_batch(context);
+                child_batch.use(resources);
+                for (const auto& [out, seg] : level_nodes) {
+                    if (out->node->schema->layout.kind != LayoutKind::List) continue;
+                    auto& st = seg_states.at(out);
+                    if (st.total == 0) continue;
+                    const uint32_t off_w = out->node->schema->layout.offset_width;
+                    st.child_indices = scratch(
+                        context, multiply(st.total, sizeof(int64_t), "selection scratch size overflow"), Fill::unfilled);
+                    const MASegmentGatherParams ep{out->length, seg->offset, out->node->table.count,
+                                                   seg->indices ? 0u : 1u};
+                    child_batch.dispatch(off_w == 4 ? "ma_list_expand_indices_o4" : "ma_list_expand_indices_o8", ep,
+                                         {index_binding(*seg, *out->node, context),
+                                          bind_new(out->node->table.entries, context),
+                                          bind_new(st.scanned_offsets, context), bind_new(st.child_indices, context)},
+                                         groups(out->length, MA_GPU_SIMD_GROUPS));
+                    st.child_segment.indices = st.child_indices.get();
+                    st.child_segment.offset = 0;
+                    st.child_segment.rows = st.total;
+                    st.child_segment.nulls = false;
+                    const Node& child_node = out->node->children[0];
+                    count(out->children[0], child_node, st.child_segment, child_batch, context);
+                    if (has_direct_dictionary(*child_node.schema)) {
+                        ChildDictTrack tr;
+                        tr.list_out = out;
+                        tr.chunks = child_node.table.count;
+                        tr.dummy_index = allocate_scratch(context, sizeof(MAChunk), Fill::unfilled);
+                        const MAChunk idx_entry{0, 0, 0, st.total, 0, 0};
+                        std::memcpy(mutable_data(tr.dummy_index.get()), &idx_entry, sizeof(idx_entry));
+                        tr.first_valid = scratch(context, sizeof(uint32_t), Fill::unfilled);
+                        child_batch.fill(tr.first_valid.get(), 0, sizeof(uint32_t), 0xff);
+                        tr.referenced = scratch(
+                            context,
+                            multiply(std::max<uint32_t>(tr.chunks, 1), sizeof(uint32_t),
+                                     "selection scratch size overflow"),
+                            Fill::zero);
+                        const MAColumnTakeParams tp{st.total, 0, 1u, tr.chunks, 0u, 0u};
+                        child_batch.dispatch(
+                            "ma_column_take_track", tp,
+                            {bind_new(tr.dummy_index, context), bind_new(child_node.table.entries, context),
+                             bind_new(st.child_indices, context), bind_new(tr.first_valid, context),
+                             bind_new(tr.referenced, context)},
+                            groups(st.total, MA_GPU_THREADS));
+                        tracks.push_back(std::move(tr));
+                    }
+                    next_frontier.emplace_back(&out->children[0], &st.child_segment);
+                }
+                child_batch.commit_and_wait();
+            }
+            for (const auto& tr : tracks) {
+                const uint32_t row0 = word(tr.first_valid, context, 0);
+                if (row0 == UINT32_MAX || tr.chunks == 0) continue;
+                auto& st = seg_states.at(tr.list_out);
+                const Node& child_node = tr.list_out->node->children[0];
+                const uint64_t g0 = static_cast<uint64_t>(global_at(st.child_indices, context, row0));
+                const auto* chunk_bytes = read(child_node.table.entries.get(), context).data;
+                size_t first_pos = child_node.table.chunks[0];
+                for (uint32_t s = 0; s < tr.chunks; ++s) {
+                    MAChunk entry{};
+                    std::memcpy(&entry, chunk_bytes + s * sizeof(entry), sizeof(entry));
+                    if (g0 >= entry.first && g0 < entry.first + entry.rows) {
+                        first_pos = child_node.table.chunks[s];
+                        break;
+                    }
+                }
+                st.child_segment.referenced.push_back(first_pos);
+                const uint8_t* ref_bytes = read(tr.referenced.get(), context).data;
+                for (uint32_t s = 0; s < tr.chunks; ++s) {
+                    uint32_t flag = 0;
+                    std::memcpy(&flag, ref_bytes + s * sizeof(flag), sizeof(flag));
+                    const size_t pos = child_node.table.chunks[s];
+                    if (flag && pos != first_pos) st.child_segment.referenced.push_back(pos);
+                }
+            }
+        }
+        frontier = std::move(next_frontier);
+    }
+}
+
+void plan_tree(Out& out, const Segment& segment, const SegStateMap* seg_states, ma_context* context) {
     const auto& layout = out.node->schema->layout;
     if (out.counts) {
         const uint8_t* counts = read(out.counts.get(), context).data;
@@ -178,9 +485,26 @@ void plan(Out& out, const Segment& segment, ma_context* context) {
     case LayoutKind::Fixed:
         out.bytes = {validity, multiply(out.length, layout.byte_width, "fixed-width output size overflow")};
         break;
-    default: out.bytes = {validity}; break; // struct
+    case LayoutKind::Binary: {
+        const auto& st = seg_states->at(&out);
+        const uint64_t offset_bytes = multiply(add(out.length, 1, "offset count overflow"), layout.offset_width,
+                                               "offset buffer size overflow");
+        out.bytes = {validity, offset_bytes, st.total};
+        break;
     }
-    for (auto& child : out.children) plan(child, segment, context);
+    case LayoutKind::List: {
+        const auto& st = seg_states->at(&out);
+        const uint64_t offset_bytes = multiply(add(out.length, 1, "offset count overflow"), layout.offset_width,
+                                               "offset buffer size overflow");
+        out.bytes = {validity, offset_bytes};
+        plan_tree(out.children[0], st.child_segment, seg_states, context);
+        break;
+    }
+    default:
+        out.bytes = {validity};
+        for (auto& child : out.children) plan_tree(child, segment, seg_states, context);
+        break;
+    }
     if (out.node->schema->dictionary) retain_dictionary(out, segment, context);
     for (const auto bytes : out.bytes) {
         if (!bytes) continue;
@@ -204,32 +528,8 @@ void plan(Out& out, const Segment& segment, ma_context* context) {
         out.retained = add(out.retained, out.dictionary->owned_capacity_bytes, "selection capacity overflow");
 }
 
-// Gathers write every logical byte, so outputs are unfilled.
-void allocate_outputs(Out& out, Reservation& reservation, ma_context* context) {
-    out.buffers.resize(out.bytes.size());
-    for (size_t slot = 0; slot < out.bytes.size(); ++slot)
-        if (out.bytes[slot]) out.buffers[slot] = allocate_reserved(context, reservation, out.bytes[slot], Fill::unfilled);
-    for (auto& child : out.children) allocate_outputs(child, reservation, context);
-}
-void reserve_and_allocate(Out& out, ma_context* context) {
-    auto reservation = reserve(context, out.allocated);
-    allocate_outputs(out, reservation, context);
-}
-
-namespace {
-// Direct-filter validity fragments atomically OR into a zero bitmap. The
-// remaining fixed-width output is completely overwritten by scatter.
-void reserve_filter_scatter(Out& out, ma_context* context) {
-    auto reservation = reserve(context, out.allocated);
-    out.buffers.resize(out.bytes.size());
-    for (size_t slot = 0; slot < out.bytes.size(); ++slot)
-        if (out.bytes[slot])
-            out.buffers[slot] = allocate_reserved(context, reservation, out.bytes[slot],
-                                                  slot == 0 ? Fill::zero : Fill::unfilled);
-}
-} // namespace
-
-void fill(const Out& out, const Segment& segment, Batch& batch, ma_context* context) {
+void fill_tree(const Out& out, const Segment& segment, const SegStateMap* seg_states, Batch& batch,
+               ma_context* context) {
     const Node& node = *out.node;
     if (!out.length || node.schema->layout.kind == LayoutKind::Null) return; // null rows have no buffers
     const auto params = gather_params(segment, node);
@@ -250,8 +550,78 @@ void fill(const Out& out, const Segment& segment, Batch& batch, ma_context* cont
         const bool typed = width == 1 || width == 2 || width == 4 || width == 8 || width == 16;
         batch.dispatch(typed ? kernel("ma_gather_w", width).c_str() : "ma_gather_bytes", params,
                        {indices, table, bind_new(out.buffers[1], context)}, groups(out.length, MA_GPU_THREADS));
+    } else if (layout.kind == LayoutKind::Binary) {
+        const auto& st = seg_states->at(&out);
+        const uint32_t off_w = layout.offset_width;
+        const MASegmentGatherParams wp{out.length + 1, 0, 0, 0};
+        batch.dispatch(off_w == 4 ? "ma_write_offsets_o4" : "ma_write_offsets_o8", wp,
+                       {bind_new(st.scanned_offsets, context), bind_new(out.buffers[1], context)},
+                       groups(out.length + 1, MA_GPU_THREADS));
+        if (st.total > 0 && out.buffers.size() > 2 && out.buffers[2]) {
+            const MASegmentGatherParams cp{out.length, segment.offset, node.table.count, segment.indices ? 0u : 1u};
+            batch.dispatch(off_w == 4 ? "ma_binary_copy_o4" : "ma_binary_copy_o8", cp,
+                           {indices, table, bind_new(st.scanned_offsets, context), bind_new(out.buffers[2], context)},
+                           groups(out.length, MA_GPU_SIMD_GROUPS));
+        }
+    } else if (layout.kind == LayoutKind::List) {
+        const auto& st = seg_states->at(&out);
+        const uint32_t off_w = layout.offset_width;
+        const MASegmentGatherParams wp{out.length + 1, 0, 0, 0};
+        batch.dispatch(off_w == 4 ? "ma_write_offsets_o4" : "ma_write_offsets_o8", wp,
+                       {bind_new(st.scanned_offsets, context), bind_new(out.buffers[1], context)},
+                       groups(out.length + 1, MA_GPU_THREADS));
+        fill_tree(out.children[0], st.child_segment, seg_states, batch, context);
+        return;
     }
-    for (const auto& child : out.children) fill(child, segment, batch, context);
+    for (const auto& child : out.children) fill_tree(child, segment, seg_states, batch, context);
+}
+} // namespace
+
+// Sizes and accounting exactly as the CPU planner computes them.
+void plan(Out& out, const Segment& segment, ma_context* context) {
+    plan_tree(out, segment, nullptr, context);
+}
+
+// Gathers write every logical byte, so outputs are unfilled (except the 0
+// initial offset of a length-0 binary or list array, zeroed on device).
+void allocate_outputs(Out& out, Reservation& reservation, ma_context* context) {
+    const auto kind = out.node->schema->layout.kind;
+    out.buffers.resize(out.bytes.size());
+    for (size_t slot = 0; slot < out.bytes.size(); ++slot) {
+        if (!out.bytes[slot]) continue;
+        const bool zero_empty_offset =
+            out.length == 0 && slot == 1 && (kind == LayoutKind::Binary || kind == LayoutKind::List);
+        out.buffers[slot] = allocate_reserved(
+            context, reservation, out.bytes[slot],
+            zero_empty_offset ? Fill::device_zero : Fill::device_unfilled);
+    }
+    for (auto& child : out.children) allocate_outputs(child, reservation, context);
+}
+void reserve_and_allocate(Out& out, ma_context* context) {
+    auto reservation = reserve(context, out.allocated);
+    allocate_outputs(out, reservation, context);
+}
+
+namespace {
+// Direct-filter validity fragments atomically OR into a zero bitmap. The
+// remaining fixed-width output is completely overwritten by scatter.
+void reserve_filter_scatter(Out& out, ma_context* context) {
+    auto reservation = reserve(context, out.allocated);
+    out.buffers.resize(out.bytes.size());
+    for (size_t slot = 0; slot < out.bytes.size(); ++slot)
+        if (out.bytes[slot])
+            out.buffers[slot] = allocate_reserved(context, reservation, out.bytes[slot],
+                                                  slot == 0 ? Fill::device_zero : Fill::device_unfilled);
+}
+void collect_out_buffers(const Out& out, std::vector<const ma_buffer*>& target) {
+    for (const auto& buffer : out.buffers)
+        if (buffer) target.push_back(buffer.get());
+    for (const auto& child : out.children) collect_out_buffers(child, target);
+}
+} // namespace
+
+void fill(const Out& out, const Segment& segment, Batch& batch, ma_context* context) {
+    fill_tree(out, segment, nullptr, batch, context);
 }
 
 ArrayPtr build(Out& out, ma_context* context) {
@@ -275,18 +645,28 @@ ArrayPtr build(Out& out, ma_context* context) {
 std::vector<std::vector<ArrayPtr>> materialize(ma_context* context, std::vector<std::vector<Out>>& outs,
                                                const std::vector<std::vector<Segment>>& segments,
                                                const std::vector<MTL::Buffer*>& resources) {
+    SegStateMap seg_states;
+    std::vector<std::pair<Out*, const Segment*>> frontier;
+    for (size_t column = 0; column < outs.size(); ++column)
+        for (size_t segment = 0; segment < outs[column].size(); ++segment)
+            if (has_segments(*outs[column][segment].node->schema))
+                frontier.emplace_back(&outs[column][segment], &segments[column][segment]);
+    if (!frontier.empty()) prepare_segment_trees(context, std::move(frontier), resources, seg_states);
+
+    std::vector<const ma_buffer*> async_outputs;
     for (size_t column = 0; column < outs.size(); ++column)
         for (size_t segment = 0; segment < outs[column].size(); ++segment) {
-            plan(outs[column][segment], segments[column][segment], context);
+            plan_tree(outs[column][segment], segments[column][segment], &seg_states, context);
             reserve_and_allocate(outs[column][segment], context);
+            collect_out_buffers(outs[column][segment], async_outputs);
         }
     {
         Batch batch(context);
         batch.use(resources);
         for (size_t column = 0; column < outs.size(); ++column)
             for (size_t segment = 0; segment < outs[column].size(); ++segment)
-                fill(outs[column][segment], segments[column][segment], batch, context);
-        batch.commit_and_wait();
+                fill_tree(outs[column][segment], segments[column][segment], &seg_states, batch, context);
+        batch.commit_async(async_outputs);
     }
     std::vector<std::vector<ArrayPtr>> result(outs.size());
     for (size_t column = 0; column < outs.size(); ++column)
@@ -299,22 +679,6 @@ void require_selectable(const std::vector<ChunkedView>& columns) {
         if (!selectable(*column.schema)) throw Error(MA_ENOTSUP, selection_layouts);
 }
 namespace {
-// The chunk holding a logical row, skipping empty chunks, as the CPU finds it.
-size_t chunk_of(const ChunkedView& column, uint64_t row) {
-    const auto& offsets = *column.offsets;
-    return static_cast<size_t>(std::upper_bound(offsets.begin(), offsets.end(), static_cast<int64_t>(row)) -
-                               offsets.begin() - 1);
-}
-int64_t global_at(const BufferPtr& indices, ma_context* context, uint64_t row) {
-    int64_t value;
-    std::memcpy(&value, read(indices.get(), context).data + row * sizeof(value), sizeof(value));
-    return value;
-}
-uint64_t position_at(const BufferPtr& positions, ma_context* context, uint64_t row) {
-    uint64_t value;
-    std::memcpy(&value, read(positions.get(), context).data + row * sizeof(value), sizeof(value));
-    return value;
-}
 
 // Rank at a values-chunk boundary, even when it splits a selection word.
 uint64_t filter_prefix(const BufferPtr& positions, const BufferPtr& words, ma_context* context,
@@ -327,14 +691,14 @@ uint64_t filter_prefix(const BufferPtr& positions, const BufferPtr& words, ma_co
     return position_at(positions, context, row / 32) + std::popcount(prior);
 }
 
-bool can_scatter_valid_chunks(const ChunkedView& column, const ChunkedView& predicate) {
+bool can_scatter_valid_chunks(const ChunkedView& column, const ChunkedView* predicate) {
     const auto& layout = column.schema->layout;
     if (layout.kind != LayoutKind::Fixed || column.schema->dictionary) return false;
     const auto width = layout.byte_width;
     if (width != 1 && width != 2 && width != 4 && width != 8 && width != 16) return false;
     // A scalar predicate always drops its null rows. Other columns need an
     // independent proof before omitting the validity bitmap and null checks.
-    return column.chunks == predicate.chunks ||
+    return (predicate && column.chunks == predicate->chunks) ||
            std::all_of(column.chunks->begin(), column.chunks->end(), [](const auto& a) { return !a->null_count; });
 }
 
@@ -344,6 +708,7 @@ Filtered scatter_valid_chunks(ma_context* context, const std::vector<ChunkedView
     Filtered result;
     result.rows = selected;
     result.columns.resize(columns.size());
+    std::vector<const ma_buffer*> async_outputs;
     Batch batch(context);
     batch.use(resources);
     for (size_t column = 0; column < columns.size(); ++column) {
@@ -360,6 +725,7 @@ Filtered scatter_valid_chunks(ma_context* context, const std::vector<ChunkedView
             out.length = end - begin;
             plan(out, {}, context);
             reserve_and_allocate(out, context);
+            collect_out_buffers(out, async_outputs);
             if (out.length) {
                 const MAFilterChunkParams step{begin, entry, 0};
                 batch.dispatch(shader.c_str(), step,
@@ -372,7 +738,359 @@ Filtered scatter_valid_chunks(ma_context* context, const std::vector<ChunkedView
             begin = end;
         }
     }
-    batch.commit_and_wait();
+    batch.commit_async(async_outputs);
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
+Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& columns, uint64_t rows,
+                     const ChunkedView* selection, uint32_t mode, const IntegerPredicate* predicate,
+                     const ExprFilterPlan* expr, bool nullable_root) {
+    require_gpu(context, rows);
+    require_selectable(columns);
+    const bool emit = mode == MA_NULL_SELECTION_EMIT_NULL;
+    std::vector<MTL::Buffer*> resources;
+    Table chosen;
+    BufferPtr mask_valid_buf;
+    if (expr) {
+        chosen.entries = allocate_scratch(context, sizeof(MAChunk), Fill::zero);
+        if (rows && emit && expr->can_be_null && nullable_root) {
+            mask_valid_buf = scratch(context, cpu::bitmap_bytes(rows), Fill::unfilled);
+            resources.push_back(resource(mask_valid_buf.get(), context));
+            MAChunk entry{};
+            entry.first = 0;
+            entry.rows = rows;
+            entry.validity = address(mask_valid_buf.get(), context);
+            std::memcpy(mutable_data(chosen.entries.get()), &entry, sizeof(entry));
+            chosen.count = 1;
+            chosen.validity = true;
+        }
+    } else {
+        chosen = make_table(context, arrays_of(*selection->chunks), selection->offsets->data(),
+                            predicate ? alignment(*selection->schema) : 1, resources);
+    }
+    std::vector<Node> nodes;
+    nodes.reserve(columns.size());
+    for (const auto& column : columns) nodes.push_back(column_node(context, column, resources));
+    const MAFilterParams params{rows, chosen.count, emit ? 1u : 0u};
+
+    // Single-chunk outputs have boundaries only at 0 and rows. Scan popcounts
+    // of 32-bit mask words (even across multi-chunk masks) rather than
+    // expanding the mask to one 64-bit flag and position per input row.
+    const bool single_outputs = !columns.empty() &&
+        std::all_of(columns.begin(), columns.end(), [](const auto& col) { return col.chunks->size() == 1; });
+    const bool packed = rows && (predicate || expr != nullptr || single_outputs);
+    const uint64_t scan_count = packed ? groups(rows, 32) : rows;
+    const uint64_t flag_bytes = multiply(std::max<uint64_t>(scan_count, 1), sizeof(uint64_t), "filter scratch size overflow");
+    auto flags = scratch(context, flag_bytes, Fill::unfilled);
+    BufferPtr selected_words;
+    if (packed) selected_words = scratch(context, multiply(scan_count, sizeof(uint32_t), "filter scratch size overflow"),
+                                         Fill::unfilled);
+    // The scan writes every entry plus the total, including in the packed case.
+    // With no rows it dispatches nothing, so the host writes the zero total.
+    auto positions = scratch(context, add(flag_bytes, sizeof(uint64_t), "filter scratch size overflow"),
+                             Fill::unfilled);
+    if (rows == 0) {
+        const uint64_t zero = 0;
+        std::memcpy(mutable_data(positions.get()), &zero, sizeof(zero));
+    }
+    const MAScanParams scan{scan_count, 0, groups(scan_count, MA_SCAN_TILE), 1, 0};
+    auto sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint64_t), "filter scratch size overflow"),
+                        Fill::unfilled);
+    auto scan_flags = scratch(context, sizeof(uint32_t), Fill::zero);
+    // Two-batch route for any number of single-output fixed-width columns
+    // without dictionaries (plus Boolean/Null columns on expression filters).
+    // Other layouts retain the three-batch path.
+    bool fused = packed && single_outputs &&
+        std::all_of(columns.begin(), columns.end(), [&](const auto& col) {
+            if (col.schema->dictionary) return false;
+            const auto kind = col.schema->layout.kind;
+            if (kind == LayoutKind::Fixed) return true;
+            return expr != nullptr && (kind == LayoutKind::Boolean || kind == LayoutKind::Null);
+        });
+    const bool mask_emits_nulls = !predicate && emit && chosen.validity;
+    std::vector<size_t> nullable_cols;
+    if (fused) {
+        for (size_t c = 0; c < columns.size(); ++c) {
+            if (columns[c].schema->layout.kind == LayoutKind::Null) continue;
+            const bool col_has_nulls = nodes[c].table.validity &&
+                std::any_of(nodes[c].arrays.begin(), nodes[c].arrays.end(),
+                            [](const ArrayData* a) { return a && a->length && a->null_count != 0; });
+            if (mask_emits_nulls || col_has_nulls) nullable_cols.push_back(c);
+        }
+    }
+    const size_t M = nullable_cols.size();
+    const bool inline_nulls = !expr && M >= 1 && M <= 4 && chosen.count <= 1 &&
+        std::all_of(nullable_cols.begin(), nullable_cols.end(),
+                    [&](size_t c) { return nodes[c].table.count <= 1; });
+    const uint64_t null_tiles = groups(scan_count, MA_GPU_THREADS);
+    BufferPtr fused_columns, fused_null_counts;
+    std::vector<MTL::Buffer*> null_tile_resources;
+    if (fused && M > 0) {
+        try {
+            const uint64_t desc_bytes = inline_nulls
+                                            ? multiply(M, sizeof(MAChunk), "filter scratch size overflow")
+                                            : multiply(M, sizeof(MAFilterNullColumn), "filter scratch size overflow");
+            fused_columns = allocate_scratch(context, desc_bytes, Fill::unfilled);
+            fused_null_counts = scratch(context, multiply(multiply(null_tiles, M, "filter scratch size overflow"),
+                                                          sizeof(uint32_t), "filter scratch size overflow"),
+                                        Fill::unfilled);
+            auto* entries = mutable_data(fused_columns.get());
+            if (inline_nulls) {
+                for (size_t m = 0; m < M; ++m) {
+                    const size_t col = nullable_cols[m];
+                    std::memcpy(entries + m * sizeof(MAChunk), read(nodes[col].table.entries.get(), context).data,
+                                sizeof(MAChunk));
+                }
+            } else {
+                null_tile_resources.reserve(M);
+                for (size_t m = 0; m < M; ++m) {
+                    const size_t col = nullable_cols[m];
+                    const MAFilterNullColumn desc{address(nodes[col].table.entries.get(), context),
+                                                  nodes[col].table.count, 0};
+                    std::memcpy(entries + m * sizeof(desc), &desc, sizeof(desc));
+                    null_tile_resources.push_back(resource(nodes[col].table.entries.get(), context));
+                }
+            }
+        } catch (const Error& error) {
+            if (error.status != MA_EOOM) throw;
+            // The extra count scratch is optional: try the established route
+            // rather than rejecting an input it may admit under a tight budget.
+            fused_columns.reset();
+            fused_null_counts.reset();
+            null_tile_resources.clear();
+            fused = false;
+        }
+    }
+    PreparedExprFilter expr_prep;
+    {
+        Batch batch(context);
+        batch.use(resources);
+        if (!null_tile_resources.empty()) batch.use(null_tile_resources, MTL::ResourceUsageRead);
+        const Binding table = bind_new(chosen.entries, context), flag_values = bind_new(flags, context);
+        if (expr) {
+            if (rows)
+                expr_prep = encode_expr_filter_words(context, rows, mode, nullable_root, *expr, selected_words, flags,
+                                                     mask_valid_buf, batch);
+        } else if (predicate && rows) {
+            const uint32_t inline_m = (fused && inline_nulls) ? static_cast<uint32_t>(M) : 0u;
+            const MAPredicateParams step{rows, predicate->scalar, chosen.count, inline_m, predicate->op, 0};
+            const std::string name = "ma_predicate_words_" + selection->schema->format;
+            // The same shader with columns=0 only writes words and counts.
+            batch.dispatch(name.c_str(), step,
+                           {table, bind_new(selected_words, context), flag_values,
+                            inline_m ? bind_new(fused_columns, context) : table,
+                            inline_m ? bind_new(fused_null_counts, context) : flag_values},
+                           null_tiles);
+        } else if (fused && inline_nulls) {
+            const MAFilterFusedParams fused_params{rows, static_cast<uint32_t>(M), emit ? 1u : 0u};
+            batch.dispatch("ma_filter_word_counts_nulls", fused_params,
+                           {table, bind_new(selected_words, context), flag_values, bind_new(fused_columns, context),
+                            bind_new(fused_null_counts, context)}, groups(scan_count, MA_GPU_THREADS));
+        } else if (packed)
+            batch.dispatch("ma_filter_word_counts", params, {table, bind_new(selected_words, context), flag_values},
+                           groups(scan_count, MA_GPU_THREADS));
+        else
+            batch.dispatch("ma_filter_flags", params, {table, flag_values}, groups(rows, MA_GPU_THREADS));
+        if (fused && M > 0 && !inline_nulls && rows) {
+            const MAFilterNullParams null_params{rows, static_cast<uint32_t>(null_tiles), static_cast<uint32_t>(M),
+                                                 chosen.count, mask_emits_nulls ? 1u : 0u};
+            batch.dispatch("ma_filter_null_tiles", null_params,
+                           {table, bind_new(selected_words, context), bind_new(fused_columns, context),
+                            bind_new(fused_null_counts, context)},
+                           multiply(null_tiles, groups(M, 4), "filter grid size overflow"));
+        }
+        batch.dispatch("ma_scan_u64_reduce", scan, {flag_values, bind_new(sums, context), bind_new(scan_flags, context)},
+                       scan.tiles);
+        if (rows) batch.dispatch("ma_scan_u64_partials", scan, {bind_new(sums, context), bind_new(scan_flags, context)}, 1);
+        batch.dispatch("ma_scan_u64_apply", scan, {flag_values, bind_new(sums, context), bind_new(positions, context)},
+                       scan.tiles);
+        batch.commit_and_wait();
+    }
+    if (expr && rows) check_expr_filter_status(context, expr_prep);
+    const uint64_t selected = position_at(positions, context, scan_count);
+    if (expr && columns.empty()) {
+        record_gpu(context, 1, 0, 0, 0);
+        return {{}, selected};
+    }
+    if ((predicate || expr != nullptr) && packed && !single_outputs && !emit && !columns.empty() &&
+        std::all_of(columns.begin(), columns.end(),
+                    [&](const auto& col) { return can_scatter_valid_chunks(col, predicate ? selection : nullptr); }))
+        return scatter_valid_chunks(context, columns, nodes, resources, selected_words, positions, rows, selected);
+    // Direct scatter writes fixed-width outputs straight from the selected
+    // input rows, so it needs no per-selected-row global-position buffer.
+    const bool scatter = fused && std::all_of(columns.begin(), columns.end(), [](const auto& col) {
+        if (col.schema->layout.kind != LayoutKind::Fixed) return false;
+        const auto width = col.schema->layout.byte_width;
+        return width == 1 || width == 2 || width == 4 || width == 8 || width == 16;
+    });
+    BufferPtr global;
+    if (!scatter)
+        global = scratch(context, multiply(std::max<uint64_t>(selected, 1), sizeof(int64_t), "filter scratch size overflow"),
+                         Fill::unfilled);
+    // One output array per values chunk, from that chunk's selected rows.
+    std::vector<std::vector<Segment>> segments(columns.size());
+    std::vector<std::vector<Out>> outs(columns.size());
+    if (fused) {
+        for (size_t column = 0; column < columns.size(); ++column) {
+            segments[column].resize(1);
+            outs[column].resize(1);
+            auto& segment = segments[column][0];
+            segment.indices = global.get();
+            segment.rows = selected;
+            segment.nulls = emit && chosen.validity;
+            segment.fallback = 0;
+            auto& out = outs[column][0];
+            out.node = &nodes[column];
+            out.length = selected;
+            out.nulls = columns[column].schema->layout.kind == LayoutKind::Null ? selected : 0;
+        }
+        if (M > 0) {
+            const auto* null_counts = read(fused_null_counts.get(), context).data;
+            for (uint64_t tile = 0; tile < null_tiles; ++tile) {
+                for (size_t m = 0; m < M; ++m) {
+                    uint32_t value;
+                    std::memcpy(&value, null_counts + (tile * M + m) * sizeof(value), sizeof(value));
+                    outs[nullable_cols[m]][0].nulls += value;
+                }
+            }
+            for (size_t m = 0; m < M; ++m) {
+                if (outs[nullable_cols[m]][0].nulls > selected)
+                    throw Error(MA_EBACKEND, "filter null count exceeds selected rows");
+            }
+        }
+        fused_null_counts.reset();
+        fused_columns.reset();
+        // Exact selected and null counts are now known; reserve every output in
+        // the same column order as the existing host planner.
+        std::vector<const ma_buffer*> async_outputs;
+        for (size_t column = 0; column < columns.size(); ++column) {
+            plan(outs[column][0], segments[column][0], context);
+            if (scatter) reserve_filter_scatter(outs[column][0], context);
+            else reserve_and_allocate(outs[column][0], context);
+            collect_out_buffers(outs[column][0], async_outputs);
+        }
+        // Four or more output columns share each row's rank calculation via
+        // descriptors. This buffer is optional: on a tight budget use
+        // independent per-column scatters.
+        BufferPtr scatter_columns;
+        std::vector<MTL::Buffer*> written_outputs;
+        if (scatter && columns.size() >= 4 && selected) {
+            try {
+                uint64_t chunk_entries = 0;
+                for (size_t c = 0; c < columns.size(); ++c)
+                    chunk_entries = add(chunk_entries, std::max<uint32_t>(nodes[c].table.count, 1),
+                                        "filter scratch size overflow");
+                const uint64_t desc_bytes =
+                    multiply(columns.size(), sizeof(MAFilterScatterColumn), "filter scratch size overflow");
+                const uint64_t chunk_bytes =
+                    multiply(chunk_entries, sizeof(MAChunk), "filter scratch size overflow");
+                scatter_columns = allocate_scratch(
+                    context, add(desc_bytes, chunk_bytes, "filter scratch size overflow"), Fill::unfilled);
+                auto* base_ptr = mutable_data(scatter_columns.get());
+                const uint64_t base_addr = address(scatter_columns.get(), context);
+                uint64_t cur_chunk_off = desc_bytes;
+                written_outputs.reserve(columns.size());
+                for (size_t c = 0; c < columns.size(); ++c) {
+                    const uint32_t cnt = nodes[c].table.count;
+                    const uint64_t copy_bytes = std::max<uint32_t>(cnt, 1) * sizeof(MAChunk);
+                    std::memcpy(base_ptr + cur_chunk_off, read(nodes[c].table.entries.get(), context).data, copy_bytes);
+                    const auto* out_buf = outs[c][0].buffers[1].get();
+                    const MAFilterScatterColumn desc{base_addr + cur_chunk_off, address(out_buf, context), 0, cnt,
+                                                     static_cast<uint32_t>(nodes[c].schema->layout.byte_width)};
+                    std::memcpy(base_ptr + c * sizeof(desc), &desc, sizeof(desc));
+                    written_outputs.push_back(resource(out_buf, context));
+                    cur_chunk_off += copy_bytes;
+                }
+            } catch (const Error& error) {
+                if (error.status != MA_EOOM) throw;
+                scatter_columns.reset();
+                written_outputs.clear();
+            }
+        }
+        {
+            Batch batch(context);
+            batch.use(resources);
+            if (scatter) {
+                if (scatter_columns) {
+                    batch.use({resource(scatter_columns.get(), context)}, MTL::ResourceUsageRead);
+                    batch.use(written_outputs, MTL::ResourceUsageWrite);
+                }
+                for (size_t column = 0; column < columns.size(); ++column) {
+                    auto& out = outs[column][0];
+                    if (!out.length) continue;
+                    const auto table = bind_new(nodes[column].table.entries, context);
+                    const MAFilterScatterParams col_params{rows, chosen.count, nodes[column].table.count,
+                                                           emit ? 1u : 0u, 0u};
+                    if (out.buffers[0])
+                        batch.dispatch("ma_filter_validity_fragments", col_params,
+                                       {bind_new(chosen.entries, context), table, bind_new(selected_words, context),
+                                        bind_new(positions, context), bind_new(out.buffers[0], context)},
+                                       groups(scan_count, MA_GPU_THREADS));
+                    if (!scatter_columns)
+                        batch.dispatch(kernel("ma_filter_scatter_w", nodes[column].schema->layout.byte_width).c_str(),
+                                       col_params,
+                                       {bind_new(chosen.entries, context), table, bind_new(selected_words, context),
+                                        bind_new(positions, context), bind_new(out.buffers[1], context)},
+                                       groups(rows, MA_GPU_THREADS));
+                }
+                if (scatter_columns) {
+                    const MAFilterScatterParams scatter_params{
+                        rows, chosen.count, 0u, emit ? 1u : 0u, static_cast<uint32_t>(columns.size())};
+                    batch.dispatch("ma_filter_scatter_columns", scatter_params,
+                                   {bind_new(chosen.entries, context), bind_new(scatter_columns, context),
+                                    bind_new(selected_words, context), bind_new(positions, context)},
+                                   groups(rows, MA_GPU_THREADS));
+                }
+            } else {
+                batch.dispatch("ma_filter_word_compact", params,
+                               {bind_new(chosen.entries, context), bind_new(selected_words, context),
+                                bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
+                for (size_t column = 0; column < columns.size(); ++column)
+                    fill(outs[column][0], segments[column][0], batch, context);
+            }
+            batch.commit_async(async_outputs);
+        }
+        Filtered result;
+        result.rows = selected;
+        result.columns.resize(columns.size());
+        for (size_t column = 0; column < columns.size(); ++column)
+            result.columns[column].push_back(build(outs[column][0], context));
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    {
+        Batch batch(context);
+        batch.use(resources);
+        if (packed)
+            batch.dispatch("ma_filter_word_compact", params,
+                           {bind_new(chosen.entries, context), bind_new(selected_words, context),
+                            bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
+        else
+            batch.dispatch("ma_filter_compact", params,
+                           {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
+                           groups(rows, MA_GPU_THREADS));
+        for (size_t column = 0; column < columns.size(); ++column) {
+            const auto& offsets = *columns[column].offsets;
+            const size_t chunks = columns[column].chunks->size();
+            segments[column].resize(chunks);
+            outs[column].resize(chunks);
+            uint64_t begin = 0;
+            for (size_t chunk = 0; chunk < chunks; ++chunk) {
+                auto& segment = segments[column][chunk];
+                const uint64_t end = filter_prefix(positions, selected_words, context, offsets[chunk + 1], rows, selected);
+                segment.indices = global.get();
+                segment.offset = begin;
+                segment.rows = end - begin;
+                segment.nulls = emit && chosen.validity;
+                segment.fallback = chunk;
+                count(outs[column][chunk], nodes[column], segment, batch, context);
+                begin = end;
+            }
+        }
+        batch.commit_and_wait();
+    }
+    Filtered result{materialize(context, outs, segments, resources), selected};
     record_gpu(context, 1, 0, 0, 0);
     return result;
 }
@@ -391,10 +1109,9 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
     for (const auto& column : columns) nodes.push_back(column_node(context, column, resources));
 
     const MAColumnTakeParams params{index_rows, rows, index_table.count, 0, nullable ? 1u : 0u, 0};
-    auto global = allocate(context, multiply(std::max<uint64_t>(index_rows, 1), sizeof(int64_t), "take scratch size overflow"),
-                           Fill::unfilled);
-    auto first = allocate(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
-    std::memset(mutable_data(first.get()), 0xff, MA_FIRST_COUNT * sizeof(uint32_t));
+    auto global = scratch(context, multiply(std::max<uint64_t>(index_rows, 1), sizeof(int64_t), "take scratch size overflow"),
+                          Fill::unfilled);
+    auto first = scratch(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
     // Dictionary columns: per index chunk, its first valid row and referenced chunks.
     struct Tracking {
         BufferPtr first_valid, referenced;
@@ -408,18 +1125,19 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
     {
         Batch batch(context);
         batch.use(resources);
+        batch.fill(first.get(), 0, MA_FIRST_COUNT * sizeof(uint32_t), 0xff);
         const Binding index_entries = bind_new(index_table.entries, context);
         batch.dispatch((std::string("ma_column_take_check_") + indices.schema->format[0]).c_str(), params,
                        {index_entries, bind_new(global, context), bind_new(first, context)},
                        groups(index_rows, MA_GPU_THREADS));
         for (size_t column = 0; column < columns.size(); ++column) {
-            if (!has_dictionary(*columns[column].schema)) continue;
+            if (!has_direct_dictionary(*columns[column].schema)) continue;
             auto& track = tracking[column].emplace();
             track.chunks = nodes[column].table.count;
             const uint64_t entries = std::max<uint64_t>(index_table.count, 1);
-            track.first_valid = allocate(context, entries * sizeof(uint32_t), Fill::unfilled);
-            std::memset(mutable_data(track.first_valid.get()), 0xff, entries * sizeof(uint32_t));
-            track.referenced = allocate(
+            track.first_valid = scratch(context, entries * sizeof(uint32_t), Fill::unfilled);
+            batch.fill(track.first_valid.get(), 0, entries * sizeof(uint32_t), 0xff);
+            track.referenced = scratch(
                 context, multiply(multiply(entries, std::max<uint32_t>(track.chunks, 1), "take scratch size overflow"),
                                   sizeof(uint32_t), "take scratch size overflow"),
                 Fill::zero);
@@ -482,244 +1200,41 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
 Filtered filter(ma_context* context, const std::vector<ChunkedView>& columns, const ChunkedView& selection,
                 uint32_t mode, const IntegerPredicate* predicate) {
     const uint64_t rows = static_cast<uint64_t>(selection.offsets->back());
-    require_gpu(context, rows);
-    require_selectable(columns);
-    std::vector<MTL::Buffer*> resources;
-    const Table chosen = make_table(context, arrays_of(*selection.chunks), selection.offsets->data(),
-                                    predicate ? alignment(*selection.schema) : 1, resources);
-    std::vector<Node> nodes;
-    nodes.reserve(columns.size());
-    for (const auto& column : columns) nodes.push_back(column_node(context, column, resources));
-    const bool emit = mode == MA_NULL_SELECTION_EMIT_NULL;
-    const MAFilterParams params{rows, chosen.count, emit ? 1u : 0u};
-
-    // A single chunk per column has boundaries only at 0 and rows. For that
-    // common case, scan popcounts of 32-bit mask words rather than expanding
-    // the mask to one 64-bit flag and position per input row.
-    const bool single_outputs = !columns.empty() &&
-        std::all_of(columns.begin(), columns.end(), [](const auto& col) { return col.chunks->size() == 1; });
-    const bool packed = rows && (predicate || (single_outputs && selection.chunks->size() == 1));
-    const uint64_t scan_count = packed ? groups(rows, 32) : rows;
-    const uint64_t flag_bytes = multiply(std::max<uint64_t>(scan_count, 1), sizeof(uint64_t), "filter scratch size overflow");
-    auto flags = allocate(context, flag_bytes, Fill::unfilled);
-    BufferPtr selected_words;
-    if (packed) selected_words = allocate(context, multiply(scan_count, sizeof(uint32_t), "filter scratch size overflow"),
-                                         Fill::unfilled);
-    // The scan writes every entry plus the total, including in the packed case.
-    // With no rows it dispatches nothing, so the host writes the zero total.
-    auto positions = allocate(context, add(flag_bytes, sizeof(uint64_t), "filter scratch size overflow"),
-                              Fill::unfilled);
-    if (rows == 0) {
-        const uint64_t zero = 0;
-        std::memcpy(mutable_data(positions.get()), &zero, sizeof(zero));
-    }
-    const MAScanParams scan{scan_count, 0, groups(scan_count, MA_SCAN_TILE), 1, 0};
-    auto sums = allocate(context, multiply(scan.tiles + 1, sizeof(uint64_t), "filter scratch size overflow"),
-                         Fill::unfilled);
-    auto scan_flags = allocate(context, sizeof(uint32_t), Fill::zero);
-    // Prototype the two-batch route for up to four single-chunk fixed-width
-    // columns without dictionaries. Other layouts retain the existing path.
-    bool fused = packed && single_outputs && columns.size() <= 4 &&
-        std::all_of(columns.begin(), columns.end(), [](const auto& col) {
-            return col.schema->layout.kind == LayoutKind::Fixed && !col.schema->dictionary;
-        });
-    const uint64_t null_tiles = groups(scan_count, MA_GPU_THREADS);
-    BufferPtr fused_columns, fused_null_counts;
-    if (fused) {
-        try {
-            fused_columns = allocate(context, multiply(columns.size(), sizeof(MAChunk), "filter scratch size overflow"),
-                                     Fill::unfilled);
-            fused_null_counts = allocate(context, multiply(multiply(null_tiles, columns.size(), "filter scratch size overflow"),
-                                                           sizeof(uint32_t), "filter scratch size overflow"),
-                                         Fill::unfilled);
-            auto* entries = mutable_data(fused_columns.get());
-            for (size_t column = 0; column < columns.size(); ++column)
-                std::memcpy(entries + column * sizeof(MAChunk), read(nodes[column].table.entries.get(), context).data,
-                            sizeof(MAChunk));
-        } catch (const Error& error) {
-            if (error.status != MA_EOOM) throw;
-            // The extra count scratch is optional: try the established route
-            // rather than rejecting an input it may admit under a tight budget.
-            fused_columns.reset();
-            fused_null_counts.reset();
-            fused = false;
-        }
-    }
-    {
-        Batch batch(context);
-        batch.use(resources);
-        const Binding table = bind_new(chosen.entries, context), flag_values = bind_new(flags, context);
-        if (predicate && rows) {
-            const MAPredicateParams step{rows, predicate->scalar, chosen.count,
-                                         fused ? static_cast<uint32_t>(columns.size()) : 0u, predicate->op, 0};
-            const std::string name = "ma_predicate_words_" + selection.schema->format;
-            // The same shader with columns=0 only writes words and counts.
-            batch.dispatch(name.c_str(), step,
-                           {table, bind_new(selected_words, context), flag_values,
-                            fused ? bind_new(fused_columns, context) : table,
-                            fused ? bind_new(fused_null_counts, context) : flag_values},
-                           null_tiles);
-        } else if (fused) {
-            const MAFilterFusedParams fused_params{rows, static_cast<uint32_t>(columns.size()), emit ? 1u : 0u};
-            batch.dispatch("ma_filter_word_counts_nulls", fused_params,
-                           {table, bind_new(selected_words, context), flag_values, bind_new(fused_columns, context),
-                            bind_new(fused_null_counts, context)}, groups(scan_count, MA_GPU_THREADS));
-        } else if (packed)
-            batch.dispatch("ma_filter_word_counts", params, {table, bind_new(selected_words, context), flag_values},
-                           groups(scan_count, MA_GPU_THREADS));
-        else
-            batch.dispatch("ma_filter_flags", params, {table, flag_values}, groups(rows, MA_GPU_THREADS));
-        batch.dispatch("ma_scan_u64_reduce", scan, {flag_values, bind_new(sums, context), bind_new(scan_flags, context)},
-                       scan.tiles);
-        if (rows) batch.dispatch("ma_scan_u64_partials", scan, {bind_new(sums, context), bind_new(scan_flags, context)}, 1);
-        batch.dispatch("ma_scan_u64_apply", scan, {flag_values, bind_new(sums, context), bind_new(positions, context)},
-                       scan.tiles);
-        batch.commit_and_wait();
-    }
-    const uint64_t selected = position_at(positions, context, scan_count);
-    if (predicate && packed && !single_outputs && !emit &&
-        std::all_of(columns.begin(), columns.end(), [&](const auto& col) { return can_scatter_valid_chunks(col, selection); }))
-        return scatter_valid_chunks(context, columns, nodes, resources, selected_words, positions, rows, selected);
-    // Direct scatter writes fixed-width outputs straight from the selected
-    // input rows, so it needs no per-selected-row global-position buffer.
-    const bool scatter = fused && std::all_of(columns.begin(), columns.end(), [](const auto& col) {
-        const auto width = col.schema->layout.byte_width;
-        return width == 1 || width == 2 || width == 4 || width == 8 || width == 16;
-    });
-    BufferPtr global;
-    if (!scatter)
-        global = allocate(context, multiply(std::max<uint64_t>(selected, 1), sizeof(int64_t), "filter scratch size overflow"),
-                          Fill::unfilled);
-    // One output array per values chunk, from that chunk's selected rows.
-    std::vector<std::vector<Segment>> segments(columns.size());
-    std::vector<std::vector<Out>> outs(columns.size());
-    if (fused) {
-        const auto* null_counts = read(fused_null_counts.get(), context).data;
-        for (size_t column = 0; column < columns.size(); ++column) {
-            segments[column].resize(1);
-            outs[column].resize(1);
-            auto& segment = segments[column][0];
-            segment.indices = global.get();
-            segment.rows = selected;
-            segment.nulls = emit && chosen.validity;
-            segment.fallback = 0;
-            auto& out = outs[column][0];
-            out.node = &nodes[column];
-            out.length = selected;
-            for (uint64_t tile = 0; tile < null_tiles; ++tile) {
-                uint32_t value;
-                std::memcpy(&value, null_counts + (tile * columns.size() + column) * sizeof(value), sizeof(value));
-                out.nulls += value;
-            }
-            if (out.nulls > selected) throw Error(MA_EBACKEND, "filter null count exceeds selected rows");
-        }
-        fused_null_counts.reset();
-        fused_columns.reset();
-        // Exact selected and null counts are now known; reserve every output in
-        // the same column order as the existing host planner.
-        for (size_t column = 0; column < columns.size(); ++column) {
-            plan(outs[column][0], segments[column][0], context);
-            if (scatter) reserve_filter_scatter(outs[column][0], context);
-            else reserve_and_allocate(outs[column][0], context);
-        }
-        // Four output columns can share each row's rank calculation. This
-        // descriptor is optional: on a tight budget use independent scatters.
-        BufferPtr scatter_columns;
-        if (scatter && columns.size() == 4 && selected) {
-            try {
-                scatter_columns = allocate(context, 4 * sizeof(MAChunk), Fill::unfilled);
-                auto* entries = mutable_data(scatter_columns.get());
-                for (size_t column = 0; column < columns.size(); ++column) {
-                    MAChunk entry{};
-                    std::memcpy(&entry, read(nodes[column].table.entries.get(), context).data, sizeof(entry));
-                    entry.base = nodes[column].schema->layout.byte_width;
-                    std::memcpy(entries + column * sizeof(entry), &entry, sizeof(entry));
-                }
-            } catch (const Error& error) {
-                if (error.status != MA_EOOM) throw;
-                scatter_columns.reset();
-            }
-        }
-        {
-            Batch batch(context);
-            batch.use(resources);
-            if (scatter) {
-                for (size_t column = 0; column < columns.size(); ++column) {
-                    auto& out = outs[column][0];
-                    if (!out.length) continue;
-                    const auto table = bind_new(nodes[column].table.entries, context);
-                    if (out.buffers[0])
-                        batch.dispatch("ma_filter_validity_fragments", params,
-                                       {bind_new(chosen.entries, context), table, bind_new(selected_words, context),
-                                        bind_new(positions, context), bind_new(out.buffers[0], context)},
-                                       groups(scan_count, MA_GPU_THREADS));
-                    if (!scatter_columns)
-                        batch.dispatch(kernel("ma_filter_scatter_w", nodes[column].schema->layout.byte_width).c_str(), params,
-                                       {bind_new(chosen.entries, context), table, bind_new(selected_words, context),
-                                        bind_new(positions, context), bind_new(out.buffers[1], context)},
-                                       groups(rows, MA_GPU_THREADS));
-                }
-                if (scatter_columns) {
-                    const MAFilterFusedParams fused_params{rows, 4, emit ? 1u : 0u};
-                    batch.dispatch("ma_filter_scatter_four", fused_params,
-                                   {bind_new(chosen.entries, context), bind_new(scatter_columns, context),
-                                    bind_new(selected_words, context), bind_new(positions, context),
-                                    bind_new(outs[0][0].buffers[1], context), bind_new(outs[1][0].buffers[1], context),
-                                    bind_new(outs[2][0].buffers[1], context), bind_new(outs[3][0].buffers[1], context)},
-                                   groups(rows, MA_GPU_THREADS));
-                }
-            } else {
-                batch.dispatch("ma_filter_word_compact", params,
-                               {bind_new(chosen.entries, context), bind_new(selected_words, context),
-                                bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
-                for (size_t column = 0; column < columns.size(); ++column)
-                    fill(outs[column][0], segments[column][0], batch, context);
-            }
-            batch.commit_and_wait();
-        }
-        Filtered result;
-        result.rows = selected;
-        result.columns.resize(columns.size());
-        for (size_t column = 0; column < columns.size(); ++column)
-            result.columns[column].push_back(build(outs[column][0], context));
-        record_gpu(context, 1, 0, 0, 0);
-        return result;
-    }
-    {
-        Batch batch(context);
-        batch.use(resources);
-        if (packed)
-            batch.dispatch("ma_filter_word_compact", params,
-                           {bind_new(chosen.entries, context), bind_new(selected_words, context),
-                            bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
-        else
-            batch.dispatch("ma_filter_compact", params,
-                           {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
-                           groups(rows, MA_GPU_THREADS));
-        for (size_t column = 0; column < columns.size(); ++column) {
-            const auto& offsets = *columns[column].offsets;
-            const size_t chunks = columns[column].chunks->size();
-            segments[column].resize(chunks);
-            outs[column].resize(chunks);
-            uint64_t begin = 0;
-            for (size_t chunk = 0; chunk < chunks; ++chunk) {
-                auto& segment = segments[column][chunk];
-                const uint64_t end = filter_prefix(positions, selected_words, context, offsets[chunk + 1], rows, selected);
-                segment.indices = global.get();
-                segment.offset = begin;
-                segment.rows = end - begin;
-                segment.nulls = emit && chosen.validity;
-                segment.fallback = chunk;
-                count(outs[column][chunk], nodes[column], segment, batch, context);
-                begin = end;
-            }
-        }
-        batch.commit_and_wait();
-    }
-    Filtered result{materialize(context, outs, segments, resources), selected};
-    record_gpu(context, 1, 0, 0, 0);
-    return result;
+    return filter_impl(context, columns, rows, &selection, mode, predicate, nullptr, true);
 }
+
+Filtered filter_expr(ma_context* context, const std::vector<ChunkedView>& columns, uint64_t rows, uint32_t mode,
+                     bool nullable_root, const ExprFilterPlan& expr) {
+    return filter_impl(context, columns, rows, nullptr, mode, nullptr, &expr, nullable_root);
+}
+
+namespace {
+void plan_combine_nulls(Out& out, const Node& node, uint64_t rows) {
+    out.node = &node;
+    out.length = rows;
+    if (node.schema->layout.kind == LayoutKind::Null) {
+        out.nulls = rows;
+    } else {
+        uint64_t total_nulls = 0;
+        for (const ArrayData* array : node.arrays) {
+            if (!array || !array->length) continue;
+            if (array->null_count < 0 || array->null_count > array->length)
+                throw Error(MA_EBACKEND, "internal chunk array has invalid null count");
+            total_nulls = add(total_nulls, static_cast<uint64_t>(array->null_count), "combine null count overflow");
+        }
+        if (total_nulls > rows) throw Error(MA_EBACKEND, "combine null count exceeds logical rows");
+        out.nulls = total_nulls;
+    }
+    if (node.schema->layout.kind == LayoutKind::Struct) {
+        out.children.resize(node.children.size());
+        for (size_t child = 0; child < node.children.size(); ++child)
+            plan_combine_nulls(out.children[child], node.children[child], rows);
+    } else if (node.schema->layout.kind == LayoutKind::List) {
+        out.children.resize(1);
+        out.children[0].node = &node.children[0];
+    }
+}
+} // namespace
 
 std::vector<ArrayPtr> combine(ma_context* context, const std::vector<ChunkedView>& columns) {
     uint64_t rows = 0;
@@ -730,26 +1245,38 @@ std::vector<ArrayPtr> combine(ma_context* context, const std::vector<ChunkedView
     std::vector<Node> nodes;
     nodes.reserve(columns.size());
     for (const auto& column : columns) nodes.push_back(column_node(context, column, resources));
-    std::vector<std::vector<Segment>> segments(columns.size(), std::vector<Segment>(1));
-    std::vector<std::vector<Out>> outs(columns.size());
-    for (auto& column : outs) column.resize(1);
+    std::vector<Segment> segments(columns.size());
+    std::vector<Out> outs(columns.size());
+    std::vector<const ma_buffer*> async_outputs;
+    SegStateMap seg_states;
+    std::vector<std::pair<Out*, const Segment*>> frontier;
+    for (size_t column = 0; column < columns.size(); ++column) {
+        // Every row in order: each nonempty chunk is referenced, the first first.
+        auto& segment = segments[column];
+        segment.rows = static_cast<uint64_t>(columns[column].offsets->back());
+        for (size_t chunk = 0; chunk < columns[column].chunks->size(); ++chunk)
+            if ((*columns[column].chunks)[chunk]->length) segment.referenced.push_back(chunk);
+        if (!columns[column].chunks->empty()) segment.fallback = 0;
+        plan_combine_nulls(outs[column], nodes[column], segment.rows);
+        if (has_segments(*columns[column].schema))
+            frontier.emplace_back(&outs[column], &segments[column]);
+    }
+    if (!frontier.empty()) prepare_segment_trees(context, std::move(frontier), resources, seg_states);
+    for (size_t column = 0; column < columns.size(); ++column) {
+        plan_tree(outs[column], segments[column], &seg_states, context);
+        reserve_and_allocate(outs[column], context);
+        collect_out_buffers(outs[column], async_outputs);
+    }
     {
         Batch batch(context);
         batch.use(resources);
-        for (size_t column = 0; column < columns.size(); ++column) {
-            // Every row in order: each nonempty chunk is referenced, the first first.
-            auto& segment = segments[column][0];
-            segment.rows = static_cast<uint64_t>(columns[column].offsets->back());
-            for (size_t chunk = 0; chunk < columns[column].chunks->size(); ++chunk)
-                if ((*columns[column].chunks)[chunk]->length) segment.referenced.push_back(chunk);
-            if (!columns[column].chunks->empty()) segment.fallback = 0;
-            count(outs[column][0], nodes[column], segment, batch, context);
-        }
-        batch.commit_and_wait();
+        for (size_t column = 0; column < columns.size(); ++column)
+            fill_tree(outs[column], segments[column], &seg_states, batch, context);
+        batch.commit_async(async_outputs);
     }
-    auto arrays = materialize(context, outs, segments, resources);
     std::vector<ArrayPtr> result;
-    for (auto& column : arrays) result.push_back(std::move(column[0]));
+    result.reserve(columns.size());
+    for (size_t column = 0; column < columns.size(); ++column) result.push_back(build(outs[column], context));
     record_gpu(context, 1, 0, 0, 0);
     return result;
 }
@@ -758,8 +1285,8 @@ std::vector<ArrayPtr> combine(ma_context* context, const std::vector<ChunkedView
 
 // Byte-normalized CPU records split into 4- or 8-byte radix keys, written on
 // the GPU; a class key is dropped when only one class occurs.
-std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& classes, uint64_t count) {
-    std::vector<MTL::Buffer*> resources;
+EncodedKey encode_into(ma_context* context, Batch& batch, std::vector<MTL::Buffer*>& resources,
+                       std::vector<BufferPtr>& temporaries, const Key& key, const Classes& classes, uint64_t count) {
     std::vector<const ArrayData*> arrays(key.rows.count);
     for (size_t chunk = 0; chunk < key.rows.count; ++chunk) arrays[chunk] = key.rows.chunks[chunk].get();
     MASortEncodeParams params{};
@@ -779,9 +1306,15 @@ std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& 
         for (const auto& [dictionary, first] : key.ranks->base)
             entries = std::max(entries, first + static_cast<uint64_t>(dictionary->length));
         params.compact = entries <= (uint64_t{1} << 32) ? 1 : 0;
-        ranks = allocate(context, multiply(std::max<uint64_t>(entries, 1), sizeof(uint64_t), "sort scratch size overflow"),
-                         Fill::zero);
-        if (entries) std::memcpy(mutable_data(ranks.get()), key.ranks->ranks->data(), entries * sizeof(uint64_t));
+        ranks = allocate_scratch(context,
+                                 multiply(std::max<uint64_t>(entries, 1), sizeof(uint64_t), "sort scratch size overflow"),
+                                 Fill::unfilled);
+        if (entries) {
+            std::memcpy(mutable_data(ranks.get()), key.ranks->ranks->data(), entries * sizeof(uint64_t));
+        } else {
+            const uint64_t zero = 0;
+            std::memcpy(mutable_data(ranks.get()), &zero, sizeof(zero));
+        }
         base = [&](const ArrayData& array) { return key.ranks->base.at(array.dictionary.get()); };
         name = std::string("ma_sort_encode_dictionary_") + key.schema->format[0];
         align = key.schema->layout.byte_width;
@@ -810,25 +1343,156 @@ std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& 
         class_key = width >= 8;
         name = kernel("ma_sort_encode_w", width);
     }
-    const Table table = make_table(context, arrays, key.rows.offsets, align, resources, base);
+    Table table = make_table(context, arrays, key.rows.offsets, align, resources, base);
     params.chunks = table.count;
-    auto present = allocate(context, sizeof(uint32_t), Fill::zero);
+    auto present = scratch(context, sizeof(uint32_t), Fill::zero);
     std::vector<Encoded> result;
+    result.reserve(layout.size());
     for (const auto& [width, bits] : layout)
-        result.push_back({allocate(context, multiply(count, width, "sort scratch size overflow"), Fill::unfilled), width, bits});
+        result.push_back({scratch(context, multiply(count, width, "sort scratch size overflow"), Fill::unfilled), width, bits});
+    std::vector<Binding> bindings{bind_new(table.entries, context), bind_new(present, context),
+                                  bind_new(ranks ? ranks : present, context)};
+    for (const auto& encoded : result) bindings.push_back(bind_new(encoded.keys, context));
+    if (ranks && params.compact) bindings.push_back(bind_new(present, context)); // class keys: unused
+    batch.dispatch(name.c_str(), params, bindings, groups(count, MA_GPU_THREADS));
+    temporaries.push_back(std::move(table.entries));
+    if (ranks) temporaries.push_back(std::move(ranks));
+    return {std::move(result), std::move(present), class_key};
+}
+
+std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& classes, uint64_t count) {
+    std::vector<MTL::Buffer*> resources;
+    std::vector<BufferPtr> temporaries;
+    EncodedKey encoded;
     {
-        std::vector<Binding> bindings{bind_new(table.entries, context), bind_new(present, context),
-                                      bind_new(ranks ? ranks : present, context)};
-        for (const auto& encoded : result) bindings.push_back(bind_new(encoded.keys, context));
-        if (ranks && params.compact) bindings.push_back(bind_new(present, context)); // class keys: unused
         Batch batch(context);
+        encoded = encode_into(context, batch, resources, temporaries, key, classes, count);
         batch.use(resources);
-        batch.dispatch(name.c_str(), params, bindings, groups(count, MA_GPU_THREADS));
         batch.commit_and_wait();
     }
-    if (class_key && std::popcount(word(present, context)) <= 1) result.pop_back(); // a constant class orders nothing
-    return result;
+    if (encoded.class_key && std::popcount(word(encoded.present, context)) <= 1)
+        encoded.slices.pop_back(); // a constant class orders nothing
+    return std::move(encoded.slices);
 }
+
+namespace {
+struct NarrowPackSpec {
+    uint32_t value_bits = 0;
+    uint32_t class_bits = 0;
+    uint32_t width = 0;
+    uint32_t transform = MA_TRANSFORM_UNSIGNED;
+    bool is_dict = false;
+    bool signed_code = false;
+    uint64_t dict_entries = 0;
+    uint32_t total_bits() const noexcept { return value_bits + class_bits; }
+};
+
+std::optional<NarrowPackSpec> narrow_pack_spec(const Key& key) {
+    if (key.floats != FloatMode::Order) return std::nullopt;
+    bool has_nulls = false;
+    for (size_t chunk = 0; chunk < key.rows.count; ++chunk) {
+        const ArrayData& array = *key.rows.chunks[chunk];
+        if (array.length && !array.buffers.empty() && array.buffers[0] && array.null_count != 0) {
+            has_nulls = true;
+            break;
+        }
+    }
+    NarrowPackSpec spec{};
+    if (key.spec.kind == Kind::Dictionary) {
+        uint64_t entries = 0;
+        for (const auto& [dictionary, first] : key.ranks->base)
+            entries = std::max(entries, first + static_cast<uint64_t>(dictionary->length));
+        if (entries > (uint64_t{1} << 32)) return std::nullopt;
+        spec.value_bits = std::max<uint32_t>(1u, static_cast<uint32_t>(std::bit_width(entries > 1 ? entries - 1 : 0ull)));
+        spec.class_bits = 2u;
+        spec.width = key.schema->layout.byte_width;
+        spec.is_dict = true;
+        spec.signed_code = key.schema->format[0] >= 'a';
+        spec.dict_entries = entries;
+        return spec;
+    }
+    if (key.spec.kind != Kind::Fixed) return std::nullopt;
+    if (key.spec.transform == Transform::Boolean) {
+        spec.value_bits = 1u;
+        spec.class_bits = has_nulls ? 1u : 0u;
+        spec.width = 1u;
+        spec.transform = MA_TRANSFORM_BOOLEAN;
+        return spec;
+    }
+    if (key.spec.width != 1 && key.spec.width != 2 && key.spec.width != 4) return std::nullopt;
+    spec.width = static_cast<uint32_t>(key.spec.width);
+    spec.value_bits = spec.width * 8u;
+    spec.transform = key.spec.transform == Transform::Signed  ? MA_TRANSFORM_SIGNED
+                     : key.spec.transform == Transform::Float ? MA_TRANSFORM_FLOAT
+                                                              : MA_TRANSFORM_UNSIGNED;
+    spec.class_bits = (key.spec.transform == Transform::Float) ? 2u : (has_nulls ? 1u : 0u);
+    return spec;
+}
+
+Encoded encode_packed_into(ma_context* context, Batch& batch, std::vector<MTL::Buffer*>& resources,
+                           std::vector<BufferPtr>& temporaries, const Key* const* group_keys,
+                           const NarrowPackSpec* specs, size_t field_count, const Classes& classes, uint64_t count) {
+    MASortPackParams params{};
+    params.rows = count;
+    params.field_count = static_cast<uint32_t>(field_count);
+    uint32_t shift = 0;
+    for (size_t f = 0; f < field_count; ++f) {
+        const Key& key = *group_keys[f];
+        const NarrowPackSpec& spec = specs[f];
+        std::vector<const ArrayData*> arrays(key.rows.count);
+        for (size_t chunk = 0; chunk < key.rows.count; ++chunk) arrays[chunk] = key.rows.chunks[chunk].get();
+        BufferPtr ranks;
+        std::function<uint64_t(const ArrayData&)> base;
+        uint64_t align = 1;
+        if (spec.is_dict) {
+            ranks = allocate_scratch(
+                context,
+                multiply(std::max<uint64_t>(spec.dict_entries, 1), sizeof(uint64_t), "sort scratch size overflow"),
+                Fill::unfilled);
+            if (spec.dict_entries) {
+                std::memcpy(mutable_data(ranks.get()), key.ranks->ranks->data(), spec.dict_entries * sizeof(uint64_t));
+            } else {
+                const uint64_t zero = 0;
+                std::memcpy(mutable_data(ranks.get()), &zero, sizeof(zero));
+            }
+            base = [&](const ArrayData& array) { return key.ranks->base.at(array.dictionary.get()); };
+            align = spec.width;
+        } else {
+            align = spec.transform == MA_TRANSFORM_BOOLEAN ? 1 : spec.width;
+        }
+        Table table = make_table(context, arrays, key.rows.offsets, align, resources, base);
+        resources.push_back(resource(table.entries.get(), context));
+        if (ranks) resources.push_back(resource(ranks.get(), context));
+
+        uint32_t v_cls = classes.value;
+        uint32_t nan_cls = classes.nan;
+        uint32_t n_cls = classes.null;
+        if (spec.class_bits == 1u) {
+            v_cls = classes.value > classes.null ? 1u : 0u;
+            nan_cls = 0u;
+            n_cls = classes.null > classes.value ? 1u : 0u;
+        } else if (spec.class_bits == 0u) {
+            v_cls = nan_cls = n_cls = 0u;
+        }
+        const uint32_t flags = (spec.class_bits & 0x3u) | ((spec.width & 0xfu) << 2) |
+                               ((spec.transform & 0x3u) << 6) | ((key.descending ? 1u : 0u) << 8) |
+                               ((spec.is_dict ? 1u : 0u) << 9) | ((spec.signed_code ? 1u : 0u) << 10) |
+                               ((v_cls & 0x3u) << 12) | ((nan_cls & 0x3u) << 14) | ((n_cls & 0x3u) << 16);
+        params.fields[f] = MASortPackField{address(table.entries.get(), context),
+                                           ranks ? address(ranks.get(), context) : 0ull,
+                                           table.count,
+                                           shift,
+                                           spec.value_bits,
+                                           flags};
+        shift += spec.total_bits();
+        temporaries.push_back(std::move(table.entries));
+        if (ranks) temporaries.push_back(std::move(ranks));
+    }
+    auto keys = scratch(context, multiply(count, sizeof(uint64_t), "sort scratch size overflow"), Fill::unfilled);
+    batch.dispatch("ma_sort_encode_packed_u64", params, {bind_new(keys, context)}, groups(count, MA_GPU_THREADS));
+    return {std::move(keys), 8u, shift};
+}
+} // namespace
 
 BufferPtr sort_indices(ma_context* context, std::vector<Key>& keys, uint64_t count, uint32_t null_placement) {
     require_gpu(context, count);
@@ -842,19 +1506,221 @@ BufferPtr sort_indices(ma_context* context, std::vector<Key>& keys, uint64_t cou
             ranks.push_back(rank_dictionaries(context, key.rows, *key.schema));
             key.ranks = ranks.back().get();
         }
-    // Least significant key first, each a stable reordering of the positions.
+    if (!count) {
+        record_gpu(context, 1, 0, 0, 0);
+        return nullptr;
+    }
+
+    std::vector<const Key*> active_keys;
+    active_keys.reserve(keys.size());
+    for (auto key = keys.rbegin(); key != keys.rend(); ++key)
+        if (key->spec.kind != Kind::Null) active_keys.push_back(&*key);
+
+    if (active_keys.empty()) {
+        auto positions = allocate(context, multiply(count, sizeof(uint64_t), "sort indices size overflow"), Fill::unfilled);
+        const MARadixParams params{count, 0, 0, 0, 0, 0, 0, 1, 0};
+        Batch batch(context);
+        batch.dispatch("ma_iota_u64", params, {bind_new(positions, context)}, groups(count, MA_GPU_THREADS));
+        batch.commit_async({positions.get()});
+        record_gpu(context, 1, 0, 0, 0);
+        return positions;
+    }
+
+    // Fused two-batch sort: encode every key and its global digit histograms in
+    // Batch 1, then run all active radix passes across all slices in Batch 2.
+    // Pre-allocate Batch 2's workspace before committing Batch 1 so a tight
+    // budget falls back cleanly to sequential per-key sorting before any GPU work.
+    try {
+        struct SlicePlan {
+            Encoded slice;
+            BufferPtr histogram;
+            BufferPtr present;
+            bool is_class_key = false;
+            uint32_t digits = 0;
+            std::vector<uint32_t> passes;
+        };
+        Batch batch1(context);
+        std::vector<MTL::Buffer*> resources;
+        std::vector<BufferPtr> temporaries;
+        std::vector<SlicePlan> plans;
+        auto hist_flags = scratch(context, sizeof(uint32_t), Fill::zero);
+        const uint64_t tiles = groups(count, MA_RADIX_TILE);
+        uint32_t max_key_width = 4;
+        size_t max_possible_passes = 1;
+
+        for (size_t i = 0; i < active_keys.size();) {
+            std::array<NarrowPackSpec, MA_SORT_PACK_MAX_FIELDS> pack_specs{};
+            size_t pack_count = 0;
+            uint32_t packed_bits = 0;
+            if (const auto s0 = narrow_pack_spec(*active_keys[i]); s0 && s0->total_bits() <= 64u) {
+                pack_specs[0] = *s0;
+                pack_count = 1;
+                packed_bits = s0->total_bits();
+                while (i + pack_count < active_keys.size() && pack_count < MA_SORT_PACK_MAX_FIELDS) {
+                    const auto sn = narrow_pack_spec(*active_keys[i + pack_count]);
+                    if (!sn || packed_bits + sn->total_bits() > 64u) break;
+                    pack_specs[pack_count] = *sn;
+                    packed_bits += sn->total_bits();
+                    ++pack_count;
+                }
+            }
+            if (pack_count >= 2) {
+                Encoded slice = encode_packed_into(context, batch1, resources, temporaries, &active_keys[i],
+                                                   pack_specs.data(), pack_count, classes, count);
+                max_key_width = std::max(max_key_width, slice.width);
+                const uint32_t digits = (slice.bits + 7) / 8;
+                max_possible_passes = std::max<size_t>(max_possible_passes, digits);
+                auto histogram = scratch(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+                const MARadixParams hparams{count, 0, 0, static_cast<uint32_t>(tiles), 0, slice.bits, digits, 0, 0};
+                encode_global_histograms(batch1, bind_new(slice.keys, context), slice.width, hparams,
+                                         bind_new(histogram, context), bind_new(hist_flags, context));
+                plans.push_back({std::move(slice), std::move(histogram), BufferPtr{}, false, digits, {}});
+                i += pack_count;
+                continue;
+            }
+            EncodedKey encoded = encode_into(context, batch1, resources, temporaries, *active_keys[i], classes, count);
+            for (size_t idx = 0; idx < encoded.slices.size(); ++idx) {
+                auto& slice = encoded.slices[idx];
+                max_key_width = std::max(max_key_width, slice.width);
+                const uint32_t digits = (slice.bits + 7) / 8;
+                max_possible_passes = std::max<size_t>(max_possible_passes, digits);
+                auto histogram = scratch(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+                const MARadixParams hparams{count, 0, 0, static_cast<uint32_t>(tiles), 0, slice.bits, digits, 0, 0};
+                encode_global_histograms(batch1, bind_new(slice.keys, context), slice.width, hparams,
+                                         bind_new(histogram, context), bind_new(hist_flags, context));
+                const bool is_ck = encoded.class_key && (idx + 1 == encoded.slices.size());
+                plans.push_back({std::move(slice), std::move(histogram),
+                                 is_ck ? std::move(encoded.present) : BufferPtr{},
+                                 is_ck, digits, {}});
+                if (!is_ck && idx + 1 == encoded.slices.size() && encoded.present)
+                    temporaries.push_back(std::move(encoded.present));
+            }
+            ++i;
+        }
+
+        const MAScanParams scan = radix_offset_scan(tiles);
+        auto offsets = scratch(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
+                               Fill::unfilled);
+        auto offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+                                   Fill::unfilled);
+        auto scan_flags = scratch(context, sizeof(uint32_t), Fill::zero);
+        const uint64_t max_key_bytes = multiply(count, max_key_width, "sort scratch size overflow");
+        const uint64_t position_bytes = multiply(count, sizeof(uint64_t), "sort indices size overflow");
+        auto key_buf_a = scratch(context, max_key_bytes, Fill::unfilled);
+        BufferPtr key_buf_b, pos_tmp;
+        if (plans.size() > 1 || max_possible_passes > 1) {
+            key_buf_b = scratch(context, max_key_bytes, Fill::unfilled);
+            pos_tmp = scratch(context, position_bytes, Fill::unfilled);
+        }
+        auto pos_out = allocate(context, position_bytes, Fill::unfilled);
+
+        batch1.use(resources);
+        batch1.commit_and_wait();
+
+        if (word(hist_flags, context) & MA_GPU_ERROR_KEY_BITS)
+            throw Error(MA_EBACKEND, "internal sort key exceeds its bits");
+        temporaries.clear();
+        hist_flags.reset();
+
+        std::vector<SlicePlan> active;
+        active.reserve(plans.size());
+        for (auto& plan : plans) {
+            if (plan.is_class_key && std::popcount(word(plan.present, context)) <= 1) continue;
+            plan.present.reset();
+            plan.passes = radix_pass_digits(plan.histogram, context, count, plan.digits);
+            plan.histogram.reset();
+            if (!plan.passes.empty()) active.push_back(std::move(plan));
+        }
+        plans.clear();
+
+        size_t total_passes = 0;
+        for (const auto& item : active) total_passes += item.passes.size();
+
+        if (total_passes == 0) {
+            offsets.reset();
+            offset_sums.reset();
+            scan_flags.reset();
+            key_buf_a.reset();
+            key_buf_b.reset();
+            pos_tmp.reset();
+            const MARadixParams params{count, 0, 0, 0, 0, 0, 0, 1, 0};
+            Batch batch2(context);
+            batch2.dispatch("ma_iota_u64", params, {bind_new(pos_out, context)}, groups(count, MA_GPU_THREADS));
+            batch2.commit_async({pos_out.get()});
+            record_gpu(context, 1, 0, 0, 0);
+            return pos_out;
+        }
+
+        if (total_passes == 1) pos_tmp.reset();
+        if (active.size() == 1 && total_passes == 1) key_buf_b.reset();
+
+        {
+            Batch batch2(context);
+            const Binding flag_bind = bind_new(scan_flags, context);
+            const Binding offsets_bind = bind_new(offsets, context);
+            const Binding sums_bind = bind_new(offset_sums, context);
+            size_t done_passes = 0;
+            const ma_buffer* cur_pos = nullptr;
+            for (size_t m = 0; m < active.size(); ++m) {
+                const auto& item = active[m];
+                const size_t pass_count = item.passes.size();
+                const bool ends_in_out = ((total_passes - 1 - (done_passes + pass_count - 1)) % 2 == 0);
+                const ma_buffer* target_pos = ends_in_out ? pos_out.get() : pos_tmp.get();
+                const ma_buffer* scratch_pos =
+                    pass_count > 1 ? (ends_in_out ? pos_tmp.get() : pos_out.get()) : nullptr;
+
+                Binding source_keys;
+                const ma_buffer* target_keys = nullptr;
+                const ma_buffer* scratch_keys = nullptr;
+                if (m == 0) {
+                    source_keys = bind_new(item.slice.keys, context);
+                    target_keys = key_buf_a.get();
+                    scratch_keys = pass_count > 1 ? key_buf_b.get() : nullptr;
+                } else {
+                    MATakeParams take_params{};
+                    take_params.rows = take_params.source_rows = count;
+                    batch2.dispatch(kernel("ma_take_gather_w", item.slice.width).c_str(), take_params,
+                                    {bind_new(cur_pos, context), flag_bind, flag_bind,
+                                     bind_new(item.slice.keys, context), bind_new(key_buf_a, context)},
+                                    groups(count, MA_GPU_THREADS));
+                    source_keys = bind_new(key_buf_a, context);
+                    if (pass_count % 2 == 1) {
+                        target_keys = key_buf_b.get();
+                        scratch_keys = pass_count > 1 ? key_buf_a.get() : nullptr;
+                    } else {
+                        target_keys = key_buf_a.get();
+                        scratch_keys = key_buf_b.get();
+                    }
+                }
+                const MARadixParams rparams{count, 0, 0, static_cast<uint32_t>(tiles), 0,
+                                            item.slice.bits, item.digits, m == 0 ? 1u : 0u, 0};
+                encode_radix_passes(batch2, context, rparams, item.slice.width, sizeof(uint64_t), item.passes,
+                                    {source_keys, m == 0 ? flag_bind : bind_new(cur_pos, context),
+                                     target_keys, target_pos, scratch_keys, scratch_pos,
+                                     offsets_bind, sums_bind, flag_bind});
+                cur_pos = target_pos;
+                done_passes += pass_count;
+            }
+            batch2.commit_async({pos_out.get()});
+        }
+        record_gpu(context, 1, 0, 0, 0);
+        return pos_out;
+    } catch (const Error& error) {
+        if (error.status != MA_EOOM) throw;
+    }
+
+    // Tight-budget fallback: encode and sort one key at a time.
     BufferPtr positions;
-    for (auto key = keys.rbegin(); key != keys.rend() && count; ++key) {
-        if (key->spec.kind == Kind::Null) continue; // all ties
+    for (const Key* key : active_keys) {
         for (const auto& encoded : encode(context, *key, classes, count))
             sort_positions(context, encoded.keys.get(), encoded.width, encoded.bits, positions, count);
     }
-    if (!positions && count) {
+    if (!positions) {
         positions = allocate(context, multiply(count, sizeof(uint64_t), "sort indices size overflow"), Fill::unfilled);
         const MARadixParams params{count, 0, 0, 0, 0, 0, 0, 1, 0};
         Batch batch(context);
         batch.dispatch("ma_iota_u64", params, {bind_new(positions, context)}, groups(count, MA_GPU_THREADS));
-        batch.commit_and_wait();
+        batch.commit_async({positions.get()});
     }
     record_gpu(context, 1, 0, 0, 0);
     return positions;
@@ -872,10 +1738,10 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
     const uint64_t seen_bytes = multiply(std::max<uint64_t>(groups(count, 32), 1), sizeof(uint32_t),
                                          "inversion scratch size overflow");
     auto seen = allocate(context, seen_bytes, Fill::zero); // the first check starts from this empty bitmap
-    auto errors = allocate(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
-    auto null_counts = allocate(context, multiply(std::max<uint64_t>(groups(count, MA_GPU_THREADS), 1),
-                                                  sizeof(uint32_t), "inversion scratch size overflow"),
-                                Fill::unfilled);
+    auto errors = allocate_scratch(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
+    auto null_counts = scratch(context, multiply(std::max<uint64_t>(groups(count, MA_GPU_THREADS), 1),
+                                                 sizeof(uint32_t), "inversion scratch size overflow"),
+                               Fill::unfilled);
     const std::string check_kernel = std::string("ma_invert_rows_check_") + schema.format[0];
     // Checks rows [0, limit): the repeat flag and the first negative and
     // out-of-range rows. A re-check clears the bitmap the first one set.
@@ -924,7 +1790,8 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
     auto reservation = reserve(context, capacity);
     Inverted result{};
     result.nulls = nulls;
-    if (bytes) result.values = allocate_reserved(context, reservation, bytes, nulls ? Fill::zero : Fill::unfilled);
+    if (bytes)
+        result.values = allocate_reserved(context, reservation, bytes, nulls ? Fill::device_zero : Fill::device_unfilled);
     if (validity_bytes) {
         result.validity = allocate_reserved(context, reservation, validity_bytes, Fill::unfilled);
         std::memcpy(mutable_data(result.validity.get()), read(seen.get(), context).data,
@@ -937,7 +1804,8 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
         batch.dispatch(kernel("ma_invert_rows_scatter_w", width).c_str(), params,
                        {bind_new(table.entries, context), bind_new(result.values, context)},
                        groups(count, MA_GPU_THREADS));
-        batch.commit_and_wait();
+        if (result.values) batch.commit_async({result.values.get()});
+        else batch.commit_and_wait();
     }
     record_gpu(context, 1, 0, 0, 0);
     return result;

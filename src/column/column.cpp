@@ -12,7 +12,7 @@
 #include <string_view>
 #include <unordered_set>
 #include <unistd.h>
-#if defined(MA_ENABLE_METAL)
+#ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #endif
 
@@ -289,9 +289,9 @@ struct Planner {
     }
 };
 void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination, const void* source, size_t bytes) {
-#if defined(MA_ENABLE_METAL)
+#ifdef __APPLE__
     constexpr size_t min_lane_bytes = 8u << 20;
-    if (bytes >= 2 * min_lane_bytes && storage_kind(ctx) == MA_BUFFER_METAL) {
+    if (bytes >= 2 * min_lane_bytes) {
         // Large snapshots can use more memory bandwidth without adding workers
         // to the smaller imports. GCD schedules this bounded synchronous copy.
         const size_t max_lanes = bytes >= (256u << 20) ? 16 : 4;
@@ -305,7 +305,7 @@ void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination,
         // owns the remainder. All copies complete before the producer is released.
         constexpr size_t alignment = 16u << 10;
         Copy copy{destination, static_cast<const uint8_t*>(source), bytes, bytes / lanes / alignment * alignment, lanes};
-        dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &copy, [](void* data, size_t lane) {
+        dispatch_apply_f(lanes, static_cast<dispatch_queue_t>(nullptr), &copy, [](void* data, size_t lane) {
             const auto& work = *static_cast<const Copy*>(data);
             const size_t start = lane * work.stride;
             const size_t length = lane + 1 == work.lanes ? work.bytes - start : work.stride;

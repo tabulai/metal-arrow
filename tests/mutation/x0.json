@@ -197,7 +197,6 @@
       "find": "    encoder_->useResources(resources.data(), resources.size(), usage);",
       "replace": "    encoder_->useResources(resources.data(), resources.size(), MTL::ResourceUsageRead);",
       "tests": ["^batch_guards$", "^gpu_columns$", "^gpu_columns_validated$"],
-      "equivalent": "Every X0 caller declares read access, the default; no route yet writes through an address table. Selection v2's output-address tables (F2b) are the first writers and must add the test that kills this mutant.",
       "note": "use() passes the declared usage to useResources, so buffers that kernels write through GPU addresses are declared writable."
     }
   ]

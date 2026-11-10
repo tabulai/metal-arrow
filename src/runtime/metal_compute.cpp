@@ -5,7 +5,9 @@
 #include <dispatch/dispatch.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -20,11 +22,14 @@ static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof
               sizeof(MAGatherParams) == 40 && sizeof(MAFilterParams) == 16 && sizeof(MAFilterFusedParams) == 16 &&
               sizeof(MAFilterChunkParams) == 16 &&
               sizeof(MAPredicateParams) == 32 && sizeof(MAFilterCountParams) == 16 && sizeof(MAPredicateCountParams) == 32 &&
-              sizeof(MAInlinePredicateParams) == 88 && sizeof(MAPredicateBinsParams) == 32 &&
-              sizeof(MASortEncodeParams) == 40 &&
+              sizeof(MAProjectParams) == 48 && sizeof(MASortEncodeParams) == 40 &&
               sizeof(MAInvertParams) == 24 && sizeof(MAHistogramParams) == 32 &&
               sizeof(MAIndexGatherParams) == 32 && sizeof(MASymmetrizeParams) == 40 && sizeof(MACsrParams) == 40 &&
-              sizeof(MABoundaryParams) == 16 && sizeof(MASegmentParams) == 64,
+              sizeof(MABoundaryParams) == 16 && sizeof(MASegmentParams) == 64 &&
+              sizeof(MAFilterNullColumn) == 16 && sizeof(MAFilterNullParams) == 24 &&
+              sizeof(MAFilterScatterColumn) == 32 && sizeof(MAFilterScatterParams) == 24 &&
+              sizeof(MASegmentGatherParams) == 24 && sizeof(MASortPackField) == 32 &&
+              sizeof(MASortPackParams) == 528,
               "kernel parameter layouts changed: update ma_kernels.h and kernels together");
 
 namespace ma::detail::gpu {
@@ -39,12 +44,16 @@ struct Runtime {
     std::shared_ptr<DeviceOwner> device;
     MTL::CommandQueue* queue = nullptr;
     MTL::Library* library = nullptr;
+    MTL::SharedEvent* event = nullptr;
+    std::atomic<uint64_t> next_ticket{1};
     std::mutex mutex;
+    std::mutex submit_mutex;
     std::unordered_map<std::string, MTL::ComputePipelineState*> pipelines;
 
     ~Runtime() {
         if (::getpid() != metal_process) return; // never enter inherited Metal state
         for (auto& entry : pipelines) entry.second->release();
+        if (event) event->release();
         if (library) library->release();
         if (queue) queue->release();
     }
@@ -59,6 +68,8 @@ Runtime& runtime() {
         result->device = shared_device();
         result->queue = result->device->device->newCommandQueue();
         if (!result->queue) throw Error(MA_EBACKEND, "Metal command queue creation failed");
+        result->event = result->device->device->newSharedEvent();
+        if (!result->event) throw Error(MA_EBACKEND, "Metal shared event creation failed");
         dispatch_data_t data = dispatch_data_create(ma_metallib_data, ma_metallib_size, nullptr,
                                                     DISPATCH_DATA_DESTRUCTOR_DEFAULT);
         NS::Error* error = nullptr;
@@ -91,6 +102,49 @@ MTL::ComputePipelineState* pipeline(const char* name) {
     }
     return cache_pipeline(state.pipelines, state.mutex, name, std::move(result));
 }
+
+struct BatchSubmission final : AsyncSync {
+    std::shared_ptr<DeviceOwner> device;
+    MTL::CommandBuffer* command = nullptr;
+    MTL::SharedEvent* event = nullptr;
+    uint64_t ticket = 0;
+    std::shared_ptr<void> state_handle;
+    std::mutex mutex;
+    bool retired = false;
+
+    BatchSubmission(std::shared_ptr<DeviceOwner> dev, MTL::CommandBuffer* cmd, MTL::SharedEvent* ev,
+                    uint64_t value, std::shared_ptr<void> origin)
+        : device(std::move(dev)), command(cmd), event(ev), ticket(value), state_handle(std::move(origin)) {
+        if (command) command->retain();
+        if (event) event->retain();
+    }
+    ~BatchSubmission() override {
+        if (::getpid() != metal_process) return;
+        if (command) command->release();
+        if (event) event->release();
+    }
+    void wait(ma_context* waiter) override {
+        require_original_process();
+        std::lock_guard lock(mutex);
+        if (retired) return;
+        AutoreleasePool pool;
+        const auto submitted = std::chrono::steady_clock::now();
+        command->waitUntilCompleted();
+        const uint64_t wait_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - submitted).count());
+        const double seconds = command->GPUEndTime() - command->GPUStartTime();
+        const uint64_t gpu_ns = seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0;
+        retire_async_gpu(state_handle, waiter, gpu_ns, wait_ns);
+        retired = true;
+        if (command->status() != MTL::CommandBufferStatusCompleted)
+            throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command->error()));
+    }
+    bool completed() noexcept override {
+        if (::getpid() != metal_process) return false;
+        std::lock_guard lock(mutex);
+        return retired;
+    }
+};
 } // namespace
 
 void require_runtime() { runtime(); }
@@ -104,19 +158,17 @@ MTL::Buffer* resource(const ma_buffer* buffer, ma_context* context) {
 }
 
 Binding bind(const ma_buffer* buffer, ma_context* context) {
-    return {static_cast<MTL::Buffer*>(device_view(buffer, context).resource)};
+    return {static_cast<MTL::Buffer*>(device_view(buffer, context).resource), 0, buffer};
 }
 
 Batch::Batch(ma_context* context) : context_(context) {
-    auto& state = runtime();
-    command_ = state.queue->commandBuffer();
-    if (!command_) throw Error(MA_EBACKEND, "Metal command buffer creation failed");
-    encoder_ = command_->computeCommandEncoder(); // serial dispatch: in order, earlier writes visible
-    if (!encoder_) throw Error(MA_EBACKEND, "Metal compute encoder creation failed");
+    require_runtime();
 }
 Batch::~Batch() {
-    // An abandoned batch is ended but never committed: no work is submitted.
-    if (!committed_ && encoder_ && ::getpid() == metal_process) encoder_->endEncoding();
+    // An abandoned batch is never committed: no work is submitted.
+    if (::getpid() != metal_process) return;
+    if (!committed_ && encoder_) encoder_->endEncoding();
+    if (command_) command_->release();
 }
 void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,
                      uint64_t threadgroups) {
@@ -126,27 +178,112 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
         throw Error(MA_EBACKEND, "GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB");
     if (!threadgroups) return;
     if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
-    encoder_->setComputePipelineState(pipeline(kernel));
-    encoder_->setBytes(params, bytes, 0);
-    for (size_t index = 0; index < count; ++index) encoder_->setBuffer(buffers[index].buffer, 0, index + 1);
-    encoder_->dispatchThreadgroups(MTL::Size(threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
+    MTL::ComputePipelineState* state = pipeline(kernel);
+    const size_t param_offset = param_storage_.size();
+    param_storage_.resize(param_offset + bytes);
+    if (bytes) std::memcpy(param_storage_.data() + param_offset, params, bytes);
+    const size_t binding_offset = binding_storage_.size();
+    binding_storage_.insert(binding_storage_.end(), buffers, buffers + count);
+    commands_.push_back({state, param_offset, bytes, binding_offset, count, threadgroups});
     ++dispatches_;
+}
+void Batch::fill(const ma_buffer* buffer, uint64_t byte_offset, uint64_t bytes, uint8_t value) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (!bytes) return;
+    const auto view = device_view(buffer, context_);
+    uint64_t end = 0;
+    if (ma_checked_add(byte_offset, bytes, &end) != MA_OK || end > view.size)
+        throw Error(MA_EINVAL, "GPU fill exceeds logical buffer bounds");
+    explicit_fills_.push_back({view.resource, view.offset + byte_offset, bytes, value});
+    explicit_buffers_.push_back(buffer);
 }
 void Batch::use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
     if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
     if (buffers.empty()) return;
+    uses_.push_back({buffers, usage});
+}
+void Batch::encode_use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
     // Chunks of one column often share a validity or values allocation.
     std::vector<const MTL::Resource*> resources(buffers.begin(), buffers.end());
     std::sort(resources.begin(), resources.end());
     resources.erase(std::unique(resources.begin(), resources.end()), resources.end());
     encoder_->useResources(resources.data(), resources.size(), usage);
 }
+PreparedGpuBatch Batch::encode_batch(const ma_buffer* const* outputs, size_t output_count) {
+    std::vector<const ma_buffer*> bound;
+    bound.reserve(binding_storage_.size() + explicit_buffers_.size() + output_count);
+    for (const auto& b : binding_storage_) {
+        if (b.handle) bound.push_back(b.handle);
+    }
+    for (const ma_buffer* b : explicit_buffers_) {
+        if (b) bound.push_back(b);
+    }
+    for (size_t i = 0; i < output_count; ++i) {
+        if (outputs[i]) bound.push_back(outputs[i]);
+    }
+    std::sort(bound.begin(), bound.end());
+    bound.erase(std::unique(bound.begin(), bound.end()), bound.end());
+
+    std::vector<void*> indirect;
+    for (const auto& u : uses_) {
+        for (auto* b : u.buffers) {
+            if (b) indirect.push_back(b);
+        }
+    }
+    std::sort(indirect.begin(), indirect.end());
+    indirect.erase(std::unique(indirect.begin(), indirect.end()), indirect.end());
+
+    PreparedGpuBatch prepared = prepare_gpu_batch(context_, bound, indirect);
+    for (const auto& wait : prepared.waits)
+        command_->encodeWait(static_cast<MTL::Event*>(wait.event), wait.value);
+
+    if (!prepared.fills.empty() || !explicit_fills_.empty()) {
+        MTL::BlitCommandEncoder* blit = command_->blitCommandEncoder();
+        if (!blit) throw Error(MA_EBACKEND, "Metal blit encoder creation failed");
+        for (const auto& f : prepared.fills) {
+            blit->fillBuffer(static_cast<MTL::Buffer*>(f.metal_buffer),
+                             NS::Range(static_cast<NS::UInteger>(f.offset), static_cast<NS::UInteger>(f.bytes)),
+                             f.value);
+        }
+        for (const auto& f : explicit_fills_) {
+            blit->fillBuffer(static_cast<MTL::Buffer*>(f.metal_buffer),
+                             NS::Range(static_cast<NS::UInteger>(f.offset), static_cast<NS::UInteger>(f.bytes)),
+                             f.value);
+        }
+        blit->endEncoding();
+    }
+
+    encoder_ = command_->computeCommandEncoder(); // serial dispatch: in order, earlier writes visible
+    if (!encoder_) throw Error(MA_EBACKEND, "Metal compute encoder creation failed");
+    for (const auto& u : uses_) encode_use(u.buffers, u.usage);
+    for (const auto& cmd : commands_) {
+        encoder_->setComputePipelineState(cmd.state);
+        encoder_->setBytes(param_storage_.data() + cmd.param_offset, cmd.param_bytes, 0);
+        const Binding* buffers = binding_storage_.data() + cmd.binding_offset;
+        for (size_t index = 0; index < cmd.binding_count; ++index)
+            encoder_->setBuffer(buffers[index].buffer, static_cast<NS::UInteger>(buffers[index].offset), index + 1);
+        encoder_->dispatchThreadgroups(MTL::Size(cmd.threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
+    }
+    encoder_->endEncoding();
+    encoder_ = nullptr;
+    return prepared;
+}
 void Batch::commit_and_wait() {
     if (committed_) throw Error(MA_ESTATE, "GPU batch committed twice");
-    encoder_->endEncoding();
-    committed_ = true;
-    const auto submitted = std::chrono::steady_clock::now();
-    command_->commit();
+    auto& state = runtime();
+    PreparedGpuBatch prepared;
+    std::chrono::steady_clock::time_point submitted;
+    {
+        AutoreleasePool pool;
+        std::lock_guard submit_lock(state.submit_mutex);
+        command_ = state.queue->commandBuffer();
+        if (!command_) throw Error(MA_EBACKEND, "Metal command buffer creation failed");
+        command_->retain();
+        prepared = encode_batch(nullptr, 0);
+        committed_ = true;
+        submitted = std::chrono::steady_clock::now();
+        command_->commit();
+    }
     command_->waitUntilCompleted();
     record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                    std::chrono::steady_clock::now() - submitted).count()));
@@ -154,5 +291,35 @@ void Batch::commit_and_wait() {
     record_gpu(context_, 0, 1, dispatches_, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
     if (command_->status() != MTL::CommandBufferStatusCompleted)
         throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command_->error()));
+    complete_sync_gpu_batch(context_, prepared);
+}
+void Batch::commit_async(std::initializer_list<const ma_buffer*> outputs) {
+    commit_async_impl(outputs.begin(), outputs.size());
+}
+void Batch::commit_async(const std::vector<const ma_buffer*>& outputs) {
+    commit_async_impl(outputs.data(), outputs.size());
+}
+void Batch::commit_async_impl(const ma_buffer* const* outputs, size_t count) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch committed twice");
+    auto& state = runtime();
+    std::shared_ptr<BatchSubmission> submission;
+    {
+        AutoreleasePool pool;
+        std::lock_guard submit_lock(state.submit_mutex);
+        const uint64_t ticket = state.next_ticket.fetch_add(1, std::memory_order_relaxed);
+        if (!ticket) throw Error(MA_EOVERFLOW, "Metal shared event ticket space exhausted");
+        command_ = state.queue->commandBuffer();
+        if (!command_) throw Error(MA_EBACKEND, "Metal command buffer creation failed");
+        command_->retain();
+        PreparedGpuBatch prepared = encode_batch(outputs, count);
+        command_->encodeSignalEvent(state.event, ticket);
+        submission = std::make_shared<BatchSubmission>(state.device, command_, state.event, ticket,
+                                                       context_state_handle(context_));
+        attach_async_gpu_batch(context_, prepared, outputs, count, state.event, ticket, submission);
+        committed_ = true;
+        command_->commit();
+    }
+    record_gpu(context_, 0, 1, dispatches_, 0);
+    register_async_gpu_submission(context_, submission);
 }
 } // namespace ma::detail::gpu

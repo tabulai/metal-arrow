@@ -98,8 +98,15 @@ struct Encoded {
     BufferPtr keys;
     uint32_t width, bits;
 };
+struct EncodedKey {
+    std::vector<Encoded> slices;
+    BufferPtr present;
+    bool class_key = false;
+};
 // Writes a key's records on the GPU, as the CPU's byte-normalized records split
 // into 4- or 8-byte radix keys. A class key is dropped when only one class occurs.
+EncodedKey encode_into(ma_context* context, Batch& batch, std::vector<MTL::Buffer*>& resources,
+                       std::vector<BufferPtr>& temporaries, const Key& key, const Classes& classes, uint64_t count);
 std::vector<Encoded> encode(ma_context* context, const Key& key, const Classes& classes, uint64_t count);
 
 // ---- scans and outputs (gpu_construction.cpp) ---------------------------------
@@ -112,9 +119,10 @@ template<size_t N> std::array<BufferPtr, N> outputs(ma_context* context, const s
         if (present[index])
             capacity = cpu::add(capacity, padded_capacity(bytes[index], context), "output capacity overflow");
     auto reservation = reserve(context, capacity);
+    const Fill mode = device_fill(fill);
     std::array<BufferPtr, N> result;
     for (size_t index = 0; index < N; ++index)
-        if (present[index]) result[index] = allocate_reserved(context, reservation, bytes[index], fill);
+        if (present[index]) result[index] = allocate_reserved(context, reservation, bytes[index], mode);
     return result;
 }
 // An exclusive scan of `count` ulong values with their total (count + 1
@@ -164,4 +172,18 @@ struct RadixBuffers {
 // their start and carry real values, so offsets and the iota flag reset.
 void encode_radix_passes(Batch& batch, ma_context* context, const MARadixParams& params, uint32_t key_width,
                          uint32_t value_width, const std::vector<uint32_t>& digits, const RadixBuffers& buffers);
+
+// ---- fused expression filter (gpu_project.cpp) -------------------------------
+
+struct PreparedExprFilter {
+    BufferPtr all_chunks;
+    BufferPtr status_buf;
+    std::vector<BufferPtr> temp_buffers;
+    bool has_status = false;
+    bool check_null_emit = false;
+};
+PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, uint32_t mode, bool nullable_root,
+                                            const ExprFilterPlan& expr, const BufferPtr& selected_words,
+                                            const BufferPtr& flags, const BufferPtr& mask_validity, Batch& batch);
+void check_expr_filter_status(ma_context* context, const PreparedExprFilter& prepared);
 } // namespace ma::detail::gpu
