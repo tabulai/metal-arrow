@@ -2602,4 +2602,36 @@ ma_status ma_writable_buffer_data(const ma_writable_buffer* buffer, void** data,
     });
 }
 
+ma_status ma_chunked_fused_star_i64(ma_context* context, const ma_chunked_column* fact_keys,
+                                    const ma_chunked_column* amount, const ma_chunked_column* dim_keys,
+                                    const ma_chunked_column* region, int64_t threshold,
+                                    ma_column** group_keys, ma_column** row_counts,
+                                    ma_column** valid_counts, ma_column** sums) {
+    return api(context, [&] {
+        ma_column** outputs[] = {group_keys, row_counts, valid_counts, sums};
+        for (size_t i = 0; i < std::size(outputs); ++i) {
+            if (!outputs[i]) throw Error(MA_EINVAL, "group stats requires four distinct output locations");
+            for (size_t j = 0; j < i; ++j)
+                if (overlapping_outputs(outputs[i], sizeof(ma_column*), outputs[j], sizeof(ma_column*)))
+                    throw Error(MA_EINVAL, "group stats requires four distinct output locations");
+        }
+        const auto facts = chunked_data(fact_keys, context), amounts = chunked_data(amount, context);
+        const auto dims = chunked_data(dim_keys, context), regions = chunked_data(region, context);
+        for (const auto* input : {&facts, &amounts, &dims, &regions}) {
+            const auto& schema = *input->schema;
+            if (schema.format != "l" || schema.dictionary || extension(schema))
+                throw Error(MA_ENOTSUP, "fused star requires plain int64 inputs");
+        }
+        if (facts.offsets->back() != amounts.offsets->back())
+            throw Error(MA_EINVAL, "fact key and amount lengths differ");
+        if (dims.offsets->back() != regions.offsets->back())
+            throw Error(MA_EINVAL, "dimension key and region lengths differ");
+
+        auto result = gpu::fused_star_i64(context, facts, amounts, dims, regions, threshold);
+        *group_keys = result.keys.release();
+        *row_counts = result.rows.release();
+        *valid_counts = result.valid.release();
+        *sums = result.sums.release();
+    });
+}
 } // extern "C"

@@ -1,7 +1,8 @@
 """metal-arrow: Arrow-compatible Metal execution on Apple Silicon.
 
 Explicit operations on Arrow tables and arrays. ``metal_arrow.pandas``
-provides transparent pandas routing.
+routes eligible pandas operations and ``metal_arrow.polars.MetalEngine``
+executes supported lazy Polars queries.
 """
 import numpy as np
 import pyarrow as pa
@@ -39,7 +40,6 @@ from ._table import (
     from_polars,
     table,
 )
-from ._dataset import Dataset, DatasetGroupBy, dataset
 
 __version__ = "0.1.0.dev0"
 __all__ = [
@@ -81,6 +81,20 @@ __all__ = [
     "get_context",
     "__version__",
 ]
+
+
+def __getattr__(name):
+    # Opening a file-backed dataset pulls in PyArrow's dataset scanner. Keep
+    # that startup cost out of queries on already materialized frames.
+    if name in ("Dataset", "DatasetGroupBy", "dataset"):
+        from ._dataset import Dataset, DatasetGroupBy, dataset
+        globals().update(Dataset=Dataset, DatasetGroupBy=DatasetGroupBy, dataset=dataset)
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
 
 
 def _chunked(values):

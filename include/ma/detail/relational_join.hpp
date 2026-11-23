@@ -25,6 +25,12 @@ LookupBuffers left_lookup_i32(ma_context*, const ChunkedView& probe, const Chunk
 LookupBuffers left_lookup_i32(ma_context*, const ChunkedView& probe, const ChunkedView& build,
                               uint32_t cardinality, bool match_nulls, bool need_validity);
 
+struct StarOutput {
+    ColumnPtr keys, rows, valid, sums;
+};
+StarOutput fused_star_i64(ma_context*, const ChunkedView& fact_keys, const ChunkedView& amount,
+                          const ChunkedView& dim_keys, const ChunkedView& region, int64_t threshold);
+
 struct InnerGatherBuffers {
     uint64_t rows = 0;
     std::vector<BufferPtr> values;

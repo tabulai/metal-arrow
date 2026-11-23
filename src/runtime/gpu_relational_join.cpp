@@ -815,4 +815,130 @@ void gather_writable_fixed(ma_context* context, const std::vector<ChunkedView>& 
     }
     record_gpu(context, 1, 0, 0, 0);
 }
+
+namespace {
+// The index validates every non-null dimension key, even if no fact will probe it.
+struct StarGroups {
+    BufferPtr table;
+    uint32_t slots = MA_GPU_THREADS;
+    bool dense = true;
+};
+
+StarGroups scan_star(ma_context* context, const ChunkedView& fact_keys, const ChunkedView& amount,
+                     const ChunkedView& dim_keys, const ChunkedView& region, int64_t threshold) {
+    const uint64_t facts = fact_keys.offsets->back(), dims = dim_keys.offsets->back();
+    std::vector<MTL::Buffer*> resources;
+    const auto chunks = [&](const ChunkedView& view) {
+        return make_table(context, arrays_of(*view.chunks), view.offsets->data(), 8, resources);
+    };
+    const auto dim_table = chunks(dim_keys);
+    MALeftLookupParams lookup{facts, dims, dims, 0, dim_table.count, 0, 0, 0, 8, 0, count_nulls(dim_keys)};
+    const auto index = build_index(context, dim_keys, dim_table, resources, lookup);
+    if (!facts) return {};
+    const auto key_table = chunks(fact_keys);
+    const auto amount_table = chunks(amount);
+    const auto region_table = chunks(region);
+    lookup.probe_chunks = key_table.count;
+    StarGroups result;
+    // Only matched dimension rows can introduce a non-null region.
+    const uint64_t maximum = std::bit_ceil(std::min<uint64_t>(2 * std::min(facts, dims), uint64_t{1} << 31));
+    for (;;) {
+        result.table = scratch(context, (uint64_t(result.slots) + 1) * sizeof(MAStarSlot), Fill::zero);
+        auto retry = scratch(context, sizeof(uint32_t), Fill::zero);
+        const auto probe_limit = result.slots >= maximum ? result.slots : std::min(result.slots, 64u);
+        const MAFusedStarParams params{lookup, std::bit_cast<uint64_t>(threshold), amount_table.count,
+                                       region_table.count, result.slots, probe_limit};
+        Batch batch(context);
+        batch.use(resources);
+        batch.dispatch(result.dense ? "ma_star_i64_dense" : "ma_star_i64_sparse", params,
+                       {bind_new(key_table.entries, context), bind_new(amount_table.entries, context),
+                        bind_new(dim_table.entries, context), bind_new(region_table.entries, context),
+                        bind_new(index, context), bind_new(result.table, context), bind_new(retry, context)},
+                       groups(facts, result.dense ? MA_STAR_TILE : MA_GPU_THREADS));
+        batch.commit_and_wait();
+        if (!word(retry, context)) break;
+        result.table.reset(); // never keep partial sums across a retry
+        if (!result.dense && result.slots == maximum) throw Error(MA_ENOTSUP, "fused star hash exceeds Metal slot limit");
+        result.slots = static_cast<uint32_t>(std::min(maximum, result.dense ? uint64_t{512} : uint64_t(result.slots) * 4));
+        result.dense = false;
+    }
+    return result;
+}
+
+StarOutput finish_star(ma_context* context, const ChunkedView& region, const ChunkedView& amount,
+                       StarGroups groups) {
+    uint64_t count = 0;
+    const auto* cells = groups.table
+        ? reinterpret_cast<const MAStarSlot*>(read(groups.table.get(), context).data) : nullptr;
+    if (cells)
+        for (uint32_t slot = 0; slot <= groups.slots; ++slot) count += cells[slot].first_inv != 0;
+    const bool has_null = cells && cells[groups.slots].first_inv;
+    BufferPtr key_data, count_data, sum_data, valid_bits;
+    if (count) {
+        // Inverted first positions put all populated slots in first-surviving-row order.
+        Scratch<uint32_t> order(context, count);
+        uint64_t next = 0;
+        for (uint32_t slot = 0; slot <= groups.slots; ++slot)
+            if (cells[slot].first_inv) order[next++] = slot;
+        std::sort(order.data(), order.data() + count, [cells](uint32_t a, uint32_t b) {
+            return cells[a].first_inv > cells[b].first_inv;
+        });
+        const uint64_t bytes = count * sizeof(int64_t), count_bytes = count * sizeof(uint32_t);
+        const uint64_t bitmap_bytes = has_null ? cpu::bitmap_bytes(count) : 0;
+        uint64_t capacity = 2 * padded_capacity(bytes, context) + padded_capacity(count_bytes, context);
+        if (has_null) capacity += padded_capacity(bitmap_bytes, context);
+        auto reservation = reserve(context, capacity);
+        key_data = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+        count_data = allocate_reserved(context, reservation, count_bytes, Fill::unfilled);
+        sum_data = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+        if (has_null) valid_bits = allocate_reserved(context, reservation, bitmap_bytes, Fill::zero);
+        auto* keys = reinterpret_cast<int64_t*>(mutable_data(key_data.get()));
+        auto* counts = reinterpret_cast<uint32_t*>(mutable_data(count_data.get()));
+        auto* sums = reinterpret_cast<uint64_t*>(mutable_data(sum_data.get()));
+        auto* bitmap = has_null ? mutable_data(valid_bits.get()) : nullptr;
+        const auto region_rows = rows_of(region);
+        Cursor cursor(context, region_rows);
+        for (uint64_t row = 0; row < count; ++row) {
+            const auto slot = order[row];
+            const auto& cell = cells[slot];
+            if (slot == groups.slots) {
+                keys[row] = 0;
+            } else {
+                if (groups.dense) keys[row] = slot;
+                else {
+                    const auto witness = cursor.at(cell.owner - 1);
+                    keys[row] = signed_value(witness.values + 8 * witness.row, 8);
+                }
+                if (bitmap) cpu::set_bit(bitmap, row);
+            }
+            counts[row] = cell.rows;
+            sums[row] = (uint64_t(cell.hi) << 32) | cell.lo;
+        }
+    }
+    auto key_schema = region.schema;
+    if (has_null && !(key_schema->flags & ARROW_FLAG_NULLABLE)) {
+        auto nullable = std::make_shared<Schema>(*key_schema);
+        nullable->flags |= ARROW_FLAG_NULLABLE;
+        key_schema = std::move(nullable);
+    }
+    auto keys = result_array(context, key_schema, count, has_null, std::move(valid_bits), std::move(key_data));
+    Schema u32;
+    u32.format = "I";
+    u32.layout = {LayoutKind::Fixed, sizeof(uint32_t)};
+    // The filter drops null amounts, so len and count share immutable Arrow storage.
+    auto counts = result_array(context, result_schema(u32, 0), count, 0, nullptr, std::move(count_data));
+    auto sums = result_array(context, amount.schema, count, 0, nullptr, std::move(sum_data));
+    return {make_column(context, std::move(keys)), make_column(context, counts),
+            make_column(context, std::move(counts)), make_column(context, std::move(sums))};
+}
+} // namespace
+
+StarOutput fused_star_i64(ma_context* context, const ChunkedView& fact_keys, const ChunkedView& amount,
+                          const ChunkedView& dim_keys, const ChunkedView& region, int64_t threshold) {
+    require_gpu(context, std::max(fact_keys.offsets->back(), dim_keys.offsets->back()));
+    auto groups = scan_star(context, fact_keys, amount, dim_keys, region, threshold);
+    auto result = finish_star(context, region, amount, std::move(groups));
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
 } // namespace ma::detail::gpu
