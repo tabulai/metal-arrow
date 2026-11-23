@@ -118,17 +118,40 @@ def provenance(library):
     return identity
 
 
+def benchmark_environment(library, threads):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MA_", "POLARS_"))}
+    env.update(POLARS_MAX_THREADS=str(threads), MA_LIBRARY=str(library),
+               PYTHONPATH=str(baseline.ROOT / "python"))
+    info = baseline.child("--environment", env)
+    if info["polars"] != "1.44.2" or info["threads"] != threads:
+        raise RuntimeError(f"expected Polars 1.44.2 with {threads} threads, got {info}")
+    return env, info
+
+
+def timed_trial(directory, fixture, job, env):
+    receipts = {}
+    if "warm_seed" in job:
+        receipts["warm"] = pre_read(directory, fixture["datasets"][str(job["warm_seed"])])
+    receipts["timed"] = pre_read(directory, fixture["datasets"][str(job["seed"])])
+    proc = subprocess.run([sys.executable, "-B", "-m", MODULE, "--worker", str(directory)],
+                          input=json.dumps(job), text=True, cwd=baseline.ROOT, env=env, capture_output=True)
+    if proc.returncode:
+        raise RuntimeError(f"worker failed for {job}\n{proc.stderr}")
+    return {**json.loads(proc.stdout), "pre_read_sha256": receipts}
+
+
+def write_report(path, report):
+    payload = (json.dumps(report, indent=2) + "\n").encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(payload, mtime=0) if path.suffix == ".gz" else payload)
+
+
 def benchmark(args):
     directory, library = args.directory.resolve(strict=True), args.library.resolve(strict=True)
     manifest_path = directory / "manifest.json"
     manifest_hash = baseline.digest(manifest_path)
     fixture = json.loads(manifest_path.read_text())
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("MA_", "POLARS_"))}
-    env.update(POLARS_MAX_THREADS=str(args.threads), MA_LIBRARY=str(library),
-               PYTHONPATH=str(baseline.ROOT / "python"))
-    info = baseline.child("--environment", env)
-    if info["polars"] != "1.44.2" or info["threads"] != args.threads:
-        raise RuntimeError(f"expected Polars 1.44.2 with {args.threads} threads, got {info}")
+    env, info = benchmark_environment(library, args.threads)
 
     identity = provenance(library)
     report = {"workload": "polars-parquet-revenue", "revision": 1, "fixture": fixture,
@@ -137,23 +160,13 @@ def benchmark(args):
               "gpu_inventory": baseline.gpu_inventory(), **identity, "utc_start": datetime.now(timezone.utc).isoformat(),
               "samples": []}
     for job in revenue_sweep.schedule([fixture["fact_rows"]], fixture["blocks"], args.seed, fixture["input_seed"]):
-        receipts = {}
-        if "warm_seed" in job:
-            receipts["warm"] = pre_read(directory, fixture["datasets"][str(job["warm_seed"])])
-        receipts["timed"] = pre_read(directory, fixture["datasets"][str(job["seed"])])
-        proc = subprocess.run([sys.executable, "-B", "-m", MODULE, "--worker", str(directory)],
-                              input=json.dumps(job), text=True, cwd=baseline.ROOT, env=env, capture_output=True)
-        if proc.returncode:
-            raise RuntimeError(f"worker failed for {job}\n{proc.stderr}")
-        report["samples"].append({**json.loads(proc.stdout), "pre_read_sha256": receipts})
+        report["samples"].append(timed_trial(directory, fixture, job, env))
         if len(report["samples"]) % 8 == 0:
             print(f"Completed block {job['block']}/{fixture['blocks']}", file=sys.stderr, flush=True)
     if baseline.digest(manifest_path) != manifest_hash or provenance(library) != identity:
         raise RuntimeError("fixture manifest, native library or sources changed during the benchmark")
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
-    payload = (json.dumps(report, indent=2) + "\n").encode()
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(gzip.compress(payload, mtime=0) if args.out.suffix == ".gz" else payload)
+    write_report(args.out, report)
 
 
 def main():
