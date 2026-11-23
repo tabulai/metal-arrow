@@ -26,20 +26,6 @@ from .relational import (
     project,
     top_k,
 )
-from ._aggregate import group_aggregate, group_corr_squared
-from ._join import join, join_unique
-from ._table import (
-    BufferInfo,
-    Column,
-    GroupBy,
-    Table,
-    column,
-    from_arrow,
-    from_dlpack,
-    from_pandas,
-    from_polars,
-    table,
-)
 
 __version__ = "0.1.0.dev0"
 __all__ = [
@@ -83,14 +69,24 @@ __all__ = [
 ]
 
 
+# Keep the table/IO bridges off the startup path of queries on Polars frames.
+_EXPORT_MODULES = {
+    **dict.fromkeys(("Dataset", "DatasetGroupBy", "dataset"), "._dataset"),
+    **dict.fromkeys(("BufferInfo", "Column", "GroupBy", "Table", "column", "from_arrow",
+                     "from_dlpack", "from_pandas", "from_polars", "table"), "._table"),
+    **dict.fromkeys(("join", "join_unique"), "._join"),
+    **dict.fromkeys(("group_aggregate", "group_corr_squared"), "._aggregate"),
+}
+
+
 def __getattr__(name):
-    # Opening a file-backed dataset pulls in PyArrow's dataset scanner. Keep
-    # that startup cost out of queries on already materialized frames.
-    if name in ("Dataset", "DatasetGroupBy", "dataset"):
-        from ._dataset import Dataset, DatasetGroupBy, dataset
-        globals().update(Dataset=Dataset, DatasetGroupBy=DatasetGroupBy, dataset=dataset)
-        return globals()[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = _EXPORT_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value
 
 
 def __dir__():
@@ -102,6 +98,7 @@ def _chunked(values):
         return values
     if isinstance(values, pa.Array):
         return pa.chunked_array([values])
+    from ._table import Column
     if isinstance(values, Column):
         return values.to_arrow(chunked=True)
     return pa.chunked_array([pa.array(values)])

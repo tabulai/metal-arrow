@@ -28,7 +28,6 @@ import pyarrow as pa
 
 import metal_arrow as ma
 from . import _ffi, relational
-from ._aggregate import _group_keys, _parse_aggregates
 from ._context import get_context
 from ._polars_engine import MetalEngine
 
@@ -855,6 +854,8 @@ def group_aggregate(df, by, aggregates=None, *, order="first", drop_null_keys=Tr
                     overflow="checked", float_equivalence="numeric", max_cardinality=0,
                     execution=None, **named_aggregates):
     """Grouped or global aggregation on a Polars DataFrame via Metal Arrow."""
+    from ._aggregate import _group_keys, _parse_aggregates
+
     _check_dataframe(df, execution)
     agg_map = _normalize_aggregates(aggregates, named_aggregates)
     keys = _group_keys(by)
@@ -1333,6 +1334,8 @@ class _LazyFrameMetalNamespace:
     def group_aggregate(self, by, aggregates=None, *, order="first", drop_null_keys=True,
                         overflow="checked", float_equivalence="numeric", max_cardinality=0,
                         execution=None, **named_aggregates):
+        from ._aggregate import _group_keys, _parse_aggregates
+
         agg_map = _normalize_aggregates(aggregates, named_aggregates)
         keys = _group_keys(by)
         if by is not None and not keys:
