@@ -46,11 +46,9 @@ def _make_fact(case, rng):
     ])
 
 
-def make_frames(size):
-    """Construct ordinary, independently chunked Int64 columns, without scanning an oracle."""
-    case = _P2["cases"][size]
+def _make_frames(case, seed):
     d = case["dimension_rows"]
-    rng = np.random.Generator(np.random.PCG64(_P2["generator"]["seed"]))
+    rng = np.random.Generator(np.random.PCG64(seed))
     dim_keys = np.arange(d, dtype=np.int64)
     rng.shuffle(dim_keys)
     regions = rng.integers(0, min(d, 128), d, dtype=np.int64)
@@ -61,6 +59,36 @@ def make_frames(size):
         _series("region_id", regions, bounds["region_id"]),
     ])
     return fact, dim
+
+
+def make_frames(size):
+    """Construct ordinary, independently chunked Int64 columns, without scanning an oracle."""
+    return _make_frames(_P2["cases"][size], _P2["generator"]["seed"])
+
+
+def _sweep_case(rows):
+    if type(rows) is not int or rows < 1:
+        raise ValueError("fact rows must be a positive integer")
+    dim_rows = max(1, rows // 8)
+
+    def bounds(length, column):
+        # The P2 cuts have distinct boundaries per column. Very short inputs
+        # can collapse cuts, so keep only the distinct interior positions.
+        cuts = (length // 8 + column + 1, length // 2 - column - 1, 7 * length // 8 + column)
+        return [0, *sorted({cut for cut in cuts if 0 < cut < length}), length]
+
+    return {
+        "fact_rows": rows, "dimension_rows": dim_rows, "null_amounts": (rows + 30) // 31,
+        "arrow_chunk_boundaries": {
+            "fact": {"customer_id": bounds(rows, 0), "amount": bounds(rows, 1)},
+            "dimension": {"customer_id": bounds(dim_rows, 0), "region_id": bounds(dim_rows, 1)},
+        },
+    }
+
+
+def make_sweep_frames(rows, seed):
+    """Generate both tables from one PCG64 stream, allocating new inputs on every call."""
+    return _make_frames(_sweep_case(rows), seed)
 
 
 def make_fact_sequence(size, batches, seed):
@@ -75,29 +103,39 @@ def make_fact_sequence(size, batches, seed):
     return facts, dim
 
 
-def assert_disjoint_facts(facts):
-    """Check that logical value and validity byte ranges never overlap across batches."""
+def _assert_disjoint_frames(frames):
+    """Check the logical value and validity byte ranges across the full set of live frames."""
     arrays = []  # Keep all Arrow exports alive until the address comparison is complete.
     ranges = []
-    for batch, fact in enumerate(facts):
-        for name in ("customer_id", "amount"):
-            for series in fact[name].get_chunks():
+    for owner, frame in enumerate(frames):
+        for name in frame.columns:
+            for series in frame[name].get_chunks():
                 chunk = series.to_arrow()
                 if not len(chunk):
                     continue
-                _check(chunk.type, pa.int64(), f"batch {batch} {name} type")
+                _check(chunk.type, pa.int64(), f"frame {owner} {name} type")
                 arrays.append(chunk)
                 validity, values = chunk.buffers()
                 begin, end = chunk.offset, chunk.offset + len(chunk)
-                ranges.append((values.address + 8 * begin, values.address + 8 * end, batch))
+                ranges.append((values.address + 8 * begin, values.address + 8 * end, owner))
                 if validity is not None:
-                    ranges.append((validity.address + begin // 8, validity.address + (end + 7) // 8, batch))
+                    ranges.append((validity.address + begin // 8, validity.address + (end + 7) // 8, owner))
     furthest_end, owner = 0, None
     for start, end, batch in sorted(ranges):
         if start < furthest_end and batch != owner:
-            raise AssertionError(f"fact batches {owner} and {batch} share input bytes")
+            raise AssertionError(f"frames {owner} and {batch} share input bytes")
         if end > furthest_end:
             furthest_end, owner = end, batch
+
+
+def assert_disjoint_facts(facts):
+    """Check that logical value and validity byte ranges never overlap across fact batches."""
+    _assert_disjoint_frames(fact.select("customer_id", "amount") for fact in facts)
+
+
+def assert_disjoint_inputs(*pairs):
+    """Check all fact and dimension buffers, including both sides of each input pair."""
+    _assert_disjoint_frames(frame for pair in pairs for frame in pair)
 
 
 def _check(actual, expected, description):
@@ -200,6 +238,18 @@ def build_oracle(size, fact, dim, *, frozen=True):
     case = _P2["cases"][size]
     hashes = {"fact": _input_hashes(case, "fact", fact, frozen=frozen),
               "dimension": _input_hashes(case, "dimension", dim)}
+    return _compute_oracle(size, fact, dim, hashes, golden=case["expected"] if frozen else None)
+
+
+def build_sweep_oracle(rows, fact, dim):
+    """Check input structure, fingerprint both tables and compute all expected ordered groups."""
+    case = _sweep_case(rows)
+    hashes = {"fact": _input_hashes(case, "fact", fact, frozen=False),
+              "dimension": _input_hashes(case, "dimension", dim, frozen=False)}
+    return _compute_oracle(rows, fact, dim, hashes, golden=None)
+
+
+def _compute_oracle(size, fact, dim, hashes, *, golden):
     d = dim.height
     keys = _words(dim["customer_id"])
     if (keys < 0).any() or (keys >= d).any():
@@ -234,15 +284,14 @@ def build_oracle(size, fact, dim, *, frozen=True):
     matched_groups = observed[observed != null_group]
     drop_null = [(int(g), int(totals[g])) for g in matched_groups[np.argsort(first[matched_groups])]]
     selected, unmatched = int(counts.sum()), int(counts[null_group])
-    if frozen:
-        golden = case["expected"]
+    if golden is not None:
         _check(drop_null, list(zip(golden["ordered_region_ids"], golden["ordered_amount_sums"], strict=True)),
                "P2 first-seen grouped sums")
         _check((selected, unmatched), (golden["selected_rows"], golden["unmatched_rows"]), "selected/unmatched rows")
     metadata = {"size": size, "fact_rows": fact.height, "dimension_rows": d, "input_sha256": hashes,
                 "selected_rows": selected, "matched_rows": selected - unmatched, "unmatched_rows": unmatched}
     oracle = Oracle(metadata, star, drop_null, digest.hexdigest())
-    if frozen and size == "16M":
+    if golden is not None and size == "16M":
         summary = oracle.summary()
         observed = {name: metadata[name] for name in ("size", "fact_rows", "dimension_rows", "selected_rows",
                                                       "matched_rows", "unmatched_rows")}
