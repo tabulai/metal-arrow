@@ -38,10 +38,45 @@ To include the number of orders contributing to each region's revenue, use
 For these inputs the rows are `[(7, 2, 18), (None, 1, 5)]`. You can put
 revenue first or give either aggregate a different name.
 
+## Scan revenue from Parquet
+
+Use ordinary `pl.scan_parquet` calls for the orders and customers. This
+example reads local files and counts the orders contributing to each sum.
+For revenue alone, use `.agg(pl.col("amount").sum().alias("revenue"))`.
+
+```python
+sales = pl.scan_parquet("sales/*.parquet")
+customers = pl.scan_parquet("customers/*.parquet")
+query = (
+    sales.filter(pl.col("amount") > 0)
+    .join(customers, on="customer_id", how="left")
+    .group_by("region_id")
+    .agg(pl.len().alias("orders"), pl.col("amount").sum().alias("revenue"))
+    .sort("region_id", nulls_last=True)
+)
+result = query.collect(engine=engine)
+```
+
+Polars reads the join key and one value column from each source. It applies
+the amount predicate in the fact scan and can skip row groups using their
+Parquet statistics. Metal receives the projected frames for the join and
+grouped aggregation.
+
+Use a local path, a list of local paths, or a glob for each table. Polars
+handles mixed file/in-memory joins, Hive partition columns, and scans with
+a row index or a row limit.
+
+On the M4 Max at 16,777,216 fact rows, stock Polars was faster on first use.
+After warming the engine on separate Parquet files, the paired speedups
+were 2.28× for revenue and 2.33× with order count.
+[End-to-end Parquet benchmark](../bench/results/polars-engine/parquet-revenue.md)
+
+## Check execution or set engine affinity
+
 After a synchronous `collect()`, `engine.last_execution["backend"]` is
 `"metal"` or `"polars"`, and `engine.last_execution["reason"]` explains the
-choice. A `"metal"` report means the fused filter, join and aggregation ran
-on Metal. Polars sorts the grouped result and enforces join validation.
+choice. A `"metal"` report means the fused operation ran on Metal. Polars
+sorts the grouped result and enforces join validation.
 The report describes the most recent synchronous collection on the calling
 thread. Before its first collection, the value is `None`.
 
@@ -65,19 +100,20 @@ object for Metal. Polars reserves the string `"gpu"` for its cuDF integration.
 The engine examines the optimized plan on Polars 1.44.2. It can submit the
 following operations together:
 
-1. Start from two in-memory DataFrames. Filter the fact table on an `Int64`
-   measure strictly greater than an integer literal.
+1. Start from two in-memory DataFrames or, for the revenue queries, two
+   local Parquet scans. Filter the fact table on an `Int64` measure strictly
+   greater than an integer literal.
 2. Left-join one equally named `Int64` key from each table. The dimension's
    non-null keys must be unique. Use the default Polars null-key behavior.
 3. Group by the dimension's `Int64` region and sum the filtered measure.
    Optionally include the row count (`pl.len()`) in either column order.
-   The original three-aggregate form also supports row count, non-null
-   measure count, and measure sum in that order.
+   In-memory inputs also support the original three-aggregate form with
+   row count, non-null measure count, and measure sum in that order.
 4. Sort by region ascending with nulls last.
 
 An unmatched sale contributes to the null-region group. A null amount fails
 the filter. A left join with duplicate dimension keys goes through Polars so
-all matching rows participate. Other plans, including file scans, different
+all matching rows participate. Other plans, including CSV scans, different
 aggregates, and descending sorts, also go through Polars. If the machine has
 no usable Metal device the query can run through Polars.
 
