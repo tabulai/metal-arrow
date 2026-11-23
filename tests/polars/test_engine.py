@@ -23,15 +23,17 @@ def frames():
     return fact, dim
 
 
-def star(fact, dim, *, predicate=None, count=None, total=None, names=("rows", "valid", "revenue"),
+def star(fact, dim, *, predicate=None, count=None, total=None, names=("rows", "valid", "revenue"), aggs=None,
          how="left", nulls_equal=False, validate="m:m", descending=False, nulls_last=True):
     amount = pl.col("amount")
+    if aggs is None:
+        aggs = [pl.len().alias(names[0]), (amount.count() if count is None else count).alias(names[1]),
+                (amount.sum() if total is None else total).alias(names[2])]
     return (
         fact.lazy().filter(amount > 0 if predicate is None else predicate)
         .join(dim.lazy(), on="customer_id", how=how, nulls_equal=nulls_equal, validate=validate)
         .group_by("region_id")
-        .agg(pl.len().alias(names[0]), (amount.count() if count is None else count).alias(names[1]),
-             (amount.sum() if total is None else total).alias(names[2]))
+        .agg(*aggs)
         .sort("region_id", descending=descending, nulls_last=nulls_last)
     )
 

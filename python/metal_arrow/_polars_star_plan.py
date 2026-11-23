@@ -17,7 +17,7 @@ class StarPlan:
     amount: str
     region: str
     threshold: int
-    aliases: tuple[str, str, str]
+    aggregate_outputs: tuple[tuple[str, str], ...]  # (fused result column, requested name)
     fact_input_node: int
     dimension_input_node: int
 
@@ -86,25 +86,34 @@ def _match(traverser, root):
             or group_options.dynamic is not None or group_options.rolling is not None
             or group_options.slice is not None):
         raise UnsupportedPlan("unsupported grouping options")
-    if len(group.aggs) != 3:
-        raise UnsupportedPlan("expected len, count and sum")
-    length, count, total = (traverser.view_expression(agg.node) for agg in group.aggs)
-    if not isinstance(length, expr.Len):
-        raise UnsupportedPlan("expected row count")
-    if (not isinstance(count, expr.Agg) or count.name != "count" or count.options is not False
-            or len(count.arguments) != 1):
-        raise UnsupportedPlan("expected non-null count of one column")
-    if (not isinstance(total, expr.Agg) or total.name != "sum" or total.options is not None
-            or len(total.arguments) != 1):
-        raise UnsupportedPlan("expected sum of one column")
-    amount = column(count.arguments[0])
-    if column(total.arguments[0]) != amount:
+    aggregate_outputs = []
+    measures = set()
+    for agg in group.aggs:
+        value = traverser.view_expression(agg.node)
+        if isinstance(value, expr.Len):
+            source = "rows"
+        elif isinstance(value, expr.Agg) and len(value.arguments) == 1:
+            if value.name == "sum" and value.options is None:
+                source = "revenue"
+            elif value.name == "count" and value.options is False:
+                source = "valid"
+            else:
+                raise UnsupportedPlan("unsupported measure aggregation")
+            measures.add(column(value.arguments[0]))
+        else:
+            raise UnsupportedPlan("expected len, count or sum of a plain column")
+        aggregate_outputs.append((source, agg.output_name))
+
+    sources = tuple(source for source, _ in aggregate_outputs)
+    if sources not in (("revenue",), ("revenue", "rows"), ("rows", "revenue"), ("rows", "valid", "revenue")):
+        raise UnsupportedPlan("unsupported star aggregate combination")
+    if len(measures) != 1:
         raise UnsupportedPlan("count and sum must use the same measure")
-    aliases = tuple(agg.output_name for agg in group.aggs)
-    output_names = (region, *aliases)
+    amount, = measures
+    output_names = (region, *(alias for _, alias in aggregate_outputs))
     index_type = pl.get_index_type()
-    output_types = (pl.Int64, index_type, index_type, pl.Int64)
-    if (len(set(output_names)) != 4 or tuple(output_schema) != output_names
+    output_types = (pl.Int64, *(pl.Int64 if source == "revenue" else index_type for source in sources))
+    if (len(set(output_names)) != len(output_names) or tuple(output_schema) != output_names
             or tuple(output_schema.values()) != output_types
             or region in ("rows", "valid", "revenue")):
         raise UnsupportedPlan("unsupported aggregate output schema")
@@ -132,5 +141,5 @@ def _match(traverser, root):
     # the original frames. A left-side column can shadow the dimension region.
     fact = scan(selected.input, on, amount)
     dimension = scan(join.input_right, on, region)
-    return StarPlan(fact, dimension, on, amount, region, literal.value, aliases,
+    return StarPlan(fact, dimension, on, amount, region, literal.value, tuple(aggregate_outputs),
                     join.input_left, join.input_right)

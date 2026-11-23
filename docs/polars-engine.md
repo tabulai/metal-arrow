@@ -23,19 +23,20 @@ query = (
     .filter(pl.col("amount") > 0)
     .join(customers.lazy(), on="customer_id", how="left")
     .group_by("region_id")
-    .agg(
-        pl.len().alias("rows"),
-        pl.col("amount").count().alias("valid"),
-        pl.col("amount").sum().alias("revenue"),
-    )
+    .agg(pl.col("amount").sum().alias("revenue"))
     .sort("region_id", nulls_last=True)
 )
 
 engine = MetalEngine()
 result = query.collect(engine=engine)
-assert result.rows() == [(7, 2, 2, 18), (None, 1, 1, 5)]
+assert result.rows() == [(7, 18), (None, 5)]
 print(engine.last_execution)
 ```
+
+To include the number of orders contributing to each region's revenue, use
+`.agg(pl.len().alias("orders"), pl.col("amount").sum().alias("revenue"))`.
+For these inputs the rows are `[(7, 2, 18), (None, 1, 5)]`. You can put
+revenue first or give either aggregate a different name.
 
 After a synchronous `collect()`, `engine.last_execution["backend"]` is
 `"metal"` or `"polars"`, and `engine.last_execution["reason"]` explains the
@@ -68,8 +69,10 @@ following operations together:
    measure strictly greater than an integer literal.
 2. Left-join one equally named `Int64` key from each table. The dimension's
    non-null keys must be unique. Use the default Polars null-key behavior.
-3. Group by the dimension's `Int64` region. In order, calculate the row
-   count, the non-null count of the filtered measure, and its sum.
+3. Group by the dimension's `Int64` region and sum the filtered measure.
+   Optionally include the row count (`pl.len()`) in either column order.
+   The original three-aggregate form also supports row count, non-null
+   measure count, and measure sum in that order.
 4. Sort by region ascending with nulls last.
 
 An unmatched sale contributes to the null-region group. A null amount fails

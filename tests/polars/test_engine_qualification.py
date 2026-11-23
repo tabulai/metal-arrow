@@ -14,7 +14,7 @@ if find_spec("polars"):
 
     from metal_arrow import polars as mp
     from metal_arrow._context import get_context
-    from test_engine import star
+    from test_engine import reference_kernel, star
 
 
 LOW = -(1 << 63)
@@ -65,6 +65,23 @@ def expected_totals(fact, dim, threshold):
     schema = {"region_id": pl.Int64, "rows": pl.get_index_type(),
               "valid": pl.get_index_type(), "revenue": pl.Int64}
     return pl.DataFrame(rows, schema=schema, orient="row")
+
+
+def revenue_queries(fact, dim, threshold):
+    """Pair each requested aggregate layout with columns from the independent oracle."""
+    totals = expected_totals(fact, dim, threshold)
+    amount = pl.col("amount")
+    # Swap the kernel's standard names so a positional or name-based mix-up
+    # would produce both the wrong values and the wrong dtypes.
+    layouts = [
+        ([amount.sum()], [pl.col("revenue").alias("amount")]),
+        ([pl.len().alias("revenue"), amount.sum().alias("rows")],
+         [pl.col("rows").alias("revenue"), pl.col("revenue").alias("rows")]),
+        ([amount.sum().alias("sales"), pl.len().alias("orders")],
+         [pl.col("revenue").alias("sales"), pl.col("rows").alias("orders")]),
+    ]
+    for aggs, columns in layouts:
+        yield star(fact, dim, predicate=amount > threshold, aggs=aggs), totals.select("region_id", *columns)
 
 
 def native_cpu_stages(fact, dim, *, on, amount, region, threshold):
@@ -125,6 +142,67 @@ class StarQualificationTests(unittest.TestCase):
                 return result
 
             self._check_fixture(through_engine)
+
+    def test_revenue_projections_match_oracle_and_keep_aliases_and_order(self):
+        fact, dim = sparse_frames()
+        for threshold in (LOW, HIGH):
+            # LOW exercises wrapping sums and the null group; HIGH gives an
+            # empty output whose schema still distinguishes revenue from count.
+            for query, expected in revenue_queries(fact, dim, threshold):
+                with self.subTest(threshold=threshold, columns=expected.columns):
+                    assert_frame_equal(query.collect(), expected, check_exact=True)
+                    with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+                        actual = query.collect(engine=self.engine)
+                    kernel.assert_called_once()
+                    self.assertEqual(self.engine.last_execution["backend"], "metal")
+                    assert_frame_equal(actual, expected, check_exact=True)
+
+    def test_revenue_projections_dispatch_on_metal(self):
+        context = self._require_context(metal=True)
+        fact, dim = sparse_frames()
+        for query, expected in revenue_queries(fact, dim, LOW):
+            with self.subTest(columns=expected.columns):
+                before = context.counters()["gpu_dispatches"]
+                actual = query.collect(engine=self.engine)
+                self.assertGreater(context.counters()["gpu_dispatches"], before)
+                self.assertEqual(self.engine.last_execution["backend"], "metal")
+                assert_frame_equal(actual, expected, check_exact=True)
+
+    def test_revenue_projection_respects_join_validation(self):
+        self._require_context()
+        fact, dim = sparse_frames()
+        # Multiple surviving facts have the same non-null key. Duplicating a
+        # matching dimension row also changes the total in an unchecked join.
+        extra = dim.filter(pl.col("customer_id") == LOW)
+        for right in (dim, pl.concat([dim, extra])):
+            for validation in ("m:m", "m:1", "1:m", "1:1"):
+                query = star(fact, right, validate=validation, aggs=[pl.col("amount").sum().alias("sales")])
+                with self.subTest(right_rows=right.height, validation=validation):
+                    with patch.object(mp, "fused_star_agg", side_effect=native_cpu_stages) as kernel:
+                        if validation.startswith("1") or (right.height > dim.height and validation == "m:1"):
+                            with self.assertRaises(pl.exceptions.ComputeError) as stock:
+                                query.collect()
+                            with self.assertRaises(pl.exceptions.ComputeError) as actual:
+                                query.collect(engine=self.engine)
+                            self.assertEqual(str(actual.exception), str(stock.exception))
+                        else:
+                            expected = expected_totals(fact, right, 0).select("region_id", sales="revenue")
+                            assert_frame_equal(query.collect(), expected, check_exact=True)
+                            assert_frame_equal(query.collect(engine=self.engine), expected, check_exact=True)
+                            route = "metal" if right.height == dim.height else "polars"
+                            self.assertEqual(self.engine.last_execution["backend"], route)
+                        kernel.assert_called_once()
+
+    def test_similar_revenue_projections_delegate(self):
+        fact, dim = sparse_frames()
+        amount = pl.col("amount")
+        for aggs in ([amount.max()], [pl.len(), pl.col("customer_id").sum()],
+                     [amount.filter(pl.col("customer_id").is_not_null()).sum()]):
+            query = star(fact, dim, aggs=aggs)
+            with self.subTest(expressions=aggs), patch.object(mp, "fused_star_agg") as kernel:
+                assert_frame_equal(query.collect(engine=self.engine), query.collect(), check_exact=True)
+                kernel.assert_not_called()
+                self.assertEqual(self.engine.last_execution["backend"], "polars")
 
     def test_physical_dispatch_on_sparse_nullable_chunked_inputs(self):
         context = self._require_context(metal=True)
