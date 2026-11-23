@@ -117,6 +117,60 @@ class FusedStarTests(unittest.TestCase):
                 fact, dim = frames(keys, amounts, [*build, None, None], regions)
                 self.compare(fact, dim, threshold=[lo, 0, 1][seed % 3])
 
+    def test_many_groups_use_one_hash_pass_and_keep_first_seen_order(self):
+        # Beyond the 256 dense slots the table is sized once from the dense
+        # pass, for a few hundred groups and for one group per customer alike.
+        # The largest case also finishes in several host lanes.
+        self.require_metal()
+        rng = np.random.default_rng(20261123)
+        for customers, regions in [(4_000, 300), (40_000, 5_000), (150_000, None)]:
+            with self.subTest(customers=customers, regions=regions):
+                rows = 3 * customers
+                keys = pl.Series("customer_id", rng.integers(0, customers + customers // 8, rows), dtype=pl.Int64)
+                amounts = pl.Series("amount", rng.integers(-50, 1 << 40, rows), dtype=pl.Int64)
+                fact = pl.DataFrame([keys.set(pl.Series(rng.random(rows) < 0.01), None),
+                                     amounts.set(pl.Series(rng.random(rows) < 0.01), None)])
+                build = rng.permutation(customers)
+                # One group per customer uses negative and widely spread ids.
+                ids = build * 7919 - (1 << 40) if regions is None else rng.integers(0, regions, customers) * 3 + 256
+                region = pl.Series("region_id", ids, dtype=pl.Int64).set(pl.Series(rng.random(customers) < 0.01), None)
+                dim = pl.DataFrame([pl.Series("customer_id", build, dtype=pl.Int64), region])
+                fact, dim = (pl.concat([frame.slice(0, frame.height // 3), frame.slice(frame.height // 3)],
+                                       rechunk=False) for frame in (fact, dim))
+                dispatches = self.context.counters()["gpu_dispatches"]
+                result = self.compare(fact, dim)
+                # Dimension index, the dense attempt, and a single hash pass.
+                self.assertEqual(self.context.counters()["gpu_dispatches"] - dispatches, 3)
+                self.assertGreater(result.height, (regions or customers) // 2)
+
+    def test_regions_hidden_from_the_size_estimate_grow_the_table(self):
+        # Every region below lands in one sketch register with one rank, so
+        # the estimate sees a single region. The table must still grow until
+        # all of them fit. The 64-bit mix is a bijection, so invert it.
+        self.require_metal()
+        mask = (1 << 64) - 1
+
+        def unmix(value):
+            value ^= value >> 33
+            value = value * pow(0xc4ceb9fe1a85ec53, -1, 1 << 64) & mask
+            value ^= value >> 33
+            value = value * pow(0xff51afd7ed558ccd, -1, 1 << 64) & mask
+            return value ^ value >> 33
+
+        rng = Random(7)
+        customers = 20_000
+        hashes = rng.sample(range(1 << 51), customers)  # the top twelve bits stay zero
+        ids = np.array([unmix(1 << 51 | low) for low in hashes], dtype=np.uint64).view(np.int64)
+        self.assertEqual(len(np.unique(ids)), customers)
+        build = np.arange(customers, dtype=np.int64)
+        keys = np.asarray(rng.choices(range(customers), k=3 * customers), dtype=np.int64)
+        fact = pl.DataFrame({"customer_id": keys, "amount": np.arange(1, len(keys) + 1, dtype=np.int64)})
+        dim = pl.DataFrame({"customer_id": build, "region_id": ids})
+        dispatches = self.context.counters()["gpu_dispatches"]
+        result = self.compare(fact, dim)
+        self.assertGreater(self.context.counters()["gpu_dispatches"] - dispatches, 3)
+        self.assertGreater(result.height, customers * 9 // 10)
+
     def test_custom_names_project_only_requested_inputs(self):
         self.require_metal()
         fact, dim = frames([0, 1, 8], [10, 15, 7], [1, 0], [None, 5])

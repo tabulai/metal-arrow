@@ -29,7 +29,12 @@ static_assert(sizeof(MALeftLookupParams) == 56);
 
 // Fused star bindings: 1 fact key, 2 amount, 3 dimension key, 4 region
 // (all chunk tables), 5 validated dimension index, 6 group slots, 7 retry.
+// Retry word 0 is nonzero when the slots could not hold every group. The dense
+// kernel follows it with MA_STAR_SKETCH zeroed HyperLogLog registers recording
+// the regions it rejected, from which the host sizes the hash table once.
 #define MA_STAR_TILE (MA_GPU_THREADS * 16u)
+#define MA_STAR_SKETCH_BITS 10u
+#define MA_STAR_SKETCH (1u << MA_STAR_SKETCH_BITS)
 struct MAFusedStarParams {
     MALeftLookupParams lookup;
     ma_u64 threshold_bits;
