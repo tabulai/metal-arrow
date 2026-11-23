@@ -84,9 +84,10 @@ no usable Metal device the query can run through Polars.
 The fused operation imports the projected input columns. To time the calling
 application, include input preparation, `collect()`, and any output conversion
 it requires. This opt-in engine has no minimum row count, so GPU setup can
-cost more than a small query saves. On the M4 Max, the integrated engine ran
-the 16M-row query 1.50× faster than stock on first use and 7.43× faster after
-one warm-up. Both figures are median paired speedups across five blocks. [Engine qualification](../bench/results/polars-engine/README.md)
+cost more than a small query saves. On the M4 Max with 16M fact rows, the
+paired speedups over stock Polars were 1.02× on first use and 4.93× after
+one warm-up for revenue alone. With order count included they were 1.03×
+and 5.02×. [Timings and reproduction commands](../bench/results/polars-engine/README.md)
 
 Run the local engine comparisons from the checkout with Polars 1.44.2 installed.
 

@@ -47,18 +47,19 @@ result = query.collect()
 print(engine.last_execution)
 ```
 
-The first accelerated plan filters an in-memory fact table, left joins a
-unique-key dimension, aggregates counts and sums, and sorts by the group key.
-On a 40-core M4 Max with 16,777,216 fact rows already in memory, MetalEngine
-ran the query **1.50× faster on first use** and **7.43× faster after one
-warm-up** than stock Polars 1.44.2 on the build integrated with main.
-Each speedup below is the median of five paired measurements. [Benchmark results and GPU dispatch counts](bench/results/polars-engine/README.md)
+MetalEngine can sum revenue by region, optionally counting orders with
+`pl.len()`. It filters an in-memory fact table, left joins a unique-key
+dimension, aggregates, and sorts by region. On a 40-core M4 Max with
+16,777,216 fact rows, the two revenue queries ran about as fast as stock
+Polars 1.44.2 on first use and about five times faster after one warm-up.
+Each speedup is the median of five paired comparisons against the same
+query on stock Polars. [Benchmark results and GPU dispatch counts](bench/results/polars-engine/README.md)
 
-| M4 Max run | First use | Repeat after one warm-up |
+| Aggregates by region | First use | Repeat after one warm-up |
 | --- | ---: | ---: |
-| Main integration | **1.50×** | **7.43×** |
-| Original qualification | 2.07× | 7.33× |
-| Original PR build | 2.05× | 8.08× |
+| Revenue | **1.02×** | **4.93×** |
+| Order count and revenue | **1.03×** | **5.02×** |
+| Row count, non-null amount count and revenue (PR #31) | 1.50× | 7.43× |
 
 Polars handles other plans and machines without an available Metal device.
 The engine guide includes a runnable query and shows how to enable Metal for
