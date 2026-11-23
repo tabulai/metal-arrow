@@ -48,9 +48,10 @@ print(engine.last_execution)
 ```
 
 MetalEngine can sum revenue by region, optionally counting orders with
-`pl.len()`. It filters an in-memory fact table, left joins a unique-key
-dimension, aggregates, and sorts by region. On a 40-core M4 Max with
-16,777,216 fact rows, the two revenue queries ran about as fast as stock
+`pl.len()`. Both queries accept in-memory frames or a pair of local
+`pl.scan_parquet` inputs. They filter orders, left join a unique-key
+customer dimension, aggregate, and sort by region. On a 40-core M4 Max with
+16,777,216 in-memory fact rows, the two revenue queries ran about as fast as stock
 Polars 1.44.2 on first use and about five times faster after one warm-up.
 Each speedup is the median of five paired comparisons against the same
 query on stock Polars. [Benchmark results and GPU dispatch counts](bench/results/polars-engine/README.md)
@@ -66,6 +67,18 @@ Across input sizes on the M4 Max, first use began to favor Metal at
 After warming the engine on different frames, the first median wins came
 at 65,536 and 98,304 rows, respectively. By 262,144 rows, both queries
 won all 12 fresh-frame comparisons across two runs. [Size sweep, timings and crossover checks](bench/results/polars-engine/revenue-size-sweep.md)
+
+With **local Parquet scans** at 16,777,216 fact rows, stock Polars won all
+first-use pairs. After warming the engine on a different file pair, Metal
+won all five repeats for each query. Times below include building both
+scans, reading and decoding the files, and returning the sorted result.
+Both engines used a primed OS file cache, projected two of four columns
+per table, and read 48 of 64 fact row groups. [Parquet benchmark and raw timings](bench/results/polars-engine/parquet-revenue.md)
+
+| Aggregates by region | First use, stock / Metal | Paired speedup | Fresh-file repeat, stock / Metal | Paired speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Revenue | 82.25 / 143.04 ms | 0.58× | 75.33 / 33.07 ms | **2.28×** |
+| Order count and revenue | 81.84 / 144.70 ms | 0.56× | 77.52 / 33.35 ms | **2.33×** |
 
 Polars handles other plans and machines without an available Metal device.
 The engine guide includes a runnable query and shows how to enable Metal for

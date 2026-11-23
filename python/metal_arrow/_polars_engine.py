@@ -1,12 +1,13 @@
 """Opt-in execution of the fused star query through Polars' lazy Engine API."""
 
+from dataclasses import replace
 from threading import local
 
 import polars as pl
 
 from . import _ffi
 from ._context import NativeError
-from ._polars_join_validation import install_join_witness, left_keys_are_unique
+from ._polars_join_validation import install_join_inputs, left_keys_are_unique
 from ._polars_star_plan import UnsupportedPlan, match_star
 
 
@@ -14,7 +15,7 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
     """Collect ordinary lazy queries with selective Metal execution on Polars 1.44.2.
 
     Pass an instance to `lf.collect(engine=engine)` or set it once with
-    `pl.Config.set_engine_affinity(engine)`. Only a qualified in-memory
+    `pl.Config.set_engine_affinity(engine)`. Only a qualified
     filter/left join/grouped aggregation/sort is accelerated.
     """
 
@@ -48,16 +49,28 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
             self._reports.last = {"backend": "polars", "reason": "Polars execution or observation requested"}
             return frame
 
-        plan = result = None
+        plan = result = scan_error = None
         reason = "Polars executed the query"
 
         def route(traverser, _duration):
-            nonlocal plan, result, reason
+            nonlocal plan, result, reason, scan_error
             try:
-                plan = match_star(traverser)
+                plan = match_star(traverser, lf)
             except UnsupportedPlan as error:
                 reason = str(error)
                 return
+
+            from_parquet = isinstance(plan.fact, pl.LazyFrame)
+            if from_parquet:
+                try:
+                    fact, dimension = pl.collect_all([plan.fact, plan.dimension], engine="in-memory",
+                                                     optimizations=optimizations)
+                except (OSError, pl.exceptions.PolarsError) as error:
+                    # The Rust plan hook wraps Python exceptions in a ComputeError.
+                    # Abort immediately and restore the original scan error outside it.
+                    scan_error = error
+                    raise
+                plan = replace(plan, fact=fact, dimension=dimension)
 
             from .polars import fused_star_agg
             try:
@@ -70,17 +83,24 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                         _ffi.ENOTSUP, _ffi.EOOM, _ffi.EOVERFLOW, _ffi.EBACKEND, _ffi.ETIMEOUT):
                     raise
                 reason = str(error)
+                if from_parquet:
+                    # Continue the original Polars join on the exact snapshots
+                    # already read, including duplicate matches and validation.
+                    install_join_inputs(traverser, plan, validation_only=False)
                 return
 
             columns = [groups.get_column(plan.region)]
             for source, alias in plan.aggregate_outputs:
                 columns.append(groups.get_column(source).alias(alias))
             result = pl.DataFrame(columns).sort(plan.region, nulls_last=True)
-            install_join_witness(traverser, plan)
+            install_join_inputs(traverser, plan, validation_only=True)
+            reason = "fused star aggregation over Parquet" if from_parquet else "fused star aggregation"
 
         try:
             stock = super().collect(lf, optimizations=optimizations, post_opt_callback=route)
         except pl.exceptions.ComputeError as error:
+            if scan_error is not None:
+                raise scan_error from None
             # Polars 1.44.2 hides JoinValidation in its Python IR. The original
             # join sees two equal left keys in the witness. If it requires a
             # unique left side, check the real filtered keys before accepting.
@@ -92,7 +112,7 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                 raise
 
         if result is not None:
-            self._reports.last = {"backend": "metal", "reason": "fused star aggregation"}
+            self._reports.last = {"backend": "metal", "reason": reason}
             return result
         self._reports.last = {"backend": "polars", "reason": reason}
         return stock

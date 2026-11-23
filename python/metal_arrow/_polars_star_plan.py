@@ -1,4 +1,4 @@
-"""Recognize the optimized in-memory star query on the qualified Polars IR."""
+"""Recognize the optimized star query on the qualified Polars IR."""
 
 from dataclasses import dataclass
 
@@ -11,8 +11,8 @@ class UnsupportedPlan(ValueError):
 
 @dataclass(frozen=True, eq=False)
 class StarPlan:
-    fact: pl.DataFrame
-    dimension: pl.DataFrame
+    fact: pl.DataFrame | pl.LazyFrame
+    dimension: pl.DataFrame | pl.LazyFrame
     on: str
     amount: str
     region: str
@@ -22,7 +22,7 @@ class StarPlan:
     dimension_input_node: int
 
 
-def match_star(traverser):
+def match_star(traverser, lf=None):
     """Inspect one entire plan without changing it or retaining its traverser.
 
     1.44.2 does not expose join cardinality validation in the IR. The caller
@@ -33,7 +33,7 @@ def match_star(traverser):
 
     root = traverser.get_node()
     try:
-        return _match(traverser, root)
+        return _match(traverser, root, lf)
     except NotImplementedError as error:
         # Polars does not expose every IR node/expression to Python.
         raise UnsupportedPlan("Polars cannot expose this plan") from error
@@ -41,7 +41,7 @@ def match_star(traverser):
         traverser.set_node(root)
 
 
-def _match(traverser, root):
+def _match(traverser, root, lf):
     from polars._plr import _expr_nodes as expr, _ir_nodes as ir
 
     def node(index, kind):
@@ -128,7 +128,14 @@ def _match(traverser, root):
     if single_column(join.right_on) != on or len({on, region, amount}) != 3:
         raise UnsupportedPlan("expected distinct, unambiguous measure, join and group columns")
 
-    selected = node(join.input_left, ir.Filter)
+    traverser.set_node(join.input_left)
+    selected = traverser.view_current_node()
+    file_scan = isinstance(selected, ir.Scan)
+    if file_scan:
+        if len(aggregate_outputs) == 3 or selected.scan_type[0] != "parquet" or selected.predicate is None:
+            raise UnsupportedPlan("unsupported file-backed star query")
+    elif not isinstance(selected, ir.Filter):
+        raise UnsupportedPlan("expected a filtered fact input")
     predicate = traverser.view_expression(selected.predicate.node)
     if (not isinstance(predicate, expr.BinaryExpr) or predicate.op != expr.Operator.Gt
             or column(predicate.left) != amount):
@@ -139,7 +146,19 @@ def _match(traverser, root):
 
     # Verify the effective scan schemas, rather than merely finding names in
     # the original frames. A left-side column can shadow the dimension region.
-    fact = scan(selected.input, on, amount)
-    dimension = scan(join.input_right, on, region)
+    if file_scan:
+        from ._polars_parquet import parquet_inputs
+
+        fact_schema = traverser.get_schema()
+        right = node(join.input_right, ir.Scan)
+        dim_schema = traverser.get_schema()
+        if (fact_schema != {on: pl.Int64, amount: pl.Int64} or dim_schema != {on: pl.Int64, region: pl.Int64}
+                or right.scan_type[0] != "parquet" or right.predicate is not None
+                or selected.hive_parts is not None or right.hive_parts is not None):
+            raise UnsupportedPlan("expected two projected local Parquet inputs")
+        fact, dimension = parquet_inputs(lf, selected, right, list(fact_schema), list(dim_schema), amount, literal.value)
+    else:
+        fact = scan(selected.input, on, amount)
+        dimension = scan(join.input_right, on, region)
     return StarPlan(fact, dimension, on, amount, region, literal.value, tuple(aggregate_outputs),
                     join.input_left, join.input_right)
