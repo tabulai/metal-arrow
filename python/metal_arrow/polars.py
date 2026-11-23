@@ -1,4 +1,4 @@
-"""Experimental, explicit Polars selection, dimension joins and grouped aggregates via Metal Arrow.
+"""Polars lazy execution and explicit selection, joins and aggregates via Metal Arrow.
 
 ``take``, ``filter`` and ``filter_where`` select rows of numeric Series
 and DataFrames. ``filter_count`` returns the number of rows kept by a Boolean
@@ -674,6 +674,10 @@ def prepare_count_where(values, column, *, execution=None, import_mode="snapshot
 # Keep optional relational APIs lazy for callers of the prepared fused path.
 # Returning the original objects preserves signatures, identity and pickling.
 def __getattr__(name):
+    if name == "MetalEngine":
+        from ._polars_engine import MetalEngine
+        globals()[name] = MetalEngine
+        return MetalEngine
     if name in ("Aggregate", "group_agg"):
         from ._polars_group import Aggregate, group_agg
         globals().update(Aggregate=Aggregate, group_agg=group_agg)
@@ -686,8 +690,8 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(set(globals()) | {"Aggregate", "group_agg", "join"})
+    return sorted(set(globals()) | {"Aggregate", "group_agg", "join", "MetalEngine"})
 
 
 # Preserve the names previously available through import *.
-__all__ = [name for name in globals() if not name.startswith("_")] + ["Aggregate", "group_agg", "join"]
+__all__ = [name for name in globals() if not name.startswith("_")] + ["Aggregate", "group_agg", "join", "MetalEngine"]

@@ -1,4 +1,4 @@
-"""Compare stock Polars, materialized native operations and a fused star query."""
+"""Compare stock Polars, native operations and an opt-in Metal query engine."""
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -166,18 +166,33 @@ def worker(job):
     fact, dim = fixture.make_frames(job["size"])
     prepare_ms = (perf_counter_ns() - start) / 1e6
     workload, mode = job["workload"], job["mode"]
-    native = mode in ("cpu", "gpu", "gpu-stock-group", "fused")
+    native = mode in ("cpu", "gpu", "gpu-stock-group", "fused", "engine")
+    engine = None
 
     def query():
+        nonlocal engine
+        if mode == "engine":
+            if engine is None:
+                from metal_arrow.polars import MetalEngine
+                engine = MetalEngine()
+            return queries.lazy_query(fact, dim, workload).collect(engine=engine)
         if native:
             return native_query(fact, dim, workload, mode)
         return queries.run_stock(fact, dim, workload, mode)
+
+    def require_metal_report():
+        report = engine.last_execution
+        if not report or report["backend"] != "metal":
+            raise AssertionError(f"engine benchmark requires Metal; observed {report!r}")
+        return report
 
     counters_before = {}
     if native and "metal_arrow" in sys.modules:
         raise RuntimeError("adapter imported before the first query")
     if job["regime"] == "repeated":
         query()  # discard before timing
+        if engine is not None:
+            require_metal_report()
         if native:
             counters_before = native_counters()
 
@@ -186,6 +201,7 @@ def worker(job):
     result = query()
     elapsed_ms = (perf_counter_ns() - start) / 1e6
     through_result = process_memory()
+    engine_report = require_metal_report() if engine is not None else None
     counters = {}
     if native:
         counters = {k: n - counters_before.get(k, 0) for k, n in native_counters().items()}
@@ -206,9 +222,15 @@ def worker(job):
               "memory_through_result": through_result, "output_bytes": output_bytes, "verification": verification}
     if native:
         sample["native_counters"] = counters
+    if engine_report:
+        sample["engine_execution"] = engine_report
 
     if job["diagnostic"]:
-        if native:
+        if engine is not None:
+            sample["optimized_plan"] = queries.lazy_query(fact, dim, workload).explain(optimized=True)
+            replay = query()
+            require_metal_report()
+        elif native:
             replay, diagnostics = native_replay(fact, dim, workload, mode)
             sample.update(diagnostics)
             if mode == "fused" and diagnostics["stage_gpu_dispatches"]["fused"] < 1:
@@ -242,6 +264,17 @@ def source_hashes(manifest):
     paths = [Path(__file__), Path(__file__).with_name("fixture.py"), Path(__file__).with_name("queries.py"),
              ROOT / "bench/pandas_dropin/p2.py", MANIFEST, MANIFEST.with_name(manifest["input_manifest"])]
     return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
+def gpu_inventory():
+    if platform.system() != "Darwin":
+        return []
+    proc = subprocess.run(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"],
+                          capture_output=True, text=True)
+    if proc.returncode:
+        return []
+    return [{"model": gpu.get("sppci_model"), "cores": gpu.get("sppci_cores")}
+            for gpu in json.loads(proc.stdout).get("SPDisplaysDataType", [])]
 
 
 def summarize(samples):
@@ -289,6 +322,12 @@ def benchmark(args, manifest):
               "source_sha256": source_hashes(manifest), "schedule_seed": args.seed, "samples": []}
     if args.library:
         report["library_sha256"] = hashlib.sha256(args.library.read_bytes()).hexdigest()
+    if "engine" in args.modes:
+        from bench.polars_relational.prepared_dimension import provenance
+
+        report["engine_provenance"] = provenance(ROOT, args.library)
+        report["gpu_inventory"] = gpu_inventory()
+        report["requested_star_blocks"] = args.blocks
     workers = {mode: (ROOT, env, mode) for mode in args.modes}
     for mode, worker_mode, tree, library in (
         ("gpu", "gpu", args.reference_tree, args.reference_library),
@@ -340,6 +379,10 @@ def benchmark(args, manifest):
                 profile = child(python, worker_env, "--profile-fused-first", args.size, root=tree)
                 profiles.append({"version": version, **profile})
     report["utc_end"] = datetime.now(timezone.utc).isoformat()
+    if "engine" in args.modes:
+        if (provenance(ROOT, args.library) != report["engine_provenance"]
+                or source_hashes(manifest) != report["source_sha256"]):
+            raise RuntimeError("engine, benchmark, native library or pipeline archive changed during benchmark")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(report, indent=2) + "\n").encode()
     if args.out.suffix == ".gz":
@@ -362,8 +405,8 @@ def main():
     parser.add_argument("--python", action="append", help="Python with stock Polars installed (repeat for each version)")
     parser.add_argument("--size", choices=manifest["input_cases"], default="smoke")
     parser.add_argument("--workloads", nargs="+", choices=manifest["queries"], default=list(manifest["queries"]))
-    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group", "fused", "previous-fused"),
-                        default=["lazy", "eager"], help="fused runs the filter, join and aggregates in one native call")
+    parser.add_argument("--modes", nargs="+", choices=("lazy", "eager", "cpu", "gpu", "gpu-stock-group", "fused", "previous-fused", "engine"),
+                        default=["lazy", "eager"], help="engine collects the stock lazy query with MetalEngine; fused calls the native adapter directly")
     parser.add_argument("--library", type=Path, help="built native library for cpu/gpu comparison")
     parser.add_argument("--reference-tree", type=Path, help="run the materialized gpu arm from this checkout")
     parser.add_argument("--reference-library", type=Path, help="native library built from the reference checkout")
@@ -388,11 +431,11 @@ def main():
                        "previous-fused" in args.modes)
     if any(fused_reference) and not all(fused_reference):
         parser.error("previous-fused requires --fused-reference-tree and --fused-reference-library together")
-    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group", "fused", "previous-fused"}:
+    if set(args.modes) & {"cpu", "gpu", "gpu-stock-group", "fused", "previous-fused", "engine"}:
         if not args.library or "drop_null" in args.workloads:
             parser.error("native modes require --library and the star or enriched workload")
-        if set(args.modes) & {"fused", "previous-fused", "gpu-stock-group"} and args.workloads != ["star"]:
-            parser.error("fused, previous-fused and gpu-stock-group require --workloads star")
+        if set(args.modes) & {"fused", "previous-fused", "gpu-stock-group", "engine"} and args.workloads != ["star"]:
+            parser.error("fused, previous-fused, gpu-stock-group and engine require --workloads star")
     benchmark(args, manifest)
 
 

@@ -1,7 +1,8 @@
 """metal-arrow: Arrow-compatible Metal execution on Apple Silicon.
 
 Explicit operations on Arrow tables and arrays. ``metal_arrow.pandas``
-provides transparent pandas routing.
+routes eligible pandas operations and ``metal_arrow.polars.MetalEngine``
+executes supported lazy Polars queries.
 """
 # Resolve optional dependencies and native wrappers only when used. Keeping the
 # package entry point light lets prepare_polars overlap its imports with native
