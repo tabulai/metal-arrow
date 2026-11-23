@@ -62,7 +62,7 @@ query on stock Polars. [Benchmark results and GPU dispatch counts](bench/results
 | Order count and revenue | **1.03×** | **5.02×** |
 | Row count, non-null amount count and revenue (PR #31) | 1.50× | 7.43× |
 
-Across input sizes on the M4 Max, first use began to favor Metal at
+Across in-memory input sizes on the M4 Max, first use began to favor Metal at
 15,728,640 fact rows for revenue alone and 16,777,216 with order count.
 After warming the engine on different frames, the first median wins came
 at 65,536 and 98,304 rows, respectively. By 262,144 rows, both queries
@@ -79,6 +79,20 @@ per table, and read 48 of 64 fact row groups. [Parquet benchmark and raw timings
 | --- | ---: | ---: | ---: | ---: |
 | Revenue | 82.25 / 143.04 ms | 0.58× | 75.33 / 33.07 ms | **2.28×** |
 | Order count and revenue | 81.84 / 144.70 ms | 0.56× | 77.52 / 33.35 ms | **2.33×** |
+
+The M4 Max Parquet size sweep found the following crossovers with a primed
+OS file cache. Each entry gives the smallest tested fact row count where the
+median favored Metal and stayed ahead at larger tested sizes. Win counts
+come from seven pairs on the finer grid.
+
+| Aggregates by region | First-use crossover | Fresh-file repeat crossover |
+| --- | ---: | ---: |
+| Revenue | **32,505,856** rows · 1.023× · 7/7 wins | **262,144** rows · 1.015× · 4/7 wins |
+| Order count and revenue | **32,505,856** rows · 1.026× · 7/7 wins | **294,912** rows · 1.022× · 5/7 wins |
+
+At 31,457,280 rows, stock still narrowly led on first use for both queries.
+At 524,288 rows, Metal won all 12 fresh-file repeat pairs per query across
+the two runs. [Parquet size sweep, crossover brackets and raw timings](bench/results/polars-engine/parquet-revenue-size-sweep.md)
 
 Polars handles other plans and machines without an available Metal device.
 The engine guide includes a runnable query and shows how to enable Metal for

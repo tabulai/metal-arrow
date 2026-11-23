@@ -66,9 +66,9 @@ def _check_result(sample, name, query, dataset):
              f"{query} schema or ordered result differs from file oracle")
 
 
-def verify(report):
-    _require(report["workload"] == "polars-parquet-revenue" and report["revision"] == 1
-             and report.get("utc_start") and report.get("utc_end"), "incomplete Parquet qualification")
+def check_run(report, workload):
+    _require(report["workload"] == workload and report["revision"] == 1 and report.get("utc_start")
+             and report.get("utc_end"), "incomplete Parquet qualification")
     _require(report["cache_policy"] == bench.CACHE_POLICY and report["versions"]["1.44.2"]["polars"] == "1.44.2",
              "missing cache protocol or incorrect Polars version")
     _check_provenance(report)
@@ -76,14 +76,18 @@ def verify(report):
              "missing Parquet reader adapter hash")
     for name in ("parquet_revenue", "parquet_revenue_fixture"):
         _require(_digest(report["source_sha256"].get(f"bench/polars_relational/{name}.py")), "missing source hash")
-    fixture = report["fixture"]
+
+
+def check_manifest(fixture, manifest_hash):
     encoded = (json.dumps(fixture, indent=2) + "\n").encode()
-    _require(hashlib.sha256(encoded).hexdigest() == report["fixture_manifest_sha256"], "fixture manifest hash mismatch")
+    _require(hashlib.sha256(encoded).hexdigest() == manifest_hash, "fixture manifest hash mismatch")
     _check_fixture(fixture)
 
-    blocks, rows = fixture["blocks"], fixture["fact_rows"]
-    jobs = schedule([rows], blocks, report["schedule_seed"], fixture["input_seed"])
-    _require(len(report["samples"]) == 8 * blocks, "incomplete paired trials")
+
+def paired_timings(report, fixtures, sizes, blocks, input_seed):
+    """Validate the global trial order and input receipts before comparing paired durations."""
+    jobs = schedule(sizes, blocks, report["schedule_seed"], input_seed)
+    _require(len(report["samples"]) == 8 * blocks * len(sizes), "incomplete paired trials")
     times = {}
     pids = set()
     extensions = set()
@@ -93,9 +97,11 @@ def verify(report):
         _require(type(pid) is int and pid > 0 and pid not in pids, "missing or reused worker PID")
         pids.add(pid)
         query, regime, mode = job["query"], job["regime"], job["mode"]
+        rows = job["fact_rows"]
+        fixture = fixtures[rows]
         elapsed = sample["elapsed_ms"]
-        _require(math.isfinite(elapsed) and elapsed > 0, "invalid duration")
-        times[(query, regime, mode, job["block"])] = elapsed
+        _require(type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed > 0, "invalid duration")
+        times[(rows, query, regime, mode, job["block"])] = elapsed
         sources = {"timed": job["seed"]}
         if "warm_seed" in job:
             sources["warm"] = job["warm_seed"]
@@ -121,13 +127,26 @@ def verify(report):
     _require(len(extensions) == 1, "inconsistent native extension fingerprints")
 
     results = []
-    for query in QUERIES:
-        for regime in REGIMES:
-            stock, engine = ([times[query, regime, mode, b] for b in range(1, blocks + 1)] for mode in ("lazy", "engine"))
-            ratios = [s / e for s, e in zip(stock, engine, strict=True)]
-            results.append({"query": query, "regime": regime, "stock_median_ms": median(stock),
-                            "engine_median_ms": median(engine), "median_paired_stock_over_engine": median(ratios),
-                            "engine_beats_stock_blocks": sum(r > 1 for r in ratios)})
+    for rows in sorted(sizes):
+        for query in QUERIES:
+            for regime in REGIMES:
+                stock, engine = ([times[rows, query, regime, mode, b] for b in range(1, blocks + 1)]
+                                 for mode in ("lazy", "engine"))
+                ratios = [s / e for s, e in zip(stock, engine, strict=True)]
+                results.append({"fact_rows": rows, "blocks": blocks, "query": query, "regime": regime,
+                                "stock_median_ms": median(stock), "engine_median_ms": median(engine),
+                                "median_paired_stock_over_engine": median(ratios),
+                                "engine_beats_stock_blocks": sum(r > 1 for r in ratios)})
+    return results
+
+
+def verify(report):
+    check_run(report, "polars-parquet-revenue")
+    fixture = report["fixture"]
+    check_manifest(fixture, report["fixture_manifest_sha256"])
+    blocks, rows = fixture["blocks"], fixture["fact_rows"]
+    timings = paired_timings(report, {rows: fixture}, [rows], blocks, fixture["input_seed"])
+    results = [{k: v for k, v in cell.items() if k not in ("blocks", "fact_rows")} for cell in timings]
     return {"physical_engine_dispatch_verified": True, "blocks": blocks, "fact_rows": rows, "timings": results}
 
 

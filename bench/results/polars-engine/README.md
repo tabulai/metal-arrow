@@ -5,6 +5,10 @@ first-use pairs. Metal won all fresh-file repeat pairs at 2.28× for revenue
 and 2.33× with order count. Both paths preserved column projection and fact
 row-group pruning. [End-to-end Parquet timings and reproduction commands](parquet-revenue.md)
 
+The Parquet size sweep runs both queries from 4,096 to 67,108,864 orders
+and checks the first-use and fresh-file crossover sizes with a second set
+of inputs. [Parquet crossover measurements and raw trials](parquet-revenue-size-sweep.md)
+
 The input-size sweep compares first use and repeats on freshly generated
 fact and dimension frames at 15 sizes from 4,096 to 33,554,432 fact rows.
 [M4 Max crossover results and raw timings](revenue-size-sweep.md)
