@@ -3,29 +3,29 @@
 import polars as pl
 
 
-def install_join_witness(traverser, plan):
-    """Keep the original join and its validator, replacing its inputs with three rows.
+def install_join_inputs(traverser, plan, *, validation_only):
+    """Keep the original join and validation after the file readers or fused call ran.
 
-    The fused kernel has already checked uniqueness of the matchable dimension
-    keys. Two identical left keys and one matching right key then distinguish
-    joins requiring unique left keys (1:1, 1:m) from those accepting duplicates
-    (m:1, m:m). Replacing the immediate input to the join bypasses even a
-    filter with an Int64.max threshold. The caller retains the real GPU result.
+    The fused kernel checks matchable dimension keys. On success two equal left keys
+    and one right key distinguish joins requiring unique left keys (1:1, 1:m) from
+    those accepting duplicates. On file-backed fallback, pass the actual projected
+    and filtered inputs to the join so Polars need not read the files a second time.
     """
     root = traverser.get_node()
     try:
-        for index, values in ((plan.fact_input_node, [1, 1]),
-                              (plan.dimension_input_node, [1])):
+        for index, rows, probes in ((plan.fact_input_node, plan.fact, [1, 1]),
+                                    (plan.dimension_input_node, plan.dimension, [1])):
             traverser.set_node(index)
-            schema = traverser.get_schema()
-            rows = pl.DataFrame({name: values for name in schema}, schema=schema)
+            if validation_only:
+                schema = traverser.get_schema()
+                rows = pl.DataFrame({name: probes for name in schema}, schema=schema)
 
-            def synthetic_rows(columns, predicate, n_rows, _should_time, *, rows=rows):
+            def read_rows(columns, predicate, n_rows, _should_time, *, rows=rows):
                 if predicate is not None or n_rows is not None:
-                    raise ValueError("unexpected predicate or slice in join validation probe")
+                    raise ValueError("unexpected predicate or slice in a materialized join input")
                 return rows if columns is None else rows.select(columns)
 
-            traverser.set_udf(synthetic_rows)
+            traverser.set_udf(read_rows)
     finally:
         traverser.set_node(root)
 
