@@ -1,0 +1,100 @@
+{
+  "fixture": "aviation-v1",
+  "source": "OpenFlights historic routes and airports, see bench/data/aviation/LICENSE.md",
+  "sha256": {
+    "airports.csv": "aed0524e8a38c34e163dd3e3bcd51b1102622abb20abd60c5cc1d01b6254340e",
+    "routes.csv": "28b64f3fee1c931aff6335f916aa810af30adb6b42a16ce1bff69ea932ed4ca3"
+  },
+  "polars": "1.44.2",
+  "airport_rows": 871,
+  "route_records": 6554,
+  "directional_pairs": 4039,
+  "multi_carrier_pairs": 1490,
+  "multi_carrier_listings": 4005,
+  "columns": [
+    "country_id",
+    "routes",
+    "valid",
+    "carrier_listings"
+  ],
+  "dtypes": [
+    "Int64",
+    "UInt32",
+    "UInt32",
+    "Int64"
+  ],
+  "rows": [
+    [
+      0,
+      51,
+      51,
+      146
+    ],
+    [
+      1,
+      37,
+      37,
+      106
+    ],
+    [
+      2,
+      284,
+      284,
+      694
+    ],
+    [
+      3,
+      229,
+      229,
+      615
+    ],
+    [
+      4,
+      233,
+      233,
+      637
+    ],
+    [
+      5,
+      58,
+      58,
+      154
+    ],
+    [
+      6,
+      344,
+      344,
+      947
+    ],
+    [
+      7,
+      46,
+      46,
+      119
+    ],
+    [
+      8,
+      208,
+      208,
+      587
+    ]
+  ],
+  "countries_by_id": [
+    "Austria",
+    "Belgium",
+    "France",
+    "Germany",
+    "Italy",
+    "Netherlands",
+    "Spain",
+    "Switzerland",
+    "United Kingdom"
+  ],
+  "matched_stock_and_csv_oracle": true,
+  "engine_report": {
+    "backend": "metal",
+    "reason": "fused star aggregation"
+  },
+  "metal_context": true,
+  "gpu_dispatches": 15
+}

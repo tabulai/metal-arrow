@@ -1,6 +1,6 @@
 # Metal Arrow
 
-An Arrow-compatible Metal backend in development for pandas, metal-graph and
+An Arrow-compatible Metal backend for pandas, Polars, metal-graph and
 mlx-geospatial. **S1 is in progress** with an experimental native shared library:
 retained CPU/Metal storage, allocation admission, native CPU take/scan,
 [Arrow columns, chunks and native C import/export](docs/s1/arrow-columns.md),
@@ -31,6 +31,38 @@ Read the [implementation plan](docs/implementation-plan-v0.1.md),
 [closure scope](docs/s0/closure-scope.md),
 [capability inventory](bench/workloads/s0-capabilities.json), and
 [S0 decisions](docs/s0/decisions.md).
+
+## Run a Polars lazy query on Metal
+
+On Polars 1.44.2, install with `python -m pip install '.[polars-engine]'` and
+select the engine once before collecting normal lazy queries:
+
+```python
+import polars as pl
+from metal_arrow.polars import MetalEngine
+
+engine = MetalEngine()
+pl.Config.set_engine_affinity(engine)
+result = query.collect()
+print(engine.last_execution)
+```
+
+The first accelerated plan filters an in-memory fact table, left joins a
+unique-key dimension, aggregates counts and sums, and sorts by the group key.
+On a 40-core M4 Max with 16,777,216 fact rows already in memory, MetalEngine
+ran the query **1.50× faster on first use** and **7.43× faster after one
+warm-up** than stock Polars 1.44.2 on the build integrated with main.
+Each speedup below is the median of five paired measurements. [Benchmark results and GPU dispatch counts](bench/results/polars-engine/README.md)
+
+| M4 Max run | First use | Repeat after one warm-up |
+| --- | ---: | ---: |
+| Main integration | **1.50×** | **7.43×** |
+| Original qualification | 2.07× | 7.33× |
+| Original PR build | 2.05× | 8.08× |
+
+Polars handles other plans and machines without an available Metal device.
+The engine guide includes a runnable query and shows how to enable Metal for
+one collection. [Using MetalEngine](docs/polars-engine.md)
 
 ## Build and test the native foundation
 
@@ -349,8 +381,8 @@ rows_from_predicate = mapl.count_where(frame, "a", ">", 1, execution="gpu")  # 2
 `take` accepts integer positions, including negative and null positions;
 `filter` accepts Boolean masks and drops null mask entries. A length-one mask
 broadcasts through Polars. Results retain the Polars container type, names and
-dtypes. Expressions, lazy queries and other dtypes are outside this experiment.
-There is no patching or automatic acceleration of Polars operations.
+dtypes. These eager selection helpers take materialized inputs. For lazy
+queries, see the [Polars engine guide](docs/polars-engine.md).
 
 `filter_where` compares a named integer column with an in-range integer
 scalar using `==`, `!=`, `<`, `<=`, `>` or `>=`. For a Series, pass its
