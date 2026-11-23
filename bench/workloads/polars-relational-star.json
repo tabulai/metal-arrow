@@ -7,6 +7,8 @@
   "input_contract": "Use the named P2 case's PCG64 draws, Int64 columns, null amounts, four independent chunk boundaries per column and logical column hashes. Construct ordinary Polars frames directly over the Arrow chunks.",
   "queries": {
     "star": "Filter fact.amount > 0, left join dimension on customer_id, group by region_id including null, aggregate len as rows, count(amount) as valid, sum(amount) as revenue, sort region_id ascending with null last.",
+    "revenue": "Use the star filter, left join, group key and final sort. Aggregate only sum(amount) as revenue.",
+    "orders_revenue": "Use the star filter, left join, group key and final sort. Aggregate len as orders, then sum(amount) as revenue.",
     "enriched": "Return every selected left row in source order with customer_id, amount and nullable region_id.",
     "drop_null": "Keep matched non-null regions, group and sum amount as revenue. Return region_id and revenue ordered by minimum original fact-row ordinal to match pandas P2."
   },
@@ -21,6 +23,10 @@
     "star_null_region_row": [null, 902452, 902452, 1848307749],
     "star_schema": [["region_id", "Int64"], ["rows", "UInt32"], ["valid", "UInt32"], ["revenue", "Int64"]],
     "star_rows_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585",
+    "revenue_schema": [["region_id", "Int64"], ["revenue", "Int64"]],
+    "revenue_rows_sha256": "41577d20d78f61289aa893798a0fe06c252c9f3f1cf1a2aa34d9f2d1d15dff12",
+    "orders_revenue_schema": [["region_id", "Int64"], ["orders", "UInt32"], ["revenue", "Int64"]],
+    "orders_revenue_rows_sha256": "5a57d2d53088d1d614322423602b165ccd7b52116009539bd0e19759b8673980",
     "star_hash_encoding": "UTF-8 compact JSON of ordered result rows, with separators comma and colon."
   },
   "timing": {

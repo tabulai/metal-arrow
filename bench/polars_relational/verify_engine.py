@@ -17,6 +17,8 @@ def _require(condition, message):
 def verify(report):
     manifest = json.loads(MANIFEST.read_text())
     expected = manifest["binding"]
+    query = report.get("query", "star")  # Early reports qualify the full star query.
+    _require(query in ("star", "revenue", "orders_revenue"), "unrecognized star query")
     size = expected["size"]
     version = "1.44.2"
     _require(report["workload"] == manifest["id"] and report["revision"] == manifest["revision"]
@@ -31,15 +33,18 @@ def verify(report):
     _require(oracle["null_region_row"] == expected["star_null_region_row"] and
              oracle["groups"] == expected["star_groups"] and
              oracle["output_sha256"]["star"] == expected["star_rows_sha256"], "incorrect star oracle")
-    expected_result = {"rows": expected["star_groups"], "output_sha256": expected["star_rows_sha256"],
-                       "schema": [{"name": name, "dtype": dtype} for name, dtype in expected["star_schema"]]}
+    expected_digest = expected[f"{query}_rows_sha256"]
+    _require(oracle["output_sha256"].get(query) == expected_digest, f"incorrect {query} output oracle")
+    expected_result = {"rows": expected["star_groups"], "output_sha256": expected_digest,
+                       "schema": [{"name": name, "dtype": dtype} for name, dtype in expected[f"{query}_schema"]]}
 
-    modes = ("lazy", "fused", "engine")
+    modes = ("lazy", "fused", "engine") if query == "star" else ("lazy", "engine")
     regimes = ("first", "repeated")
     trials = {}
     for sample in report["samples"]:
         mode = sample["mode"]
-        if mode not in modes or sample["version"] != version or sample["workload"] != "star":
+        if mode not in modes or sample["version"] != version or sample["workload"] != query:
+            _require("query" not in report, f"unexpected trial in {query} report")
             continue
         block, regime, elapsed = sample["block"], sample["regime"], sample["elapsed_ms"]
         key = (block, regime, mode)
@@ -61,7 +66,7 @@ def verify(report):
     observed = max(key[0] for key in trials)
     blocks = report.get("requested_star_blocks", observed)
     _require(type(blocks) is int and blocks == observed and len(trials) == blocks * len(regimes) * len(modes),
-             "incomplete paired stock/direct/engine blocks")
+             f"incomplete paired blocks for {query}")
 
     gaps = []
     if "requested_star_blocks" not in report:
@@ -87,9 +92,9 @@ def verify(report):
             "median_paired_stock_over_engine": median(speedups),
             "engine_beats_stock_blocks": sum(ratio > 1 for ratio in speedups),
         }
-    return {"physical_engine_and_direct_dispatch_verified": True, "blocks": blocks,
-            "output_sha256": expected_result["output_sha256"], "provenance_gaps": gaps,
-            "timings": results}
+    dispatch_key = "physical_engine_and_direct_dispatch_verified" if "fused" in modes else "physical_engine_dispatch_verified"
+    return {dispatch_key: True, "query": query, "blocks": blocks, "output_sha256": expected_digest,
+            "provenance_gaps": gaps, "timings": results}
 
 
 def main():

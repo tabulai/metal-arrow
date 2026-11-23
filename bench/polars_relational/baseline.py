@@ -79,6 +79,7 @@ def worker(job):
     fact, dim = fixture.make_frames(job["size"])
     prepare_ms = (perf_counter_ns() - start) / 1e6
     mode = job["mode"]
+    workload = job.get("workload", "star")
     engine = None
 
     def query():
@@ -90,8 +91,8 @@ def worker(job):
             if engine is None:
                 from metal_arrow.polars import MetalEngine
                 engine = MetalEngine()
-            return queries.lazy_query(fact, dim, "star").collect(engine=engine)
-        return queries.run_stock(fact, dim, "star", "lazy")
+            return queries.lazy_query(fact, dim, workload).collect(engine=engine)
+        return queries.run_stock(fact, dim, workload, "lazy")
 
     if "metal_arrow" in sys.modules:
         raise RuntimeError("adapter loaded before the first query")
@@ -131,7 +132,7 @@ def worker(job):
             sample["engine_execution"] = engine.last_execution
 
     oracle = fixture.build_oracle(job["size"], fact, dim)
-    sample["verification"] = oracle.verify("star", result)
+    sample["verification"] = oracle.verify(workload, result)
     return {"sample": sample, "oracle": oracle.summary()}
 
 
@@ -153,7 +154,7 @@ def benchmark(args, manifest):
         raise RuntimeError(f"benchmark requires Polars 1.44.2 and {args.threads} threads, got {info}")
 
     identity = provenance(library, manifest)
-    report = {"workload": manifest["id"], "revision": manifest["revision"], "size": args.size,
+    report = {"workload": manifest["id"], "revision": manifest["revision"], "query": args.workloads, "size": args.size,
               "host": platform.machine(), "platform": platform.platform(), "macos": platform.mac_ver()[0],
               "utc_start": datetime.now(timezone.utc).isoformat(), "versions": {version: info},
               **identity, "gpu_inventory": gpu_inventory(), "schedule_seed": args.seed,
@@ -163,11 +164,11 @@ def benchmark(args, manifest):
         schedule = list(itertools.product(args.modes, REGIMES))
         rng.shuffle(schedule)
         for mode, regime in schedule:
-            job = {"size": args.size, "mode": mode, "regime": regime}
+            job = {"size": args.size, "mode": mode, "regime": regime, "workload": args.workloads}
             result = child("--worker", env, job)
             if report.setdefault("oracle", result["oracle"]) != result["oracle"]:
                 raise AssertionError("input or oracle changed between workers")
-            report["samples"].append({"block": block, "version": version, "workload": "star",
+            report["samples"].append({"block": block, "version": version, "workload": args.workloads,
                                       "mode": mode, "regime": regime, **result["sample"]})
         print(f"Block {block}/{args.blocks} verified ({len(report['samples'])} samples)",
               file=sys.stderr, flush=True)
@@ -188,8 +189,8 @@ def main():
         return
     manifest = json.loads(MANIFEST.read_text())
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workloads", choices=["star"], default="star")
-    parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
+    parser.add_argument("--workloads", choices=("star", "revenue", "orders_revenue"), default="star")
+    parser.add_argument("--modes", nargs="+", choices=MODES)
     parser.add_argument("--size", choices=manifest["input_cases"], default="16M")
     parser.add_argument("--threads", type=int, default=16)
     parser.add_argument("--blocks", type=int, default=5)
@@ -197,6 +198,10 @@ def main():
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.modes is None:
+        args.modes = MODES if args.workloads == "star" else ("lazy", "engine")
+    if args.workloads != "star" and "fused" in args.modes:
+        parser.error("the direct four-column fused call is available for --workloads star")
     if min(args.blocks, args.threads) < 1 or len(set(args.modes)) != len(args.modes):
         parser.error("thread and block counts must be positive and modes unique")
     benchmark(args, manifest)
