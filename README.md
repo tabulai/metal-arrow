@@ -50,7 +50,10 @@ print(engine.last_execution)
 MetalEngine can sum revenue by region, optionally counting orders with
 `pl.len()`. Both queries accept in-memory frames or a pair of local
 `pl.scan_parquet` inputs. They filter orders, left join a unique-key
-customer dimension, aggregate, and sort by region. On a 40-core M4 Max with
+customer dimension, aggregate, and sort by region. With in-memory frames the
+query can continue differently after the aggregation, for example with
+another sort order, a row limit, `with_columns` or a `filter` on the totals.
+Polars runs those steps on the Metal result. On a 40-core M4 Max with
 16,777,216 in-memory fact rows, the two revenue queries ran about as fast as stock
 Polars 1.44.2 on first use and about five times faster after one warm-up.
 Each speedup is the median of five paired comparisons against the same

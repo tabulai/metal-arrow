@@ -1,4 +1,4 @@
-"""Recognize the optimized star query on the qualified Polars IR."""
+"""Find the star aggregation inside an optimized plan on the qualified Polars IR."""
 
 from dataclasses import dataclass
 
@@ -20,11 +20,24 @@ class StarPlan:
     aggregate_outputs: tuple[tuple[str, str], ...]  # (fused result column, requested name)
     fact_input_node: int
     dimension_input_node: int
+    group_node: int
+    group_slice: tuple[int, int] | None  # a head/tail/slice that Polars pushed into the aggregation
+    # What the query does with the groups: "return" them as they are, "sort" them by
+    # region ascending with nulls last, or hand them to the "polars" nodes above.
+    finish: str
+
+    @property
+    def signature(self):
+        """Everything that must agree when the same query is planned a second time."""
+        return (self.on, self.amount, self.region, self.threshold, self.aggregate_outputs,
+                self.group_slice, self.finish)
 
 
 def match_star(traverser, lf=None):
-    """Inspect one entire plan without changing it or retaining its traverser.
+    """Find the star aggregation without changing the plan or retaining its traverser.
 
+    The search starts at the plan root and descends through nodes with one
+    input, so Polars can still execute whatever sits above the aggregation.
     1.44.2 does not expose join cardinality validation in the IR. The caller
     must check that separately before replacing a matched plan.
     """
@@ -33,15 +46,50 @@ def match_star(traverser, lf=None):
 
     root = traverser.get_node()
     try:
-        return _match(traverser, root, lf)
-    except NotImplementedError as error:
-        # Polars does not expose every IR node/expression to Python.
-        raise UnsupportedPlan("Polars cannot expose this plan") from error
+        return _find(traverser, root, lf)
     finally:
         traverser.set_node(root)
 
 
-def _match(traverser, root, lf):
+def _find(traverser, root, lf):
+    from polars._plr import _ir_nodes as ir
+
+    above = []  # nodes between the plan root and the candidate aggregation, root first
+    rejected = None  # why the aggregation nearest the root does not qualify
+    index = root
+    while True:
+        traverser.set_node(index)
+        inputs = traverser.get_inputs()
+        if len(inputs) != 1:
+            # Joins, unions and scans end the search. They are never viewed here.
+            raise rejected or UnsupportedPlan("no grouped aggregation at the end of the query")
+        try:
+            current = traverser.view_current_node()
+        except NotImplementedError:
+            # Polars does not expose every IR node to Python, e.g. a Python
+            # map_batches. It runs on the node's input whoever produced it.
+            current = None
+        except Exception as error:
+            # This search visits nodes of every collected query. A node whose
+            # Python view fails must not fail a query that Polars can execute.
+            raise rejected or UnsupportedPlan("Polars cannot expose this plan") from error
+        if isinstance(current, ir.Sink):
+            raise UnsupportedPlan("Polars executes sinks")
+        if isinstance(current, ir.GroupBy):
+            try:
+                return _match(traverser, index, current, above, lf)
+            except UnsupportedPlan as error:
+                rejected = rejected or error
+            except NotImplementedError as error:
+                # Polars does not expose every IR node/expression to Python.
+                if rejected is None:
+                    rejected = UnsupportedPlan("Polars cannot expose this plan")
+                    rejected.__cause__ = error
+        above.append(current)
+        index = inputs[0]
+
+
+def _match(traverser, group_node, group, above, lf):
     from polars._plr import _expr_nodes as expr, _ir_nodes as ir
 
     def node(index, kind):
@@ -74,18 +122,14 @@ def _match(traverser, root, lf):
             raise UnsupportedPlan("expected two projected Int64 input columns and no scan predicate")
         return pl.DataFrame._from_pydf(source.df)
 
-    sort = node(root, ir.Sort)
+    traverser.set_node(group_node)
     output_schema = traverser.get_schema()
-    if sort.slice is not None or sort.sort_options != (False, [True], [False]):
-        raise UnsupportedPlan("expected ascending nulls-last sort without slicing")
-    region = single_column(sort.by_column)
-
-    group = node(sort.input, ir.GroupBy)
     group_options = group.options
-    if (single_column(group.keys) != region or group.maintain_order or group.apply
-            or group_options.dynamic is not None or group_options.rolling is not None
-            or group_options.slice is not None):
+    region = single_column(group.keys)
+    if (group.maintain_order or group.apply
+            or group_options.dynamic is not None or group_options.rolling is not None):
         raise UnsupportedPlan("unsupported grouping options")
+    group_slice = group_options.slice
     aggregate_outputs = []
     measures = set()
     for agg in group.aggs:
@@ -118,10 +162,31 @@ def _match(traverser, root, lf):
             or region in ("rows", "valid", "revenue")):
         raise UnsupportedPlan("unsupported aggregate output schema")
 
-    projection = node(group.input, ir.SimpleProjection)
+    # The original qualified query sorts the groups by region, ascending with
+    # nulls last, and does nothing else. The engine finishes it in one pass.
+    if not above:
+        finish = "return"
+    elif len(above) == 1 and _sorts_ascending_nulls_last(traverser, above[0], region):
+        finish = "sort"
+    else:
+        finish = "polars"
+
+    traverser.set_node(group.input)
+    below = traverser.view_current_node()
+    if isinstance(below, ir.Filter):
+        # A sort by region with a row limit above the aggregation prunes
+        # regions here once it knows its cutoff. The limit still applies above,
+        # so the filter never changes the result.
+        pruning = traverser.view_expression(below.predicate.node)
+        if (not isinstance(pruning, expr.Function) or pruning.function_data[0] != "dynamic_pred"
+                or [column(argument) for argument in pruning.input] != [region]):
+            raise UnsupportedPlan("unsupported filter between the join and the aggregation")
+        below = node(below.input, ir.SimpleProjection)
+    elif not isinstance(below, ir.SimpleProjection):
+        raise UnsupportedPlan(f"expected SimpleProjection, found {type(below).__name__}")
     if traverser.get_schema() != {region: pl.Int64, amount: pl.Int64}:
         raise UnsupportedPlan("unsupported group input projection")
-    join = node(projection.input, ir.Join)
+    join = node(below.input, ir.Join)
     if join.options != ("Left", False, None, "_right", True, "none"):
         raise UnsupportedPlan("unsupported left join options")
     on = single_column(join.left_on)
@@ -134,6 +199,11 @@ def _match(traverser, root, lf):
     if file_scan:
         if len(aggregate_outputs) == 3 or selected.scan_type[0] != "parquet" or selected.predicate is None:
             raise UnsupportedPlan("unsupported file-backed star query")
+        if finish != "sort" or group_slice is not None:
+            # Files are qualified for the sorted query only. Letting Polars finish
+            # another ending takes a second planning pass, which lists the files
+            # and reads their metadata again.
+            raise UnsupportedPlan("expected a directly sorted Parquet star query")
     elif not isinstance(selected, ir.Filter):
         raise UnsupportedPlan("expected a filtered fact input")
     predicate = traverser.view_expression(selected.predicate.node)
@@ -161,4 +231,18 @@ def _match(traverser, root, lf):
         fact = scan(selected.input, on, amount)
         dimension = scan(join.input_right, on, region)
     return StarPlan(fact, dimension, on, amount, region, literal.value, tuple(aggregate_outputs),
-                    join.input_left, join.input_right)
+                    join.input_left, join.input_right, group_node, group_slice, finish)
+
+
+def _sorts_ascending_nulls_last(traverser, node, region):
+    from polars._plr import _expr_nodes as expr, _ir_nodes as ir
+
+    if (not isinstance(node, ir.Sort) or node.slice is not None
+            or node.sort_options != (False, [True], [False]) or len(node.by_column) != 1):
+        return False
+    key = node.by_column[0]
+    try:
+        value = traverser.view_expression(key.node)
+    except NotImplementedError:
+        return False
+    return isinstance(value, expr.Column) and value.name == region == key.output_name
