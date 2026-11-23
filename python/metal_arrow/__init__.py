@@ -1,7 +1,8 @@
 """metal-arrow: Arrow-compatible Metal execution on Apple Silicon.
 
 Explicit operations on Arrow tables and arrays. ``metal_arrow.pandas``
-provides transparent pandas routing.
+routes eligible pandas operations and ``metal_arrow.polars.MetalEngine``
+executes supported lazy Polars queries.
 """
 import numpy as np
 import pyarrow as pa
@@ -25,21 +26,6 @@ from .relational import (
     project,
     top_k,
 )
-from ._aggregate import group_aggregate, group_corr_squared
-from ._join import join, join_unique
-from ._table import (
-    BufferInfo,
-    Column,
-    GroupBy,
-    Table,
-    column,
-    from_arrow,
-    from_dlpack,
-    from_pandas,
-    from_polars,
-    table,
-)
-from ._dataset import Dataset, DatasetGroupBy, dataset
 
 __version__ = "0.1.0.dev0"
 __all__ = [
@@ -83,11 +69,36 @@ __all__ = [
 ]
 
 
+# Keep the table/IO bridges off the startup path of queries on Polars frames.
+_EXPORT_MODULES = {
+    **dict.fromkeys(("Dataset", "DatasetGroupBy", "dataset"), "._dataset"),
+    **dict.fromkeys(("BufferInfo", "Column", "GroupBy", "Table", "column", "from_arrow",
+                     "from_dlpack", "from_pandas", "from_polars", "table"), "._table"),
+    **dict.fromkeys(("join", "join_unique"), "._join"),
+    **dict.fromkeys(("group_aggregate", "group_corr_squared"), "._aggregate"),
+}
+
+
+def __getattr__(name):
+    module = _EXPORT_MODULES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
+
+
 def _chunked(values):
     if isinstance(values, pa.ChunkedArray):
         return values
     if isinstance(values, pa.Array):
         return pa.chunked_array([values])
+    from ._table import Column
     if isinstance(values, Column):
         return values.to_arrow(chunked=True)
     return pa.chunked_array([pa.array(values)])

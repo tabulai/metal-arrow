@@ -40,6 +40,8 @@ LookupBuffers left_lookup_i64(ma_context*, const ChunkedView&, const ChunkedView
 }
 LookupBuffers left_lookup_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t, bool) { disabled(); }
 LookupBuffers left_lookup_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t, bool, bool) { disabled(); }
+StarOutput fused_star_i64(ma_context*, const ChunkedView&, const ChunkedView&, const ChunkedView&,
+                          const ChunkedView&, int64_t) { disabled(); }
 InnerGatherBuffers inner_gather_i32(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t,
                                     const std::vector<ChunkedView>&, const uint32_t*, bool) { disabled(); }
 MultimapJoinBuffers multimap_join(ma_context*, const ChunkedView&, const ChunkedView&, uint32_t, uint32_t, bool,

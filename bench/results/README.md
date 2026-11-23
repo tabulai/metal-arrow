@@ -1,5 +1,9 @@
 # Recorded evidence
 
+The Polars engine qualification measures first use and repeat collection for a
+16M-row star query on the M4 Max. It records native GPU dispatches and verifies
+every result against an independent reference. [Polars engine results](polars-engine/README.md)
+
 The November 7 M1 Ultra run measures all ten H2O group-by queries on merged commit `9736954`, from shared pandas input through pandas output. Metal Arrow recorded the lowest median in all 20 cases at 10M and 100M rows. All 492 reported outputs passed validation. [Complete comparison, raw samples and replay](h2o-merged-m1-ultra-2026-11-07/README.md)
 
 At 100M rows on the M1 Ultra, H2O Q9 took 86.01 ms with Metal Arrow, 117.16 ms with DuckDB and 349.25 ms with PyArrow, from a shared pandas frame to a pandas result. [Q9 timings at both scales, accuracy checks and replay](h2o-q9-pandas-m1-ultra-2026-11-06/README.md)

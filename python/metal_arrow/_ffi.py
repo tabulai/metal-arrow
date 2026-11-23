@@ -415,6 +415,8 @@ def load(path=None):
                                    c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int,
                                    p(ArrowSchema), p(v), c.c_int64, p(c.c_int64)],
     }
+    if hasattr(lib, "ma_chunked_fused_star_i64"):
+        signatures["ma_chunked_fused_star_i64"] = [v, v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
     for name, arguments in signatures.items():
         function = getattr(lib, name)
         function.argtypes, function.restype = arguments, c.c_int

@@ -1,0 +1,366 @@
+{
+  "python": "3.13.3",
+  "polars": "1.44.2",
+  "macos": "26.6.2",
+  "native_library_sha256": "8678188424f7d56f07e9b390f3b47ef7cfac508573bfdc95a76c222a013abca1",
+  "metal_available": true,
+  "sizes": [
+    {
+      "size": "smoke",
+      "oracle": {
+        "size": "smoke",
+        "fact_rows": 257,
+        "dimension_rows": 32,
+        "input_sha256": {
+          "fact": {
+            "customer_id": "efb9dfee1d0b97039e48a4acfc70f1385f42c2d39bd6189ee793965a1830420a",
+            "amount": "0aeba7266e10282600ad513c55d718015eec2389ad11835dbc00e12584713d4b"
+          },
+          "dimension": {
+            "customer_id": "fcf7407b808d59f2e08c50aa80ddd3453f5a99192dd11a674e363fe0a74ce3b8",
+            "region_id": "b27622afc9497df10a8df61d7d4e9994922d1d3aecea89c7796a187aa9f193a5"
+          }
+        },
+        "selected_rows": 124,
+        "matched_rows": 111,
+        "unmatched_rows": 13,
+        "groups": 20,
+        "null_region_row": [
+          null,
+          13,
+          13,
+          26675
+        ],
+        "output_sha256": {
+          "star": "e95d5d5506dd0a202675bdca2bbfd454b83d604a527da555dbd9f6f3d59c60c6",
+          "enriched": "99c524055178011f705c1e546da4d624e5f695efd2a642e16cc43f7594ca0461",
+          "drop_null": "0492c28c0a06411262b584679eb35bc6f6001b3ee21a7385c986e76dbf0f6bf7"
+        }
+      },
+      "checks": [
+        {
+          "source": "in_memory_chunked",
+          "engine": {
+            "backend": "metal",
+            "reason": "fused star aggregation"
+          },
+          "gpu_dispatches": 2,
+          "rows": 20,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "e95d5d5506dd0a202675bdca2bbfd454b83d604a527da555dbd9f6f3d59c60c6"
+        },
+        {
+          "source": "scan_parquet",
+          "engine": {
+            "backend": "polars",
+            "reason": "expected Filter, found Scan"
+          },
+          "gpu_dispatches": 0,
+          "rows": 20,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "e95d5d5506dd0a202675bdca2bbfd454b83d604a527da555dbd9f6f3d59c60c6"
+        },
+        {
+          "source": "read_parquet",
+          "engine": {
+            "backend": "metal",
+            "reason": "fused star aggregation"
+          },
+          "gpu_dispatches": 2,
+          "rows": 20,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "e95d5d5506dd0a202675bdca2bbfd454b83d604a527da555dbd9f6f3d59c60c6"
+        }
+      ]
+    },
+    {
+      "size": "1M",
+      "oracle": {
+        "size": "1M",
+        "fact_rows": 1048576,
+        "dimension_rows": 131072,
+        "input_sha256": {
+          "fact": {
+            "customer_id": "299f673f1e6fdfdbdf1042d9358b4ca5e32fa6185e41bcf1119fac9dd431be04",
+            "amount": "4883f4319854af4bd9e623cb1bb1dccb1bdedebcf1ce7e757ebedbb3f67e98ac"
+          },
+          "dimension": {
+            "customer_id": "d5d06a3ab1f96630cc2df84d7bea9372c1925d6b8dc77f1368db677ba58d6b1b",
+            "region_id": "7baa95eb0dbe2d8a49bb28d6799452d14eab196fac3d9f9cc47982ab01cded6b"
+          }
+        },
+        "selected_rows": 506660,
+        "matched_rows": 450389,
+        "unmatched_rows": 56271,
+        "groups": 129,
+        "null_region_row": [
+          null,
+          56271,
+          56271,
+          115474432
+        ],
+        "output_sha256": {
+          "star": "7287edbf0fc17aaeb150ce25da6264465c090939791fb4f24caf4441a79c4cb2",
+          "enriched": "52e11dfe6980513589c0db34a92c6a3e42446761430d4a4633a2ae06db6302b7",
+          "drop_null": "ed158bd196792f7276b32272a95a2399df61266f03f7f0b2ea0c09e3dce4eba0"
+        }
+      },
+      "checks": [
+        {
+          "source": "in_memory_chunked",
+          "engine": {
+            "backend": "metal",
+            "reason": "fused star aggregation"
+          },
+          "gpu_dispatches": 2,
+          "rows": 129,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "7287edbf0fc17aaeb150ce25da6264465c090939791fb4f24caf4441a79c4cb2"
+        },
+        {
+          "source": "scan_parquet",
+          "engine": {
+            "backend": "polars",
+            "reason": "expected Filter, found Scan"
+          },
+          "gpu_dispatches": 0,
+          "rows": 129,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "7287edbf0fc17aaeb150ce25da6264465c090939791fb4f24caf4441a79c4cb2"
+        },
+        {
+          "source": "read_parquet",
+          "engine": {
+            "backend": "metal",
+            "reason": "fused star aggregation"
+          },
+          "gpu_dispatches": 2,
+          "rows": 129,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "7287edbf0fc17aaeb150ce25da6264465c090939791fb4f24caf4441a79c4cb2"
+        }
+      ]
+    },
+    {
+      "size": "16M",
+      "oracle": {
+        "size": "16M",
+        "fact_rows": 16777216,
+        "dimension_rows": 2097152,
+        "input_sha256": {
+          "fact": {
+            "customer_id": "953b79550eb2e0ef18b1fcaabff7c74abeb62557c25040f8a1345d8e8bcbb7ec",
+            "amount": "12a67970e25fbf07c01312a77b92a210c203f915aa2995783152a45a4245de10"
+          },
+          "dimension": {
+            "customer_id": "0b261909313b612cfdc7e98da087a2a4bbf68f380ea9940fedbf17e3098c5a3a",
+            "region_id": "f7832196c13c8bea8deff74c2b4fb0f8f4deef8bbc4d384a5599f7a9b9d80080"
+          }
+        },
+        "selected_rows": 8116520,
+        "matched_rows": 7214068,
+        "unmatched_rows": 902452,
+        "groups": 129,
+        "null_region_row": [
+          null,
+          902452,
+          902452,
+          1848307749
+        ],
+        "output_sha256": {
+          "star": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585",
+          "enriched": "db934f8d448eeb5bbf514023d699b12cdf4db557bdba30a7ea575f1783e2089a",
+          "drop_null": "c09505b1cac982aef77d8abb0071645b70ac371a93557e1ab26fdf8151879e40"
+        }
+      },
+      "checks": [
+        {
+          "source": "in_memory_chunked",
+          "engine": {
+            "backend": "metal",
+            "reason": "fused star aggregation"
+          },
+          "gpu_dispatches": 2,
+          "rows": 129,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+        },
+        {
+          "source": "scan_parquet",
+          "engine": {
+            "backend": "polars",
+            "reason": "expected Filter, found Scan"
+          },
+          "gpu_dispatches": 0,
+          "rows": 129,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+        },
+        {
+          "source": "read_parquet",
+          "engine": {
+            "backend": "metal",
+            "reason": "fused star aggregation"
+          },
+          "gpu_dispatches": 2,
+          "rows": 129,
+          "schema": [
+            {
+              "name": "region_id",
+              "dtype": "Int64"
+            },
+            {
+              "name": "rows",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "valid",
+              "dtype": "UInt32"
+            },
+            {
+              "name": "revenue",
+              "dtype": "Int64"
+            }
+          ],
+          "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+        }
+      ]
+    }
+  ]
+}

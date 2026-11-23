@@ -494,6 +494,24 @@ ma_status ma_table_top_k(ma_context*, const ma_table*, const int64_t* group_keys
                          const ma_sort_key* order_keys, int64_t num_order_keys,
                          const ma_top_k_options*, ma_execution, ma_table** out);
 
+/* GPU-only filter -> left lookup -> grouped statistics. All four inputs are
+ * independently chunked, nullable, plain int64 columns in the given context.
+ * fact_keys and amount must have equal length, as must dim_keys and region.
+ * Both the fact and dimension lengths must be fewer than 2^32 rows.
+ * Keep fact rows with a non-null amount strictly greater than threshold, then
+ * look up their fact key in dim_keys. Null keys never match. Every non-null
+ * dimension key must be unique, including keys unused by the surviving facts:
+ * duplicates return MA_ENOTSUP. Repeated null dimension keys are allowed.
+ * Group by the looked-up region in first-surviving-fact order. Unmatched rows
+ * and matched null regions share one null group. Return int64 region,
+ * uint32 row count, uint32 non-null amount count, and int64 amount sum (wrap
+ * modulo 2^64). No qualifying rows yields four typed, empty columns.
+ * All four output locations must be distinct and are written only on success. */
+ma_status ma_chunked_fused_star_i64(ma_context*, const ma_chunked_column* fact_keys,
+                                    const ma_chunked_column* amount, const ma_chunked_column* dim_keys,
+                                    const ma_chunked_column* region, int64_t threshold,
+                                    ma_column** group_keys, ma_column** row_counts,
+                                    ma_column** valid_counts, ma_column** sums);
 /* Grouped (num_keys >= 1) or whole-table (num_keys == 0, emitting 1 row)
  * relational aggregation. Key columns must be distinct; output columns are the
  * group keys (preserving field names, dictionary types and field metadata)

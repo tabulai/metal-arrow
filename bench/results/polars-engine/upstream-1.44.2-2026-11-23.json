@@ -1,0 +1,96 @@
+{
+  "date": "2026-11-23",
+  "upstream": "https://github.com/pola-rs/polars",
+  "tag": "py-1.44.2",
+  "commit": "1bd8ec12f42d40fcec62badf32ef2177d2377d8d",
+  "validated_git_blob_sha1": {
+    "tests/unit/operations/test_join.py": "704f6f2d362592e93a0f373ec3e019d18d1e510f",
+    "tests/unit/operations/test_group_by.py": "5989ce7cb1cc8379e708cc6d8e3265cdcd97c9be",
+    "tests/unit/operations/test_filter.py": "9dd35bb47f4a9bea01782fbdb1872353f089bbcc",
+    "tests/unit/operations/test_sort.py": "46a0f270196374034e3fddddc89ce5fe6e571aae",
+    "tests/unit/lazyframe/test_lazyframe.py": "577cec6c83af99f94980be73ca7b6d5ccacb414a",
+    "tests/conftest.py": "c2cecb1da0a9ebece0ece522f3989957e48a27b2",
+    "tests/unit/conftest.py": "458c0c6fbe91f5a5691b8b3159d0b73480bd8276",
+    "tests/__init__.py": "5aa729a43f3b2ace536907f5ddb448ab404cb57b",
+    "tests/unit/__init__.py": "d8c45bd4ee9fbbd399e09f3638890a5f4a09e12a",
+    "tests/unit/operations/__init__.py": "83e6761c1f9015ee4d8807ca3601f696651fb7e8",
+    "tests/unit/lazyframe/__init__.py": "7454f7fc5c12c61829920de259197b88cf865e65",
+    "pyproject.toml": "1ce7c3f7674813e93ab44d093fa736b2826bfbe9"
+  },
+  "python": "3.13.3",
+  "macos": "26.6.2",
+  "arch": "arm64",
+  "dependencies": {
+    "polars": "1.44.2",
+    "polars-runtime-32": "1.44.2",
+    "pyarrow": "20.0.0",
+    "pandas": "3.0.5",
+    "numpy": "2.5.2",
+    "pytest": "9.0.2",
+    "hypothesis": "6.170.15",
+    "sortedcontainers": "2.4.0"
+  },
+  "backend_device_available": false,
+  "collection_counts": {
+    "total": 4396,
+    "selected": 1388,
+    "deselected": 3008
+  },
+  "matching_outcomes": 1388,
+  "outcome_counts_per_arm": {
+    "passed": 1388
+  },
+  "passed_per_upstream_module_per_arm": {
+    "tests.unit.lazyframe.test_lazyframe": 226,
+    "tests.unit.operations.test_filter": 26,
+    "tests.unit.operations.test_group_by": 491,
+    "tests.unit.operations.test_join": 496,
+    "tests.unit.operations.test_sort": 149
+  },
+  "paired_outcome_sha256": "926138667ec2120ad29a51bd536b35db0cbcaff24b9f83b9368b6e5c07b9bb94",
+  "digest_encoding": "Sorted [junit classname, testcase name, outcome] rows, UTF-8 compact JSON with one final newline.",
+  "engine_collect_calls": {
+    "polars": 2406,
+    "raised": 13
+  },
+  "environment": {
+    "POLARS_MAX_THREADS": "4",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "working_directory": "py-polars in the pinned upstream checkout; include that directory and metal-arrow's repository root and python directory in PYTHONPATH.",
+  "pytest_common_args": [
+    "-p",
+    "_hypothesis_pytestplugin",
+    "-o",
+    "addopts=",
+    "--strict-markers",
+    "--import-mode=importlib",
+    "--hypothesis-seed=271828",
+    "-m",
+    "not slow and not write_disk and not release and not docs and not hypothesis and not benchmark and not ci_only",
+    "-q",
+    "--tb=short"
+  ],
+  "stock_extra_args": [
+    "--junitxml=stock.xml"
+  ],
+  "engine_extra_args": [
+    "-p",
+    "bench.polars_relational.upstream_engine",
+    "--junitxml=engine.xml"
+  ],
+  "modules": [
+    "tests/unit/operations/test_join.py",
+    "tests/unit/operations/test_group_by.py",
+    "tests/unit/operations/test_filter.py",
+    "tests/unit/operations/test_sort.py",
+    "tests/unit/lazyframe/test_lazyframe.py"
+  ],
+  "adapter_sha256": {
+    "python/metal_arrow/_polars_engine.py": "1c17542fe48fb1f5a276f290008d5121166f22d56ad1cf72ace4a3ec6949b0a9",
+    "python/metal_arrow/_polars_star_plan.py": "1672e74638405726fd36d908c27d7cecdab055be5726b5906381343e1a12e81b",
+    "python/metal_arrow/_polars_join_validation.py": "9b64b76e23850521f67aaf6c8c90af9c48aec1aeaedce14afd4f11c2a7bd45bc",
+    "bench/polars_relational/upstream_engine.py": "d23f8e370f6554ff8aff2d7f426bb71d9bcd4d16128d43ff12cb077a6396d5eb"
+  }
+}

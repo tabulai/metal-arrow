@@ -13,7 +13,7 @@ Polars lazy IO source ``scan_metal`` with column and slice pushdown, and the
 """
 
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import ctypes as c
 import inspect
 import json
@@ -28,10 +28,11 @@ import pyarrow as pa
 
 import metal_arrow as ma
 from . import _ffi, relational
-from ._aggregate import _group_keys, _parse_aggregates
 from ._context import get_context
+from ._polars_engine import MetalEngine
 
 __all__ = [
+    "MetalEngine",
     "PreparedCountWhere",
     "count_expr",
     "count_where",
@@ -40,6 +41,7 @@ __all__ = [
     "filter_expr",
     "filter_where",
     "from_polars",
+    "fused_star_agg",
     "group_aggregate",
     "join",
     "prepare_count_where",
@@ -302,9 +304,7 @@ def _predicate_key(values, column):
     return key
 
 
-def _predicate_options(dtype, op, value):
-    if not isinstance(op, str) or op not in _COMPARISONS:
-        raise ValueError("op must be one of ==, !=, <, <=, >, >=")
+def _integer_scalar(dtype, value):
     if isinstance(value, bool) or not isinstance(value, Integral):
         raise TypeError("value must be an integer scalar")
     scalar = int(value)
@@ -315,8 +315,52 @@ def _predicate_options(dtype, op, value):
         minimum, maximum = 0, (1 << bits) - 1
     if not minimum <= scalar <= maximum:
         raise OverflowError(f"value {scalar} is outside the range of {dtype}")
+    return scalar
+
+
+def _predicate_options(dtype, op, value):
+    if not isinstance(op, str) or op not in _COMPARISONS:
+        raise ValueError("op must be one of ==, !=, <, <=, >, >=")
+    scalar = _integer_scalar(dtype, value)
     return _ffi.PredicateOptions(c.sizeof(_ffi.PredicateOptions), _ffi.ARROW_ABI_VERSION, _COMPARISONS[op], 0,
                                  c.c_uint64(scalar).value)
+
+
+def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="region_id", threshold=0):
+    """Filter Int64 amounts above a threshold, left-join a dimension and aggregate on Metal.
+
+    Non-null dimension keys must be unique. Unmatched keys and null regions
+    share a group. Returns region, rows, valid and revenue in first-seen
+    order, with Polars index counts and wrapping Int64 sums.
+    """
+    if not isinstance(fact, pl.DataFrame) or not isinstance(dim, pl.DataFrame):
+        raise TypeError("star inputs must be eager Polars DataFrames")
+    if not all(isinstance(name, str) for name in (on, amount, region)):
+        raise TypeError("on, amount and region must be column names")
+    if region in ("rows", "valid", "revenue"):
+        raise pl.exceptions.DuplicateError(f"duplicate output column {region!r}")
+    columns = (fact.get_column(on), fact.get_column(amount), dim.get_column(on), dim.get_column(region))
+    for column in columns:
+        if column.dtype != pl.Int64:
+            raise TypeError(f"column {column.name!r} must have Polars Int64 dtype")
+    threshold = _integer_scalar(pl.Int64, threshold)
+    context = get_context()
+    if not context.metal:
+        raise ma.NativeError(_ffi.ENOTSUP, "fused_star_agg requires a Metal context")
+    native = relational._native(context, "ma_chunked_fused_star_i64")
+    with context.borrow() as ctx_handle, ExitStack() as resources:
+        inputs = [relational._acquire(context, resources, pa.chunked_array(column)) for column in columns]
+        outputs = [c.c_void_p() for _ in range(4)]
+        context.check(native(ctx_handle, *inputs, threshold, *(c.byref(out) for out in outputs)))
+        for out in outputs:
+            resources.callback(context.release, "column", out.value)
+        result = []
+        for name, out in zip((region, "rows", "valid", "revenue"), outputs):
+            column = pl.from_arrow(context.export_column(out.value), rechunk=False)
+            if name in ("rows", "valid"):
+                column = column.cast(pl.get_index_type())
+            result.append(column.rename(name))
+        return pl.DataFrame(result)
 
 
 def filter_where(values, column, op, value, *, execution=None):
@@ -810,6 +854,8 @@ def group_aggregate(df, by, aggregates=None, *, order="first", drop_null_keys=Tr
                     overflow="checked", float_equivalence="numeric", max_cardinality=0,
                     execution=None, **named_aggregates):
     """Grouped or global aggregation on a Polars DataFrame via Metal Arrow."""
+    from ._aggregate import _group_keys, _parse_aggregates
+
     _check_dataframe(df, execution)
     agg_map = _normalize_aggregates(aggregates, named_aggregates)
     keys = _group_keys(by)
@@ -1288,6 +1334,8 @@ class _LazyFrameMetalNamespace:
     def group_aggregate(self, by, aggregates=None, *, order="first", drop_null_keys=True,
                         overflow="checked", float_equivalence="numeric", max_cardinality=0,
                         execution=None, **named_aggregates):
+        from ._aggregate import _group_keys, _parse_aggregates
+
         agg_map = _normalize_aggregates(aggregates, named_aggregates)
         keys = _group_keys(by)
         if by is not None and not keys:

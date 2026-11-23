@@ -692,3 +692,102 @@ kernel void ma_writable_gather_columns(constant MAWritableGatherParams& p [[buff
     }
 }
 
+
+static inline bool ma_read_i64_bits(device const MAChunk* chunks, uint count, uint row, thread ulong& value) {
+    device const MAChunk& chunk = chunks[count == 1 ? 0 : ma_find(chunks, count, row)];
+    const ulong local = ulong(row) - chunk.first;
+    if (chunk.validity && !ma_bit(chunk.validity, local)) return false;
+    value = ((device const ulong*)chunk.values)[local];
+    return true;
+}
+
+// Null amounts fail the predicate. Surviving rows each contribute one row,
+// one valid amount, and its signed value (modulo 2^64) to the joined region.
+static inline bool ma_star_select(constant MAFusedStarParams& p, device const MAChunk* fact_keys,
+                           device const MAChunk* amounts, device const MAChunk* dim_keys,
+                           device const MAChunk* regions, device const uint* index, uint row,
+                           thread ulong& amount, thread ulong& region, thread uint& region_owner) {
+    if (!ma_read_i64_bits(amounts, p.amount_chunks, row, amount) ||
+        as_type<long>(amount) <= as_type<long>(p.threshold_bits)) return false;
+    const long match = ma_lookup_match(p.lookup, fact_keys, dim_keys, index, row);
+    region_owner = 0;
+    if (match >= 0 && ma_read_i64_bits(regions, p.region_chunks, uint(match), region))
+        region_owner = uint(match) + 1;
+    return true;
+}
+
+template<typename Cell>
+static inline void ma_star_add(Cell cell, uint first_inv, uint rows, uint lo, uint hi) {
+    atomic_fetch_max_explicit(&cell->first_inv, first_inv, memory_order_relaxed);
+    atomic_fetch_add_explicit(&cell->rows, rows, memory_order_relaxed);
+    const uint carry = lo && atomic_fetch_add_explicit(&cell->lo, lo, memory_order_relaxed) > ~lo;
+    hi += carry;
+    if (hi) atomic_fetch_add_explicit(&cell->hi, hi, memory_order_relaxed);
+}
+
+kernel void ma_star_i64_dense(constant MAFusedStarParams& p [[buffer(0)]],
+                              device const MAChunk* fact_keys [[buffer(1)]], device const MAChunk* amounts [[buffer(2)]],
+                              device const MAChunk* dim_keys [[buffer(3)]], device const MAChunk* regions [[buffer(4)]],
+                              device const uint* index [[buffer(5)]], device MAStarSlot* out [[buffer(6)]],
+                              device atomic_uint* retry [[buffer(7)]], uint tid [[thread_index_in_threadgroup]],
+                              uint tile [[threadgroup_position_in_grid]]) {
+    threadgroup MAStarSlot local[MA_GPU_THREADS + 1];
+    for (uint slot = tid; slot <= MA_GPU_THREADS; slot += MA_GPU_THREADS) {
+        atomic_store_explicit(&local[slot].first_inv, 0u, memory_order_relaxed);
+        atomic_store_explicit(&local[slot].rows, 0u, memory_order_relaxed);
+        atomic_store_explicit(&local[slot].lo, 0u, memory_order_relaxed);
+        atomic_store_explicit(&local[slot].hi, 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const ulong begin = ulong(tile) * MA_STAR_TILE;
+    const ulong end = min(begin + MA_STAR_TILE, p.lookup.probe_rows);
+    bool outside = false;
+    for (ulong row = begin + tid; row < end; row += MA_GPU_THREADS) {
+        ulong amount, region;
+        uint owner;
+        if (!ma_star_select(p, fact_keys, amounts, dim_keys, regions, index, uint(row), amount, region, owner)) continue;
+        if (owner && region >= MA_GPU_THREADS) {
+            outside = true;
+            continue;
+        }
+        const uint slot = owner ? uint(region) : MA_GPU_THREADS;
+        ma_star_add(&local[slot], ~uint(row), 1u, uint(amount), uint(amount >> 32));
+    }
+    if (outside) atomic_store_explicit(retry, 1u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint slot = tid; slot <= MA_GPU_THREADS; slot += MA_GPU_THREADS) {
+        threadgroup MAStarSlot& src = local[slot];
+        const uint first = atomic_load_explicit(&src.first_inv, memory_order_relaxed);
+        if (first) ma_star_add(&out[slot], first, atomic_load_explicit(&src.rows, memory_order_relaxed),
+                               atomic_load_explicit(&src.lo, memory_order_relaxed),
+                               atomic_load_explicit(&src.hi, memory_order_relaxed));
+    }
+}
+
+kernel void ma_star_i64_sparse(constant MAFusedStarParams& p [[buffer(0)]],
+                               device const MAChunk* fact_keys [[buffer(1)]], device const MAChunk* amounts [[buffer(2)]],
+                               device const MAChunk* dim_keys [[buffer(3)]], device const MAChunk* regions [[buffer(4)]],
+                               device const uint* index [[buffer(5)]], device MAStarSlot* out [[buffer(6)]],
+                               device atomic_uint* retry [[buffer(7)]], uint row [[thread_position_in_grid]]) {
+    if (row >= p.lookup.probe_rows || atomic_load_explicit(retry, memory_order_relaxed)) return;
+    ulong amount, region;
+    uint witness;
+    if (!ma_star_select(p, fact_keys, amounts, dim_keys, regions, index, row, amount, region, witness)) return;
+    uint slot = p.slots; // extra null slot shared by unmatched rows and null regions
+    if (witness) {
+        slot = uint(ma_join_hash64(region)) & (p.slots - 1);
+        for (uint examined = 0; ; ++examined, slot = (slot + 1) & (p.slots - 1)) {
+            if (examined == p.probe_limit) {
+                atomic_store_explicit(retry, 1u, memory_order_relaxed);
+                return;
+            }
+            device atomic_uint* claim = &out[slot].owner;
+            uint owner = atomic_load_explicit(claim, memory_order_relaxed);
+            while (!owner && !atomic_compare_exchange_weak_explicit(claim, &owner, witness,
+                                                                    memory_order_relaxed, memory_order_relaxed)) {}
+            if (!owner || owner == witness || ulong(ma_lookup_value(regions, p.region_chunks, owner - 1, 8)) == region)
+                break;
+        }
+    }
+    ma_star_add(&out[slot], ~row, 1u, uint(amount), uint(amount >> 32));
+}
