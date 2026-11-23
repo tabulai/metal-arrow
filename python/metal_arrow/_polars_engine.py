@@ -72,8 +72,10 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                 reason = str(error)
                 return
 
-            groups.columns = [plan.region, *plan.aliases]
-            result = groups.sort(plan.region, nulls_last=True)
+            columns = [groups.get_column(plan.region)]
+            for source, alias in plan.aggregate_outputs:
+                columns.append(groups.get_column(source).alias(alias))
+            result = pl.DataFrame(columns).sort(plan.region, nulls_last=True)
             install_join_witness(traverser, plan)
 
         try:

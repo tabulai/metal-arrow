@@ -5,7 +5,7 @@ from time import perf_counter_ns
 
 import polars as pl
 
-WORKLOADS = ("star", "enriched", "drop_null")
+WORKLOADS = ("star", "enriched", "drop_null", "revenue", "orders_revenue")
 
 # 1.3 left joins guarantee left input order. Newer versions expose a switch.
 _LEFT_ORDER = {"maintain_order": "left"} if "maintain_order" in signature(pl.DataFrame.join).parameters else {}
@@ -35,8 +35,14 @@ def _query(fact, dim, workload, mark):
     if workload == "enriched":
         return frame
 
-    if workload == "star":
-        frame = aggregate_star(frame)
+    if workload in ("star", "revenue", "orders_revenue"):
+        if workload == "star":
+            frame = aggregate_star(frame)
+        else:
+            aggregates = [pl.col("amount").sum().alias("revenue")]
+            if workload == "orders_revenue":
+                aggregates.insert(0, pl.len().alias("orders"))
+            frame = frame.group_by("region_id").agg(aggregates)
         mark("group")
         frame = frame.sort("region_id", nulls_last=True)
         mark("sort")

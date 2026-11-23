@@ -1,5 +1,32 @@
 # Polars star-query qualification, November 23, 2026
 
+## Revenue by region with an optional order count
+
+On a 40-core Apple M4 Max, we compared each lazy query with its own stock
+Polars 1.44.2 plan. Both sum positive transaction amounts by region after
+a left join. The second also counts the orders contributing to each total.
+Each trial started with 16,777,216 fact rows and 2,097,152 dimension rows
+in memory and used 16 Polars threads.
+
+| Aggregates | Collection | Stock Polars | MetalEngine | Paired speedup | Engine wins |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Revenue | First use | 70.73 ms | 69.89 ms | 1.02× | 5/5 |
+| Revenue | After one warm-up | 67.81 ms | 14.08 ms | 4.93× | 5/5 |
+| Order count and revenue | First use | 71.62 ms | 68.52 ms | 1.03× | 5/5 |
+| Order count and revenue | After one warm-up | 68.11 ms | 13.91 ms | 5.02× | 5/5 |
+
+Times are medians across five randomized blocks. Speedups are medians of
+the five within-block stock/engine ratios. Each timed collection ran in a
+fresh process. Timing includes building the query and returning the sorted
+DataFrame. First use includes adapter import and Metal initialization. The
+repeat follows one untimed collection using the same frames and engine.
+
+All 40 timed results matched their independent references in column names,
+types, and all 129 ordered rows, including the null-region group. Each of
+the 20 timed MetalEngine collections recorded two GPU dispatches. The raw
+reports identify the measured commit (`fe22ebc`), native library, and
+pipeline archive. [Revenue samples](m4-max-2026-11-23-revenue-16m.json) · [Order count and revenue samples](m4-max-2026-11-23-orders_revenue-16m.json)
+
 ## Main integration
 
 On a 40-core Apple M4 Max, the integrated MetalEngine beat stock Polars
@@ -116,6 +143,18 @@ python -B -m bench.polars_relational.baseline \
   --library .build/s1/libmetalarrow.dylib --out .build/polars-engine-benchmark.json
 python -B -m bench.polars_relational.verify_engine \
   .build/polars-engine-benchmark.json
+```
+
+This loop times revenue alone and revenue with order count against their
+respective stock queries.
+
+```sh
+for query in revenue orders_revenue; do
+  python -B -m bench.polars_relational.baseline \
+    --workloads "$query" --modes lazy engine --size 16M --blocks 5 \
+    --library "$MA_LIBRARY" --out ".build/${query}-16m.json" &&
+  python -B -m bench.polars_relational.verify_engine ".build/${query}-16m.json"
+done
 ```
 
 The verifier checks the frozen inputs, ordered result, schema and GPU dispatch

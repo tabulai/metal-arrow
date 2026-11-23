@@ -19,6 +19,8 @@ _SCHEMAS = {
     "star": [("region_id", pl.Int64), ("rows", pl.UInt32), ("valid", pl.UInt32), ("revenue", pl.Int64)],
     "enriched": [("customer_id", pl.Int64), ("amount", pl.Int64), ("region_id", pl.Int64)],
     "drop_null": [("region_id", pl.Int64), ("revenue", pl.Int64)],
+    "revenue": [("region_id", pl.Int64), ("revenue", pl.Int64)],
+    "orders_revenue": [("region_id", pl.Int64), ("orders", pl.UInt32), ("revenue", pl.Int64)],
 }
 
 
@@ -148,14 +150,24 @@ class Oracle:
     drop_null_rows: list
     enriched_sha256: str
 
+    def ordered_rows(self, query):
+        if query == "revenue":
+            return [(region, total) for region, _, _, total in self.star_rows]
+        if query == "orders_revenue":
+            return [(region, orders, total) for region, orders, _, total in self.star_rows]
+        if query == "star":
+            return self.star_rows
+        if query == "drop_null":
+            return self.drop_null_rows
+        raise ValueError(f"unknown grouped query: {query}")
+
     def summary(self):
         return {
             **self.metadata,
             "groups": len(self.star_rows),
             "null_region_row": next((row for row in self.star_rows if row[0] is None), None),
-            "output_sha256": {"star": _json_digest(self.star_rows),
-                              "enriched": self.enriched_sha256,
-                              "drop_null": _json_digest(self.drop_null_rows)},
+            "output_sha256": {name: self.enriched_sha256 if name == "enriched" else _json_digest(self.ordered_rows(name))
+                              for name in _SCHEMAS},
         }
 
     def verify(self, query, frame):
@@ -174,7 +186,7 @@ class Oracle:
             output_sha256 = digest.hexdigest()
             _check(output_sha256, self.enriched_sha256, "enriched source-ordered rows")
         else:
-            expected = self.star_rows if query == "star" else self.drop_null_rows
+            expected = self.ordered_rows(query)
             _check(frame.height, len(expected), f"{query} rows")
             rows = frame.rows()
             _check(rows, expected, f"{query} ordered rows")
@@ -234,9 +246,10 @@ def build_oracle(size, fact, dim, *, frozen=True):
         summary = oracle.summary()
         observed = {name: metadata[name] for name in ("size", "fact_rows", "dimension_rows", "selected_rows",
                                                       "matched_rows", "unmatched_rows")}
-        observed.update(star_groups=summary["groups"], star_null_region_row=list(summary["null_region_row"]),
-                        star_schema=[[name, str(dtype)] for name, dtype in _SCHEMAS["star"]],
-                        star_rows_sha256=summary["output_sha256"]["star"])
+        observed.update(star_groups=summary["groups"], star_null_region_row=list(summary["null_region_row"]))
+        for query in ("star", "revenue", "orders_revenue"):
+            observed[f"{query}_schema"] = [[name, str(dtype)] for name, dtype in _SCHEMAS[query]]
+            observed[f"{query}_rows_sha256"] = summary["output_sha256"][query]
         for name, value in observed.items():
             _check(value, _MANIFEST["binding"][name], f"binding {name}")
     return oracle
