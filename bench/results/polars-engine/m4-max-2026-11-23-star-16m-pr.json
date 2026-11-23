@@ -1,0 +1,2289 @@
+{
+  "workload": "polars-relational-star",
+  "revision": 1,
+  "size": "16M",
+  "host": "arm64",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "macos": "26.6.2",
+  "utc_start": "2026-11-23T17:39:28.862577+00:00",
+  "versions": {
+    "1.44.2": {
+      "python": "3.13.3",
+      "polars": "1.44.2",
+      "numpy": "2.5.2",
+      "pyarrow": "20.0.0",
+      "index_type": "UInt32",
+      "threads": 16,
+      "wheels": {
+        "polars": {
+          "version": "1.44.2",
+          "record_sha256": "f9b5ae6f1ca1bfd589621819775d724a3b1575bb054d6b6d8d4de4b570ff69ef"
+        },
+        "polars-runtime-32": {
+          "version": "1.44.2",
+          "record_sha256": "59c1999363811f8965e74a785bdc5fa9c955429cf942f86f160da23887d77790"
+        },
+        "numpy": {
+          "version": "2.5.2",
+          "record_sha256": "be9d123a9a3edec0ae9a1ef4f8658b987d05aabaad6d18cf073f979d3c30f164"
+        },
+        "pyarrow": {
+          "version": "20.0.0",
+          "record_sha256": "97307bf717856c65b20b9c3243c75176cb0f889a588020a9299fdc8838cbfa2c"
+        }
+      }
+    }
+  },
+  "git_head": "16c59e495c4eb828fc613bfdc5169a7a36c9570e",
+  "source_sha256": {
+    "bench/polars_relational/baseline.py": "e3c16fc5a9088e5eaccded0c4303d7e5dba366f26022ffc1ba9506348f37d113",
+    "bench/polars_relational/fixture.py": "a2a83fc70678123114627ef75cdf20c10b367276490b4a4eca2a79a345fc75ac",
+    "bench/polars_relational/queries.py": "29abd3cd8a20462e0b1210688e65eb026ed378f3e710039b6b572f1f15891553",
+    "bench/pandas_dropin/p2.py": "76d73322f865d310a059514c283df95b0ee72b8f0c05ef4aac96c4672d114ab0",
+    "bench/workloads/polars-relational-star.json": "cd6e47da0b19bf86315edd1bf4091a3d25d5a3c5c60e808f13c4767f2c1ae3dd",
+    "bench/workloads/pandas-p2.json": "339fcdf18c7dd1d833591f3b3a7194467559bcc4464629a67d152c1a37ca2b48"
+  },
+  "schedule_seed": 20261106,
+  "samples": [
+    {
+      "block": 1,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "repeated",
+      "elapsed_ms": 104.472667,
+      "prepare_ms": 240.030041,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 885063680,
+        "footprint_bytes": 599098856,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 831178288
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 1068122112,
+        "footprint_bytes": 692749896,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 1012762352
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 1,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "first",
+      "elapsed_ms": 412.049791,
+      "prepare_ms": 244.88,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449691648,
+        "footprint_bytes": 399885440,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399885440
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 787939328,
+        "footprint_bytes": 894568056,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894568056
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4106915,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 13193208,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "eager_replay_ms": {
+        "fused": 11.527042,
+        "sort": 0.223459
+      },
+      "stage_input_copy_bytes": {
+        "fused": 304087042,
+        "sort": 0
+      },
+      "stage_import_ms": {
+        "fused": 5.811249,
+        "sort": 0.0
+      },
+      "stage_gpu_dispatches": {
+        "fused": 2,
+        "sort": 0
+      },
+      "fused_column_imports": [
+        {
+          "chunk_rows": [
+            2097153,
+            6291454,
+            6291457,
+            2097152
+          ],
+          "copied_bytes": 134217728,
+          "elapsed_ms": 2.267459
+        },
+        {
+          "chunk_rows": [
+            2097154,
+            6291452,
+            6291459,
+            2097151
+          ],
+          "copied_bytes": 136314882,
+          "elapsed_ms": 2.480083
+        },
+        {
+          "chunk_rows": [
+            262145,
+            786430,
+            786433,
+            262144
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.497791
+        },
+        {
+          "chunk_rows": [
+            262146,
+            786428,
+            786435,
+            262143
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.565916
+        }
+      ]
+    },
+    {
+      "block": 1,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "repeated",
+      "elapsed_ms": 12.348042,
+      "prepare_ms": 236.308334,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 787693568,
+        "footprint_bytes": 893830680,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893830680
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 788299776,
+        "footprint_bytes": 894453320,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894453320
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4367333,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4782375,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    },
+    {
+      "block": 1,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "first",
+      "elapsed_ms": 52.76125,
+      "prepare_ms": 236.9175,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449298432,
+        "footprint_bytes": 399475816,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399475816
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792002560,
+        "footprint_bytes": 894797360,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894797360
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 3887332,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 11085542,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      },
+      "optimized_plan": "SORT BY [nulls_last: [true]] [col(\"region_id\")]\n  AGGREGATE[maintain_order: false]\n    [len().alias(\"rows\"), col(\"amount\").count().alias(\"valid\"), col(\"amount\").sum().alias(\"revenue\")] BY [col(\"region_id\")]\n    FROM\n    simple \u03c0 2/2 [\"region_id\", \"amount\"]\n      LEFT JOIN:\n      LEFT PLAN ON: [col(\"customer_id\")]\n        FILTER col(\"amount\") > 0\n        FROM\n          DF [\"customer_id\", \"amount\"]; PROJECT */2 COLUMNS\n      RIGHT PLAN ON: [col(\"customer_id\")]\n        DF [\"customer_id\", \"region_id\"]; PROJECT */2 COLUMNS\n      END LEFT JOIN"
+    },
+    {
+      "block": 1,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "first",
+      "elapsed_ms": 107.927875,
+      "prepare_ms": 240.946834,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449150976,
+        "footprint_bytes": 399328360,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399328360
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 883507200,
+        "footprint_bytes": 599754216,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 828835496
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "optimized_plan": "SORT BY [nulls_last: [true]] [col(\"region_id\")]\n  AGGREGATE[maintain_order: false]\n    [len().alias(\"rows\"), col(\"amount\").count().alias(\"valid\"), col(\"amount\").sum().alias(\"revenue\")] BY [col(\"region_id\")]\n    FROM\n    simple \u03c0 2/2 [\"region_id\", \"amount\"]\n      LEFT JOIN:\n      LEFT PLAN ON: [col(\"customer_id\")]\n        FILTER col(\"amount\") > 0\n        FROM\n          DF [\"customer_id\", \"amount\"]; PROJECT */2 COLUMNS\n      RIGHT PLAN ON: [col(\"customer_id\")]\n        DF [\"customer_id\", \"region_id\"]; PROJECT */2 COLUMNS\n      END LEFT JOIN",
+      "lazy_profile_us": [
+        {
+          "node": "optimization",
+          "start": 0,
+          "end": 32
+        },
+        {
+          "node": ".filter([(col(\"amount\")) > (0)])",
+          "start": 55,
+          "end": 20994
+        },
+        {
+          "node": "join(customer_id)",
+          "start": 21017,
+          "end": 61924
+        },
+        {
+          "node": "simple-projection(region_id, amount)",
+          "start": 61925,
+          "end": 62262
+        },
+        {
+          "node": "group_by(region_id)",
+          "start": 62265,
+          "end": 99240
+        },
+        {
+          "node": "sort(region_id)",
+          "start": 99245,
+          "end": 99327
+        }
+      ]
+    },
+    {
+      "block": 1,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "repeated",
+      "elapsed_ms": 13.033791,
+      "prepare_ms": 239.958292,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 792379392,
+        "footprint_bytes": 895223392,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895223392
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792870912,
+        "footprint_bytes": 895649376,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895649376
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4283207,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4950209,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 2,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "repeated",
+      "elapsed_ms": 13.41925,
+      "prepare_ms": 238.11125,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 792166400,
+        "footprint_bytes": 894994016,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894994016
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792821760,
+        "footprint_bytes": 895665808,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895665808
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4237416,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4631791,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 2,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "repeated",
+      "elapsed_ms": 13.410791,
+      "prepare_ms": 240.694167,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 787447808,
+        "footprint_bytes": 893830704,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893830704
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 788250624,
+        "footprint_bytes": 894404168,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894404168
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4711791,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 5434501,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    },
+    {
+      "block": 2,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "repeated",
+      "elapsed_ms": 103.426459,
+      "prepare_ms": 238.974875,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 883228672,
+        "footprint_bytes": 599492072,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 828524176
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 1053392896,
+        "footprint_bytes": 692225608,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 998049544
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 2,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "first",
+      "elapsed_ms": 50.846875,
+      "prepare_ms": 238.600833,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449101824,
+        "footprint_bytes": 399246392,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399246392
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 786661376,
+        "footprint_bytes": 893863448,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893863448
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4102750,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 11173624,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "eager_replay_ms": {
+        "fused": 12.170292,
+        "sort": 0.216458
+      },
+      "stage_input_copy_bytes": {
+        "fused": 304087042,
+        "sort": 0
+      },
+      "stage_import_ms": {
+        "fused": 6.8735,
+        "sort": 0.0
+      },
+      "stage_gpu_dispatches": {
+        "fused": 2,
+        "sort": 0
+      },
+      "fused_column_imports": [
+        {
+          "chunk_rows": [
+            2097153,
+            6291454,
+            6291457,
+            2097152
+          ],
+          "copied_bytes": 134217728,
+          "elapsed_ms": 2.400584
+        },
+        {
+          "chunk_rows": [
+            2097154,
+            6291452,
+            6291459,
+            2097151
+          ],
+          "copied_bytes": 136314882,
+          "elapsed_ms": 2.757167
+        },
+        {
+          "chunk_rows": [
+            262145,
+            786430,
+            786433,
+            262144
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.675208
+        },
+        {
+          "chunk_rows": [
+            262146,
+            786428,
+            786435,
+            262143
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 1.040541
+        }
+      ]
+    },
+    {
+      "block": 2,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "first",
+      "elapsed_ms": 52.933833,
+      "prepare_ms": 239.718167,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449298432,
+        "footprint_bytes": 399459408,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399459408
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 791986176,
+        "footprint_bytes": 894780952,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894780952
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4273998,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 10923791,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      },
+      "optimized_plan": "SORT BY [nulls_last: [true]] [col(\"region_id\")]\n  AGGREGATE[maintain_order: false]\n    [len().alias(\"rows\"), col(\"amount\").count().alias(\"valid\"), col(\"amount\").sum().alias(\"revenue\")] BY [col(\"region_id\")]\n    FROM\n    simple \u03c0 2/2 [\"region_id\", \"amount\"]\n      LEFT JOIN:\n      LEFT PLAN ON: [col(\"customer_id\")]\n        FILTER col(\"amount\") > 0\n        FROM\n          DF [\"customer_id\", \"amount\"]; PROJECT */2 COLUMNS\n      RIGHT PLAN ON: [col(\"customer_id\")]\n        DF [\"customer_id\", \"region_id\"]; PROJECT */2 COLUMNS\n      END LEFT JOIN"
+    },
+    {
+      "block": 2,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "first",
+      "elapsed_ms": 124.988042,
+      "prepare_ms": 240.455292,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449150976,
+        "footprint_bytes": 399295568,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399295568
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 903512064,
+        "footprint_bytes": 612861440,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 848823952
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "optimized_plan": "SORT BY [nulls_last: [true]] [col(\"region_id\")]\n  AGGREGATE[maintain_order: false]\n    [len().alias(\"rows\"), col(\"amount\").count().alias(\"valid\"), col(\"amount\").sum().alias(\"revenue\")] BY [col(\"region_id\")]\n    FROM\n    simple \u03c0 2/2 [\"region_id\", \"amount\"]\n      LEFT JOIN:\n      LEFT PLAN ON: [col(\"customer_id\")]\n        FILTER col(\"amount\") > 0\n        FROM\n          DF [\"customer_id\", \"amount\"]; PROJECT */2 COLUMNS\n      RIGHT PLAN ON: [col(\"customer_id\")]\n        DF [\"customer_id\", \"region_id\"]; PROJECT */2 COLUMNS\n      END LEFT JOIN",
+      "lazy_profile_us": [
+        {
+          "node": "optimization",
+          "start": 0,
+          "end": 35
+        },
+        {
+          "node": ".filter([(col(\"amount\")) > (0)])",
+          "start": 59,
+          "end": 23156
+        },
+        {
+          "node": "join(customer_id)",
+          "start": 23183,
+          "end": 67178
+        },
+        {
+          "node": "simple-projection(region_id, amount)",
+          "start": 67179,
+          "end": 67596
+        },
+        {
+          "node": "group_by(region_id)",
+          "start": 67600,
+          "end": 106539
+        },
+        {
+          "node": "sort(region_id)",
+          "start": 106544,
+          "end": 106610
+        }
+      ]
+    },
+    {
+      "block": 3,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "repeated",
+      "elapsed_ms": 106.006541,
+      "prepare_ms": 239.789791,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 884473856,
+        "footprint_bytes": 599786912,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 829736544
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 1070530560,
+        "footprint_bytes": 691406336,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 1015154392
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 3,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "first",
+      "elapsed_ms": 61.847625,
+      "prepare_ms": 236.168,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449003520,
+        "footprint_bytes": 399164496,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399164496
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 787464192,
+        "footprint_bytes": 893748808,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893748808
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4125248,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 10938666,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "eager_replay_ms": {
+        "fused": 12.017833,
+        "sort": 0.207
+      },
+      "stage_input_copy_bytes": {
+        "fused": 304087042,
+        "sort": 0
+      },
+      "stage_import_ms": {
+        "fused": 6.261167,
+        "sort": 0.0
+      },
+      "stage_gpu_dispatches": {
+        "fused": 2,
+        "sort": 0
+      },
+      "fused_column_imports": [
+        {
+          "chunk_rows": [
+            2097153,
+            6291454,
+            6291457,
+            2097152
+          ],
+          "copied_bytes": 134217728,
+          "elapsed_ms": 2.528667
+        },
+        {
+          "chunk_rows": [
+            2097154,
+            6291452,
+            6291459,
+            2097151
+          ],
+          "copied_bytes": 136314882,
+          "elapsed_ms": 2.5845
+        },
+        {
+          "chunk_rows": [
+            262145,
+            786430,
+            786433,
+            262144
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.483083
+        },
+        {
+          "chunk_rows": [
+            262146,
+            786428,
+            786435,
+            262143
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.664917
+        }
+      ]
+    },
+    {
+      "block": 3,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "repeated",
+      "elapsed_ms": 11.27525,
+      "prepare_ms": 241.813,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 787791872,
+        "footprint_bytes": 893994496,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893994496
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 788267008,
+        "footprint_bytes": 894420528,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894420528
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 3962915,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4625042,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    },
+    {
+      "block": 3,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "first",
+      "elapsed_ms": 52.50375,
+      "prepare_ms": 238.925583,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449232896,
+        "footprint_bytes": 399410280,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399410280
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792068096,
+        "footprint_bytes": 894879304,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894879304
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4187999,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 10961791,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      },
+      "optimized_plan": "SORT BY [nulls_last: [true]] [col(\"region_id\")]\n  AGGREGATE[maintain_order: false]\n    [len().alias(\"rows\"), col(\"amount\").count().alias(\"valid\"), col(\"amount\").sum().alias(\"revenue\")] BY [col(\"region_id\")]\n    FROM\n    simple \u03c0 2/2 [\"region_id\", \"amount\"]\n      LEFT JOIN:\n      LEFT PLAN ON: [col(\"customer_id\")]\n        FILTER col(\"amount\") > 0\n        FROM\n          DF [\"customer_id\", \"amount\"]; PROJECT */2 COLUMNS\n      RIGHT PLAN ON: [col(\"customer_id\")]\n        DF [\"customer_id\", \"region_id\"]; PROJECT */2 COLUMNS\n      END LEFT JOIN"
+    },
+    {
+      "block": 3,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "first",
+      "elapsed_ms": 105.537666,
+      "prepare_ms": 241.689416,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449150976,
+        "footprint_bytes": 399311952,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399311952
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 949452800,
+        "footprint_bytes": 599737856,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895633040
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "optimized_plan": "SORT BY [nulls_last: [true]] [col(\"region_id\")]\n  AGGREGATE[maintain_order: false]\n    [len().alias(\"rows\"), col(\"amount\").count().alias(\"valid\"), col(\"amount\").sum().alias(\"revenue\")] BY [col(\"region_id\")]\n    FROM\n    simple \u03c0 2/2 [\"region_id\", \"amount\"]\n      LEFT JOIN:\n      LEFT PLAN ON: [col(\"customer_id\")]\n        FILTER col(\"amount\") > 0\n        FROM\n          DF [\"customer_id\", \"amount\"]; PROJECT */2 COLUMNS\n      RIGHT PLAN ON: [col(\"customer_id\")]\n        DF [\"customer_id\", \"region_id\"]; PROJECT */2 COLUMNS\n      END LEFT JOIN",
+      "lazy_profile_us": [
+        {
+          "node": "optimization",
+          "start": 0,
+          "end": 33
+        },
+        {
+          "node": ".filter([(col(\"amount\")) > (0)])",
+          "start": 57,
+          "end": 20976
+        },
+        {
+          "node": "join(customer_id)",
+          "start": 20997,
+          "end": 61830
+        },
+        {
+          "node": "simple-projection(region_id, amount)",
+          "start": 61831,
+          "end": 62207
+        },
+        {
+          "node": "group_by(region_id)",
+          "start": 62210,
+          "end": 100111
+        },
+        {
+          "node": "sort(region_id)",
+          "start": 100115,
+          "end": 100228
+        }
+      ]
+    },
+    {
+      "block": 3,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "repeated",
+      "elapsed_ms": 12.659584,
+      "prepare_ms": 239.905916,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 791986176,
+        "footprint_bytes": 894830176,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894830176
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792576000,
+        "footprint_bytes": 895436408,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895436408
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 3855165,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4617708,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 4,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "repeated",
+      "elapsed_ms": 12.513291,
+      "prepare_ms": 238.578292,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 791986176,
+        "footprint_bytes": 894797360,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894797360
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792412160,
+        "footprint_bytes": 895223368,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895223368
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 3864333,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4186583,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 4,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "first",
+      "elapsed_ms": 109.331708,
+      "prepare_ms": 241.015917,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449200128,
+        "footprint_bytes": 399377512,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399377512
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 885964800,
+        "footprint_bytes": 600131024,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 832079408
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 4,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "repeated",
+      "elapsed_ms": 12.006208,
+      "prepare_ms": 245.507,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 787398656,
+        "footprint_bytes": 894109232,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894109232
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 788463616,
+        "footprint_bytes": 894584392,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894584392
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4014499,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 5113708,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    },
+    {
+      "block": 4,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "first",
+      "elapsed_ms": 52.935666,
+      "prepare_ms": 240.527375,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449249280,
+        "footprint_bytes": 399393872,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399393872
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792002560,
+        "footprint_bytes": 894780952,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894780952
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4983874,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 11729667,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 4,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "repeated",
+      "elapsed_ms": 101.137542,
+      "prepare_ms": 252.158,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 883605504,
+        "footprint_bytes": 599819728,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 828901008
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 1069662208,
+        "footprint_bytes": 692569648,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 1014302448
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 4,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "first",
+      "elapsed_ms": 49.870875,
+      "prepare_ms": 240.96525,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449249280,
+        "footprint_bytes": 399410280,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399410280
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 787546112,
+        "footprint_bytes": 893994544,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893994544
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4895374,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 11902208,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    },
+    {
+      "block": 5,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "repeated",
+      "elapsed_ms": 11.940958,
+      "prepare_ms": 242.60025,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 787267584,
+        "footprint_bytes": 893879856,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893879856
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 788086784,
+        "footprint_bytes": 894240328,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 894240328
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 3967332,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4400834,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    },
+    {
+      "block": 5,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "first",
+      "elapsed_ms": 55.903083,
+      "prepare_ms": 244.546458,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449478656,
+        "footprint_bytes": 399639632,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399639632
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 792576000,
+        "footprint_bytes": 895403592,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895403592
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4123374,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 12614125,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 5,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "repeated",
+      "elapsed_ms": 12.328584,
+      "prepare_ms": 243.068375,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 792477696,
+        "footprint_bytes": 895288880,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895288880
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 793100288,
+        "footprint_bytes": 895895112,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 895895112
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 3979582,
+        "native_allocations": 0,
+        "cached_reuses": 33,
+        "host_wait_ns": 4969833,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      },
+      "engine_execution": {
+        "backend": "metal",
+        "reason": "fused star aggregation"
+      }
+    },
+    {
+      "block": 5,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "repeated",
+      "elapsed_ms": 101.915916,
+      "prepare_ms": 240.84975,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 883572736,
+        "footprint_bytes": 599295440,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 829670936
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 1053229056,
+        "footprint_bytes": 696321584,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 997852888
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 5,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "first",
+      "elapsed_ms": 103.233709,
+      "prepare_ms": 241.55825,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449134592,
+        "footprint_bytes": 399311976,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399311976
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 883392512,
+        "footprint_bytes": 599688680,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 828704424
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "block": 5,
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "first",
+      "elapsed_ms": 49.811792,
+      "prepare_ms": 241.228917,
+      "memory_before": {
+        "lifetime_peak_rss_bytes": 449150976,
+        "footprint_bytes": 399295544,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 399295544
+      },
+      "memory_through_result": {
+        "lifetime_peak_rss_bytes": 787382272,
+        "footprint_bytes": 893847088,
+        "wired_bytes": 0,
+        "lifetime_peak_footprint_bytes": 893847088
+      },
+      "output_bytes": 3113,
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      },
+      "native_counters": {
+        "gpu_operations": 1,
+        "gpu_command_buffers": 2,
+        "gpu_dispatches": 2,
+        "gpu_time_ns": 4380540,
+        "native_allocations": 27,
+        "cached_reuses": 6,
+        "host_wait_ns": 11130501,
+        "host_fill_bytes": 8926182,
+        "residency_input_copy_bytes": 304087042
+      }
+    }
+  ],
+  "library_sha256": "6a7edbc763ae8cdb9a893d6b38bab3852523d4283d6f20aaa3e1609839f10f7c",
+  "engine_provenance": {
+    "git_head": "16c59e495c4eb828fc613bfdc5169a7a36c9570e",
+    "library_sha256": "6a7edbc763ae8cdb9a893d6b38bab3852523d4283d6f20aaa3e1609839f10f7c",
+    "adapter_sha256": {
+      "python/metal_arrow/__init__.py": "886a9432923f0db5db25f5586d427ddb1f9a057728e49bc74a91e8fbbb06075d",
+      "python/metal_arrow/_context.py": "3e021226d8fee977bf9ff062932d7d24949a6fc0acd907586ac0e76a01ef89b5",
+      "python/metal_arrow/_ffi.py": "8429c94ecdc9dd8e667a8c5fd397dcc4ca52a06a3f296e42afe3fa042567bdbd",
+      "python/metal_arrow/_polars_engine.py": "1c17542fe48fb1f5a276f290008d5121166f22d56ad1cf72ace4a3ec6949b0a9",
+      "python/metal_arrow/_polars_group.py": "ac7a7a95714be0c50d20548526992e56cfcf68d5c54c0534df7a8ab6b6086520",
+      "python/metal_arrow/_polars_group_stats.py": "de07abd4637a28c1c6528fca5459c7c2e0ae0e75e36f3f9887eca9b24d9b2bcf",
+      "python/metal_arrow/_polars_join.py": "75be2c2d7464ee85bb57ed1b0854feadd30cf39e20df07028b4f98f1eb09ab05",
+      "python/metal_arrow/_polars_join_validation.py": "9b64b76e23850521f67aaf6c8c90af9c48aec1aeaedce14afd4f11c2a7bd45bc",
+      "python/metal_arrow/_polars_star_plan.py": "1672e74638405726fd36d908c27d7cecdab055be5726b5906381343e1a12e81b",
+      "python/metal_arrow/_residency.py": "8481ce05972ed9231bd1d91d390abc0c0e0c62eab748bf333d3798abddaf7a90",
+      "python/metal_arrow/_runtime.py": "b25db1b93305dc49f045de6029bbc96c3fbb30fc1e6c5cc0050af36c490dd391",
+      "python/metal_arrow/_startup.py": "366c6979ba343592894a5b3de014926a1e39035175f054377d962e62d3c95290",
+      "python/metal_arrow/polars.py": "8da589d30df9559c803bfbf4a16a94dcc1314647124c263b97546c0367b22553",
+      "python/metal_arrow/primitives.py": "bd8c1ceea5cf517d278b765cecdd16fbf9b3215e595247628315f4b5e60c9643",
+      "python/metal_arrow/relational.py": "376d95411cc540b3335662ad1c0c0d2dc095774536adcc1b84934d253147601a"
+    },
+    "pipeline_archive": {
+      "file": "metal_arrow_pipelines.metalarc",
+      "size_bytes": 16888048,
+      "sha256": "f660b09b3510a514331d9954de85ef79456a66e2591ae20eb45e61cafb3a7494"
+    }
+  },
+  "gpu_inventory": [
+    {
+      "model": "Apple M4 Max",
+      "cores": "40"
+    }
+  ],
+  "requested_star_blocks": 5,
+  "oracle": {
+    "size": "16M",
+    "fact_rows": 16777216,
+    "dimension_rows": 2097152,
+    "input_sha256": {
+      "fact": {
+        "customer_id": "953b79550eb2e0ef18b1fcaabff7c74abeb62557c25040f8a1345d8e8bcbb7ec",
+        "amount": "12a67970e25fbf07c01312a77b92a210c203f915aa2995783152a45a4245de10"
+      },
+      "dimension": {
+        "customer_id": "0b261909313b612cfdc7e98da087a2a4bbf68f380ea9940fedbf17e3098c5a3a",
+        "region_id": "f7832196c13c8bea8deff74c2b4fb0f8f4deef8bbc4d384a5599f7a9b9d80080"
+      }
+    },
+    "selected_rows": 8116520,
+    "matched_rows": 7214068,
+    "unmatched_rows": 902452,
+    "groups": 129,
+    "null_region_row": [
+      null,
+      902452,
+      902452,
+      1848307749
+    ],
+    "output_sha256": {
+      "star": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585",
+      "enriched": "db934f8d448eeb5bbf514023d699b12cdf4db557bdba30a7ea575f1783e2089a",
+      "drop_null": "c09505b1cac982aef77d8abb0071645b70ac371a93557e1ab26fdf8151879e40"
+    }
+  },
+  "summary": [
+    {
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "first",
+      "blocks": 5,
+      "median_ms": 52.933833,
+      "max_peak_rss_bytes": 792576000,
+      "max_peak_footprint_bytes": 895403592
+    },
+    {
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "engine",
+      "regime": "repeated",
+      "blocks": 5,
+      "median_ms": 12.659584,
+      "max_peak_rss_bytes": 793100288,
+      "max_peak_footprint_bytes": 895895112
+    },
+    {
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "first",
+      "blocks": 5,
+      "median_ms": 50.846875,
+      "max_peak_rss_bytes": 787939328,
+      "max_peak_footprint_bytes": 894568056
+    },
+    {
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "fused",
+      "regime": "repeated",
+      "blocks": 5,
+      "median_ms": 12.006208,
+      "max_peak_rss_bytes": 788463616,
+      "max_peak_footprint_bytes": 894584392
+    },
+    {
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "first",
+      "blocks": 5,
+      "median_ms": 107.927875,
+      "max_peak_rss_bytes": 949452800,
+      "max_peak_footprint_bytes": 895633040
+    },
+    {
+      "version": "1.44.2",
+      "workload": "star",
+      "mode": "lazy",
+      "regime": "repeated",
+      "blocks": 5,
+      "median_ms": 103.426459,
+      "max_peak_rss_bytes": 1070530560,
+      "max_peak_footprint_bytes": 1015154392
+    }
+  ],
+  "fused_first_use_profiles": [
+    {
+      "version": "1.44.2",
+      "adapter_import_ms": 9.591625,
+      "context_ms": 8.430958,
+      "eager_replay_ms": {
+        "fused": 31.690958,
+        "sort": 0.655333
+      },
+      "stage_input_copy_bytes": {
+        "fused": 304087042,
+        "sort": 0
+      },
+      "stage_import_ms": {
+        "fused": 17.232667,
+        "sort": 0.0
+      },
+      "stage_gpu_dispatches": {
+        "fused": 2,
+        "sort": 0
+      },
+      "fused_column_imports": [
+        {
+          "chunk_rows": [
+            2097153,
+            6291454,
+            6291457,
+            2097152
+          ],
+          "copied_bytes": 134217728,
+          "elapsed_ms": 7.141708
+        },
+        {
+          "chunk_rows": [
+            2097154,
+            6291452,
+            6291459,
+            2097151
+          ],
+          "copied_bytes": 136314882,
+          "elapsed_ms": 8.285459
+        },
+        {
+          "chunk_rows": [
+            262145,
+            786430,
+            786433,
+            262144
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.912
+        },
+        {
+          "chunk_rows": [
+            262146,
+            786428,
+            786435,
+            262143
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.8935
+        }
+      ],
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "version": "1.44.2",
+      "adapter_import_ms": 8.390875,
+      "context_ms": 8.1955,
+      "eager_replay_ms": {
+        "fused": 30.828667,
+        "sort": 0.745042
+      },
+      "stage_input_copy_bytes": {
+        "fused": 304087042,
+        "sort": 0
+      },
+      "stage_import_ms": {
+        "fused": 16.745624,
+        "sort": 0.0
+      },
+      "stage_gpu_dispatches": {
+        "fused": 2,
+        "sort": 0
+      },
+      "fused_column_imports": [
+        {
+          "chunk_rows": [
+            2097153,
+            6291454,
+            6291457,
+            2097152
+          ],
+          "copied_bytes": 134217728,
+          "elapsed_ms": 6.848583
+        },
+        {
+          "chunk_rows": [
+            2097154,
+            6291452,
+            6291459,
+            2097151
+          ],
+          "copied_bytes": 136314882,
+          "elapsed_ms": 8.18275
+        },
+        {
+          "chunk_rows": [
+            262145,
+            786430,
+            786433,
+            262144
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.854666
+        },
+        {
+          "chunk_rows": [
+            262146,
+            786428,
+            786435,
+            262143
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 0.859625
+        }
+      ],
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    },
+    {
+      "version": "1.44.2",
+      "adapter_import_ms": 8.559,
+      "context_ms": 8.163709,
+      "eager_replay_ms": {
+        "fused": 35.265959,
+        "sort": 0.758792
+      },
+      "stage_input_copy_bytes": {
+        "fused": 304087042,
+        "sort": 0
+      },
+      "stage_import_ms": {
+        "fused": 22.50675,
+        "sort": 0.0
+      },
+      "stage_gpu_dispatches": {
+        "fused": 2,
+        "sort": 0
+      },
+      "fused_column_imports": [
+        {
+          "chunk_rows": [
+            2097153,
+            6291454,
+            6291457,
+            2097152
+          ],
+          "copied_bytes": 134217728,
+          "elapsed_ms": 11.12875
+        },
+        {
+          "chunk_rows": [
+            2097154,
+            6291452,
+            6291459,
+            2097151
+          ],
+          "copied_bytes": 136314882,
+          "elapsed_ms": 9.253833
+        },
+        {
+          "chunk_rows": [
+            262145,
+            786430,
+            786433,
+            262144
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 1.046583
+        },
+        {
+          "chunk_rows": [
+            262146,
+            786428,
+            786435,
+            262143
+          ],
+          "copied_bytes": 16777216,
+          "elapsed_ms": 1.077584
+        }
+      ],
+      "verification": {
+        "rows": 129,
+        "schema": [
+          {
+            "name": "region_id",
+            "dtype": "Int64"
+          },
+          {
+            "name": "rows",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "valid",
+            "dtype": "UInt32"
+          },
+          {
+            "name": "revenue",
+            "dtype": "Int64"
+          }
+        ],
+        "output_sha256": "5399541f5aea4f36635c6bd83a1e2351ddc6bb377eb99d3a1b9eb2f0c7e72585"
+      }
+    }
+  ],
+  "utc_end": "2026-11-23T17:39:54.812612+00:00"
+}

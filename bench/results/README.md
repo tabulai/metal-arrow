@@ -1,5 +1,11 @@
 # Recorded evidence
 
+The [Polars engine qualification](polars-engine/README.md) checks unchanged
+lazy star queries against independent references up to 16M rows and on real
+airline routes. On a 40-core M4 Max the in-memory 16M-row engine collection
+beat stock Polars by 2.07× on first use and 7.33× after one warm-up. The
+report includes per-trial GPU dispatch counts and upstream Polars conformance.
+
 The [direct-stream and batched semi/anti investigation](polars-relational/m4-max-2026-11-08-membership-batch.md)
 compares 1M/16M complete first-use and repeat queries against exact PR #28 and
 stock Polars 1.3.0/1.44.2, including startup, imports and host materialization.

@@ -1,9 +1,9 @@
 # Polars relational coverage
 
-Metal Arrow currently provides an experimental, explicit subset of Polars
-operations. Its most developed end-to-end path is an integer fact/dimension
-query. It is not a general Polars execution engine, and calling
-`prepare_polars()` does not accelerate arbitrary `LazyFrame.collect()` calls.
+Metal Arrow provides explicit Polars operations and an opt-in lazy engine.
+Its most developed end-to-end path is an integer fact/dimension query.
+Select [MetalEngine](polars-engine.md) to route that lazy query on Polars
+1.44.2. Calling `prepare_polars()` initializes the native context.
 
 ## Available operations
 
@@ -17,7 +17,7 @@ query. It is not a general Polars execution engine, and calling
 | Fused star query | `fused_star_agg`; reusable `prepare_dimension` | Metal-only specialization: amount above a scalar threshold, unique-dimension left join, then region row count/non-null count/sum. Four Int64 inputs and a fixed result shape; not arbitrary operator fusion. |
 | Distinct, set operations, sorting and sorted merge | No dedicated Polars adapter APIs | Lower-level Arrow/Metal selection and sorting primitives are available, but that does not establish Polars-level semantic coverage. |
 | Temporal joins, windows and reshape | Not implemented in the Polars adapter | As-of/range joins, `over`, rolling/dynamic groups, ranking, pivot and explode remain separate work. |
-| Lazy execution and routing | Explicit eager calls only | No unchanged LazyFrame integration, general query planner, spilling or calibrated CPU/GPU cost model. |
+| Lazy execution and routing | `MetalEngine` can execute the fused star query from ordinary lazy expressions | Synchronous collection of a specific in-memory plan on Polars 1.44.2. Other plans run with Polars. |
 
 `execution=None` selects Metal when a Metal context is available, otherwise
 native CPU. Explicit `execution="auto"` currently follows the native AUTO
@@ -69,7 +69,7 @@ This work belongs in end-to-end timings.
 The main gaps are native duplicate-expanding joins, right/full/cross joins,
 independent left/right key names, composite and string/categorical/temporal
 keys, richer aggregates and multiple measures, distinct/set operations,
-ordering/`merge_sorted`, temporal joins, windows, and lazy-plan integration.
+ordering/`merge_sorted`, temporal joins, windows, and additional lazy plans.
 Grouped Int64 sums wrap on overflow; floating-point aggregation and its
 precision/NaN contract are not covered by the grouped API.
 

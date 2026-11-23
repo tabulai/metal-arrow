@@ -1,7 +1,8 @@
 # Metal Arrow
 
-An Arrow-compatible Metal backend in development for pandas, metal-graph and
-mlx-geospatial. **S1 is in progress** with an experimental native shared library:
+Metal Arrow accelerates selected pandas and Polars operations on Apple silicon
+using an Arrow-compatible Metal runtime. The native primitives also support
+work on metal-graph and mlx-geospatial. **S1 is in progress** with an experimental native shared library:
 retained CPU/Metal storage, allocation admission, native CPU take/scan,
 [Arrow columns, chunks and native C import/export](docs/s1/arrow-columns.md),
 [schema-preserving column/chunk take and filter](docs/s1/selection.md),
@@ -31,6 +32,37 @@ Read the [implementation plan](docs/implementation-plan-v0.1.md),
 [closure scope](docs/s0/closure-scope.md),
 [capability inventory](bench/workloads/s0-capabilities.json), and
 [S0 decisions](docs/s0/decisions.md).
+
+## Use Metal with existing dataframe code
+
+On Polars 1.44.2, install with `python -m pip install '.[polars-engine]'` and
+select the engine once before collecting normal lazy queries:
+
+```python
+import polars as pl
+from metal_arrow.polars import MetalEngine
+
+engine = MetalEngine()
+pl.Config.set_engine_affinity(engine)
+result = query.collect()
+print(engine.last_execution)
+```
+
+The first accelerated plan filters an in-memory fact table, left joins a
+unique-key dimension, aggregates counts and sums, and sorts by the group key.
+On a 40-core M4 Max with 16,777,216 fact rows already in memory, MetalEngine
+beat stock Polars 1.44.2 in every timed pair. Each speedup below is the median
+of five paired measurements. [Benchmark results and GPU dispatch counts](bench/results/polars-engine/README.md)
+
+| M4 Max run | First use | Repeat after one warm-up |
+| --- | ---: | ---: |
+| Original qualification | **2.07×** | **7.33×** |
+| Rebuilt from the engine commit | **2.05×** | **8.08×** |
+
+Polars handles other plans and machines without an available Metal device.
+The [engine guide](docs/polars-engine.md) includes a runnable query and
+per-query activation. For pandas, call `metal_arrow.pandas.enable()` to route
+eligible Arrow-backed operations in ordinary pandas code. [pandas coverage](#transparent-pandas-acceleration-experimental)
 
 ## Build and test the native foundation
 
