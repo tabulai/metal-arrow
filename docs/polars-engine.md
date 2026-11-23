@@ -86,8 +86,13 @@ application, include input preparation, `collect()`, and any output conversion
 it requires. This opt-in engine has no minimum row count, so GPU setup can
 cost more than a small query saves. On the M4 Max with 16M fact rows, the
 paired speedups over stock Polars were 1.02× on first use and 4.93× after
-one warm-up for revenue alone. With order count included they were 1.03×
-and 5.02×. [Timings and reproduction commands](../bench/results/polars-engine/README.md)
+one warm-up on the same frames for revenue alone. With order count included
+they were 1.03× and 5.02×. [Timings and reproduction commands](../bench/results/polars-engine/README.md)
+
+For applications that load new data for each query, a separate M4 Max
+sweep warmed the engine on different fact and dimension frames. Both queries
+consistently favored Metal at 262,144 rows on fresh repeats. First use
+crossed over around 16 million rows. [Per-query crossover sizes and win counts](../bench/results/polars-engine/revenue-size-sweep.md)
 
 Run the local engine comparisons from the checkout with Polars 1.44.2 installed.
 

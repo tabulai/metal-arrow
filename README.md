@@ -55,11 +55,17 @@ Polars 1.44.2 on first use and about five times faster after one warm-up.
 Each speedup is the median of five paired comparisons against the same
 query on stock Polars. [Benchmark results and GPU dispatch counts](bench/results/polars-engine/README.md)
 
-| Aggregates by region | First use | Repeat after one warm-up |
+| Aggregates by region | First use | Repeat on the same frames |
 | --- | ---: | ---: |
 | Revenue | **1.02×** | **4.93×** |
 | Order count and revenue | **1.03×** | **5.02×** |
 | Row count, non-null amount count and revenue (PR #31) | 1.50× | 7.43× |
+
+Across input sizes on the M4 Max, first use began to favor Metal at
+15,728,640 fact rows for revenue alone and 16,777,216 with order count.
+After warming the engine on different frames, the first median wins came
+at 65,536 and 98,304 rows, respectively. By 262,144 rows, both queries
+won all 12 fresh-frame comparisons across two runs. [Size sweep, timings and crossover checks](bench/results/polars-engine/revenue-size-sweep.md)
 
 Polars handles other plans and machines without an available Metal device.
 The engine guide includes a runnable query and shows how to enable Metal for
