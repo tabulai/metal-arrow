@@ -13,6 +13,12 @@ The input-size sweep compares first use and repeats on freshly generated
 fact and dimension frames at 15 sizes from 4,096 to 33,554,432 fact rows.
 [M4 Max crossover results and raw timings](revenue-size-sweep.md)
 
+All of the measurements above use at most 128 regions. With many result
+groups MetalEngine used to be slower than stock Polars. After a change to how
+the fused kernel sizes its hash table and orders its result, it was faster in
+all 20 measured cases, including 3.50× with two million groups at 16,777,216
+rows. [Group-count measurements](group-count.md)
+
 ## Revenue by region with an optional order count
 
 On a 40-core Apple M4 Max, we compared each lazy query with its own stock

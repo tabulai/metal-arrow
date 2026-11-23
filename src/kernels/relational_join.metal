@@ -716,6 +716,16 @@ static inline bool ma_star_select(constant MAFusedStarParams& p, device const MA
     return true;
 }
 
+// One HyperLogLog observation: the top bits pick a register, which keeps the
+// longest run of leading zeros seen in the rest. The sentinel bit bounds it.
+static inline void ma_star_sketch(device atomic_uint* registers, ulong region) {
+    const ulong hash = ma_join_hash64(region);
+    device atomic_uint* cell = registers + uint(hash >> (64u - MA_STAR_SKETCH_BITS));
+    const uint rank = uint(clz((hash << MA_STAR_SKETCH_BITS) | (1ul << (MA_STAR_SKETCH_BITS - 1u)))) + 1u;
+    if (atomic_load_explicit(cell, memory_order_relaxed) < rank)
+        atomic_fetch_max_explicit(cell, rank, memory_order_relaxed);
+}
+
 template<typename Cell>
 static inline void ma_star_add(Cell cell, uint first_inv, uint rows, uint lo, uint hi) {
     atomic_fetch_max_explicit(&cell->first_inv, first_inv, memory_order_relaxed);
@@ -747,7 +757,9 @@ kernel void ma_star_i64_dense(constant MAFusedStarParams& p [[buffer(0)]],
         uint owner;
         if (!ma_star_select(p, fact_keys, amounts, dim_keys, regions, index, uint(row), amount, region, owner)) continue;
         if (owner && region >= MA_GPU_THREADS) {
+            // This pass is discarded. Count what the hash route will have to hold.
             outside = true;
+            ma_star_sketch(retry + 1, region);
             continue;
         }
         const uint slot = owner ? uint(region) : MA_GPU_THREADS;

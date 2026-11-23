@@ -1,9 +1,13 @@
 #include "gpu_internal.hpp"
 #include "../kernels/ma_relational_join.h"
 #include "ma/detail/relational_join.hpp"
+#include "ma/detail/parallel.hpp"
+#include "ma/detail/sort.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -824,6 +828,30 @@ struct StarGroups {
     bool dense = true;
 };
 
+// HyperLogLog estimate of the distinct regions recorded by ma_star_sketch.
+// Its standard error with 1024 registers is about 3%; few regions are counted
+// from the empty registers instead, which is nearly exact. Registers are
+// tallied by rank first to keep the pause between the two GPU passes short:
+// with one ldexp per register the GPU time of the whole call rose by a tenth.
+uint64_t estimate_star_regions(const uint32_t* registers) {
+    constexpr double m = MA_STAR_SKETCH;
+    std::array<uint32_t, 65> ranks{};
+    for (uint32_t index = 0; index < MA_STAR_SKETCH; ++index) ++ranks[std::min<uint32_t>(registers[index], 64)];
+    double inverse = 0;
+    for (int rank = 0; rank <= 64; ++rank) inverse += std::ldexp(static_cast<double>(ranks[rank]), -rank);
+    double estimate = 0.7213 / (1.0 + 1.079 / m) * m * m / inverse;
+    if (estimate <= 2.5 * m && ranks[0]) estimate = m * std::log(m / ranks[0]);
+    // Fewer than 2^32 rows reach the kernel, so no more regions can exist.
+    return static_cast<uint64_t>(std::ceil(std::min(estimate, 4294967296.0)));
+}
+
+// Slots that leave the table at most half full: the estimate with an eighth
+// of headroom for its error, plus every region the dense slots could hold.
+uint64_t star_slots_for(uint64_t rejected_regions) {
+    const uint64_t groups = rejected_regions + rejected_regions / 8 + MA_GPU_THREADS + 16;
+    return std::max<uint64_t>(512, std::bit_ceil(2 * groups));
+}
+
 StarGroups scan_star(ma_context* context, const ChunkedView& fact_keys, const ChunkedView& amount,
                      const ChunkedView& dim_keys, const ChunkedView& region, int64_t threshold) {
     const uint64_t facts = fact_keys.offsets->back(), dims = dim_keys.offsets->back();
@@ -842,10 +870,13 @@ StarGroups scan_star(ma_context* context, const ChunkedView& fact_keys, const Ch
     StarGroups result;
     // Only matched dimension rows can introduce a non-null region.
     const uint64_t maximum = std::bit_ceil(std::min<uint64_t>(2 * std::min(facts, dims), uint64_t{1} << 31));
+    // A table sized from the sketch is at most half full, where probes are
+    // short. The longer limit keeps one unlucky cluster from forcing a retry.
+    uint32_t probe_cap = 64;
     for (;;) {
         result.table = scratch(context, (uint64_t(result.slots) + 1) * sizeof(MAStarSlot), Fill::zero);
-        auto retry = scratch(context, sizeof(uint32_t), Fill::zero);
-        const auto probe_limit = result.slots >= maximum ? result.slots : std::min(result.slots, 64u);
+        auto retry = scratch(context, sizeof(uint32_t) * (result.dense ? 1 + MA_STAR_SKETCH : 1), Fill::zero);
+        const auto probe_limit = result.slots >= maximum ? result.slots : std::min(result.slots, probe_cap);
         const MAFusedStarParams params{lookup, std::bit_cast<uint64_t>(threshold), amount_table.count,
                                        region_table.count, result.slots, probe_limit};
         Batch batch(context);
@@ -859,30 +890,66 @@ StarGroups scan_star(ma_context* context, const ChunkedView& fact_keys, const Ch
         if (!word(retry, context)) break;
         result.table.reset(); // never keep partial sums across a retry
         if (!result.dense && result.slots == maximum) throw Error(MA_ENOTSUP, "fused star hash exceeds Metal slot limit");
-        result.slots = static_cast<uint32_t>(std::min(maximum, result.dense ? uint64_t{512} : uint64_t(result.slots) * 4));
+        if (result.dense) {
+            // The dense pass saw every surviving row. Size the hash table once
+            // from its sketch instead of growing through discarded passes.
+            const auto* registers = reinterpret_cast<const uint32_t*>(read(retry.get(), context).data) + 1;
+            result.slots = static_cast<uint32_t>(std::min(maximum, star_slots_for(estimate_star_regions(registers))));
+            probe_cap = 4096;
+        } else {
+            result.slots = static_cast<uint32_t>(std::min(maximum, uint64_t(result.slots) * 4));
+        }
         result.dense = false;
     }
     return result;
 }
 
+// With millions of groups the host finish was the largest cost of the call,
+// so its scans and gathers run in lanes once they are large enough.
+constexpr uint64_t star_slots_per_lane = uint64_t{1} << 16, star_groups_per_lane = uint64_t{1} << 14;
+
 StarOutput finish_star(ma_context* context, const ChunkedView& region, const ChunkedView& amount,
                        StarGroups groups) {
-    uint64_t count = 0;
     const auto* cells = groups.table
         ? reinterpret_cast<const MAStarSlot*>(read(groups.table.get(), context).data) : nullptr;
-    if (cells)
-        for (uint32_t slot = 0; slot <= groups.slots; ++slot) count += cells[slot].first_inv != 0;
+    // The final slot is the null group shared by unmatched rows and null regions.
+    const uint64_t slots = cells ? uint64_t(groups.slots) + 1 : 0;
+    const unsigned lanes = parallel::choose_lanes(slots, star_slots_per_lane);
+    const auto lane_begin = [&](unsigned lane) { return slots * lane / lanes; };
+    std::array<uint64_t, parallel::max_lanes + 1> lane_groups{}; // populated slots before each lane
+    if (slots) {
+        parallel::run_lanes(lanes, [&](unsigned lane) {
+            uint64_t populated = 0;
+            for (uint64_t slot = lane_begin(lane), end = lane_begin(lane + 1); slot < end; ++slot)
+                populated += cells[slot].first_inv != 0;
+            lane_groups[lane + 1] = populated;
+        });
+        for (unsigned lane = 0; lane < lanes; ++lane) lane_groups[lane + 1] += lane_groups[lane];
+    }
+    const uint64_t count = lane_groups[lanes];
     const bool has_null = cells && cells[groups.slots].first_inv;
     BufferPtr key_data, count_data, sum_data, valid_bits;
     if (count) {
-        // Inverted first positions put all populated slots in first-surviving-row order.
-        Scratch<uint32_t> order(context, count);
-        uint64_t next = 0;
-        for (uint32_t slot = 0; slot <= groups.slots; ++slot)
-            if (cells[slot].first_inv) order[next++] = slot;
-        std::sort(order.data(), order.data() + count, [cells](uint32_t a, uint32_t b) {
-            return cells[a].first_inv > cells[b].first_inv;
+        // Order populated slots by their first surviving fact row. Each row
+        // belongs to one group, so the keys are distinct and an ascending radix
+        // sort is exactly first-surviving-row order.
+        UninitializedScratch<uint32_t> first_rows(context, count), order(context, count);
+        parallel::run_lanes(lanes, [&](unsigned lane) {
+            uint64_t next = lane_groups[lane];
+            for (uint64_t slot = lane_begin(lane), end = lane_begin(lane + 1); slot < end; ++slot) {
+                const uint32_t first_inv = cells[slot].first_inv;
+                if (!first_inv) continue;
+                first_rows[next] = ~first_inv;
+                order[next++] = static_cast<uint32_t>(slot);
+            }
         });
+        if (count > 1) {
+            UninitializedScratch<uint32_t> row_scratch(context, count), order_scratch(context, count);
+            cpu::radix_sort(reinterpret_cast<uint8_t*>(first_rows.data()),
+                            reinterpret_cast<uint8_t*>(row_scratch.data()), sizeof(uint32_t), sizeof(uint32_t),
+                            reinterpret_cast<uint8_t*>(order.data()),
+                            reinterpret_cast<uint8_t*>(order_scratch.data()), sizeof(uint32_t), count);
+        }
         const uint64_t bytes = count * sizeof(int64_t), count_bytes = count * sizeof(uint32_t);
         const uint64_t bitmap_bytes = has_null ? cpu::bitmap_bytes(count) : 0;
         uint64_t capacity = 2 * padded_capacity(bytes, context) + padded_capacity(count_bytes, context);
@@ -896,24 +963,28 @@ StarOutput finish_star(ma_context* context, const ChunkedView& region, const Chu
         auto* counts = reinterpret_cast<uint32_t*>(mutable_data(count_data.get()));
         auto* sums = reinterpret_cast<uint64_t*>(mutable_data(sum_data.get()));
         auto* bitmap = has_null ? mutable_data(valid_bits.get()) : nullptr;
-        const auto region_rows = rows_of(region);
-        Cursor cursor(context, region_rows);
-        for (uint64_t row = 0; row < count; ++row) {
-            const auto slot = order[row];
-            const auto& cell = cells[slot];
-            if (slot == groups.slots) {
-                keys[row] = 0;
-            } else {
-                if (groups.dense) keys[row] = slot;
-                else {
-                    const auto witness = cursor.at(cell.owner - 1);
-                    keys[row] = signed_value(witness.values + 8 * witness.row, 8);
+        // Host pointers are resolved here so the lanes never call read(). Lane
+        // boundaries fall on 64 groups, so no two lanes share a bitmap byte.
+        std::optional<ResolvedRows> regions;
+        if (!groups.dense) regions.emplace(context, rows_of(region));
+        parallel::parallel_ranges(count, star_groups_per_lane, 64, [&](unsigned, uint64_t begin, uint64_t end) {
+            for (uint64_t row = begin; row < end; ++row) {
+                const auto slot = order[row];
+                const auto& cell = cells[slot];
+                if (slot == groups.slots) {
+                    keys[row] = 0;
+                } else {
+                    if (groups.dense) keys[row] = slot;
+                    else {
+                        const auto witness = regions->at(cell.owner - 1);
+                        keys[row] = signed_value(witness.values + 8 * witness.row, 8);
+                    }
+                    if (bitmap) cpu::set_bit(bitmap, row);
                 }
-                if (bitmap) cpu::set_bit(bitmap, row);
+                counts[row] = cell.rows;
+                sums[row] = (uint64_t(cell.hi) << 32) | cell.lo;
             }
-            counts[row] = cell.rows;
-            sums[row] = (uint64_t(cell.hi) << 32) | cell.lo;
-        }
+        });
     }
     auto key_schema = region.schema;
     if (has_null && !(key_schema->flags & ARROW_FLAG_NULLABLE)) {
