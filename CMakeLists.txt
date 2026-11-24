@@ -29,7 +29,9 @@ endif()
 add_library(macore SHARED src/runtime/storage.cpp src/runtime/policy.cpp
   src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
   src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
-  src/column/selection.cpp src/column/predicate.cpp src/column/project.cpp src/column/top_k.cpp
+  src/column/selection.cpp src/column/predicate.cpp src/column/host_scan.cpp src/column/host_rank.cpp
+  src/column/project.cpp
+  src/column/top_k.cpp
   src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
   src/cpu/segment_stats.cpp
   src/column/encode.cpp src/column/relational_join.cpp src/column/relational_group.cpp)
@@ -222,6 +224,11 @@ foreach(name IN ITEMS arrow_schema arrow_column arrow_stream arrow_selection arr
   endif()
 endforeach()
 ma_add_gpu_test(construction ma_construction_test PLAIN METAL VALIDATED METAL_ARG --metal)
+# Fused ingestion (ADR 0022): host routes on CPU storage and, with --metal, on Metal
+# storage, where the rank route also sorts on the GPU.
+add_executable(ma_host_routes_test tests/native/host_routes_test.cpp)
+target_link_libraries(ma_host_routes_test PRIVATE macore Threads::Threads)
+ma_add_gpu_test(host_routes ma_host_routes_test PLAIN POISONED METAL VALIDATED METAL_ARG --metal)
 add_executable(ma_metal_cache_policy_test tests/native/metal_cache_policy_test.cpp)
 target_include_directories(ma_metal_cache_policy_test PRIVATE src/runtime)
 target_link_libraries(ma_metal_cache_policy_test PRIVATE macore)

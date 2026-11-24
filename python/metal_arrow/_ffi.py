@@ -24,6 +24,8 @@ COPY_AUTO, COPY_NEVER, COPY_ALWAYS = 0, 1, 2  # ma_copy_policy
 SEGMENT_SUM, SEGMENT_MIN, SEGMENT_MAX = 0, 1, 2  # ma_segment_op
 COMPARE_EQ, COMPARE_NE, COMPARE_LT, COMPARE_LE, COMPARE_GT, COMPARE_GE = range(6)  # ma_compare_op
 OVERFLOW_CHECKED, OVERFLOW_WRAP = 0, 1        # ma_overflow_mode
+HOST_SIGNED, HOST_UNSIGNED, HOST_FLOAT = 0, 1, 2  # ma_host_class
+RANK_AVERAGE, RANK_MIN, RANK_MAX, RANK_DENSE, RANK_ORDINAL = range(5)  # ma_rank_method
 NULL_KEYS_MATCH, NULL_KEYS_NEVER = 0, 1       # ma_null_keys
 VALUE_INT32, VALUE_INT64, VALUE_UINT32, VALUE_UINT64, VALUE_FLOAT32, VALUE_FLOAT64 = 1, 2, 3, 4, 5, 6  # ma_value_type
 FACTORIZE_FIRST, FACTORIZE_SORTED = 0, 1      # ma_factorize_order
@@ -125,6 +127,22 @@ class SortKey(c.Structure):
 class PredicateOptions(c.Structure):  # ma_predicate_options, ma_arrow.h
     _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("op", c.c_uint32),
                 ("flags", c.c_uint32), ("scalar_bits", c.c_uint64), ("reserved", c.c_uint64 * 2)]
+
+
+class HostView(c.Structure):  # ma_host_view, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("values", c.c_void_p),
+                ("validity", c.c_void_p), ("validity_bit_offset", c.c_uint64), ("length", c.c_uint64),
+                ("byte_width", c.c_uint32), ("value_class", c.c_uint32), ("reserved", c.c_uint64)]
+
+
+class HostScanOptions(c.Structure):  # ma_host_scan_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("overflow", c.c_uint32),
+                ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
+
+
+class HostRankOptions(c.Structure):  # ma_host_rank_options, ma_arrow.h
+    _fields_ = [("struct_size", c.c_uint32), ("abi_version", c.c_uint32), ("method", c.c_uint32),
+                ("flags", c.c_uint32), ("reserved", c.c_uint64 * 2)]
 
 
 class ExprNode(c.Structure):  # ma_expr_node, ma_arrow.h
@@ -415,6 +433,15 @@ def load(path=None):
                                    c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int,
                                    p(ArrowSchema), p(v), c.c_int64, p(c.c_int64)],
     }
+    if hasattr(lib, "ma_host_count_where"):  # fused ingestion (ADR 0022)
+        signatures.update({
+            "ma_host_count_where": [v, p(HostView), p(PredicateOptions), c.c_int, p(c.c_uint64)],
+            "ma_host_select_where": [v, p(HostView), p(HostView), p(HostView), p(PredicateOptions), c.c_int, p(v)],
+            "ma_host_filter_where": [v, p(HostView), p(HostView), c.c_uint64, p(PredicateOptions), c.c_int, p(v),
+                                     p(c.c_uint64)],
+            "ma_host_cum_sum": [v, p(HostView), p(HostScanOptions), c.c_int, p(v)],
+            "ma_host_rank": [v, p(HostView), p(HostRankOptions), c.c_int, p(v)],
+        })
     if hasattr(lib, "ma_chunked_fused_star_i64"):
         signatures["ma_chunked_fused_star_i64"] = [v, v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
     for name, arguments in signatures.items():

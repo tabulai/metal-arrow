@@ -475,6 +475,54 @@ back. One-shot operations snapshot the foreign buffers they read because
 Polars can share mutable NumPy memory. Polars handles scalar mask broadcasts
 for materializing filters.
 
+### Host routes: `cum_sum`, `rank` and faster `where`
+
+With `execution="cpu"` or `"auto"`, `count_where`, `filter_where` and a
+`project` of `if_else(column <cmp> integer, column, column)` compute straight
+from the Polars buffers instead of snapshotting them first
+([ADR 0022](docs/adr/0022-fused-ingestion-host-routes.md)). They apply when
+every column involved is a single chunk of a fixed-width type without nulls;
+the count and the filter also take a nullable key. Other inputs use the
+snapshot route as before, and `execution="gpu"` always does.
+
+```python
+import metal_arrow as ma
+
+rows = mapl.count_where(frame, "a", ">", 1, execution="auto")
+kept = mapl.filter_where(frame, "a", ">", 1, execution="auto")
+picked = mapl.project(frame, out=ma.if_else(ma.col("a") > 1, ma.col("b"), ma.col("c")), execution="auto")
+running = mapl.cum_sum(frame["a"])          # Int32, Int64, UInt32 or UInt64 without nulls
+ranks = mapl.rank(frame["a"], "dense")      # average, min, max, dense or ordinal
+```
+
+`cum_sum` returns the running sums of a 32- or 64-bit integer Series in its
+own dtype, wrapping on overflow as Polars does. `rank` returns what
+`Series.rank` returns for an integer Series without nulls, ascending. It counts
+keys that span at most 65,536 values and sorts other keys in buckets that fit
+a core's cache, both on the CPU; `execution="gpu"` sorts on the GPU instead.
+Both are also `s.ma` methods.
+
+On the M4 Max at 16,777,216 rows, back to back, with the route each one
+replaces:
+
+| Call | Before | Host route | Polars |
+|---|---:|---:|---:|
+| `cum_sum` of a UInt64 column | 5.72 ms | 1.60 ms | 46.6 ms |
+| `count_where`, half the rows matching | 1.95 ms | 0.62 ms | 1.61 ms |
+| `filter_where`, one Int64 column | 3.88 ms | 1.51 ms | 7.58 ms |
+| `filter_where`, four Int64 columns | 8.20 ms | 4.10 ms | 8.92 ms |
+| `if_else` select | 8.04 ms | 2.07 ms | 11.1 ms |
+| `rank("average")`, distinct 64-bit keys | 50.5 ms | 11.1 ms | 241 ms |
+| `rank("average")`, 1,000 distinct values | 24.1 ms | 4.64 ms | 243 ms |
+
+Rank had no native route before; its earlier figure composes one from the raw
+GPU primitives. Of the 55 cases measured, 50 run at least twice as fast back to
+back and 51 after main-thread work. Back to back the others are the filters at
+this size that keep half or nearly all of the rows (1.4 to 1.9 times, at the
+machine's memory bandwidth) and the ordinal rank of 1,048,576 distinct keys
+(1.8 times).
+[Every size, method and the idle-GPU regime](bench/results/polars-poc/m4-max-2026-11-24-host-routes.md)
+
 ```sh
 PYTHONPATH=python python3 -B -m unittest discover -s tests/polars -v
 PYTHONPATH=python python3 -B -m bench.polars_poc.selection --rows 1M,4M,16M --repeat 7
@@ -483,6 +531,7 @@ PYTHONPATH=python python3 -B -m bench.polars_poc.filter_count --rows 1M,4M,16M -
 PYTHONPATH=python python3 -B -m bench.polars_poc.count_where --rows 1M,4M,16M --density 0.5 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --rows 1M,4M,16M --predicates 1,2,3,4,5,6,7,8,10,12,16,24,32,48,64 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --repeat 15
+PYTHONPATH=python python3 -B -m bench.polars_poc.host_routes --family cum_sum,where,rank
 ```
 
 For separate scalar calls on the same 16.8M-row key, the initial snapshot took about

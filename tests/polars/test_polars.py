@@ -326,8 +326,11 @@ class PolarsSelectionTest(unittest.TestCase):
                 with (patch.object(self.context, "import_chunked", wraps=self.context.import_chunked) as imports,
                       patch.object(self.context, "export_chunked", wraps=self.context.export_chunked) as exports):
                     self.assertEqual(mp.count_where(frame, "key", ">", 2, execution=route), expected)
-                imports.assert_called_once()
-                self.assertEqual(imports.call_args.args[0].type, pa.int64())
+                if route == "cpu" and hasattr(self.context.lib, "ma_host_count_where"):
+                    imports.assert_not_called()  # the host route reads the key in place (ADR 0022)
+                else:
+                    imports.assert_called_once()
+                    self.assertEqual(imports.call_args.args[0].type, pa.int64())
                 exports.assert_not_called()
 
     def test_prepared_count_snapshots_only_key_once(self):

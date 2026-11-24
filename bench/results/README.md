@@ -1,5 +1,19 @@
 # Recorded evidence
 
+The host routes compute `cum_sum`, the integer `where` operations and `rank`
+straight from Polars buffers. Against the routes they replace, back to back at
+16,777,216 rows on the M4 Max, `cum_sum` went from 5.72 ms to 1.60 ms,
+`count_where` from 1.95 ms to 0.62 ms, a one-column filter from 3.88 ms to
+1.51 ms and an `if_else` select from 8.04 ms to 2.07 ms. The average rank of
+distinct 64-bit keys went from 50.5 ms to 11.1 ms, and of keys with 1,000
+distinct values from 24.1 ms to 4.64 ms. Of 55 measured cases, 50 reached
+twice the speed back to back and 51 after main-thread work. Those that did not
+back to back are the filters at that size that keep half or nearly all of the
+rows (1.4 to 1.9 times) and the ordinal rank of 1,048,576 distinct keys
+(1.8 times).
+[Host-route results](polars-poc/m4-max-2026-11-24-host-routes.md)
+
+The record below predates the host routes.
 On the M4 Max at 16,777,216 rows, Polars' `cum_sum` took 45.7 ms on a UInt64
 column. The native prefix-sum scan returned the same sums in 5.8 ms from a
 Polars Series to a Polars Series (7.8 times as fast), and in 1.8 to 4.0 ms on

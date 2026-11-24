@@ -254,6 +254,88 @@ ma_status ma_table_filter_where(ma_context*, const ma_table*, int64_t column,
  * The forced GPU route supports fewer than 2^32 rows. */
 ma_status ma_chunked_count_where(ma_context*, const ma_chunked_column* key,
                                  const ma_predicate_options*, ma_execution, uint64_t* out);
+
+/* Fused ingestion (ADR 0022): synchronous host routes that compute from
+ * caller memory what the matching route would compute from a fresh snapshot
+ * of the same bytes, without importing one. Every referenced byte must be
+ * readable and stable until the synchronous return, as for
+ * ma_buffer_copy_from_host. Nothing of an input is retained, wrapped or
+ * cached. Outputs are owned buffers of the context, published on success.
+ * values holds length * byte_width bytes (widths 1, 2, 4 and 8; floats 4 and
+ * 8). validity, when not NULL, is an LSB-first bitmap whose bit
+ * validity_bit_offset belongs to row zero. These routes run on the host:
+ * MA_EXECUTION_GPU returns MA_ENOTSUP, CPU and AUTO run them. */
+typedef enum ma_host_class { MA_HOST_SIGNED = 0, MA_HOST_UNSIGNED = 1, MA_HOST_FLOAT = 2 } ma_host_class;
+typedef struct ma_host_view {
+    uint32_t struct_size;
+    uint32_t abi_version;         /* MA_ARROW_ABI_VERSION */
+    const void* values;
+    const void* validity;
+    uint64_t validity_bit_offset;
+    uint64_t length;              /* rows */
+    uint32_t byte_width;
+    uint32_t value_class;         /* ma_host_class */
+    uint64_t reserved;            /* zero */
+} ma_host_view;
+/* Count the valid key rows that satisfy an integer comparison: the operators,
+ * scalar rule and result of ma_chunked_count_where. The key is read once. */
+ma_status ma_host_count_where(ma_context*, const ma_host_view* key, const ma_predicate_options*,
+                              ma_execution, uint64_t* out);
+/* out[i] = when_true[i] where key[i] satisfies the comparison, else
+ * when_false[i], with exact bits. The views share one length and the two
+ * value views one width; out holds length * width bytes. No view may carry
+ * validity (MA_ENOTSUP). Each input is read once. */
+ma_status ma_host_select_where(ma_context*, const ma_host_view* key, const ma_host_view* when_true,
+                               const ma_host_view* when_false, const ma_predicate_options*,
+                               ma_execution, ma_buffer** out);
+/* The rows whose key is valid and satisfies the comparison, from each of
+ * num_columns columns of the key's length, in input order with exact bits.
+ * out_columns receives num_columns buffers of *out_rows * width bytes and is
+ * unchanged on failure. Columns may not carry validity (MA_ENOTSUP); the key
+ * may. The comparison reads the key once. Columns are read once as payload,
+ * so a key that is also listed as a column is read twice. Scratch is one bit
+ * per row. */
+ma_status ma_host_filter_where(ma_context*, const ma_host_view* key, const ma_host_view* columns,
+                               uint64_t num_columns, const ma_predicate_options*, ma_execution,
+                               ma_buffer** out_columns, uint64_t* out_rows);
+/* Inclusive running sums of 4- or 8-byte integers in their own width, without
+ * validity. The input is read twice: once for the totals of its pieces and
+ * once for the sums. */
+typedef struct ma_host_scan_options {
+    uint32_t struct_size;
+    uint32_t abi_version;   /* MA_ARROW_ABI_VERSION */
+    uint32_t overflow;      /* ma_overflow_mode; MA_OVERFLOW_WRAP only */
+    uint32_t flags;         /* zero */
+    uint64_t reserved[2];   /* zero */
+} ma_host_scan_options;
+ma_status ma_host_cum_sum(ma_context*, const ma_host_view* values, const ma_host_scan_options*,
+                          ma_execution, ma_buffer** out);
+/* Ascending ranks of integer keys without validity, as Polars' Series.rank
+ * assigns them. MIN, MAX, DENSE and ORDINAL give length uint32 values and
+ * AVERAGE length float64 values. Equal keys share a rank except under
+ * ORDINAL, which ranks them in row order. length must be below 2^32 - 1.
+ * Keys spanning at most 65536 values are counted on the host. Other keys are
+ * sorted. Under AUTO and CPU the host sorts them itself, in buckets that fit
+ * a core's cache. Keys spread too unevenly for that, and all keys under
+ * MA_EXECUTION_GPU, are sorted with ma_cpu_sort_pairs,
+ * ma_cpu_invert_permutation and ma_cpu_gather: on the GPU under GPU, and
+ * under AUTO in a Metal-storage context (falling back to the CPU on
+ * MA_ENOTSUP), and on the CPU otherwise. The keys are read up to four times
+ * and the keys of rows that tie on their leading bits once more; a caller
+ * that writes to them meanwhile may get MA_EINVAL. Scratch is charged while
+ * the call runs. */
+typedef enum ma_rank_method {
+    MA_RANK_AVERAGE = 0, MA_RANK_MIN = 1, MA_RANK_MAX = 2, MA_RANK_DENSE = 3, MA_RANK_ORDINAL = 4
+} ma_rank_method;
+typedef struct ma_host_rank_options {
+    uint32_t struct_size;
+    uint32_t abi_version;   /* MA_ARROW_ABI_VERSION */
+    uint32_t method;        /* ma_rank_method */
+    uint32_t flags;         /* zero */
+    uint64_t reserved[2];   /* zero */
+} ma_host_rank_options;
+ma_status ma_host_rank(ma_context*, const ma_host_view* keys, const ma_host_rank_options*,
+                       ma_execution, ma_buffer** out);
 /* Explicitly coalesce every column into one chunk, reporting each copy. */
 ma_status ma_table_combine(ma_context*, const ma_table*, ma_execution, ma_table** out);
 

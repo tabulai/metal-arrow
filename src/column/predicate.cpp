@@ -1,3 +1,4 @@
+#include "host_view.hpp"
 #include "selection_internal.hpp"
 #include "ma/detail/gpu.hpp"
 #include "ma/detail/keys.hpp"
@@ -6,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -322,6 +324,247 @@ template<class T> uint64_t cpu_predicate_count(ma_context* context, const Chunke
     }
 }
 } // namespace
+
+namespace {
+// ---- Fused ingestion (ADR 0022): the same comparisons over caller memory ----
+// The count and the select read every input byte once. The filter writes the
+// comparison's bitmap in a first pass and sizes its outputs from it, so its
+// second pass cannot write more than was counted, whatever the columns hold
+// by then.
+constexpr uint64_t host_block = 4096;  // rows whose 64 mask words stay in L1
+constexpr uint64_t host_piece = 131072; // rows per piece: a multiple of host_block, short enough that
+                                       // no core is left finishing a long piece
+
+using HostView = host::View;
+
+template<class F> void with_host_predicate(const HostView& key, const ma_predicate_options* options, F&& run) {
+    const auto& opts = checked_comparison(options);
+    if (key.value_class == MA_HOST_FLOAT) throw Error(MA_ENOTSUP, "predicate requires an integer key");
+    visit_integer_type(key.width, key.value_class == MA_HOST_SIGNED,
+                       [&](auto zero) { run(opts.op, checked_scalar<decltype(zero)>(opts.scalar_bits)); });
+}
+
+// The comparison results of `rows` (at most host_block) key rows from `row`,
+// one bit each, with invalid rows cleared.
+template<uint32_t Op, class T>
+void host_mask_op(const HostView& key, uint64_t row, uint64_t rows, T scalar, uint64_t* words) noexcept {
+    const uint8_t* values = key.values + row * sizeof(T);
+    uint64_t done = 0;
+    size_t count = 0;
+    for (; done + 64 <= rows; done += 64) words[count++] = compare64<Op, T>(values + done * sizeof(T), scalar);
+    if (done < rows)
+        words[count++] = compare_partial<Op, T>(values + done * sizeof(T), static_cast<unsigned>(rows - done), scalar);
+    if (key.validity)
+        for (size_t word = 0; word < count; ++word)
+            words[word] &= cpu::load_bits(key.validity, key.validity_offset + row + word * 64,
+                                          static_cast<unsigned>(std::min<uint64_t>(64, rows - word * 64)));
+}
+
+template<class T>
+void host_mask(uint32_t op, const HostView& key, uint64_t row, uint64_t rows, T scalar, uint64_t* words) noexcept {
+    switch (op) {
+    case MA_COMPARE_EQ: return host_mask_op<MA_COMPARE_EQ>(key, row, rows, scalar, words);
+    case MA_COMPARE_NE: return host_mask_op<MA_COMPARE_NE>(key, row, rows, scalar, words);
+    case MA_COMPARE_LT: return host_mask_op<MA_COMPARE_LT>(key, row, rows, scalar, words);
+    case MA_COMPARE_LE: return host_mask_op<MA_COMPARE_LE>(key, row, rows, scalar, words);
+    case MA_COMPARE_GT: return host_mask_op<MA_COMPARE_GT>(key, row, rows, scalar, words);
+    default: return host_mask_op<MA_COMPARE_GE>(key, row, rows, scalar, words);
+    }
+}
+
+template<class T> uint64_t host_count(uint32_t op, const HostView& key, T scalar) {
+    std::atomic<uint64_t> total{0};
+    host::for_pieces(key.length, host_piece, [&](uint64_t begin, uint64_t end) {
+        uint64_t words[host_block / 64];
+        uint64_t matched = 0;
+        for (uint64_t row = begin; row < end; row += host_block) {
+            const uint64_t rows = std::min<uint64_t>(host_block, end - row);
+            host_mask(op, key, row, rows, scalar, words);
+            for (uint64_t word = 0; word < (rows + 63) / 64; ++word)
+                matched += static_cast<uint64_t>(std::popcount(words[word]));
+        }
+        total.fetch_add(matched, std::memory_order_relaxed);
+    });
+    return total.load(std::memory_order_relaxed);
+}
+
+// out[r] = bit r of words ? a[r] : b[r] for `rows` values of V's width.
+template<class V>
+void host_blend(const uint64_t* words, uint64_t rows, const uint8_t* a, const uint8_t* b, uint8_t* out) noexcept {
+    for (uint64_t row = 0; row < rows; ++row) {
+        V chosen, other;
+        std::memcpy(&chosen, a + row * sizeof(V), sizeof(V));
+        std::memcpy(&other, b + row * sizeof(V), sizeof(V));
+        if (!((words[row >> 6] >> (row & 63)) & 1)) chosen = other;
+        std::memcpy(out + row * sizeof(V), &chosen, sizeof(V));
+    }
+}
+
+template<class T>
+void host_select(uint32_t op, const HostView& key, T scalar, const HostView& a, const HostView& b, uint8_t* out) {
+    host::for_pieces(key.length, host_piece, [&](uint64_t begin, uint64_t end) {
+        uint64_t words[host_block / 64];
+        for (uint64_t row = begin; row < end; row += host_block) {
+            const uint64_t rows = std::min<uint64_t>(host_block, end - row);
+            host_mask(op, key, row, rows, scalar, words);
+            const uint64_t at = row * a.width;
+            switch (a.width) {
+            case 1: host_blend<uint8_t>(words, rows, a.values + at, b.values + at, out + at); break;
+            case 2: host_blend<uint16_t>(words, rows, a.values + at, b.values + at, out + at); break;
+            case 4: host_blend<uint32_t>(words, rows, a.values + at, b.values + at, out + at); break;
+            default: host_blend<uint64_t>(words, rows, a.values + at, b.values + at, out + at); break;
+            }
+        }
+    });
+}
+
+// Appends the rows of [0, rows) whose mask bit is set to dst and returns how
+// many. `room` is how many values dst may still receive. The dense loop stores
+// up to 64 values ahead of the ones it keeps, so it runs only while that many
+// fit and only on complete words; a trailing partial word has no set bit past
+// `rows`, so its exact loop reads no row beyond the input.
+template<class V>
+uint64_t host_compact(const uint64_t* words, uint64_t rows, const uint8_t* src, uint8_t* dst, uint64_t room) noexcept {
+    uint64_t kept = 0;
+    for (uint64_t first = 0; first < rows; first += 64) {
+        uint64_t bits = words[first >> 6];
+        if (!bits) continue;
+        const uint8_t* values = src + first * sizeof(V);
+        const bool complete = first + 64 <= rows;
+        if (bits == ~uint64_t{0} && complete) {
+            std::memcpy(dst + kept * sizeof(V), values, 64 * sizeof(V));
+            kept += 64;
+        } else if (complete && std::popcount(bits) > 16 && kept + 64 <= room) {
+            for (unsigned row = 0; row < 64; ++row) {
+                V value;
+                std::memcpy(&value, values + row * sizeof(V), sizeof(V));
+                std::memcpy(dst + kept * sizeof(V), &value, sizeof(V));
+                kept += (bits >> row) & 1;
+            }
+        } else {
+            for (; bits; bits &= bits - 1) {
+                V value;
+                std::memcpy(&value, values + static_cast<unsigned>(std::countr_zero(bits)) * sizeof(V), sizeof(V));
+                std::memcpy(dst + kept * sizeof(V), &value, sizeof(V));
+                ++kept;
+            }
+        }
+    }
+    return kept;
+}
+
+uint64_t host_compact_width(uint32_t width, const uint64_t* words, uint64_t rows, const uint8_t* src, uint8_t* dst,
+                            uint64_t room) noexcept {
+    switch (width) {
+    case 1: return host_compact<uint8_t>(words, rows, src, dst, room);
+    case 2: return host_compact<uint16_t>(words, rows, src, dst, room);
+    case 4: return host_compact<uint32_t>(words, rows, src, dst, room);
+    default: return host_compact<uint64_t>(words, rows, src, dst, room);
+    }
+}
+} // namespace
+
+extern "C" ma_status ma_host_count_where(ma_context* context, const ma_host_view* key,
+                                         const ma_predicate_options* options, ma_execution execution, uint64_t* out) {
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "host count_where output pointer is null");
+        host::check_execution(execution);
+        const HostView view = host::checked_view(key);
+        with_host_predicate(view, options, [&](uint32_t op, auto scalar) { *out = host_count(op, view, scalar); });
+    });
+}
+
+extern "C" ma_status ma_host_select_where(ma_context* context, const ma_host_view* key, const ma_host_view* when_true,
+                                          const ma_host_view* when_false, const ma_predicate_options* options,
+                                          ma_execution execution, ma_buffer** out) {
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "host select_where output pointer is null");
+        host::check_execution(execution);
+        const HostView view = host::checked_view(key), a = host::checked_view(when_true), b = host::checked_view(when_false);
+        if (a.length != view.length || b.length != view.length || a.width != b.width)
+            throw Error(MA_EINVAL, "host select_where views must share a length and the values a width");
+        if (view.validity || a.validity || b.validity)
+            throw Error(MA_ENOTSUP, "host select_where does not take validity");
+        with_host_predicate(view, options, [&](uint32_t op, auto scalar) {
+            const uint64_t bytes = cpu::multiply(view.length, a.width, "host select_where output size overflow");
+            auto charge = reserve(context, padded_capacity(bytes, context));
+            auto result = allocate_reserved(context, charge, bytes, Fill::unfilled);
+            if (bytes) host_select(op, view, scalar, a, b, mutable_data(result.get()));
+            *out = result.release();
+        });
+    });
+}
+
+extern "C" ma_status ma_host_filter_where(ma_context* context, const ma_host_view* key, const ma_host_view* columns,
+                                          uint64_t num_columns, const ma_predicate_options* options,
+                                          ma_execution execution, ma_buffer** out_columns, uint64_t* out_rows) {
+    return api(context, [&] {
+        if (!out_columns || !out_rows) throw Error(MA_EINVAL, "host filter_where output pointer is null");
+        host::check_execution(execution);
+        const HostView view = host::checked_view(key);
+        if (!num_columns || num_columns > 4096) throw Error(MA_EINVAL, "host filter_where takes 1 to 4096 columns");
+        if (!columns) throw Error(MA_EINVAL, "host filter_where columns are missing");
+        std::vector<HostView> payload;
+        payload.reserve(static_cast<size_t>(num_columns));
+        for (uint64_t index = 0; index < num_columns; ++index) {
+            payload.push_back(host::checked_view(columns + index));
+            if (payload.back().length != view.length)
+                throw Error(MA_EINVAL, "host filter_where columns must have the key's length");
+            if (payload.back().validity) throw Error(MA_ENOTSUP, "host filter_where columns do not take validity");
+        }
+        with_host_predicate(view, options, [&](uint32_t op, auto scalar) {
+            // One bit per row, written a lane at a time on 64-row boundaries.
+            const uint64_t mask_bytes = cpu::multiply((view.length + 63) / 64, sizeof(uint64_t),
+                                                      "host filter_where scratch size overflow");
+            auto mask_charge = reserve(context, padded_capacity(mask_bytes, context));
+            auto mask = allocate_reserved(context, mask_charge, mask_bytes, Fill::unfilled);
+            auto* words = mask_bytes ? reinterpret_cast<uint64_t*>(mutable_data(mask.get())) : nullptr;
+            host::Bounds bounds;
+            const unsigned pieces = host::split(view.length, host_piece, host_block, bounds);
+            std::array<uint64_t, parallel::max_lanes> kept{}, firsts{};
+            parallel::run_lanes(pieces, [&](unsigned piece) {
+                uint64_t matched = 0;
+                for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; row += host_block) {
+                    const uint64_t rows = std::min<uint64_t>(host_block, bounds[piece + 1] - row);
+                    host_mask(op, view, row, rows, scalar, words + row / 64);
+                    for (uint64_t word = 0; word < (rows + 63) / 64; ++word)
+                        matched += static_cast<uint64_t>(std::popcount(words[row / 64 + word]));
+                }
+                kept[piece] = matched;
+            });
+            uint64_t total = 0;
+            for (unsigned piece = 0; piece < pieces; ++piece) {
+                firsts[piece] = total;
+                total += kept[piece];
+            }
+            uint64_t capacity = 0;
+            for (const auto& column : payload)
+                capacity = cpu::add(capacity, padded_capacity(cpu::multiply(total, column.width,
+                                                                            "host filter_where output size overflow"),
+                                                              context),
+                                    "host filter_where output size overflow");
+            auto charge = reserve(context, capacity);
+            std::vector<BufferPtr> results;
+            results.reserve(payload.size());
+            for (const auto& column : payload)
+                results.push_back(allocate_reserved(context, charge, total * column.width, Fill::unfilled));
+            if (total)
+                parallel::run_lanes(pieces, [&](unsigned piece) {
+                    const uint64_t begin = bounds[piece], rows = bounds[piece + 1] - begin;
+                    if (!kept[piece]) return;
+                    for (size_t index = 0; index < payload.size(); ++index) {
+                        const auto& column = payload[index];
+                        const uint64_t written = host_compact_width(
+                            column.width, words + begin / 64, rows, column.values + begin * column.width,
+                            mutable_data(results[index].get()) + firsts[piece] * column.width, kept[piece]);
+                        if (written != kept[piece]) throw Error(MA_EBACKEND, "host filter_where piece count changed");
+                    }
+                });
+            for (size_t index = 0; index < results.size(); ++index) out_columns[index] = results[index].release();
+            *out_rows = total;
+        });
+    });
+}
 
 extern "C" ma_status ma_table_filter_where(ma_context* context, const ma_table* table, int64_t column,
                                 const ma_predicate_options* options, ma_execution execution, ma_table** out) {
