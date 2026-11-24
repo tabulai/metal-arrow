@@ -1,5 +1,14 @@
 # Recorded evidence
 
+On the M4 Max at 16,777,216 rows, Polars' `cum_sum` took 45.7 ms on a UInt64
+column. The native prefix-sum scan returned the same sums in 5.8 ms from a
+Polars Series to a Polars Series (7.8 times as fast), and in 1.8 to 4.0 ms on
+its own with the data already in native buffers. After 200 ms of main-thread
+work the Series-to-Series gain was 5.9 times, and at 262,144 rows the GPU
+route was slower than Polars. Neither the Polars engine nor pandas accelerator
+mode routes `cum_sum`, so this measures the primitive and not unchanged code.
+[Polars `cum_sum` results](polars-poc/m4-max-2026-11-24-cum-sum.md)
+
 In pandas accelerator mode on the M4 Max, a 16,777,216-row default frame
 sorts 15 to 68 times faster, merges with a lookup table 5.5 to 14 times faster
 and counts its groups 8.9 times faster. A group-by with a sum and a mean runs
