@@ -5,16 +5,28 @@ from collections import Counter, defaultdict
 
 from .. import _ffi as f
 
-OPERATIONS = ("take", "filter", "argsort", "lexsort")
+# take, filter, argsort and lexsort act on pd.ArrowDtype columns. numpy_argsort
+# and numpy_lexsort are the same sorts on pandas' default NumPy-backed columns,
+# kept apart because pandas' own path there is slower and crosses over earlier.
+OPERATIONS = ("take", "filter", "argsort", "lexsort", "numpy_argsort", "numpy_lexsort")
+# Operations only accelerator mode installs, through pandas' private internals
+# (ADR 0012). numpy_take counts gathered elements, not rows, and numpy_join
+# the rows of both sides.
+ACCELERATOR_OPERATIONS = ("numpy_take", "numpy_join", "numpy_factorize")
 
-# Conservative row-count thresholds below which the original PyArrow path is
-# faster once conversion is included. bench/pandas_dropin/sweep.py measures
-# replacements; MA_PANDAS_MIN_ROWS overrides every operation.
+# Conservative row-count thresholds below which the original pandas or PyArrow
+# path is faster once conversion is included. bench/pandas_dropin/sweep.py
+# measures replacements; MA_PANDAS_MIN_ROWS overrides every operation.
 DEFAULT_MIN_ROWS = {
     "take": 1 << 18,
     "filter": 1 << 18,
     "argsort": 1 << 15,
     "lexsort": 1 << 15,
+    "numpy_argsort": 1 << 17,
+    "numpy_lexsort": 1 << 16,
+    "numpy_take": 1 << 19,
+    "numpy_join": 1 << 20,
+    "numpy_factorize": 1 << 19,
 }
 
 
@@ -52,22 +64,25 @@ class Config:
         measured = {} if override else _measured_min_rows(self.chip)
         self.min_rows = {op: int(override) if override else measured.get(op, rows)
                          for op, rows in DEFAULT_MIN_ROWS.items()}
-        self.operations = set(OPERATIONS)
+        self.operations = set(OPERATIONS) | set(ACCELERATOR_OPERATIONS)
 
 
 config = Config()
 _counts = defaultdict(Counter)       # op -> {"native": n, "fallback": n}
 _reasons = Counter()                 # (op, reason) -> n
+_seconds = defaultdict(Counter)      # op -> {"native": s, "fallback": s}
 _stats_lock = threading.Lock()
 
 
-def record(op, outcome, reason=None, *, gpu_dispatches=0):
+def record(op, outcome, reason=None, *, gpu_dispatches=0, seconds=0.0):
     with _stats_lock:
         _counts[op][outcome] += 1
         if gpu_dispatches:
             _counts[op]["gpu_dispatches"] += gpu_dispatches
         if reason:
             _reasons[(op, reason)] += 1
+        if seconds:
+            _seconds[op][outcome] += seconds
 
 
 def snapshot():
@@ -76,10 +91,17 @@ def snapshot():
                 {f"{op}: {reason}": n for (op, reason), n in _reasons.items()})
 
 
+def seconds():
+    """Wall time spent inside routed calls: op -> {"native": s, "fallback": s}."""
+    with _stats_lock:
+        return {op: dict(counter) for op, counter in _seconds.items()}
+
+
 def reset():
     with _stats_lock:
         _counts.clear()
         _reasons.clear()
+        _seconds.clear()
 
 
 _local = threading.local()

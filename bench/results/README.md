@@ -1,5 +1,10 @@
 # Recorded evidence
 
+In pandas accelerator mode on the M4 Max, a 16,777,216-row default frame
+sorts 15 to 68 times faster, merges with a lookup table 5.5 to 14 times faster
+and counts its groups 8.9 times faster. A group-by with a sum and a mean runs
+2.0 times faster, and one on two keys is unchanged. [Default-frame results](pandas-accelerator/README.md)
+
 The Polars engine qualification measures first use and repeat collection for a
 16M-row star query on the M4 Max. It records native GPU dispatches and verifies
 every result against an independent reference. [Polars engine results](polars-engine/README.md)

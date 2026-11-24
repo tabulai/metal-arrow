@@ -1,0 +1,1962 @@
+{
+ "commit": "c5c82740a21974f64292f4484c3aa09dc98d28d9",
+ "modified": true,
+ "machine": "arm64",
+ "macos": "26.6.2",
+ "python": "3.13.3",
+ "pandas": "3.0.5",
+ "numpy": "2.5.2",
+ "min_rows": {
+  "take": 2097152,
+  "filter": 4611686018427387904,
+  "argsort": 4194304,
+  "lexsort": 262144,
+  "numpy_argsort": 131072,
+  "numpy_lexsort": 65536,
+  "numpy_take": 524288,
+  "numpy_join": 1048576,
+  "numpy_factorize": 524288
+ },
+ "rounds": 5,
+ "seed": 20261123,
+ "results": [
+  {
+   "case": "sort_values, one int key",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 3.474,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 1.97,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     66.11870881170034,
+     66.41495879739523,
+     67.44741695001721,
+     65.98674971610308,
+     65.33624976873398
+    ],
+    "accelerator": [
+     7.709084078669548,
+     7.329416926950216,
+     6.577125284820795,
+     6.89895823597908,
+     6.739665754139423
+    ]
+   },
+   "median_ms": {
+    "pandas": 66.119,
+    "accelerator": 6.899
+   }
+  },
+  {
+   "case": "sort_values, one float key",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 4.798,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 1.977,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     78.832124825567,
+     79.92795808240771,
+     80.16566699370742,
+     79.35912488028407,
+     80.02599980682135
+    ],
+    "accelerator": [
+     8.176667150110006,
+     8.85862484574318,
+     8.754790760576725,
+     8.117209188640118,
+     8.602333255112171
+    ]
+   },
+   "median_ms": {
+    "pandas": 79.928,
+    "accelerator": 8.602
+   }
+  },
+  {
+   "case": "sort_values, date key descending",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 3.782,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 1.941,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     47.66195826232433,
+     46.864500269293785,
+     47.526624985039234,
+     47.231124714016914,
+     47.33820911496878
+    ],
+    "accelerator": [
+     7.677209097892046,
+     7.377957925200462,
+     7.784707937389612,
+     7.488333620131016,
+     7.523166015744209
+    ]
+   },
+   "median_ms": {
+    "pandas": 47.338,
+    "accelerator": 7.523
+   }
+  },
+  {
+   "case": "sort_values, two keys",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 5,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 6.715,
+    "numpy_take": 1.968,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     233.90366695821285,
+     234.11887511610985,
+     235.10262509807944,
+     238.517832942307,
+     235.14254204928875
+    ],
+    "accelerator": [
+     10.30545774847269,
+     10.702915955334902,
+     10.993625037372112,
+     10.628874879330397,
+     10.241958312690258
+    ]
+   },
+   "median_ms": {
+    "pandas": 235.103,
+    "accelerator": 10.629
+   }
+  },
+  {
+   "case": "sort_values, three keys",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 5,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 7.972,
+    "numpy_take": 2.01,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     117.45541682466865,
+     117.03691678121686,
+     118.23775013908744,
+     116.93741707131267,
+     117.17733414843678
+    ],
+    "accelerator": [
+     12.287499848753214,
+     11.990833096206188,
+     11.978750117123127,
+     11.453249957412481,
+     12.530624866485596
+    ]
+   },
+   "median_ms": {
+    "pandas": 117.177,
+    "accelerator": 11.991
+   }
+  },
+  {
+   "case": "one column: Series.sort_values",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 4.782,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     71.7372503131628,
+     71.17845769971609,
+     71.63691706955433,
+     71.23141596093774,
+     71.01737521588802
+    ],
+    "accelerator": [
+     6.3927918672561646,
+     6.116374861449003,
+     6.556542124599218,
+     6.68904185295105,
+     6.194165907800198
+    ]
+   },
+   "median_ms": {
+    "pandas": 71.231,
+    "accelerator": 6.393
+   }
+  },
+  {
+   "case": "positions only: Series.argsort",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 3.36,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     55.63774984329939,
+     55.22095924243331,
+     55.48045830801129,
+     56.167957838624716,
+     59.33291697874665
+    ],
+    "accelerator": [
+     3.8345828652381897,
+     3.8260002620518208,
+     3.7342910654842854,
+     3.192874602973461,
+     2.9915422201156616
+    ]
+   },
+   "median_ms": {
+    "pandas": 55.638,
+    "accelerator": 3.734
+   }
+  },
+  {
+   "case": "rows by position: df.iloc[...]",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 1.891,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     10.677083861082792,
+     10.240708943456411,
+     9.96466726064682,
+     9.928083047270775,
+     9.936250280588865
+    ],
+    "accelerator": [
+     3.6337915807962418,
+     3.558667376637459,
+     3.477540798485279,
+     3.5781660117208958,
+     3.565249964594841
+    ]
+   },
+   "median_ms": {
+    "pandas": 9.965,
+    "accelerator": 3.565
+   }
+  },
+  {
+   "case": "Boolean filter: df[amount > 100]",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 1.314,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     4.2602503672242165,
+     4.286999814212322,
+     4.102750215679407,
+     4.204249940812588,
+     4.246250260621309
+    ],
+    "accelerator": [
+     3.0356249772012234,
+     3.157916944473982,
+     3.1210840679705143,
+     2.9910001903772354,
+     3.1113331206142902
+    ]
+   },
+   "median_ms": {
+    "pandas": 4.246,
+    "accelerator": 3.111
+   }
+  },
+  {
+   "case": "drop_duplicates(customer_id)",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     4.74679097533226,
+     4.8805419355630875,
+     4.738291725516319,
+     4.720957949757576,
+     4.746499937027693
+    ],
+    "accelerator": [
+     4.728999920189381,
+     4.667958244681358,
+     4.77666687220335,
+     4.657124634832144,
+     4.706250037997961
+    ]
+   },
+   "median_ms": {
+    "pandas": 4.746,
+    "accelerator": 4.706
+   }
+  },
+  {
+   "case": "merge(customers), left",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 10,
+    "numpy_join": 5,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.882,
+    "numpy_join": 4.706,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     17.914707772433758,
+     17.921458929777145,
+     17.91537506505847,
+     18.103874754160643,
+     18.024791963398457
+    ],
+    "accelerator": [
+     6.971416994929314,
+     6.264999974519014,
+     6.43320893868804,
+     6.081459112465382,
+     6.227666977792978
+    ]
+   },
+   "median_ms": {
+    "pandas": 17.921,
+    "accelerator": 6.265
+   }
+  },
+  {
+   "case": "merge(customers), inner",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 30,
+    "numpy_join": 5,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 3.031,
+    "numpy_join": 5.504,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     19.3746667355299,
+     19.303125329315662,
+     19.319582730531693,
+     19.550417084246874,
+     19.3682499229908
+    ],
+    "accelerator": [
+     11.44145941361785,
+     10.783458594232798,
+     10.358667001128197,
+     10.650833137333393,
+     10.311291087418795
+    ]
+   },
+   "median_ms": {
+    "pandas": 19.368,
+    "accelerator": 10.651
+   }
+  },
+  {
+   "case": "groupby(customer_id).size()",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 1.433
+   },
+   "samples_ms": {
+    "pandas": [
+     18.00408400595188,
+     17.265541944652796,
+     17.855874728411436,
+     17.89158396422863,
+     17.279999796301126
+    ],
+    "accelerator": [
+     3.639834001660347,
+     3.679291345179081,
+     3.7565003149211407,
+     3.628040663897991,
+     3.6355829797685146
+    ]
+   },
+   "median_ms": {
+    "pandas": 17.856,
+    "accelerator": 3.64
+   }
+  },
+  {
+   "case": "groupby(customer_id): sum, mean",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 1.393
+   },
+   "samples_ms": {
+    "pandas": [
+     29.624958988279104,
+     28.751167003065348,
+     29.860458802431822,
+     29.77862535044551,
+     28.95004115998745
+    ],
+    "accelerator": [
+     27.991083450615406,
+     29.260958079248667,
+     50.65524997189641,
+     28.47583405673504,
+     28.372167143970728
+    ]
+   },
+   "median_ms": {
+    "pandas": 29.625,
+    "accelerator": 28.476
+   }
+  },
+  {
+   "case": "groupby(store).amount.sum()",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.797
+   },
+   "samples_ms": {
+    "pandas": [
+     3.823334351181984,
+     3.8132909685373306,
+     3.8085835985839367,
+     3.751499578356743,
+     3.769125323742628
+    ],
+    "accelerator": [
+     3.1385421752929688,
+     3.122250083833933,
+     3.0889157205820084,
+     3.035041969269514,
+     3.012708853930235
+    ]
+   },
+   "median_ms": {
+    "pandas": 3.809,
+    "accelerator": 3.089
+   }
+  },
+  {
+   "case": "groupby([store, customer_id]).sum()",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 10
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 2.222
+   },
+   "samples_ms": {
+    "pandas": [
+     100.58333398774266,
+     100.70562502369285,
+     99.8007501475513,
+     100.6584158167243,
+     99.37666589394212
+    ],
+    "accelerator": [
+     85.69562528282404,
+     85.3345412760973,
+     85.5705002322793,
+     84.72099993377924,
+     84.85220791772008
+    ]
+   },
+   "median_ms": {
+    "pandas": 100.583,
+    "accelerator": 85.335
+   }
+  },
+  {
+   "case": "customer_id.value_counts()",
+   "rows": 1048576,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     8.674209006130695,
+     8.521375246345997,
+     8.41020792722702,
+     8.581874892115593,
+     8.61162506043911
+    ],
+    "accelerator": [
+     8.647082839161158,
+     8.479875046759844,
+     8.46425024792552,
+     8.590999990701675,
+     8.55870870873332
+    ]
+   },
+   "median_ms": {
+    "pandas": 8.582,
+    "accelerator": 8.559
+   }
+  },
+  {
+   "case": "sort_values, one int key",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 10.11,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 9.104,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     356.4794999547303,
+     367.9951252415776,
+     364.4854170270264,
+     365.59383384883404,
+     362.39904211834073
+    ],
+    "accelerator": [
+     25.11500008404255,
+     24.700292386114597,
+     22.090958897024393,
+     22.66345778480172,
+     21.55024977400899
+    ]
+   },
+   "median_ms": {
+    "pandas": 364.485,
+    "accelerator": 22.663
+   }
+  },
+  {
+   "case": "sort_values, one float key",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 14.876,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 8.807,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     422.2293342463672,
+     436.40237487852573,
+     455.27166686952114,
+     435.97616674378514,
+     435.9249169938266
+    ],
+    "accelerator": [
+     28.34608405828476,
+     27.485957834869623,
+     28.209540992975235,
+     29.166874941438437,
+     29.90308403968811
+    ]
+   },
+   "median_ms": {
+    "pandas": 435.976,
+    "accelerator": 28.346
+   }
+  },
+  {
+   "case": "sort_values, date key descending",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 10.304,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 8.127,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     277.83000003546476,
+     275.98304208368063,
+     273.1477078050375,
+     275.7175830192864,
+     274.41441733390093
+    ],
+    "accelerator": [
+     24.016416165977716,
+     22.60629227384925,
+     23.26750010251999,
+     23.28454190865159,
+     23.24287500232458
+    ]
+   },
+   "median_ms": {
+    "pandas": 275.718,
+    "accelerator": 23.268
+   }
+  },
+  {
+   "case": "sort_values, two keys",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 5,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 24.378,
+    "numpy_take": 8.163,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     1364.4912079907954,
+     1370.1617079786956,
+     1363.5499579831958,
+     1387.6891671679914,
+     1371.9329158775508
+    ],
+    "accelerator": [
+     37.90995804592967,
+     35.335708409547806,
+     36.757499910891056,
+     40.59187462553382,
+     35.87700007483363
+    ]
+   },
+   "median_ms": {
+    "pandas": 1370.162,
+    "accelerator": 36.757
+   }
+  },
+  {
+   "case": "sort_values, three keys",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 5,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 22.554,
+    "numpy_take": 8.435,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     633.2678329199553,
+     633.5776252672076,
+     634.8822908475995,
+     645.5459999851882,
+     631.4429170452058
+    ],
+    "accelerator": [
+     39.574958849698305,
+     37.44149999693036,
+     34.233583603054285,
+     35.3340832516551,
+     35.26554210111499
+    ]
+   },
+   "median_ms": {
+    "pandas": 633.578,
+    "accelerator": 35.334
+   }
+  },
+  {
+   "case": "one column: Series.sort_values",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 15.804,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     356.58404091373086,
+     356.7915828898549,
+     357.18187503516674,
+     360.2000419050455,
+     356.66379099711776
+    ],
+    "accelerator": [
+     29.462416656315327,
+     28.499749954789877,
+     29.386958107352257,
+     28.97633332759142,
+     29.740457888692617
+    ]
+   },
+   "median_ms": {
+    "pandas": 356.792,
+    "accelerator": 29.387
+   }
+  },
+  {
+   "case": "positions only: Series.argsort",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 9.23,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     282.96687500551343,
+     281.42358316108584,
+     292.52933291718364,
+     284.4954999163747,
+     283.25525019317865
+    ],
+    "accelerator": [
+     8.798082824796438,
+     9.63754067197442,
+     10.116375051438808,
+     10.116999968886375,
+     8.562499657273293
+    ]
+   },
+   "median_ms": {
+    "pandas": 283.255,
+    "accelerator": 9.638
+   }
+  },
+  {
+   "case": "rows by position: df.iloc[...]",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 7.918,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     85.63770819455385,
+     89.5920000039041,
+     86.34458296000957,
+     88.8672498986125,
+     87.95170905068517
+    ],
+    "accelerator": [
+     12.794250156730413,
+     12.881457805633545,
+     12.86399969831109,
+     12.7962501719594,
+     13.37245898321271
+    ]
+   },
+   "median_ms": {
+    "pandas": 87.952,
+    "accelerator": 12.864
+   }
+  },
+  {
+   "case": "Boolean filter: df[amount > 100]",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 2.339,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     17.47608371078968,
+     17.254124861210585,
+     17.848082818090916,
+     17.261083237826824,
+     17.589041031897068
+    ],
+    "accelerator": [
+     7.597625255584717,
+     7.540083024650812,
+     7.602999918162823,
+     7.709292229264975,
+     7.618125062435865
+    ]
+   },
+   "median_ms": {
+    "pandas": 17.476,
+    "accelerator": 7.603
+   }
+  },
+  {
+   "case": "drop_duplicates(customer_id)",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 5,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.707,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     18.53850018233061,
+     18.794917035847902,
+     18.677750136703253,
+     18.40366655960679,
+     18.952833022922277
+    ],
+    "accelerator": [
+     19.357750192284584,
+     19.301457796245813,
+     19.52141709625721,
+     19.496541935950518,
+     19.73287481814623
+    ]
+   },
+   "median_ms": {
+    "pandas": 18.678,
+    "accelerator": 19.497
+   }
+  },
+  {
+   "case": "merge(customers), left",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 10,
+    "numpy_join": 5,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 1.835,
+    "numpy_join": 13.7,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     107.91104193776846,
+     108.72291680425406,
+     106.04083305224776,
+     105.71662522852421,
+     107.76033392176032
+    ],
+    "accelerator": [
+     17.125208396464586,
+     16.745291650295258,
+     16.11337484791875,
+     16.106958966702223,
+     17.924333922564983
+    ]
+   },
+   "median_ms": {
+    "pandas": 107.76,
+    "accelerator": 16.745
+   }
+  },
+  {
+   "case": "merge(customers), inner",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 30,
+    "numpy_join": 5,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 6.611,
+    "numpy_join": 15.423,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     78.17958295345306,
+     85.36608284339309,
+     87.89124991744757,
+     82.9254169948399,
+     88.08029210194945
+    ],
+    "accelerator": [
+     27.365957852452993,
+     25.984917301684618,
+     25.893291924148798,
+     26.71424997970462,
+     25.772832799702883
+    ]
+   },
+   "median_ms": {
+    "pandas": 85.366,
+    "accelerator": 25.985
+   }
+  },
+  {
+   "case": "groupby(customer_id).size()",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 3.977
+   },
+   "samples_ms": {
+    "pandas": [
+     81.02549985051155,
+     80.313665792346,
+     80.0329577177763,
+     79.40579112619162,
+     80.21700009703636
+    ],
+    "accelerator": [
+     13.022125232964754,
+     12.56316713988781,
+     12.931167148053646,
+     12.958167120814323,
+     12.235834263265133
+    ]
+   },
+   "median_ms": {
+    "pandas": 80.217,
+    "accelerator": 12.931
+   }
+  },
+  {
+   "case": "groupby(customer_id): sum, mean",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 3.888
+   },
+   "samples_ms": {
+    "pandas": [
+     113.17108292132616,
+     111.82829225435853,
+     112.50487482175231,
+     113.40395826846361,
+     111.02079087868333
+    ],
+    "accelerator": [
+     46.20324959978461,
+     46.866041142493486,
+     44.84612541273236,
+     44.59741711616516,
+     45.62412528321147
+    ]
+   },
+   "median_ms": {
+    "pandas": 112.505,
+    "accelerator": 45.624
+   }
+  },
+  {
+   "case": "groupby(store).amount.sum()",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 2.113
+   },
+   "samples_ms": {
+    "pandas": [
+     15.081916935741901,
+     15.177250374108553,
+     15.403958037495613,
+     15.358749777078629,
+     15.131374821066856
+    ],
+    "accelerator": [
+     11.413333006203175,
+     10.831791907548904,
+     10.849458165466785,
+     10.90899994596839,
+     11.087500024586916
+    ]
+   },
+   "median_ms": {
+    "pandas": 15.177,
+    "accelerator": 10.909
+   }
+  },
+  {
+   "case": "groupby([store, customer_id]).sum()",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 10
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 6.106
+   },
+   "samples_ms": {
+    "pandas": [
+     624.5229169726372,
+     619.1242076456547,
+     612.4654589220881,
+     616.187124978751,
+     626.9431253895164
+    ],
+    "accelerator": [
+     542.7126251161098,
+     554.4944158755243,
+     549.2448331788182,
+     566.2144590169191,
+     559.9708338268101
+    ]
+   },
+   "median_ms": {
+    "pandas": 619.124,
+    "accelerator": 554.494
+   }
+  },
+  {
+   "case": "customer_id.value_counts()",
+   "rows": 4194304,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 1.969,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     37.662167102098465,
+     37.59308299049735,
+     37.6224173232913,
+     37.73954091593623,
+     37.6542080193758
+    ],
+    "accelerator": [
+     17.886083107441664,
+     18.499332945793867,
+     17.67558418214321,
+     17.330582719296217,
+     17.327750101685524
+    ]
+   },
+   "median_ms": {
+    "pandas": 37.654,
+    "accelerator": 17.676
+   }
+  },
+  {
+   "case": "sort_values, one int key",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 41.54,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 42.682,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     1951.0912499390543,
+     1946.1711253970861,
+     1948.518583085388,
+     1946.5650003403425,
+     1951.7152500338852
+    ],
+    "accelerator": [
+     105.03329196944833,
+     96.4837078936398,
+     99.61687494069338,
+     97.27675002068281,
+     89.1522909514606
+    ]
+   },
+   "median_ms": {
+    "pandas": 1948.519,
+    "accelerator": 97.277
+   }
+  },
+  {
+   "case": "sort_values, one float key",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 49.666,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 45.585,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     2410.523375030607,
+     2278.0434996820986,
+     2347.2179169766605,
+     2321.6626248322427,
+     2354.4991249218583
+    ],
+    "accelerator": [
+     110.4100001975894,
+     106.76824999973178,
+     123.01587499678135,
+     103.59916696324944,
+     108.88304188847542
+    ]
+   },
+   "median_ms": {
+    "pandas": 2347.218,
+    "accelerator": 108.883
+   }
+  },
+  {
+   "case": "sort_values, date key descending",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 37.978,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 42.546,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     1425.571084022522,
+     1430.8197502978146,
+     1426.1446669697762,
+     1425.8852498605847,
+     1422.828750219196
+    ],
+    "accelerator": [
+     91.05912502855062,
+     90.14408383518457,
+     107.84191684797406,
+     101.17508377879858,
+     96.45116608589888
+    ]
+   },
+   "median_ms": {
+    "pandas": 1425.885,
+    "accelerator": 96.451
+   }
+  },
+  {
+   "case": "sort_values, two keys",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 5,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 67.758,
+    "numpy_take": 43.73,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     8953.021083027124,
+     8751.038166694343,
+     8706.893375143409,
+     8742.990541271865,
+     8663.510750047863
+    ],
+    "accelerator": [
+     128.76716582104564,
+     131.20900001376867,
+     124.78116573765874,
+     130.1355827599764,
+     120.06983393803239
+    ]
+   },
+   "median_ms": {
+    "pandas": 8742.991,
+    "accelerator": 128.767
+   }
+  },
+  {
+   "case": "sort_values, three keys",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 5,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 73.952,
+    "numpy_take": 44.105,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     4958.479417022318,
+     5165.3393330052495,
+     4869.855124969035,
+     5110.345874913037,
+     4928.914042189717
+    ],
+    "accelerator": [
+     136.07058441266418,
+     137.76562502607703,
+     141.7696662247181,
+     133.50954139605165,
+     132.10804108530283
+    ]
+   },
+   "median_ms": {
+    "pandas": 4958.479,
+    "accelerator": 136.071
+   }
+  },
+  {
+   "case": "one column: Series.sort_values",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 49.652,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     1812.0997082442045,
+     1815.174916293472,
+     1820.2523333020508,
+     1820.7292081788182,
+     1877.3835827596486
+    ],
+    "accelerator": [
+     124.25412517040968,
+     127.19987472519279,
+     123.20933304727077,
+     122.22641706466675,
+     120.83799997344613
+    ]
+   },
+   "median_ms": {
+    "pandas": 1820.252,
+    "accelerator": 123.209
+   }
+  },
+  {
+   "case": "positions only: Series.argsort",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 34.867,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     1418.6467076651752,
+     1464.682166930288,
+     1426.7528341151774,
+     1417.1257917769253,
+     1438.842708710581
+    ],
+    "accelerator": [
+     42.09087509661913,
+     32.285042107105255,
+     36.5039580501616,
+     34.32429162785411,
+     31.49362513795495
+    ]
+   },
+   "median_ms": {
+    "pandas": 1426.753,
+    "accelerator": 34.324
+   }
+  },
+  {
+   "case": "rows by position: df.iloc[...]",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 41.619,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     550.8007910102606,
+     548.9199999719858,
+     551.3362917117774,
+     549.8362500220537,
+     550.4609998315573
+    ],
+    "accelerator": [
+     58.898541145026684,
+     58.833958115428686,
+     59.014707803726196,
+     58.02270909771323,
+     58.61229170113802
+    ]
+   },
+   "median_ms": {
+    "pandas": 550.461,
+    "accelerator": 58.834
+   }
+  },
+  {
+   "case": "Boolean filter: df[amount > 100]",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 6.822,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     71.56804157420993,
+     72.05562526360154,
+     71.30912505090237,
+     72.00691709294915,
+     72.06091564148664
+    ],
+    "accelerator": [
+     24.312458001077175,
+     24.475124664604664,
+     24.274249561131,
+     24.397749919444323,
+     24.391749873757362
+    ]
+   },
+   "median_ms": {
+    "pandas": 72.007,
+    "accelerator": 24.392
+   }
+  },
+  {
+   "case": "drop_duplicates(customer_id)",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 20,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 3.193,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     102.67825005576015,
+     106.83412477374077,
+     113.5568330064416,
+     100.9939587675035,
+     102.26187482476234
+    ],
+    "accelerator": [
+     90.1320418342948,
+     92.66879223287106,
+     93.68920885026455,
+     90.0755412876606,
+     94.28549977019429
+    ]
+   },
+   "median_ms": {
+    "pandas": 102.678,
+    "accelerator": 92.669
+   }
+  },
+  {
+   "case": "merge(customers), left",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 10,
+    "numpy_join": 5,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 7.166,
+    "numpy_join": 34.291,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     629.8741670325398,
+     635.1444590836763,
+     630.2773752249777,
+     628.2239588908851,
+     641.6182909160852
+    ],
+    "accelerator": [
+     47.102125361561775,
+     40.77691584825516,
+     44.75370887666941,
+     40.11320881545544,
+     45.00954179093242
+    ]
+   },
+   "median_ms": {
+    "pandas": 630.277,
+    "accelerator": 44.754
+   }
+  },
+  {
+   "case": "merge(customers), inner",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 30,
+    "numpy_join": 5,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 26.448,
+    "numpy_join": 37.626,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     393.1669578887522,
+     424.08533301204443,
+     424.6990419924259,
+     402.6093753054738,
+     409.0674580074847
+    ],
+    "accelerator": [
+     78.11391726136208,
+     75.34974999725819,
+     74.22408321872354,
+     74.1358338855207,
+     67.28874985128641
+    ]
+   },
+   "median_ms": {
+    "pandas": 409.067,
+    "accelerator": 74.224
+   }
+  },
+  {
+   "case": "groupby(customer_id).size()",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 11.196
+   },
+   "samples_ms": {
+    "pandas": [
+     434.25895832479,
+     441.9980412349105,
+     431.46166671067476,
+     447.84845784306526,
+     431.40795826911926
+    ],
+    "accelerator": [
+     49.01449987664819,
+     49.47787523269653,
+     47.958208713680506,
+     48.633374739438295,
+     48.438374884426594
+    ]
+   },
+   "median_ms": {
+    "pandas": 434.259,
+    "accelerator": 48.633
+   }
+  },
+  {
+   "case": "groupby(customer_id): sum, mean",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 11.108
+   },
+   "samples_ms": {
+    "pandas": [
+     821.2731252424419,
+     788.960250094533,
+     793.5210829600692,
+     805.4114170372486,
+     793.5592499561608
+    ],
+    "accelerator": [
+     411.4129156805575,
+     401.00220777094364,
+     404.9522918649018,
+     404.1115418076515,
+     408.328500110656
+    ]
+   },
+   "median_ms": {
+    "pandas": 793.559,
+    "accelerator": 404.952
+   }
+  },
+  {
+   "case": "groupby(store).amount.sum()",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 5
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 4.981
+   },
+   "samples_ms": {
+    "pandas": [
+     59.67087531462312,
+     59.68295782804489,
+     59.10554202273488,
+     59.09666605293751,
+     59.72991697490215
+    ],
+    "accelerator": [
+     39.49045808985829,
+     38.600750267505646,
+     38.902792148292065,
+     39.08575000241399,
+     39.227208122611046
+    ]
+   },
+   "median_ms": {
+    "pandas": 59.671,
+    "accelerator": 39.086
+   }
+  },
+  {
+   "case": "groupby([store, customer_id]).sum()",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 0,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 10
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 0.0,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 16.145
+   },
+   "samples_ms": {
+    "pandas": [
+     3188.136499840766,
+     3134.8318341188133,
+     3209.7921250388026,
+     3182.6675827614963,
+     3224.0214999765158
+    ],
+    "accelerator": [
+     2737.0167919434607,
+     2780.882874969393,
+     2837.3086247593164,
+     2778.7311673164368,
+     2796.1652912199497
+    ]
+   },
+   "median_ms": {
+    "pandas": 3188.136,
+    "accelerator": 2780.883
+   }
+  },
+  {
+   "case": "customer_id.value_counts()",
+   "rows": 16777216,
+   "routed_calls": {
+    "numpy_argsort": 5,
+    "numpy_lexsort": 0,
+    "numpy_take": 0,
+    "numpy_join": 0,
+    "numpy_factorize": 0
+   },
+   "routed_ms_per_run": {
+    "numpy_argsort": 4.831,
+    "numpy_lexsort": 0.0,
+    "numpy_take": 0.0,
+    "numpy_join": 0.0,
+    "numpy_factorize": 0.0
+   },
+   "samples_ms": {
+    "pandas": [
+     244.9825000949204,
+     246.72575015574694,
+     245.1059170998633,
+     246.26916740089655,
+     245.83333265036345
+    ],
+    "accelerator": [
+     154.32962495833635,
+     152.70562516525388,
+     154.8471669666469,
+     153.8758333772421,
+     155.91529197990894
+    ]
+   },
+   "median_ms": {
+    "pandas": 245.833,
+    "accelerator": 154.33
+   }
+  }
+ ]
+}

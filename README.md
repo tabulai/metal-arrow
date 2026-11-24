@@ -526,11 +526,18 @@ zero-hack layers:
    public `df.ma` / `s.ma` `pandas.api.extensions` accessors), keeping all
    intermediate tables and columns in shared Metal/CPU memory until terminal
    materialization.
-2. **Signature-verified `ArrowExtensionArray` selection and sorting** via
-   `metal_arrow.pandas.enable()`, accelerating `take`, Boolean-mask `filter`,
-   `argsort` and multi-key `lexsort_indexer` on `pd.ArrowDtype` columns without
-   patching private relational or `BlockManager` internals
-   ([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md)).
+2. **Accelerator mode for unchanged pandas code**, switched on with
+   `%load_ext metal_arrow.pandas`, `python -m metal_arrow.pandas script.py` or
+   `metal_arrow.pandas.install()`. On pandas' default NumPy-backed columns it
+   sorts on the GPU, gathers rows on several threads, matches merge keys
+   through the native lookup and finds the groups of a group-by without
+   hashing. `pd.ArrowDtype` columns sort and select through metal-arrow as
+   well. `metal_arrow.pandas.enable()` is the narrower mode: five
+   signature-verified entry points and no patch of private relational or
+   `BlockManager` internals
+   ([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md),
+   [ADR 0011](docs/adr/0011-pandas-accelerator-mode.md),
+   [ADR 0012](docs/adr/0012-accelerator-mode-private-hooks.md)).
 
 ### Explicit zero-copy relational pipelines (`ma.from_pandas` & `df.ma` / `s.ma`)
 
@@ -571,44 +578,140 @@ Equivalent pipelines can start with `ma.from_pandas(orders)` and pass explicit
   imports and `metal_arrow.pandas.enable()` operations reuse resident Metal
   storage zero-copy without re-copying or re-validating payload bytes.
 
-### Transparent pandas acceleration (`metal_arrow.pandas.enable()`)
+### Accelerator mode for unchanged pandas code
 
-`metal_arrow.pandas` accelerates existing pandas selection and sorting on
-Arrow-backed dtypes (`pd.ArrowDtype`, `dtype_backend="pyarrow"`) across pandas
-2.2+ and pandas 3.x without modifying caller code:
+Accelerator mode runs existing pandas code and sends the operations it
+supports to metal-arrow. Switch it on in any of three ways, across pandas 2.2+
+and pandas 3.x:
+
+```python
+%load_ext metal_arrow.pandas          # in a notebook, before the pandas work
+```
+
+```sh
+python -m metal_arrow.pandas --report script.py   # also: -m module, -c "code"
+```
 
 ```python
 import metal_arrow.pandas as mp
 
-mp.enable()
-# unchanged pandas code: df[mask], df.iloc[pos], df.sort_values([...]), reindex, ...
+mp.install()
+# unchanged pandas code: df.sort_values([...]), df[mask], df.iloc[pos], ...
 ```
 
-`enable()` installs signature-guarded wrappers on exactly four entry points:
+What it accelerates today:
+
+- **Sorting on default frames.** `sort_values`, `sort_index` and `argsort` on
+  NumPy-backed integer, float, Boolean, `datetime64` and `timedelta64` columns,
+  on masked integer arrays and on categoricals, with one key or several.
+- **Selecting and reordering rows of default frames.** The gather behind
+  `iloc`, `take`, Boolean filters, reindexing and the reordering after a sort
+  runs on several threads for fixed-width NumPy-backed columns.
+- **Merges on default frames.** `merge` and `join` with `how="inner"` or
+  `"left"` on one integer or datetime key whose values on the right are
+  unique, the usual join of a fact table with a lookup table. The native GPU
+  lookup matches the keys and the threaded gather builds the columns.
+- **Group keys on default frames.** `groupby` on an integer key whose values
+  span at most twice the row count, such as ids and small codes. The groups
+  are found by counting in several threads instead of hashing. `pivot_table`,
+  `crosstab` and `astype("category")` use the same step.
+- **Selection and sorting on `pd.ArrowDtype` columns**: `take`, Boolean-mask
+  `filter`, `argsort` and multi-key sorts.
+
+On the M4 Max at 16,777,216 rows and five columns:
+
+| Operation | pandas | Accelerator mode | Speedup |
+| --- | ---: | ---: | ---: |
+| `sort_values`, one int key | 1.95 s | 97 ms | 20.0× |
+| `sort_values`, two keys | 8.74 s | 129 ms | 67.9× |
+| `df.iloc[positions]` | 551 ms | 59 ms | 9.4× |
+| `merge(customers, how="left")` | 630 ms | 45 ms | 14.1× |
+| `merge(customers)` | 409 ms | 74 ms | 5.5× |
+| `groupby(customer_id).size()` | 434 ms | 49 ms | 8.9× |
+| `groupby(customer_id)`: sum, mean | 794 ms | 405 ms | 2.0× |
+| `groupby([store, customer_id]).sum()` | 3.19 s | 2.78 s | 1.1× |
+
+A group-by gains what its key step cost. The aggregation is pandas' own, and
+with two keys pandas still combines them itself.
+[Default-frame results](bench/results/pandas-accelerator/README.md)
+
+Everything else runs on pandas exactly as before. That includes the
+aggregation of a group-by, the combining of several group keys, group keys in
+first-seen order (`sort=False`), merges on several keys or on text and float
+keys, outer and right joins, and joins whose right-hand keys repeat.
+
+`mp.enable()` is the narrower mode. It installs the sorts and the
+`pd.ArrowDtype` operations but not the gather, merge and group-key hooks. Those
+reach into private pandas internals and are installed only on the pandas
+versions they were tested with, today the 3.0 series
+([ADR 0012](docs/adr/0012-accelerator-mode-private-hooks.md)).
+
+Rows with equal sort keys keep their original order for every `kind`. pandas
+promises that only for `mergesort` and `stable`; under its default `quicksort`
+the order of equal keys is unspecified, so results can differ there from stock
+pandas in the order of tied rows. pandas also sorts that way inside some
+operations: a group-by `value_counts` can list equal counts within a group in
+a different order.
+
+`mp.report()`, `--report` or `%metal_arrow.pandas.report` shows which calls ran
+where:
+
+```text
+metal_arrow.pandas accelerator mode is on: 14 of 22 calls it can route ran on metal-arrow
+operation                  metal-arrow  seconds  pandas  seconds  why pandas ran it
+sort, one key                        1    0.016       1    0.000  1 x below threshold
+sort, several keys                   1    0.025       0    0.000
+gather rows                         10    0.024       0    0.000
+merge key matching                   1    0.030       0    0.000
+group keys                           1    0.004       0    0.000
+sort, one key (Arrow)                0    0.000       1    0.093  1 x below threshold
+take by position (Arrow)             0    0.000       6    0.242  3 x type large_string, 3 x below threshold
+```
+
+That is a script that merges 4,000,000 orders with a customer table, groups
+them by customer and by customer name, and sorts them twice. The last two
+lines are the customers' names: text is sorted and gathered by PyArrow, not
+by metal-arrow. The report covers only the calls accelerator mode can route, not
+the rest of the program, and it counts the calls pandas makes internally as
+well as the ones the program asks for.
+
+`enable()` puts signature-guarded wrappers on exactly five entry points:
 
 - `ArrowExtensionArray.take`
 - `ArrowExtensionArray.__getitem__` (Boolean mask only)
 - `ArrowExtensionArray.argsort`
 - `pandas.core.sorting.lexsort_indexer`
+- `pandas.core.sorting.nargsort`
 
-Private pandas internals — `BaseBlockManager`, `_MergeOperation`,
-`DataFrame._getitem_bool_array`, `SeriesGroupBy` and `Grouping._cache` — are
-never monkeypatched ([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md)).
+`install()` adds three more, on tested pandas versions:
+
+- `pandas.core.array_algos.take._take_nd_ndarray` (the gather)
+- `pandas.core.reshape.merge.get_join_indexers` (merge key matching)
+- `pandas.core.algorithms.factorize` (group keys)
+
+`BaseBlockManager`, `_MergeOperation`, `DataFrame._getitem_bool_array`,
+`SeriesGroupBy` and `Grouping._cache` are not patched by either
+([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md)).
 Each wrapper verifies the target signature before installation and checks its
 runtime inputs on every call. A call runs natively only when its dtype, options
 and row count are supported; otherwise pandas' original implementation runs.
 Native routes support fixed-width numeric, Boolean, temporal and decimal types,
 plus dictionary-encoded columns for `take` and `filter`. Multi-key sorts with
-NaN float keys, string keys or `Categorical` keys keep pandas' own ordering path.
+Arrow-backed NaN float keys, string keys or `Categorical` keys keep pandas' own
+ordering path, as do NumPy-backed multi-key sorts whose keys all have few
+distinct values, which pandas sorts quickly.
 
 Each call imports unregistered foreign inputs afresh so writes through a NumPy or
 Arrow-pool alias remain visible. Chained operations and frames exported with
 `.to_pandas(arrow_dtypes=True)` reuse live registered `ChunkedArray` handles in
 `_residency`; sliced or rewrapped results go through the validating importer,
 which still retains eligible native buffers ([ADR 0007](docs/adr/0007-own-export-reimport.md)).
-`metal_arrow.pandas.status()` reports `operations` (`["argsort", "filter", "lexsort", "take"]`),
-native and fallback call counts, fallback reasons, residency hits and native
-context counters. Native errors delegate to pandas unless `MA_PANDAS_STRICT=1`.
+`metal_arrow.pandas.status()` reports `operations` (`argsort`, `filter`,
+`lexsort` and `take` for `pd.ArrowDtype` columns, `numpy_argsort`,
+`numpy_lexsort` and, in accelerator mode, `numpy_take`, `numpy_join` and
+`numpy_factorize` for NumPy-backed ones),
+`accelerator_hooks`, native and fallback call counts and seconds, fallback
+reasons, residency hits and native context counters. Native errors delegate to pandas unless `MA_PANDAS_STRICT=1`.
 
 The default row thresholds come from `bench/pandas_dropin/sweep.py` and are
 stored per chip in `python/metal_arrow/pandas/thresholds.json`. The M4 Max
@@ -616,13 +719,24 @@ measurements gave the following thresholds:
 
 | Operation | Native from |
 |---|---|
-| Multi-key sort | 256K rows |
-| Take | 2M rows |
-| Single-key argsort | 4M rows |
-| Series Boolean-mask filter | never (PyArrow was faster at every tested size) |
+| Single-key sort, NumPy-backed | 128K rows |
+| Multi-key sort, NumPy-backed | 64K rows, when a key has many distinct values |
+| Gather, NumPy-backed | 512K gathered elements |
+| Merge key matching, NumPy-backed | 1M rows, both sides together |
+| Group keys, NumPy-backed | 512K rows |
+| Multi-key sort, Arrow-backed | 256K rows |
+| Take, Arrow-backed | 2M rows |
+| Single-key argsort, Arrow-backed | 4M rows |
+| Series Boolean-mask filter, Arrow-backed | never (PyArrow was faster at every tested size) |
 
-`MA_PANDAS_MIN_ROWS` (or `mp.enable(min_rows=...)`) overrides row thresholds,
-and `mp.enable(operations=...)` selects any subset of `{"take", "filter", "argsort", "lexsort"}`.
+The NumPy-backed thresholds were measured with the main thread busy for
+200 ms before every timed call, so that the GPU and the helper threads had
+gone idle. The merge and group-key thresholds come from the inputs pandas
+handles fastest, sorted merge keys and a group key with 50 distinct values;
+other inputs gain from fewer rows than the threshold asks for.
+`MA_PANDAS_MIN_ROWS` (or `mp.install(min_rows=...)`) overrides the
+thresholds, and `mp.install(operations=...)` selects any subset of
+`{"take", "filter", "argsort", "lexsort", "numpy_argsort", "numpy_lexsort", "numpy_take", "numpy_join", "numpy_factorize"}`.
 
 ### Selection and sorting benchmarks
 
