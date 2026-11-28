@@ -151,6 +151,10 @@ static inline void ma_proj_write_scalar(device uchar* out_values, ulong row, uin
     }
 }
 
+// Deferred: some input is a spilled temp with deferred errors (project.h). The
+// kernels come in plain and _deferred variants so that stages without such
+// temps, nearly all of them, compile without that code.
+template <bool Deferred>
 static inline void ma_eval_ssa(ulong row, uint num_insts, bool checked,
                                device const MAChunk* all_chunks,
                                constant MAProjectInputDesc* inputs,
@@ -192,6 +196,12 @@ static inline void ma_eval_ssa(ulong row, uint num_insts, bool checked,
                 if (inp.ptype != MA_PTYPE_VALIDITY_ONLY) {
                     out_bits = ma_proj_load_reg(ch[ci], loc, inp.ptype);
                 }
+            } else if (Deferred && (inp.flags & MA_PROJECT_INPUT_ERRORS) != 0u) {
+                // A spilled temp (one chunk from row 0): an invalid row may
+                // hold an error its stage deferred.
+                device const uchar* errs = reinterpret_cast<device const uchar*>(ch[0].reserved);
+                if (ma_bit(errs, row))
+                    dst_err = ma_bit(errs + (ch[0].rows + 7ul) / 8ul, row) ? ovf_tok : div0_tok;
             }
         } else if (op == MA_POP_SCALAR_I64 || op == MA_POP_SCALAR_F64 || op == MA_POP_SCALAR_BOOL) {
             valid = true;
@@ -425,12 +435,10 @@ static inline void ma_eval_ssa(ulong row, uint num_insts, bool checked,
     }
 }
 
-[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
-kernel void ma_project_fused(constant MAProjectFusedParams& p [[buffer(0)]],
-                             device const MAChunk* all_chunks [[buffer(1)]],
-                             device atomic_uint* status_words [[buffer(2)]],
-                             uint gid [[thread_position_in_grid]],
-                             ushort lane [[thread_index_in_simdgroup]]) {
+// Deferred: the stage reads or writes deferred-error temps.
+template <bool Deferred>
+static inline void ma_project_fused_body(constant MAProjectFusedParams& p, device const MAChunk* all_chunks,
+                                         device atomic_uint* status_words, uint gid, ushort lane) {
     const ulong row = ulong(gid);
     const bool in_range = row < p.rows;
     const bool checked = p.overflow_mode == 0u;
@@ -441,9 +449,10 @@ kernel void ma_project_fused(constant MAProjectFusedParams& p [[buffer(0)]],
     ushort row_err = 0xffffu;
 
     if (in_range) {
-        ma_eval_ssa(row, p.num_insts, checked, all_chunks, p.inputs, p.insts, reg_bits, reg_valid, reg_err);
+        ma_eval_ssa<Deferred>(row, p.num_insts, checked, all_chunks, p.inputs, p.insts, reg_bits, reg_valid, reg_err);
+        // Temps with error bitmaps defer their errors to the stages reading them.
         for (uint k = 0; k < p.num_outputs; ++k)
-            row_err = min(row_err, reg_err[p.outputs[k].src_reg]);
+            if (!Deferred || p.outputs[k].errors == nullptr) row_err = min(row_err, reg_err[p.outputs[k].src_reg]);
     }
 
     const ulong word_row = (ulong(gid) / 32ul) * 32ul;
@@ -473,8 +482,23 @@ kernel void ma_project_fused(constant MAProjectFusedParams& p [[buffer(0)]],
             if (lane == 0 && word_row < p.rows) {
                 for (uint b = 0; b < 4u && byte_first + b < byte_count; ++b)
                     out.validity[byte_first + b] = uchar((valid_vote >> (b * 8u)) & 0xffu);
-                const uint nulls = popcount((~valid_vote) & active_mask);
-                if (nulls) atomic_fetch_add_explicit(&status_words[out.status_slot], nulls, memory_order_relaxed);
+                if ((p.has_status & MA_PROJECT_STATUS_NULL_CNT) != 0u && out.status_slot != MA_PROJECT_NO_STATUS_SLOT) {
+                    const uint nulls = popcount((~valid_vote) & active_mask);
+                    if (nulls) atomic_fetch_add_explicit(&status_words[out.status_slot], nulls, memory_order_relaxed);
+                }
+            }
+        }
+
+        if (Deferred && out.errors != nullptr) {
+            const ushort err = in_range ? reg_err[out.src_reg] : ushort(0xffffu);
+            const uint err_vote = uint(ulong(simd_ballot(err != 0xffffu)));
+            const uint ovf_vote = uint(ulong(simd_ballot(err != 0xffffu && (err & 1u) != 0u)));
+            if (lane == 0 && word_row < p.rows) {
+                device uchar* kinds = out.errors + byte_count;
+                for (uint b = 0; b < 4u && byte_first + b < byte_count; ++b) {
+                    out.errors[byte_first + b] = uchar((err_vote >> (b * 8u)) & 0xffu);
+                    kinds[byte_first + b] = uchar((ovf_vote >> (b * 8u)) & 0xffu);
+                }
             }
         }
     }
@@ -484,21 +508,28 @@ kernel void ma_project_fused(constant MAProjectFusedParams& p [[buffer(0)]],
         const uint max_div0 = simd_max((in_range && row_err != 0xffffu && (row_err & 1u) == 0u) ? inv_row : 0u);
         const uint max_ovf  = simd_max((in_range && row_err != 0xffffu && (row_err & 1u) != 0u) ? inv_row : 0u);
         if (lane == 0 && word_row < p.rows) {
-            if (max_div0) atomic_fetch_max_explicit(&status_words[0], max_div0, memory_order_relaxed);
-            if (max_ovf)  atomic_fetch_max_explicit(&status_words[1], max_ovf,  memory_order_relaxed);
+            if (max_div0) atomic_fetch_max_explicit(&status_words[p.error_slot], max_div0, memory_order_relaxed);
+            if (max_ovf)  atomic_fetch_max_explicit(&status_words[p.error_slot + 1u], max_ovf, memory_order_relaxed);
         }
     }
 }
 
-[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
-kernel void ma_expr_filter_words(constant MAExprFilterParams& p [[buffer(0)]],
-                                 device const MAChunk* all_chunks [[buffer(1)]],
-                                 device uint* words [[buffer(2)]],
-                                 device ulong* counts [[buffer(3)]],
-                                 device uchar* mask_validity [[buffer(4)]],
-                                 device atomic_uint* status_words [[buffer(5)]],
-                                 uint gid [[thread_position_in_grid]],
-                                 ushort lane [[thread_index_in_simdgroup]]) {
+#define MA_PROJECT_FUSED(NAME, DEFERRED)                                                                    \
+    [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]                                                   \
+    kernel void NAME(constant MAProjectFusedParams& p [[buffer(0)]],                                        \
+                     device const MAChunk* all_chunks [[buffer(1)]],                                        \
+                     device atomic_uint* status_words [[buffer(2)]],                                        \
+                     uint gid [[thread_position_in_grid]],                                                  \
+                     ushort lane [[thread_index_in_simdgroup]]) {                                           \
+        ma_project_fused_body<DEFERRED>(p, all_chunks, status_words, gid, lane);                            \
+    }
+MA_PROJECT_FUSED(ma_project_fused, false)
+MA_PROJECT_FUSED(ma_project_fused_deferred, true)
+
+template <bool Deferred>
+static inline void ma_expr_filter_words_body(constant MAExprFilterParams& p, device const MAChunk* all_chunks,
+                                             device uint* words, device ulong* counts, device uchar* mask_validity,
+                                             device atomic_uint* status_words, uint gid, ushort lane) {
     const ulong row = ulong(gid);
     const bool in_range = row < p.rows;
 
@@ -510,7 +541,8 @@ kernel void ma_expr_filter_words(constant MAExprFilterParams& p [[buffer(0)]],
     bool pred_true = false;
 
     if (in_range) {
-        ma_eval_ssa(row, p.num_insts, p.overflow_mode == 0u, all_chunks, p.inputs, p.insts, reg_bits, reg_valid, reg_err);
+        ma_eval_ssa<Deferred>(row, p.num_insts, p.overflow_mode == 0u, all_chunks, p.inputs, p.insts, reg_bits,
+                              reg_valid, reg_err);
         row_err = reg_err[p.pred_reg];
         pred_valid = (row_err == 0xffffu) && (((reg_valid >> p.pred_reg) & 1u) != 0u);
         pred_true = pred_valid && (reg_bits[p.pred_reg] != 0ul);
@@ -549,14 +581,25 @@ kernel void ma_expr_filter_words(constant MAExprFilterParams& p [[buffer(0)]],
     }
 }
 
-[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
-kernel void ma_expr_count(constant MAExprFilterParams& p [[buffer(0)]],
-                          device const MAChunk* all_chunks [[buffer(1)]],
-                          device atomic_uint* status_words [[buffer(2)]],
-                          uint gid [[thread_position_in_grid]],
-                          uint tid [[thread_index_in_threadgroup]],
-                          ushort lane [[thread_index_in_simdgroup]],
-                          ushort group [[simdgroup_index_in_threadgroup]]) {
+#define MA_EXPR_FILTER_WORDS(NAME, DEFERRED)                                                                \
+    [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]                                                   \
+    kernel void NAME(constant MAExprFilterParams& p [[buffer(0)]],                                          \
+                     device const MAChunk* all_chunks [[buffer(1)]],                                        \
+                     device uint* words [[buffer(2)]],                                                      \
+                     device ulong* counts [[buffer(3)]],                                                    \
+                     device uchar* mask_validity [[buffer(4)]],                                             \
+                     device atomic_uint* status_words [[buffer(5)]],                                        \
+                     uint gid [[thread_position_in_grid]],                                                  \
+                     ushort lane [[thread_index_in_simdgroup]]) {                                           \
+        ma_expr_filter_words_body<DEFERRED>(p, all_chunks, words, counts, mask_validity, status_words, gid, lane); \
+    }
+MA_EXPR_FILTER_WORDS(ma_expr_filter_words, false)
+MA_EXPR_FILTER_WORDS(ma_expr_filter_words_deferred, true)
+
+template <bool Deferred>
+static inline void ma_expr_count_body(constant MAExprFilterParams& p, device const MAChunk* all_chunks,
+                                      device atomic_uint* status_words, threadgroup uint* partials, uint gid,
+                                      uint tid, ushort lane, ushort group) {
     const bool checked = p.overflow_mode == 0u;
     const ulong stride = ulong(p.grid_groups) * MA_GPU_THREADS;
     uint selected = 0u;
@@ -568,7 +611,7 @@ kernel void ma_expr_count(constant MAExprFilterParams& p [[buffer(0)]],
     uint reg_valid = 0u;
 
     for (ulong row = ulong(gid); row < p.rows; row += stride) {
-        ma_eval_ssa(row, p.num_insts, checked, all_chunks, p.inputs, p.insts, reg_bits, reg_valid, reg_err);
+        ma_eval_ssa<Deferred>(row, p.num_insts, checked, all_chunks, p.inputs, p.insts, reg_bits, reg_valid, reg_err);
         const ushort row_err = reg_err[p.pred_reg];
         if (row_err != 0xffffu) {
             const uint inv_row = ~uint(row);
@@ -579,7 +622,6 @@ kernel void ma_expr_count(constant MAExprFilterParams& p [[buffer(0)]],
         }
     }
 
-    threadgroup uint partials[MA_GPU_SIMD_GROUPS];
     ma_add_count(selected, partials, &status_words[2], tid, lane, group);
 
     if (p.has_status & MA_PROJECT_STATUS_ERRORS) {
@@ -591,4 +633,19 @@ kernel void ma_expr_count(constant MAExprFilterParams& p [[buffer(0)]],
         }
     }
 }
+
+#define MA_EXPR_COUNT(NAME, DEFERRED)                                                                       \
+    [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]                                                   \
+    kernel void NAME(constant MAExprFilterParams& p [[buffer(0)]],                                          \
+                     device const MAChunk* all_chunks [[buffer(1)]],                                        \
+                     device atomic_uint* status_words [[buffer(2)]],                                        \
+                     uint gid [[thread_position_in_grid]],                                                  \
+                     uint tid [[thread_index_in_threadgroup]],                                              \
+                     ushort lane [[thread_index_in_simdgroup]],                                             \
+                     ushort group [[simdgroup_index_in_threadgroup]]) {                                     \
+        threadgroup uint partials[MA_GPU_SIMD_GROUPS];                                                      \
+        ma_expr_count_body<DEFERRED>(p, all_chunks, status_words, partials, gid, tid, lane, group);         \
+    }
+MA_EXPR_COUNT(ma_expr_count, false)
+MA_EXPR_COUNT(ma_expr_count_deferred, true)
 

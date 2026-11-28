@@ -5,7 +5,7 @@
 #include <cstring>
 
 static_assert(sizeof(MAProjectInputDesc) == 16 && sizeof(MAProjectInst) == 16 &&
-              sizeof(MAProjectOutputDesc) == 32 && sizeof(MAProjectFusedParams) == 1952 &&
+              sizeof(MAProjectOutputDesc) == 40 && sizeof(MAProjectFusedParams) == 2080 &&
               sizeof(MAExprFilterParams) == 1448,
               "Phase 4 project/filter bytecode parameter layouts must match MSL");
 
@@ -35,8 +35,9 @@ struct SlotStorage {
     std::shared_ptr<const Schema> schema;
     BufferPtr values;
     BufferPtr validity;
+    BufferPtr errors; // a temp's deferred-error bitmaps (project.h)
     uint32_t out_type = 0;
-    uint32_t status_slot = 2;
+    uint32_t status_slot = MA_PROJECT_NO_STATUS_SLOT;
     bool can_be_null = false;
     bool is_temp = false;
 };
@@ -58,8 +59,12 @@ MAProjectInputDesc append_input_chunks(ma_context* context, uint64_t rows, const
             entry.validity = address(sb.validity.get(), context);
             read_resources.push_back(resource(sb.validity.get(), context));
         }
+        if (sb.errors) {
+            entry.reserved = address(sb.errors.get(), context);
+            read_resources.push_back(resource(sb.errors.get(), context));
+        }
         chunk_vec.push_back(entry);
-        return {off, 1u, inp.ptype, 0u};
+        return {off, 1u, inp.ptype, sb.errors ? MA_PROJECT_INPUT_ERRORS : 0u};
     }
 
     const ChunkedView& col = *inp.column;
@@ -101,6 +106,18 @@ BufferPtr upload_chunks(ma_context* context, std::vector<MAChunk>& chunk_vec) {
     return buf;
 }
 
+// Stages that read or write spilled temps' deferred errors (project.h) run the
+// _deferred kernel variants; all others run kernels compiled without that code.
+bool reads_deferred_errors(const MAProjectInputDesc* inputs, uint32_t count) {
+    return std::any_of(inputs, inputs + count,
+                       [](const MAProjectInputDesc& in) { return (in.flags & MA_PROJECT_INPUT_ERRORS) != 0u; });
+}
+const char* project_kernel(const MAProjectFusedParams& p) {
+    const bool writes = std::any_of(p.outputs, p.outputs + p.num_outputs,
+                                    [](const MAProjectOutputDesc& out) { return out.errors != 0; });
+    return writes || reads_deferred_errors(p.inputs, p.num_inputs) ? "ma_project_fused_deferred" : "ma_project_fused";
+}
+
 void check_error_words(uint32_t inv_div0, uint32_t inv_ovf, uint32_t inv_null_emit = 0) {
     const uint32_t best = std::max({inv_div0, inv_ovf, inv_null_emit});
     if (!best) return;
@@ -109,13 +126,43 @@ void check_error_words(uint32_t inv_div0, uint32_t inv_ovf, uint32_t inv_null_em
     throw Error(MA_EINVAL, "emitted null selection would add a null to a non-nullable root field");
 }
 
+// A spilled temp's storage and output descriptor. A stage that can raise
+// defers its errors into the temp's error bitmaps (project.h); error rows stay
+// invalid, so such a temp has validity even when its expression cannot be
+// null. Temps count no nulls: status words hold only what the host reads back.
+MAProjectOutputDesc encode_temp_output(ma_context* context, uint64_t rows, const ProjectOutputSpec& out,
+                                       bool defer_errors, SlotStorage& sb, std::vector<MTL::Buffer*>& write_resources,
+                                       std::vector<const ma_buffer*>& temp_binds) {
+    const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
+    sb.out_type = out.out_type;
+    sb.can_be_null = out.can_be_null;
+    sb.is_temp = true;
+    sb.status_slot = MA_PROJECT_NO_STATUS_SLOT;
+    sb.validity.reset();
+    sb.errors.reset();
+    const auto add = [&](BufferPtr& buffer, uint64_t bytes) {
+        buffer = scratch(context, bytes, Fill::device_unfilled);
+        write_resources.push_back(resource(buffer.get(), context));
+        temp_binds.push_back(buffer.get());
+    };
+    add(sb.values, value_bytes(out.out_type, rows));
+    if (out.can_be_null || defer_errors) add(sb.validity, bmp_bytes);
+    if (defer_errors) add(sb.errors, cpu::multiply(bmp_bytes, 2, "projection temp size overflow"));
+    return {address(sb.values.get(), context),
+            sb.validity ? address(sb.validity.get(), context) : ma_mutable_address{0},
+            sb.errors ? address(sb.errors.get(), context) : ma_mutable_address{0},
+            out.src_reg, out.out_type, MA_PROJECT_NO_STATUS_SLOT, 0u};
+}
+
+// Pre-stages of an expression filter or count write only temps. Their errors
+// reach the final kernel through the temps, which raises those that reach the
+// predicate, so it reports errors whenever a pre-stage can raise.
 void encode_temp_stages(ma_context* context, uint64_t rows, uint32_t overflow_mode,
                         const std::vector<ProjectStageSpec>& pre_stages, std::vector<SlotStorage>& slots,
                         std::vector<MAChunk>& chunk_vec, std::vector<MAProjectFusedParams>& stage_params,
                         std::vector<std::vector<const ma_buffer*>>& stage_temp_binds,
                         std::vector<MTL::Buffer*>& read_resources, std::vector<MTL::Buffer*>& write_resources,
                         bool& any_can_error) {
-    const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
     stage_params.resize(pre_stages.size());
     stage_temp_binds.resize(pre_stages.size());
     for (size_t s = 0; s < pre_stages.size(); ++s) {
@@ -127,28 +174,16 @@ void encode_temp_stages(ma_context* context, uint64_t rows, uint32_t overflow_mo
         p.num_insts = static_cast<uint32_t>(st.insts.size());
         p.num_outputs = static_cast<uint32_t>(st.outputs.size());
         p.overflow_mode = overflow_mode;
-        p.has_status = st.can_error ? MA_PROJECT_STATUS_ERRORS : 0u;
+        p.has_status = 0u;
+        p.error_slot = 0u;
         for (size_t i = 0; i < st.inputs.size(); ++i)
             p.inputs[i] = append_input_chunks(context, rows, st.inputs[i], slots, chunk_vec, read_resources);
         for (size_t i = 0; i < st.insts.size(); ++i)
             p.insts[i] = {st.insts[i].imm, st.insts[i].op_regs, st.insts[i].types};
         for (size_t k = 0; k < st.outputs.size(); ++k) {
             const auto& out = st.outputs[k];
-            auto& sb = slots[out.slot];
-            sb.out_type = out.out_type;
-            sb.can_be_null = out.can_be_null;
-            sb.is_temp = true;
-            sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
-            write_resources.push_back(resource(sb.values.get(), context));
-            stage_temp_binds[s].push_back(sb.values.get());
-            if (out.can_be_null) {
-                sb.validity = scratch(context, bmp_bytes, Fill::device_unfilled);
-                write_resources.push_back(resource(sb.validity.get(), context));
-                stage_temp_binds[s].push_back(sb.validity.get());
-            }
-            p.outputs[k] = {address(sb.values.get(), context),
-                            sb.validity ? address(sb.validity.get(), context) : ma_mutable_address{0},
-                            out.src_reg, out.out_type, 2u, 0u};
+            p.outputs[k] = encode_temp_output(context, rows, out, st.can_error, slots[out.slot], write_resources,
+                                              stage_temp_binds[s]);
         }
     }
 }
@@ -197,6 +232,10 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         return empty_res;
     }
 
+    // Status words: stage s records its first division-by-zero and overflow
+    // rows in words 2s and 2s + 1, so the host reports the first failing stage
+    // as the CPU route does; the null counts of nullable finals follow.
+    const auto error_words = static_cast<uint32_t>(cpu::multiply(stages.size(), 2, "projection status size overflow"));
     const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
     uint64_t reserved_cap = 0;
     uint32_t num_nullable_finals = 0;
@@ -208,7 +247,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         if (sb.can_be_null) {
             reserved_cap = cpu::add(reserved_cap, padded_capacity(bmp_bytes, context),
                                     "projection output capacity overflow");
-            sb.status_slot = 3u + num_nullable_finals++;
+            sb.status_slot = error_words + num_nullable_finals++;
         }
     }
     auto reservation = reserve(context, reserved_cap);
@@ -231,17 +270,17 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
     std::vector<MTL::Buffer*> read_resources;
     std::vector<MAProjectFusedParams> stage_params(stages.size());
     std::vector<std::vector<const ma_buffer*>> stage_temp_binds(stages.size());
-    bool any_can_error = false;
+    bool any_raises = false;
     for (size_t s = 0; s < stages.size(); ++s) {
         const auto& st = stages[s];
-        if (st.can_error) any_can_error = true;
         auto& p = stage_params[s];
         p.rows = rows;
         p.num_inputs = static_cast<uint32_t>(st.inputs.size());
         p.num_insts = static_cast<uint32_t>(st.insts.size());
         p.num_outputs = static_cast<uint32_t>(st.outputs.size());
         p.overflow_mode = overflow_mode;
-        p.has_status = st.can_error ? MA_PROJECT_STATUS_ERRORS : 0u;
+        p.has_status = 0u;
+        p.error_slot = static_cast<uint32_t>(2 * s);
         for (size_t i = 0; i < st.inputs.size(); ++i)
             p.inputs[i] = append_input_chunks(context, rows, st.inputs[i], slots, chunk_vec, read_resources);
         for (size_t i = 0; i < st.insts.size(); ++i)
@@ -250,33 +289,32 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             const auto& out = st.outputs[k];
             auto& sb = slots[out.slot];
             if (out.is_temp) {
-                sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
-                write_resources.push_back(resource(sb.values.get(), context));
-                stage_temp_binds[s].push_back(sb.values.get());
-                if (out.can_be_null) {
-                    sb.validity = scratch(context, bmp_bytes, Fill::device_unfilled);
-                    write_resources.push_back(resource(sb.validity.get(), context));
-                    stage_temp_binds[s].push_back(sb.validity.get());
-                }
-            } else if (sb.can_be_null) {
-                p.has_status |= MA_PROJECT_STATUS_NULL_CNT;
+                p.outputs[k] = encode_temp_output(context, rows, out, st.can_error, sb, write_resources,
+                                                  stage_temp_binds[s]);
+                continue;
             }
+            // Final outputs raise their errors and count their nulls.
+            if (st.can_error) p.has_status |= MA_PROJECT_STATUS_ERRORS;
+            if (sb.can_be_null) p.has_status |= MA_PROJECT_STATUS_NULL_CNT;
             p.outputs[k] = {address(sb.values.get(), context),
                             sb.validity ? address(sb.validity.get(), context) : ma_mutable_address{0},
-                            out.src_reg, out.out_type, sb.status_slot, 0u};
+                            ma_mutable_address{0}, out.src_reg, out.out_type, sb.status_slot, 0u};
         }
+        if (p.has_status & MA_PROJECT_STATUS_ERRORS) any_raises = true;
     }
 
     auto all_chunks = upload_chunks(context, chunk_vec);
     const bool has_temps = std::any_of(slots.begin(), slots.end(), [](const SlotStorage& s) { return s.is_temp; });
-    const bool need_sync = any_can_error || num_nullable_finals > 0 || has_temps;
-    const uint32_t status_count = 3u + num_nullable_finals;
-    BufferPtr status_buf;
-    if (any_can_error || num_nullable_finals > 0)
-        status_buf = scratch(context, status_count * sizeof(uint32_t), Fill::device_zero);
+    const bool need_status = any_raises || num_nullable_finals > 0;
+    const bool need_sync = need_status || has_temps;
+    const uint32_t status_count = error_words + num_nullable_finals;
+    // A buffer of its own even when no word is read: binding another one (such
+    // as the chunk table) would let a stray status write corrupt it.
+    BufferPtr status_buf = scratch(context, uint64_t{status_count} * sizeof(uint32_t),
+                                   need_status ? Fill::device_zero : Fill::device_unfilled);
 
     const Binding chunks_bind = bind_new(all_chunks, context);
-    const Binding status_bind = status_buf ? bind_new(status_buf, context) : chunks_bind;
+    const Binding status_bind = bind_new(status_buf, context);
     const uint64_t grid = groups(rows, MA_GPU_THREADS);
     {
         Batch batch(context);
@@ -287,7 +325,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             for (const ma_buffer* tb : stage_temp_binds[s]) {
                 if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
             }
-            batch.dispatch("ma_project_fused", stage_params[s], binds, grid);
+            batch.dispatch(project_kernel(stage_params[s]), stage_params[s], binds, grid);
         }
         if (!need_sync) {
             batch.commit_async(async_outputs);
@@ -306,9 +344,9 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
     }
 
     std::vector<uint32_t> status_words(status_count, 0);
-    if (status_buf)
+    if (need_status)
         std::memcpy(status_words.data(), read(status_buf.get(), context).data, status_count * sizeof(uint32_t));
-    check_error_words(status_words[0], status_words[1]);
+    for (size_t s = 0; s < stages.size(); ++s) check_error_words(status_words[2 * s], status_words[2 * s + 1]);
 
     std::vector<ArrayPtr> res;
     res.reserve(total_slots);
@@ -361,28 +399,32 @@ PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, 
     prep.all_chunks = upload_chunks(context, chunk_vec);
     prep.has_status = p.has_status != 0u;
     prep.check_null_emit = check_null_emit;
-    if (prep.has_status) prep.status_buf = scratch(context, 3 * sizeof(uint32_t), Fill::device_zero);
+    // A buffer of its own even when no word is read (see project_stages).
+    prep.status_buf = scratch(context, 3 * sizeof(uint32_t), prep.has_status ? Fill::device_zero : Fill::device_unfilled);
     for (auto& sb : slots) {
         if (sb.values) prep.temp_buffers.push_back(std::move(sb.values));
         if (sb.validity) prep.temp_buffers.push_back(std::move(sb.validity));
+        if (sb.errors) prep.temp_buffers.push_back(std::move(sb.errors));
     }
 
     if (!read_resources.empty()) batch.use(read_resources, MTL::ResourceUsageRead);
     if (!write_resources.empty()) batch.use(write_resources, MTL::ResourceUsageWrite);
 
     const Binding chunks_bind = bind_new(prep.all_chunks, context);
-    const Binding status_bind = prep.status_buf ? bind_new(prep.status_buf, context) : chunks_bind;
+    const Binding status_bind = bind_new(prep.status_buf, context);
     const uint64_t grid = groups(rows, MA_GPU_THREADS);
     for (size_t s = 0; s < pre_params.size(); ++s) {
         std::vector<Binding> binds{chunks_bind, status_bind};
         for (const ma_buffer* tb : pre_binds[s]) {
             if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
         }
-        batch.dispatch("ma_project_fused", pre_params[s], binds, grid);
+        batch.dispatch(project_kernel(pre_params[s]), pre_params[s], binds, grid);
     }
 
     const Binding mask_bind = mask_validity ? bind_new(mask_validity, context) : bind_new(selected_words, context);
-    batch.dispatch("ma_expr_filter_words", p,
+    const char* const kernel_name =
+        reads_deferred_errors(p.inputs, p.num_inputs) ? "ma_expr_filter_words_deferred" : "ma_expr_filter_words";
+    batch.dispatch(kernel_name, p,
                    {chunks_bind, bind_new(selected_words, context), bind_new(flags, context), mask_bind, status_bind},
                    grid);
     return prep;
@@ -444,10 +486,11 @@ uint64_t count_expr(ma_context* context, uint64_t rows, const ExprFilterPlan& ex
                 for (const ma_buffer* tb : pre_binds[s]) {
                     if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
                 }
-                batch.dispatch("ma_project_fused", pre_params[s], binds, full_grid);
+                batch.dispatch(project_kernel(pre_params[s]), pre_params[s], binds, full_grid);
             }
         }
-        batch.dispatch("ma_expr_count", p, {chunks_bind, status_bind}, grid_groups);
+        batch.dispatch(reads_deferred_errors(p.inputs, p.num_inputs) ? "ma_expr_count_deferred" : "ma_expr_count", p,
+                       {chunks_bind, status_bind}, grid_groups);
         batch.commit_and_wait();
     }
 

@@ -396,8 +396,13 @@ ma_status ma_table_dictionary_decode(ma_context*, const ma_table*, const int64_t
  * lhs names an input column in [0, num_columns) and rhs is -1. Unused lhs/rhs
  * fields must be -1; scalar_bits is zero except on SCALAR_* literal nodes
  * (SCALAR_BOOL requires 0 or 1) and MA_EXPR_IF_ELSE (where scalar_bits holds
- * the else-branch node index). Active DAG nodes evaluate eagerly per row; use
- * MA_OVERFLOW_WRAP when guarding integer division with IF_ELSE or COALESCE.
+ * the else-branch node index). In CHECKED mode an integer division by zero or
+ * overflow fails the call only when it reaches an output in that row: a
+ * projected column, or the filter or count predicate. Errors pass through
+ * every operator except that MA_EXPR_IF_ELSE drops those of its unselected
+ * branch and MA_EXPR_COALESCE those of operands after its first valid one, so
+ * IF_ELSE(b != 0, a / b, c) guards the division. This holds for expressions of
+ * any size on every route, including those the GPU splits into several stages.
  * Output names in ma_table_project must be non-NULL and distinct; root schema
  * metadata is preserved. Null inputs propagate per row except MA_EXPR_IS_NULL
  * and MA_EXPR_IS_VALID (always non-null bool), Three-Valued Kleene MA_EXPR_AND

@@ -121,6 +121,7 @@ struct NodePlan {
     uint32_t ptype = UINT32_MAX;
     bool can_be_null = false;
     bool inst_can_error = false;
+    bool can_error = false; // its own instruction or any operand can raise
     bool needed = false;
 };
 
@@ -286,6 +287,12 @@ std::vector<NodePlan> validate_dag(const TableView& source, const ma_expr_node* 
             break;
         }
         }
+        plan.can_error = plan.inst_can_error;
+        if (node.op != MA_EXPR_COLUMN) {
+            if (node.lhs >= 0) plan.can_error |= plans[static_cast<size_t>(node.lhs)].can_error;
+            if (node.rhs >= 0) plan.can_error |= plans[static_cast<size_t>(node.rhs)].can_error;
+            if (node.op == MA_EXPR_IF_ELSE) plan.can_error |= plans[static_cast<size_t>(node.scalar_bits)].can_error;
+        }
     }
     return plans;
 }
@@ -410,6 +417,8 @@ std::optional<gpu::ProjectStageSpec> try_build_stage(const TableView& source, co
             const auto inp_idx = find_or_add_input({nullptr, materialized_slot[idx], out_t});
             if (!inp_idx) return std::nullopt;
             imm = *inp_idx;
+            // A spilled temp hands its deferred errors to this stage.
+            if (plan.can_error) stage.can_error = true;
         } else if (spec.op == MA_EXPR_COLUMN) {
             op = MA_POP_COLUMN;
             const auto* col_ptr = &source.columns[static_cast<size_t>(spec.lhs)];
@@ -646,6 +655,8 @@ struct ResolvedProjectInput {
     uint32_t ptype = 0;
     const uint8_t* slot_vals = nullptr;
     const uint8_t* slot_valid = nullptr;
+    const uint8_t* slot_errors = nullptr; // a temp's deferred errors (kernels/project.h)
+    const uint8_t* slot_kinds = nullptr;  // set: overflow, clear: division by zero
     std::vector<ResolvedInputChunk> chunks;
 };
 
@@ -1260,9 +1271,26 @@ bool eval_ssa_morsel(uint64_t row0, size_t M, bool checked,
         const uint32_t t2    = (inst.types >> 24) & 0xffu;
 
         if (op == MA_POP_COLUMN) {
-            const auto ii = static_cast<uint32_t>(inst.imm);
-            load_input_morsel(inputs[ii], row0, M, ms.valid[dst], ms.regs[dst]);
-            if (any_err) std::fill_n(ms.err[dst], M, uint16_t{0xffffu});
+            const auto& input = inputs[static_cast<uint32_t>(inst.imm)];
+            load_input_morsel(input, row0, M, ms.valid[dst], ms.regs[dst]);
+            uint64_t errors[kMorselWords]{};
+            if (input.slot_errors) extract_bitmap_morsel(input.slot_errors, row0, M, errors);
+            if (!none_valid_morsel(errors)) {
+                // Deferred errors of a spilled temp become this instruction's
+                // errors, as ma_eval_ssa does; their rows are already invalid.
+                if (!any_err) {
+                    std::fill_n(&ms.err[0][0], MA_PROJECT_MAX_REGS * kMorsel, uint16_t{0xffffu});
+                    any_err = true;
+                }
+                uint64_t kinds[kMorselWords];
+                extract_bitmap_morsel(input.slot_kinds, row0, M, kinds);
+                const auto div0_tok = static_cast<uint16_t>(pc << 1);
+                for (size_t k = 0; k < M; ++k)
+                    ms.err[dst][k] = !mbit(errors, k) ? uint16_t{0xffffu}
+                                                      : static_cast<uint16_t>(div0_tok | (mbit(kinds, k) ? 1u : 0u));
+            } else if (any_err) {
+                std::fill_n(ms.err[dst], M, uint16_t{0xffffu});
+            }
             continue;
         }
         if (op == MA_POP_SCALAR_I64 || op == MA_POP_SCALAR_F64 || op == MA_POP_SCALAR_BOOL) {
@@ -1733,8 +1761,11 @@ struct CpuSlotBuf {
     std::shared_ptr<const Schema> schema;
     BufferPtr values;
     BufferPtr validity;
+    BufferPtr errors; // a temp's deferred-error bitmaps, as on the GPU route
     uint8_t* val_ptr = nullptr;
     uint8_t* valid_ptr = nullptr;
+    uint8_t* err_ptr = nullptr;
+    uint8_t* kind_ptr = nullptr;
     uint64_t nulls = 0;
     uint32_t out_type = 0;
     bool can_be_null = false;
@@ -1753,6 +1784,8 @@ std::vector<ResolvedProjectInput> resolve_stage_inputs(ma_context* ctx,
             ri.is_slot = true;
             ri.slot_vals = sb.val_ptr;
             ri.slot_valid = sb.valid_ptr;
+            ri.slot_errors = sb.err_ptr;
+            ri.slot_kinds = sb.kind_ptr;
             continue;
         }
         const ChunkedView* v = inputs[i].column;
@@ -1837,48 +1870,72 @@ uint64_t cpu_value_bytes(uint32_t ptype, uint64_t rows) {
     return cpu::multiply(rows, byte_width_of(ptype), "projection output size overflow");
 }
 
+// A spilled temp's storage, as on the GPU route: a stage that can raise defers
+// its errors into the temp's error bitmaps, and error rows stay invalid, so
+// such a temp has validity even when its expression cannot be null.
+void allocate_cpu_temp(ma_context* ctx, uint64_t rows, const gpu::ProjectOutputSpec& out, bool defer_errors,
+                       CpuSlotBuf& sb) {
+    const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
+    sb.out_type = out.out_type;
+    sb.can_be_null = out.can_be_null;
+    sb.is_temp = true;
+    sb.values = allocate(ctx, cpu_value_bytes(out.out_type, rows), Fill::unfilled);
+    sb.val_ptr = mutable_data(sb.values.get());
+    sb.validity.reset();
+    sb.valid_ptr = nullptr;
+    sb.errors.reset();
+    sb.err_ptr = sb.kind_ptr = nullptr;
+    if (out.can_be_null || defer_errors) {
+        sb.validity = allocate(ctx, bmp_bytes, Fill::unfilled);
+        sb.valid_ptr = mutable_data(sb.validity.get());
+    }
+    if (defer_errors) {
+        sb.errors = allocate(ctx, cpu::multiply(bmp_bytes, 2, "projection temp size overflow"), Fill::unfilled);
+        sb.err_ptr = mutable_data(sb.errors.get());
+        sb.kind_ptr = sb.err_ptr + bmp_bytes;
+    }
+}
+
+// A temp's deferred errors for one morsel. Without has_err the morsel raised
+// none and ms.err is stale, so both bitmaps are clear.
+void store_morsel_errors(const MorselState& ms, uint32_t src_reg, uint64_t row0, size_t M, bool has_err,
+                         CpuSlotBuf& sb) noexcept {
+    uint64_t errors[kMorselWords]{}, kinds[kMorselWords]{};
+    if (has_err) {
+        for (size_t k = 0; k < M; ++k) {
+            const uint16_t err = ms.err[src_reg][k];
+            if (err == 0xffffu) continue;
+            errors[k >> 6] |= 1ull << (k & 63);
+            if (err & 1u) kinds[k >> 6] |= 1ull << (k & 63);
+        }
+    }
+    const auto bytes = static_cast<size_t>(cpu::bitmap_bytes(M));
+    std::memcpy(sb.err_ptr + (row0 >> 3), errors, bytes);
+    std::memcpy(sb.kind_ptr + (row0 >> 3), kinds, bytes);
+}
+
+// Pre-stages of an expression filter or count write only temps, which never
+// raise: their errors reach the predicate (or a guard drops them) as in a
+// single stage.
 void run_cpu_temp_stages(ma_context* ctx, uint64_t rows, bool checked,
                          const std::vector<gpu::ProjectStageSpec>& pre_stages, std::vector<CpuSlotBuf>& slots) {
-    const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
     for (const auto& st : pre_stages) {
         const auto resolved_inputs = resolve_stage_inputs(ctx, st.inputs, slots);
-        for (const auto& out : st.outputs) {
-            auto& sb = slots[out.slot];
-            sb.out_type = out.out_type;
-            sb.can_be_null = out.can_be_null;
-            sb.is_temp = true;
-            sb.values = allocate(ctx, cpu_value_bytes(out.out_type, rows), Fill::unfilled);
-            sb.val_ptr = mutable_data(sb.values.get());
-            if (out.can_be_null) {
-                sb.validity = allocate(ctx, bmp_bytes, Fill::unfilled);
-                sb.valid_ptr = mutable_data(sb.validity.get());
-            }
-        }
+        for (const auto& out : st.outputs) allocate_cpu_temp(ctx, rows, out, st.can_error, slots[out.slot]);
 
-        parallel::EarliestError earliest_err;
         parallel::parallel_ranges(rows, 16384, kMorsel, [&](unsigned, uint64_t rb, uint64_t re) {
             MorselState ms;
             uint64_t dummy_nulls = 0;
             for (uint64_t row0 = rb; row0 < re; row0 += kMorsel) {
-                if (earliest_err.min_key() < (row0 << 8)) break;
                 const size_t M = static_cast<size_t>(std::min<uint64_t>(kMorsel, re - row0));
                 const bool has_err = eval_ssa_morsel(row0, M, checked, resolved_inputs, st.insts, ms);
-                if (has_err) {
-                    for (size_t k = 0; k < M; ++k) {
-                        uint16_t row_err = 0xffffu;
-                        for (const auto& out : st.outputs) row_err = std::min(row_err, ms.err[out.src_reg][k]);
-                        if (row_err != 0xffffu) {
-                            record_row_err(earliest_err, row0 + k, row_err);
-                            return;
-                        }
-                    }
-                }
                 for (const auto& out : st.outputs) {
-                    store_morsel_output(ms, out.src_reg, out.out_type, row0, M, slots[out.slot], dummy_nulls);
+                    auto& sb = slots[out.slot];
+                    store_morsel_output(ms, out.src_reg, out.out_type, row0, M, sb, dummy_nulls);
+                    if (sb.err_ptr) store_morsel_errors(ms, out.src_reg, row0, M, has_err, sb);
                 }
             }
         });
-        earliest_err.rethrow();
     }
 }
 
@@ -1930,16 +1987,8 @@ eval_cpu_stages(ma_context* ctx, uint64_t rows, uint32_t overflow_mode, uint32_t
     const bool checked = overflow_mode == MA_OVERFLOW_CHECKED;
     for (const auto& st : stages) {
         const auto resolved_inputs = resolve_stage_inputs(ctx, st.inputs, slots);
-        for (const auto& out : st.outputs) {
-            if (!out.is_temp) continue;
-            auto& sb = slots[out.slot];
-            sb.values = allocate(ctx, cpu_value_bytes(out.out_type, rows), Fill::unfilled);
-            sb.val_ptr = mutable_data(sb.values.get());
-            if (out.can_be_null) {
-                sb.validity = allocate(ctx, bmp_bytes, Fill::unfilled);
-                sb.valid_ptr = mutable_data(sb.validity.get());
-            }
-        }
+        for (const auto& out : st.outputs)
+            if (out.is_temp) allocate_cpu_temp(ctx, rows, out, st.can_error, slots[out.slot]);
 
         const size_t n_outs = st.outputs.size();
         std::array<std::array<uint64_t, MA_PROJECT_MAX_OUTPUTS>, parallel::max_lanes> lane_nulls{};
@@ -1953,9 +2002,11 @@ eval_cpu_stages(ma_context* ctx, uint64_t rows, uint32_t overflow_mode, uint32_t
                 const size_t M = static_cast<size_t>(std::min<uint64_t>(kMorsel, re - row0));
                 const bool has_err = eval_ssa_morsel(row0, M, checked, resolved_inputs, st.insts, ms);
                 if (has_err) {
+                    // Temps with error bitmaps defer their errors to the stages reading them.
                     for (size_t k = 0; k < M; ++k) {
                         uint16_t row_err = 0xffffu;
-                        for (const auto& out : st.outputs) row_err = std::min(row_err, ms.err[out.src_reg][k]);
+                        for (const auto& out : st.outputs)
+                            if (!slots[out.slot].err_ptr) row_err = std::min(row_err, ms.err[out.src_reg][k]);
                         if (row_err != 0xffffu) {
                             record_row_err(earliest_err, row0 + k, row_err);
                             return;
@@ -1964,7 +2015,9 @@ eval_cpu_stages(ma_context* ctx, uint64_t rows, uint32_t overflow_mode, uint32_t
                 }
                 for (size_t oi = 0; oi < n_outs; ++oi) {
                     const auto& out = st.outputs[oi];
-                    store_morsel_output(ms, out.src_reg, out.out_type, row0, M, slots[out.slot], my_nulls[oi]);
+                    auto& sb = slots[out.slot];
+                    store_morsel_output(ms, out.src_reg, out.out_type, row0, M, sb, my_nulls[oi]);
+                    if (sb.err_ptr) store_morsel_errors(ms, out.src_reg, row0, M, has_err, sb);
                 }
             }
             lane_nulls[lane] = my_nulls;

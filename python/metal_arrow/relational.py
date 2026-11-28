@@ -229,12 +229,22 @@ def lit(value):
 
 
 def if_else(condition, then_value, else_value):
-    """Select then_value when condition is true, else_value when false, or null when condition is null."""
+    """Select then_value when condition is true, else_value when false, or null when condition is null.
+
+    With ``overflow="checked"``, an integer division by zero or overflow in the
+    branch that is not selected for a row is ignored, so
+    ``if_else(col("b") != 0, col("a") / col("b"), 0)`` guards the division.
+    This holds for expressions of any size, on the CPU and the GPU.
+    """
     return Expr(("if_else", _unwrap_expr(condition), _unwrap_expr(then_value), _unwrap_expr(else_value)))
 
 
 def coalesce(primary, fallback, *more):
-    """Return the first valid (non-null) operand from left to right."""
+    """Return the first valid (non-null) operand from left to right.
+
+    With ``overflow="checked"``, errors in operands after the first valid one
+    are ignored, as for the unselected branch of :func:`if_else`.
+    """
     acc = ("coalesce", _unwrap_expr(primary), _unwrap_expr(fallback))
     for item in more:
         acc = ("coalesce", acc, _unwrap_expr(item))

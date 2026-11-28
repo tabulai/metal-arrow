@@ -2530,6 +2530,316 @@ void phase4_fused_project_and_filter_expr(ma_context* ctx) {
 
     ma_table_release(fw_tbl);
 }
+
+// Expression DAGs as flat node lists, for the spill cases below.
+struct Dag {
+    std::vector<ma_expr_node> nodes;
+    int64_t add(uint32_t op, int64_t lhs, int64_t rhs, uint64_t bits = 0) {
+        nodes.push_back({sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, op, 0, lhs, rhs, bits, {0, 0}});
+        return static_cast<int64_t>(nodes.size()) - 1;
+    }
+    int64_t column(int64_t index) { return add(MA_EXPR_COLUMN, index, -1); }
+    int64_t i64(int64_t value) { return add(MA_EXPR_SCALAR_INT64, -1, -1, static_cast<uint64_t>(value)); }
+    int64_t f64(double value) {
+        uint64_t raw;
+        std::memcpy(&raw, &value, 8);
+        return add(MA_EXPR_SCALAR_FLOAT64, -1, -1, raw);
+    }
+    int64_t boolean(bool value) { return add(MA_EXPR_SCALAR_BOOL, -1, -1, value ? 1u : 0u); }
+    int64_t if_else(int64_t condition, int64_t then_node, int64_t else_node) {
+        return add(MA_EXPR_IF_ELSE, condition, then_node, static_cast<uint64_t>(else_node));
+    }
+    // node + step, depth times: deep enough chains exceed one stage's 64 instructions.
+    int64_t chain(int64_t node, int64_t step, int depth) {
+        for (int i = 0; i < depth; ++i) node = add(MA_EXPR_ADD, node, step);
+        return node;
+    }
+    int64_t size() const { return static_cast<int64_t>(nodes.size()); }
+};
+Source doubles(const std::vector<double>& values) {
+    Source source{"g", static_cast<int64_t>(values.size()), 8};
+    source.values.resize(values.size() * 8);
+    std::memcpy(source.values.data(), values.data(), values.size() * 8);
+    return source;
+}
+Source int64s(const std::vector<int64_t>& values) {
+    Source source{"l", static_cast<int64_t>(values.size()), 8};
+    source.values.resize(values.size() * 8);
+    std::memcpy(source.values.data(), values.data(), values.size() * 8);
+    return source;
+}
+void set_null(Source& source, int64_t row) {
+    if (source.validity.empty()) source.validity = bits(source.length, 0.0);
+    source.validity[static_cast<size_t>(row / 8)] &= static_cast<uint8_t>(~(1u << (row % 8)));
+}
+bool is_valid(const Source& source, int64_t row) {
+    return source.validity.empty() || ((source.validity[static_cast<size_t>(row / 8)] >> (row % 8)) & 1u) != 0;
+}
+// A table over sources (in pieces), the first `strict` of them non-nullable root fields.
+struct SpillTable {
+    std::vector<std::unique_ptr<Collection>> owned;
+    std::vector<ma_column*> strict_columns;
+    std::vector<ma_chunked_column*> strict_fields;
+    ma_table* table = nullptr;
+    SpillTable(ma_context* ctx, const std::vector<Source>& sources, int pieces, size_t strict = 0) {
+        std::vector<ma_chunked_column*> fields;
+        for (size_t index = 0; index < sources.size(); ++index) {
+            if (index < strict) {
+                View view;
+                Fixture* root = view.add(sources[index], 0, sources[index].length);
+                root->schema.flags = 0;
+                strict_columns.push_back(import(ctx, *root));
+                strict_fields.push_back(chunked(ctx, strict_columns.back(), {strict_columns.back()}));
+                fields.push_back(strict_fields.back());
+            } else {
+                owned.push_back(std::make_unique<Collection>(ctx, sources[index], pieces));
+                fields.push_back(owned.back()->handle);
+            }
+        }
+        RootSchema root(fields);
+        CHECK(ma_table_create(ctx, &root.root, fields.data(), static_cast<int64_t>(fields.size()),
+                              sources.front().length, &table) == MA_OK);
+    }
+    ~SpillTable() {
+        ma_table_release(table);
+        for (auto* field : strict_fields) ma_chunked_release(field);
+        for (auto* column : strict_columns) ma_column_release(column);
+    }
+    SpillTable(const SpillTable&) = delete;
+};
+// count_expr on both routes; both must succeed with the same count, or fail
+// with the same status and message. Returns the CPU status.
+ma_status both_counts(ma_context* ctx, ma_table* table, const Dag& dag, int64_t predicate,
+                      const ma_project_options& options, uint64_t* count = nullptr) {
+    uint64_t cpu = ~uint64_t{0}, gpu = ~uint64_t{0};
+    const ma_status cpu_status =
+        ma_table_count_expr(ctx, table, dag.nodes.data(), dag.size(), predicate, &options, MA_EXECUTION_CPU, &cpu);
+    const std::string cpu_message = cpu_status ? diagnostic(ctx) : "";
+    const ma_status gpu_status =
+        ma_table_count_expr(ctx, table, dag.nodes.data(), dag.size(), predicate, &options, MA_EXECUTION_GPU, &gpu);
+    const std::string gpu_message = gpu_status ? diagnostic(ctx) : "";
+    if (cpu_status != gpu_status || cpu_message != gpu_message || (cpu_status == MA_OK && cpu != gpu)) {
+        std::fprintf(stderr, "[%s] count CPU %d '%s' %llu / GPU %d '%s' %llu\n", current.c_str(), cpu_status,
+                     cpu_message.c_str(), (unsigned long long)cpu, gpu_status, gpu_message.c_str(),
+                     (unsigned long long)gpu);
+        CHECK(false);
+    }
+    if (count) *count = cpu;
+    ++comparisons;
+    return cpu_status;
+}
+// both<> for an expression filter or projection; `message` receives the
+// failure text (both<> checks that the routes agree on it).
+ma_status both_filters(ma_context* ctx, ma_table* table, const Dag& dag, int64_t predicate, uint32_t mode,
+                       const ma_project_options& options, std::string* message = nullptr) {
+    return both<ma_table>(ctx, [&](ma_execution run, ma_table** out) {
+        const ma_status status =
+            ma_table_filter_expr(ctx, table, dag.nodes.data(), dag.size(), predicate, mode, &options, run, out);
+        if (status && message) *message = diagnostic(ctx);
+        return status;
+    });
+}
+ma_status both_projects(ma_context* ctx, ma_table* table, const Dag& dag, const std::vector<int64_t>& outputs,
+                        const ma_project_options& options, std::string* message = nullptr) {
+    std::vector<std::string> names;
+    for (size_t index = 0; index < outputs.size(); ++index) names.push_back("o" + std::to_string(index));
+    std::vector<const char*> name_ptrs;
+    for (const auto& name : names) name_ptrs.push_back(name.c_str());
+    return both<ma_table>(ctx, [&](ma_execution run, ma_table** out) {
+        const ma_status status = ma_table_project(ctx, table, dag.nodes.data(), dag.size(), outputs.data(),
+                                                  name_ptrs.data(), static_cast<int64_t>(outputs.size()), &options,
+                                                  run, out);
+        if (status && message) *message = diagnostic(ctx);
+        return status;
+    });
+}
+
+// Expressions too large for one GPU stage (more than 64 instructions, 16
+// registers or 24 inputs) spill subexpressions into temp stages. Temps count
+// no nulls into the status words the host reads back, never write into the
+// chunk table, and carry their checked-mode errors to the stages reading them,
+// so counts, filters, projections and errors match the CPU route at any size.
+void phase4_spilled_expression_stages(ma_context* ctx) {
+    const ma_project_options checked{sizeof(ma_project_options), MA_ARROW_ABI_VERSION, MA_OVERFLOW_CHECKED, 0, {0, 0}};
+    const ma_project_options wrap{sizeof(ma_project_options), MA_ARROW_ABI_VERSION, MA_OVERFLOW_WRAP, 0, {0, 0}};
+    const uint32_t modes[] = {MA_NULL_SELECTION_DROP, MA_NULL_SELECTION_EMIT_NULL};
+
+    // 1. A sum over 30 nullable columns (more than 24 inputs): the spilled
+    //    prefix's null count used to land in count_expr's selected-row word.
+    {
+        const int64_t rows = 4099;
+        std::vector<Source> sources;
+        std::vector<double> sum(static_cast<size_t>(rows), 0.0);
+        for (int c = 0; c < 30; ++c) {
+            std::vector<double> values(static_cast<size_t>(rows));
+            for (auto& value : values) value = static_cast<double>(static_cast<int64_t>(draw(21)) - 10);
+            for (int64_t row = 0; row < rows; ++row) sum[static_cast<size_t>(row)] += values[static_cast<size_t>(row)];
+            sources.push_back(doubles(values));
+            sources.back().validity = bits(rows, 0.02);
+        }
+        uint64_t expected = 0;
+        for (int64_t row = 0; row < rows; ++row) {
+            bool valid = true;
+            for (const auto& source : sources) valid = valid && is_valid(source, row);
+            if (valid && sum[static_cast<size_t>(row)] > 0) ++expected;
+        }
+        SpillTable wide(ctx, sources, 2);
+        Dag dag;
+        int64_t acc = dag.column(0);
+        for (int c = 1; c < 30; ++c) acc = dag.add(MA_EXPR_ADD, acc, dag.column(c));
+        const int64_t predicate = dag.add(MA_EXPR_GT, acc, dag.f64(0.0));
+        for (const auto* options : {&checked, &wrap}) {
+            current = "spill wide count";
+            uint64_t count = 0;
+            CHECK(both_counts(ctx, wide.table, dag, predicate, *options, &count) == MA_OK);
+            CHECK(count == expected);
+            for (const uint32_t mode : modes) {
+                current = "spill wide filter mode " + std::to_string(mode);
+                CHECK(both_filters(ctx, wide.table, dag, predicate, mode, *options) == MA_OK);
+            }
+            current = "spill wide project";
+            CHECK(both_projects(ctx, wide.table, dag, {acc, predicate}, *options) == MA_OK);
+        }
+    }
+
+    // 2. emit_null into a non-nullable root after a spill: a predicate valid on
+    //    every row used to report an emitted null (the temps' null counts).
+    {
+        const int64_t rows = 1000;
+        std::vector<int64_t> ids(static_cast<size_t>(rows));
+        std::iota(ids.begin(), ids.end(), 0);
+        Source a = doubles(std::vector<double>(static_cast<size_t>(rows), 1.0));
+        Source b = a;
+        for (int64_t row = 0; row < 16; ++row) set_null(b, row);
+        SpillTable strict(ctx, {int64s(ids), a, b}, 3, 1);
+        for (const int depth : {10, 70, 140}) {
+            Dag dag;
+            const int64_t sum = dag.add(MA_EXPR_ADD, dag.column(1), dag.column(2));
+            const int64_t positive = dag.add(MA_EXPR_GT, dag.chain(sum, dag.f64(1.0), depth), dag.f64(0.0));
+            const int64_t always = dag.add(MA_EXPR_OR, positive, dag.boolean(true)); // Kleene: valid true
+            for (const uint32_t mode : modes) {
+                current = "spill emit_null valid depth " + std::to_string(depth) + " mode " + std::to_string(mode);
+                CHECK(both_filters(ctx, strict.table, dag, always, mode, checked) == MA_OK);
+            }
+            uint64_t count = 0;
+            current = "spill emit_null count depth " + std::to_string(depth);
+            CHECK(both_counts(ctx, strict.table, dag, always, checked, &count) == MA_OK);
+            CHECK(count == static_cast<uint64_t>(rows));
+            CHECK(both_counts(ctx, strict.table, dag, positive, checked, &count) == MA_OK);
+            CHECK(count == static_cast<uint64_t>(rows - 16));
+            // A predicate that is null on some rows still reports them.
+            current = "spill emit_null null predicate depth " + std::to_string(depth);
+            std::string message;
+            CHECK(both_filters(ctx, strict.table, dag, positive, MA_NULL_SELECTION_EMIT_NULL, checked, &message) ==
+                  MA_EINVAL);
+            CHECK(message == "emitted null selection would add a null to a non-nullable root field");
+        }
+    }
+
+    // 3. No status words to read (float arithmetic, non-nullable results):
+    //    temp null counts used to be added into the chunk table bound in the
+    //    status buffer's place, here the first input's missing validity.
+    {
+        const int64_t rows = 100003;
+        Source a = doubles(std::vector<double>(static_cast<size_t>(rows), 1.0));
+        Source b = a;
+        for (int64_t row = 0; row < rows; row += 32) set_null(b, row);
+        SpillTable plain(ctx, {a, b}, 1);
+        for (const int depth : {10, 70}) {
+            Dag dag;
+            const int64_t sum = dag.add(MA_EXPR_ADD, dag.column(0), dag.column(1));
+            const int64_t deep = dag.chain(sum, dag.f64(1.0), depth);
+            const int64_t filled = dag.add(MA_EXPR_COALESCE, deep, dag.f64(-1.0));
+            const int64_t positive = dag.add(MA_EXPR_GT, deep, dag.f64(0.0));
+            current = "spill no status project depth " + std::to_string(depth);
+            CHECK(both_projects(ctx, plain.table, dag, {filled}, wrap) == MA_OK);
+            current = "spill no status filter depth " + std::to_string(depth);
+            CHECK(both_filters(ctx, plain.table, dag, positive, MA_NULL_SELECTION_DROP, wrap) == MA_OK);
+            uint64_t count = 0;
+            CHECK(both_counts(ctx, plain.table, dag, positive, wrap, &count) == MA_OK);
+            CHECK(count == static_cast<uint64_t>(rows - (rows + 31) / 32));
+        }
+    }
+
+    // 4. Checked errors in an unselected IF_ELSE branch (or after COALESCE's
+    //    first valid operand) are dropped at every DAG size, also when the
+    //    branch spills; unguarded errors fail the call at every size.
+    {
+        const int64_t rows = 4096;
+        std::vector<int64_t> a(static_cast<size_t>(rows)), b(static_cast<size_t>(rows)), h(static_cast<size_t>(rows));
+        for (int64_t row = 0; row < rows; ++row) {
+            a[static_cast<size_t>(row)] = row * 3 + 1;
+            b[static_cast<size_t>(row)] = row % 7 == 3 ? 0 : row % 5 + 1;
+            h[static_cast<size_t>(row)] = row % 11 == 6 ? (int64_t{1} << 62) : row;
+        }
+        Source sb = int64s(b);
+        set_null(sb, 9);
+        SpillTable ints(ctx, {int64s(a), sb, int64s(h)}, 2);
+        for (const int depth : {0, 40, 57, 70, 140}) {
+            Dag dag;
+            const int64_t one = dag.i64(1), zero = dag.i64(0);
+            const int64_t col_a = dag.column(0), col_b = dag.column(1), col_h = dag.column(2);
+            const int64_t quotient = dag.chain(dag.add(MA_EXPR_DIV, col_a, col_b), one, depth);
+            const int64_t nonzero = dag.add(MA_EXPR_NE, col_b, zero);
+            const int64_t guarded = dag.if_else(nonzero, quotient, dag.i64(-1));
+            const int64_t guarded_else = dag.if_else(dag.add(MA_EXPR_EQ, col_b, zero), dag.i64(-1), quotient);
+            const int64_t product = dag.chain(dag.add(MA_EXPR_MUL, col_h, dag.i64(4)), one, depth);
+            const int64_t small = dag.add(MA_EXPR_LT, col_h, dag.i64(100000));
+            const int64_t guarded_product = dag.if_else(small, product, zero);
+            const int64_t fallback = dag.add(MA_EXPR_COALESCE, col_a, quotient);
+            const std::string at = " depth " + std::to_string(depth);
+
+            current = "spill guarded division" + at;
+            CHECK(both_projects(ctx, ints.table, dag, {guarded, guarded_else, guarded_product, fallback}, checked) ==
+                  MA_OK);
+            current = "spill unguarded division" + at;
+            std::string message;
+            CHECK(both_projects(ctx, ints.table, dag, {guarded, quotient}, checked, &message) == MA_EINVAL);
+            CHECK(message == "integer division by zero");
+            current = "spill unguarded overflow" + at;
+            CHECK(both_projects(ctx, ints.table, dag, {product}, checked) == MA_EOVERFLOW);
+            current = "spill wrapped division" + at;
+            CHECK(both_projects(ctx, ints.table, dag, {quotient, product}, wrap) == MA_OK);
+
+            const int64_t guarded_positive = dag.add(MA_EXPR_GT, guarded, zero);
+            const int64_t quotient_positive = dag.add(MA_EXPR_GT, quotient, zero);
+            const int64_t product_positive = dag.add(MA_EXPR_GT, guarded_product, zero);
+            const int64_t both_guards = dag.add(MA_EXPR_AND, guarded_positive, product_positive);
+            for (const uint32_t mode : modes) {
+                current = "spill guarded filter" + at + " mode " + std::to_string(mode);
+                CHECK(both_filters(ctx, ints.table, dag, both_guards, mode, checked) == MA_OK);
+                current = "spill unguarded filter" + at + " mode " + std::to_string(mode);
+                CHECK(both_filters(ctx, ints.table, dag, quotient_positive, mode, checked) == MA_EINVAL);
+            }
+            current = "spill guarded count" + at;
+            CHECK(both_counts(ctx, ints.table, dag, both_guards, checked) == MA_OK);
+            current = "spill unguarded count" + at;
+            CHECK(both_counts(ctx, ints.table, dag, quotient_positive, checked) == MA_EINVAL);
+        }
+    }
+
+    // 5. Final outputs in two stages that fail on different rows: both routes
+    //    report the first failing stage's error, as the CPU route evaluates.
+    {
+        const int64_t rows = 64;
+        std::vector<int64_t> a(static_cast<size_t>(rows)), b(static_cast<size_t>(rows), 1);
+        for (int64_t row = 0; row < rows; ++row) a[static_cast<size_t>(row)] = row + 1;
+        a[40] = int64_t{1} << 62;
+        b[5] = 0;
+        SpillTable two(ctx, {int64s(a), int64s(b)}, 1);
+        for (const bool overflow_first : {true, false}) {
+            Dag dag;
+            const int64_t col_a = dag.column(0), col_b = dag.column(1);
+            const int64_t overflow = dag.add(MA_EXPR_MUL, col_a, dag.i64(4));
+            const int64_t division = dag.add(MA_EXPR_DIV, col_a, col_b);
+            std::vector<int64_t> outputs{overflow_first ? overflow : division};
+            for (int k = 1; k < 19; ++k) outputs.push_back(dag.add(MA_EXPR_ADD, col_a, dag.i64(k)));
+            outputs.push_back(overflow_first ? division : overflow);
+            current = std::string("spill two failing stages ") + (overflow_first ? "overflow first" : "division first");
+            CHECK(both_projects(ctx, two.table, dag, outputs, checked) == (overflow_first ? MA_EOVERFLOW : MA_EINVAL));
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -2567,6 +2877,7 @@ int main() {
     multikey_sort_fusion_and_budget_fallback(ctx);
     async_shared_event_chaining(ctx);
     phase4_fused_project_and_filter_expr(ctx);
+    phase4_spilled_expression_stages(ctx);
     ma_context_release(ctx);
     std::printf("Column GPU routes matched the native CPU routes in %llu comparisons\n",
                 static_cast<unsigned long long>(comparisons));
