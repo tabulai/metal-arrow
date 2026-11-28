@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -247,7 +248,29 @@ struct Planner {
             result->dictionary=build(input->dictionary,result->schema->dictionary,0,static_cast<uint64_t>(input->dictionary->length),depth+1);
             // Dictionary indices are integer storage. Check defined indices only.
             const bool is_signed=std::string("csil").find(result->schema->format)!=std::string::npos;
-            for (uint64_t i=0;i<length;++i) if (valid_bit(validity,physical+i)) {
+            // All-valid fast path: the Fixed branch above already checked the
+            // whole values range once, so scan it with typed (vectorizable)
+            // loads. Any violation reruns the exact loop below for its error.
+            bool indices_ok=length==0;
+            if (!indices_ok && nulls==0 && input->buffers[1]) {
+                const auto* base=address(input->buffers[1],mul(physical,layout.byte_width),mul(length,layout.byte_width));
+                const auto limit=static_cast<uint64_t>(input->dictionary->length);
+                auto scan=[&](auto tag) {
+                    using T=decltype(tag);
+                    T mn=std::numeric_limits<T>::max(), mx=std::numeric_limits<T>::min();
+                    for (uint64_t i=0;i<length;++i) {T v;std::memcpy(&v,base+i*sizeof(T),sizeof(T));mn=v<mn?v:mn;mx=v>mx?v:mx;}
+                    if constexpr (std::is_signed_v<T>) { if (mn<0) return false; }
+                    return static_cast<uint64_t>(mx)<limit;
+                };
+                switch (layout.byte_width) {
+                case 1: indices_ok=is_signed ? scan(int8_t{}) : scan(uint8_t{}); break;
+                case 2: indices_ok=is_signed ? scan(int16_t{}) : scan(uint16_t{}); break;
+                case 4: indices_ok=is_signed ? scan(int32_t{}) : scan(uint32_t{}); break;
+                case 8: indices_ok=is_signed ? scan(int64_t{}) : scan(uint64_t{}); break;
+                default: break;
+                }
+            }
+            for (uint64_t i=0;!indices_ok && i<length;++i) if (valid_bit(validity,physical+i)) {
                 const auto* bytes=address(input->buffers[1],mul(physical+i,layout.byte_width),layout.byte_width);
                 uint64_t index=0;
                 if (is_signed) {

@@ -153,6 +153,34 @@ using namespace ma::detail::selection;
 constexpr uint64_t dense_domain_limit = 1ull << 20;
 constexpr double quiet_nan = std::bit_cast<double>(uint64_t{0x7ff8000000000000});
 
+// Min/max of an all-valid contiguous signed code buffer. Fixed-size memcpy
+// lowers to plain loads, so the reduction vectorizes (the generic
+// signed_value(bytes, width) path is an out-of-line call plus a
+// variable-length memmove per element, ~3-5 ns/row).
+template <class T>
+inline void typed_code_min_max(const uint8_t* bytes, uint64_t n, int64_t& lo, int64_t& hi) noexcept {
+    T mn = std::numeric_limits<T>::max(), mx = std::numeric_limits<T>::min();
+    for (uint64_t i = 0; i < n; ++i) {
+        T v;
+        std::memcpy(&v, bytes + i * sizeof(T), sizeof(T));
+        mn = v < mn ? v : mn;
+        mx = v > mx ? v : mx;
+    }
+    lo = std::min<int64_t>(lo, mn);
+    hi = std::max<int64_t>(hi, mx);
+}
+
+inline bool all_valid_code_min_max(const uint8_t* bytes, uint64_t n, uint64_t width,
+                                   int64_t& lo, int64_t& hi) noexcept {
+    switch (width) {
+    case 1: typed_code_min_max<int8_t>(bytes, n, lo, hi); return true;
+    case 2: typed_code_min_max<int16_t>(bytes, n, lo, hi); return true;
+    case 4: typed_code_min_max<int32_t>(bytes, n, lo, hi); return true;
+    case 8: typed_code_min_max<int64_t>(bytes, n, lo, hi); return true;
+    default: return false;
+    }
+}
+
 void check_status(ma_context* ctx, ma_status st) {
     if (st != MA_OK) {
         char buf[512]{};
@@ -577,7 +605,16 @@ UnifiedDictKey prepare_dictionary_key(ma_context* ctx, const ChunkedView& col) {
         code_chunks.reserve(col.chunks->size());
         for (const auto& ch : *col.chunks) {
             const auto r = rows_of(ctx, *ch);
-            for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
+            bool checked = ch->length == 0;
+            if (!checked && ch->null_count == 0) {
+                int64_t lo = INT64_MAX, hi = INT64_MIN;
+                if (all_valid_code_min_max(r.values, static_cast<uint64_t>(ch->length), orig_w, lo, hi)) {
+                    if (lo < 0 || hi >= first_dict->length)
+                        throw Error(MA_EINVAL, "dictionary code outside dictionary length");
+                    checked = true;
+                }
+            }
+            for (uint64_t i = 0; !checked && i < static_cast<uint64_t>(ch->length); ++i) {
                 if (!r.valid(i)) continue;
                 const int64_t v = signed_value(r.values + i * orig_w, orig_w);
                 if (v < 0 || v >= first_dict->length)
@@ -790,6 +827,15 @@ std::optional<uint32_t> try_infer_code_domain(ma_context* ctx, const ChunkedView
     for (const auto& ch : *col.chunks) {
         if (!ch->length || ch->null_count == ch->length) continue;
         const auto r = rows_of(ctx, *ch);
+        if (ch->null_count == 0) {
+            int64_t lo = INT64_MAX, hi = INT64_MIN;
+            if (all_valid_code_min_max(r.values, static_cast<uint64_t>(ch->length), w, lo, hi)) {
+                if (lo < 0 || static_cast<uint64_t>(hi) >= dense_domain_limit) return std::nullopt;
+                max_seen = std::max(max_seen, static_cast<uint64_t>(hi));
+                any = true;
+                continue;
+            }
+        }
         for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
             if (!r.valid(i)) continue;
             const int64_t v = signed_value(r.values + i * w, w);
@@ -845,7 +891,10 @@ uint64_t read_unsigned_u64(const selection::Rows& r, uint64_t idx, const Schema&
 template<class T> T tree_float_sum(std::vector<T>& vals) {
     if (vals.empty()) return T(0);
     const size_t n_blocks = (vals.size() + 63) / 64;
-    std::vector<T> blocks(n_blocks, T(-0.0));
+    // Reuse vals as block storage instead of allocating per group: block b
+    // reads only indices >= 64*b, and vals[b] lies in an already-consumed
+    // block. Same summation order, so results are bit-identical.
+    T* blocks = vals.data();
     for (size_t b = 0; b < n_blocks; ++b) {
         const size_t lo = b * 64;
         const size_t hi = std::min(vals.size(), lo + 64);
@@ -2498,6 +2547,12 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             int max_idx = -1, min_idx = -1;
             for (int64_t j = 0; j < num_aggs; ++j) {
                 const auto& sp = checked_aggs[static_cast<size_t>(j)];
+                // Only MIN/MAX take this route. Check the op before indexing:
+                // COUNT_ALL carries column -1.
+                if ((sp.op != MA_AGG_MAX && sp.op != MA_AGG_MIN) || sp.column < 0) {
+                    all_extrema_i32 = false;
+                    break;
+                }
                 const auto& vc = source.columns[static_cast<size_t>(sp.column)];
                 if (vc.schema->format != "i" || vc.schema->dictionary || extension(*vc.schema)) {
                     all_extrema_i32 = false;

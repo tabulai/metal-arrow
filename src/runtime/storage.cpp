@@ -789,10 +789,10 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
                 slice_prior_event = slab.prior_event;
                 slice_prior_value = slab.prior_value;
             } else {
+                // Copy, never move: concurrent claimants of this slab need the
+                // same wait until the earlier work is observed complete.
                 wrap_wait.in_flight_event = slab.prior_event;
                 wrap_wait.in_flight_value = slab.prior_value;
-                slab.prior_event = nullptr;
-                slab.prior_value = 0;
             }
         };
         // 1. Suballocate from an already-active ArenaSlab if room remains.
@@ -817,34 +817,37 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
                 chosen->in_idle_cache = false;
                 state.cached -= chosen->raw.capacity;
             }
-            if (metal_event_complete(chosen->raw.in_flight_event, chosen->raw.in_flight_value)) {
+            // GPU work stays recorded on the slab until it is observed complete:
+            // prior covers every byte (earlier generations), raw.in_flight the
+            // current generation below bump. Each claimant waits on a copy, so
+            // threads suballocating this slab concurrently all see it.
+            if (metal_event_complete(chosen->prior_event, chosen->prior_value)) {
+                chosen->prior_event = nullptr;
+                chosen->prior_value = 0;
+            }
+            if (!chosen->prior_event &&
+                metal_event_complete(chosen->raw.in_flight_event, chosen->raw.in_flight_value)) {
                 chosen->raw.in_flight_event = nullptr;
                 chosen->raw.in_flight_value = 0;
                 chosen->raw.in_flight_sync.reset();
-                chosen->prior_event = nullptr;
-                chosen->prior_value = 0;
                 chosen->bump = 0;
             } else if (chosen->bump + slice_bytes <= chosen->raw.capacity &&
                        chosen->raw.capacity - chosen->bump >= (arena_slab_bytes / 2)) {
                 claim_slab_prior(*chosen);
-            } else if (defer_fill) {
-                chosen->prior_event = chosen->raw.in_flight_event;
-                chosen->prior_value = chosen->raw.in_flight_value;
-                slice_prior_event = chosen->prior_event;
-                slice_prior_value = chosen->prior_value;
+            } else {
+                // A new generation reuses every byte: the current generation's
+                // work joins prior. Slab work signals the runtime's one shared
+                // event with increasing tickets, so the later ticket covers both.
+                if (chosen->raw.in_flight_event && chosen->raw.in_flight_value &&
+                    (!chosen->prior_event || chosen->raw.in_flight_value > chosen->prior_value)) {
+                    chosen->prior_event = chosen->raw.in_flight_event;
+                    chosen->prior_value = chosen->raw.in_flight_value;
+                }
                 chosen->raw.in_flight_event = nullptr;
                 chosen->raw.in_flight_value = 0;
                 chosen->raw.in_flight_sync.reset();
                 chosen->bump = 0;
-            } else {
-                wrap_wait.in_flight_event = chosen->raw.in_flight_event;
-                wrap_wait.in_flight_value = chosen->raw.in_flight_value;
-                wrap_wait.in_flight_sync = std::move(chosen->raw.in_flight_sync);
-                chosen->raw.in_flight_event = nullptr;
-                chosen->raw.in_flight_value = 0;
-                chosen->prior_event = nullptr;
-                chosen->prior_value = 0;
-                chosen->bump = 0;
+                claim_slab_prior(*chosen);
             }
             slice_offset = chosen->bump;
             chosen->bump += slice_bytes;
@@ -1024,7 +1027,12 @@ PreparedGpuBatch prepare_gpu_batch(ma_context* context, const std::vector<const 
         for (void* metal : indirect_metal_buffers) {
             const auto range = state.live_metal.equal_range(metal);
             for (auto it = range.first; it != range.second; ++it) {
-                if (it->second->arena_slab) continue;
+                if (it->second->arena_slab) {
+                    // Read through an address (chunk tables, descriptors): keep the
+                    // slab in flight, leaving its slices' fills to their owners.
+                    result.slabs.push_back(it->second->arena_slab);
+                    continue;
+                }
                 auto entry = state.allocations.find(it->second->key);
                 if (entry != state.allocations.end()) {
                     if (auto locked = entry->second.allocation.lock()) matched.push_back(std::move(locked));
@@ -1034,6 +1042,8 @@ PreparedGpuBatch prepare_gpu_batch(ma_context* context, const std::vector<const 
     }
     std::sort(matched.begin(), matched.end());
     matched.erase(std::unique(matched.begin(), matched.end()), matched.end());
+    std::sort(result.slabs.begin(), result.slabs.end());
+    result.slabs.erase(std::unique(result.slabs.begin(), result.slabs.end()), result.slabs.end());
     result.touched.reserve(matched.size());
     for (auto& alloc : matched) {
         std::lock_guard sync_lock(alloc->sync_mutex);
@@ -1123,20 +1133,23 @@ std::shared_ptr<void> context_state_handle(ma_context* context) {
 void attach_async_gpu_batch(ma_context* context, const PreparedGpuBatch& prepared, const ma_buffer* const* outputs,
                             size_t output_count, void* event, uint64_t ticket,
                             const std::shared_ptr<AsyncSync>& sync) {
-    if (context && context->state && !prepared.touched.empty()) {
+    if (context && context->state && (!prepared.touched.empty() || !prepared.slabs.empty())) {
         std::vector<std::shared_ptr<AsyncSync>> replaced_syncs;
         {
             std::lock_guard lock(context->state->mutex);
+            auto mark_slab = [&](ArenaSlab& slab) {
+                if (!slab.raw.in_flight_event || ticket >= slab.raw.in_flight_value) {
+                    if (slab.raw.in_flight_sync) replaced_syncs.push_back(std::move(slab.raw.in_flight_sync));
+                    slab.raw.in_flight_event = event;
+                    slab.raw.in_flight_value = ticket;
+                    slab.raw.in_flight_sync = sync;
+                }
+            };
+            for (const auto& opaque : prepared.slabs) mark_slab(*static_cast<ArenaSlab*>(opaque.get()));
             for (const auto& opaque : prepared.touched) {
                 auto& alloc = *static_cast<Allocation*>(opaque.get());
                 if (alloc.arena_slab) {
-                    if (!alloc.arena_slab->raw.in_flight_event || ticket >= alloc.arena_slab->raw.in_flight_value) {
-                        if (alloc.arena_slab->raw.in_flight_sync)
-                            replaced_syncs.push_back(std::move(alloc.arena_slab->raw.in_flight_sync));
-                        alloc.arena_slab->raw.in_flight_event = event;
-                        alloc.arena_slab->raw.in_flight_value = ticket;
-                        alloc.arena_slab->raw.in_flight_sync = sync;
-                    }
+                    mark_slab(*alloc.arena_slab);
                 } else if (alloc.owned) {
                     if (!alloc.raw.in_flight_event || ticket >= alloc.raw.in_flight_value) {
                         if (alloc.raw.in_flight_sync)

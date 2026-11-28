@@ -40,6 +40,70 @@ class GroupAggregateTest(unittest.TestCase):
                     np.testing.assert_allclose(answer["mean"], [4., .5, np.nan], equal_nan=True)
                     self.assertEqual(answer["total"].tolist(), [4., 1., 0.])
 
+    def test_row_counts_on_one_key_never_read_a_missing_column(self):
+        # COUNT_ALL carries column -1. The one-key MIN/MAX fast route used to
+        # index the input columns with it before checking the op, which read
+        # outside the column vector and crashed about every other call.
+        frame = pd.DataFrame({"k": [1, 2, 1, 3, 2, 1], "v": np.array([5, -2, 7, 0, 4, 1], dtype=np.int32)})
+        table = pa.Table.from_pandas(frame, preserve_index=False)
+        for route in routes():
+            with self.subTest(route=route):
+                for _ in range(40):
+                    counts = ma.group_aggregate(table, "k", {"n": ("*", "count_all")},
+                                                execution=route, output="pandas")
+                    self.assertEqual(counts.to_dict("list"), {"k": [1, 2, 3], "n": [3, 2, 1]})
+                    mixed = ma.group_aggregate(table, "k", {"n": ("*", "size"), "hi": ("v", "max")},
+                                               execution=route, output="pandas")
+                    self.assertEqual(mixed.to_dict("list"), {"k": [1, 2, 3], "n": [3, 2, 1], "hi": [7, 4, 0]})
+                    flipped = ma.group_aggregate(table, "k", {"lo": ("v", "min"), "n": ("*", "size")},
+                                                 execution=route, output="pandas")
+                    self.assertEqual(flipped.to_dict("list"), {"k": [1, 2, 3], "lo": [1, -2, 0], "n": [3, 2, 1]})
+                    counted = ma.from_pandas(frame).groupby("k", execution=route).count().to_pandas()
+                    self.assertEqual(counted.to_dict("list"), {"k": [1, 2, 3], "count": [3, 2, 1]})
+
+    def test_integer_and_dictionary_key_domains_across_widths_and_chunks(self):
+        # Exercises the vectorized code-domain checks: all-valid chunks take the
+        # typed min/max path, chunks with nulls the exact loop, and negative or
+        # wide keys leave the dense routes.
+        rng = np.random.default_rng(5)
+        values = rng.integers(-1000, 1000, 3000).astype(np.int32)
+        cases = {
+            "int8 small": rng.integers(0, 100, 3000).astype(np.int8),
+            "int16 negative": rng.integers(-300, 300, 3000).astype(np.int16),
+            "int32 above dense limit": rng.choice(np.array([0, 5, 1 << 20, (1 << 20) + 7], dtype=np.int32), 3000),
+            "int64 wide": rng.choice(np.array([-(1 << 40), 3, 1 << 41], dtype=np.int64), 3000),
+        }
+        for name, keys in cases.items():
+            for with_nulls in (False, True):
+                mask = (np.arange(len(keys)) % 7 == 3) if with_nulls else None
+                key_array = pa.array(keys, mask=mask)
+                # First chunk null-free, second chunk with nulls when requested.
+                cut = len(keys) // 2
+                key_col = pa.chunked_array([pa.array(keys[:cut]), key_array.slice(cut)])
+                table = pa.table({"k": key_col, "v": pa.array(values)})
+                expected = (table.to_pandas().groupby("k", sort=False, dropna=True)
+                            .agg(s=("v", "sum"), n=("v", "size")).reset_index())
+                for route in routes():
+                    with self.subTest(case=name, nulls=with_nulls, route=route):
+                        got = ma.group_aggregate(table, "k", {"s": ("v", "sum"), "n": ("*", "size")},
+                                                 execution=route, output="pandas")
+                        self.assertEqual(got["k"].astype("int64").tolist(), expected["k"].astype("int64").tolist())
+                        self.assertEqual(got["s"].tolist(), expected["s"].tolist())
+                        self.assertEqual(got["n"].tolist(), expected["n"].tolist())
+        labels = [f"g{i}" for i in range(40)]
+        codes = rng.integers(0, 40, 3000).astype(np.int8)
+        for with_nulls in (False, True):
+            mask = (np.arange(len(codes)) % 5 == 1) if with_nulls else None
+            frame = pd.DataFrame({"k": pd.Categorical.from_codes(np.where(mask, -1, codes) if with_nulls else codes,
+                                                                 categories=labels),
+                                  "v": values})
+            expected = frame.groupby("k", sort=False, observed=True).agg(s=("v", "sum")).reset_index()
+            for route in routes():
+                with self.subTest(case="categorical", nulls=with_nulls, route=route):
+                    got = ma.group_sum(frame, "k", "v", execution=route, output="pandas")
+                    self.assertEqual(got["k"].astype(str).tolist(), expected["k"].astype(str).tolist())
+                    self.assertEqual(got["v"].tolist(), expected["s"].tolist())
+
     def test_wide_keys_sign_bits_duplicates_and_singletons(self):
         lo, hi = -(2**31), 2**31-1
         keys = ["a", "b", "c", "d", "e", "f"]
