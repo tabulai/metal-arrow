@@ -53,8 +53,10 @@ values through `pandas.core.sorting.nargsort`, the sibling of the
    about 20,000 distinct values in the key). A zero row threshold bypasses the
    rule, so conformance runs still route every supported sort.
 6. **Add accelerator mode as the way in**, with no change to what is patched:
-   - `metal_arrow.pandas.install()` and `uninstall()` (the same calls as
-     `enable()` and `disable(restore=True)`);
+   - `metal_arrow.pandas.install()` and `uninstall()` (when this record was
+     written, the same calls as `enable()` and `disable(restore=True)`. Since
+     [ADR 0012](0012-accelerator-mode-private-hooks.md), `install()` also
+     adds the private hooks, which `enable()` neither installs nor removes);
    - `%load_ext metal_arrow.pandas` in IPython and Jupyter;
    - `python -m metal_arrow.pandas [--report] script.py`, `-m module` or
      `-c code`;
@@ -82,7 +84,9 @@ values through `pandas.core.sorting.nargsort`, the sibling of the
   for `numpy_lexsort`. They were measured with the main thread busy for 200 ms
   before every timed call, so that the GPU had gone idle while pandas' own
   path was warm. Each is the larger of two runs. Other chips use the defaults
-  until measured.
+  until measured. Since 2026-11-28 those defaults are conservative: for each
+  operation the highest threshold any measured chip needed (ADR 0012,
+  amendment).
 - **Verification.** `tests/pandas/test_accelerator.py` covers the sorts, the
   three ways in and the report. 11,800 randomized sorts over mixed dtypes
   matched stock pandas, 9,353 of them on the native route. pandas' own test suite was

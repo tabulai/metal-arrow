@@ -1,6 +1,9 @@
 """Routing configuration and telemetry for the pandas integration."""
+import contextvars
+import numbers
 import os
 import threading
+import warnings
 from collections import Counter, defaultdict
 
 from .. import _ffi as f
@@ -14,14 +17,20 @@ OPERATIONS = ("take", "filter", "argsort", "lexsort", "numpy_argsort", "numpy_le
 # the rows of both sides.
 ACCELERATOR_OPERATIONS = ("numpy_take", "numpy_join", "numpy_factorize")
 
-# Conservative row-count thresholds below which the original pandas or PyArrow
-# path is faster once conversion is included. bench/pandas_dropin/sweep.py
-# measures replacements; MA_PANDAS_MIN_ROWS overrides every operation.
+NEVER = 1 << 62  # a threshold no input reaches
+
+# Row thresholds for chips that bench/pandas_dropin/sweep.py has not measured
+# (thresholds.json holds the measured ones). Below a threshold the original
+# pandas or PyArrow path is faster once conversion is included. Each is the
+# highest crossover any measured chip showed, so that a chip nobody measured
+# does not route an operation at sizes where the native route was slower
+# elsewhere. The Arrow-backed filter never routes: PyArrow was faster at
+# every size on the M4 Max.
 DEFAULT_MIN_ROWS = {
-    "take": 1 << 18,
-    "filter": 1 << 18,
-    "argsort": 1 << 15,
-    "lexsort": 1 << 15,
+    "take": 1 << 21,
+    "filter": NEVER,
+    "argsort": 1 << 22,
+    "lexsort": 1 << 18,
     "numpy_argsort": 1 << 17,
     "numpy_lexsort": 1 << 16,
     "numpy_take": 1 << 19,
@@ -49,9 +58,48 @@ def _measured_min_rows(machine):
         return {}
 
 
+def row_count(value, what="min_rows"):
+    """`value` as a row threshold: a whole number of rows, 0 or more."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"{what} must be a whole number of rows, not {value!r}")
+    if value < 0:
+        raise ValueError(f"{what} must be 0 or more, not {value!r}")
+    return int(value)
+
+
+def _rows_from_text(text):
+    """A row count written as digits or as a whole number in float notation such as 1e6."""
+    try:
+        number = int(text)
+    except ValueError:
+        number = float(text)  # raises ValueError for anything that is not a number
+        if not number.is_integer():
+            raise ValueError(text) from None
+        number = int(number)
+    return row_count(number)
+
+
+def _env_min_rows():
+    text = os.environ.get("MA_PANDAS_MIN_ROWS", "").strip()
+    if not text:
+        return None
+    try:
+        return _rows_from_text(text)
+    except ValueError:
+        warnings.warn(f"metal_arrow.pandas ignores MA_PANDAS_MIN_ROWS={text!r}: it must be a whole number "
+                      "of rows, 0 or more", RuntimeWarning, stacklevel=2)
+        return None
+
+
+EXECUTIONS = {"gpu": f.GPU, "cpu": f.CPU, "auto": f.AUTO}
+
+
 def _env_execution():
-    value = os.environ.get("MA_PANDAS_EXECUTION", "").lower()
-    return {"gpu": f.GPU, "cpu": f.CPU, "auto": f.AUTO}.get(value)
+    value = os.environ.get("MA_PANDAS_EXECUTION", "").strip().lower()
+    if value and value not in EXECUTIONS:
+        warnings.warn(f"metal_arrow.pandas ignores MA_PANDAS_EXECUTION={value!r}: it must be gpu, cpu or auto",
+                      RuntimeWarning, stacklevel=2)
+    return EXECUTIONS.get(value)
 
 
 class Config:
@@ -59,10 +107,10 @@ class Config:
         self.enabled = False
         self.strict = os.environ.get("MA_PANDAS_STRICT", "") not in ("", "0")
         self.execution = _env_execution()  # None: GPU with Metal storage, else CPU
-        override = os.environ.get("MA_PANDAS_MIN_ROWS")
+        override = _env_min_rows()
         self.chip = _chip()
-        measured = {} if override else _measured_min_rows(self.chip)
-        self.min_rows = {op: int(override) if override else measured.get(op, rows)
+        measured = {} if override is not None else _measured_min_rows(self.chip)
+        self.min_rows = {op: override if override is not None else measured.get(op, rows)
                          for op, rows in DEFAULT_MIN_ROWS.items()}
         self.operations = set(OPERATIONS) | set(ACCELERATOR_OPERATIONS)
 
@@ -72,6 +120,15 @@ _counts = defaultdict(Counter)       # op -> {"native": n, "fallback": n}
 _reasons = Counter()                 # (op, reason) -> n
 _seconds = defaultdict(Counter)      # op -> {"native": s, "fallback": s}
 _stats_lock = threading.Lock()
+
+
+def _after_fork_in_child():
+    global _stats_lock
+    # Another thread may have held the lock when the process forked.
+    _stats_lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def record(op, outcome, reason=None, *, gpu_dispatches=0, seconds=0.0):
@@ -105,6 +162,14 @@ def reset():
 
 
 _local = threading.local()
+# True inside metal_arrow.pandas.disabled(). A context variable, so that the
+# block covers only the thread (or asyncio task) that opened it.
+_suspended = contextvars.ContextVar("metal_arrow_pandas_disabled", default=False)
+
+
+def routing():
+    """True when calls made here may run natively: the mode is on and no disabled() block is open here."""
+    return config.enabled and not _suspended.get()
 
 
 def active():
@@ -113,7 +178,7 @@ def active():
 
 
 def fallback_reason(op, rows):
-    if not config.enabled or op not in config.operations:
+    if not routing() or op not in config.operations:
         return "disabled"
     if active():
         return "reentrant"

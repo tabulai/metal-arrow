@@ -568,8 +568,8 @@ versus building the predicate mask in Polars and passing it to Metal.
 
 ## Pandas integration
 
-Metal Arrow supports **pandas 2.2+ and pandas 3.x** through two complementary,
-zero-hack layers:
+Metal Arrow supports **pandas 2.2+ and pandas 3.x** through two complementary
+layers:
 
 1. **Explicit resident relational pipelines** (`ma.from_pandas(df)` and the
    public `df.ma` / `s.ma` `pandas.api.extensions` accessors), keeping all
@@ -580,10 +580,13 @@ zero-hack layers:
    `metal_arrow.pandas.install()`. On pandas' default NumPy-backed columns it
    sorts on the GPU, gathers rows on several threads, matches merge keys
    through the native lookup and finds the groups of a group-by without
-   hashing. `pd.ArrowDtype` columns sort and select through metal-arrow as
-   well. `metal_arrow.pandas.enable()` is the narrower mode: five
+   hashing. The gather, merge and group-key hooks reach into private pandas
+   internals. `pd.ArrowDtype` columns sort and select through metal-arrow as
+   well.
+   `metal_arrow.pandas.enable()` is the narrower mode: five
    signature-verified entry points and no patch of private relational or
-   `BlockManager` internals
+   `BlockManager` internals, as long as `install()` has not run in the process
+   or `uninstall()` has run since
    ([ADR 0010](docs/adr/0010-pandas-zero-hack-rescope.md),
    [ADR 0011](docs/adr/0011-pandas-accelerator-mode.md),
    [ADR 0012](docs/adr/0012-accelerator-mode-private-hooks.md)).
@@ -638,8 +641,12 @@ and pandas 3.x:
 ```
 
 ```sh
-python -m metal_arrow.pandas --report script.py   # also: -m module, -c "code"
+python -m metal_arrow.pandas --report script.py   # also: -m module, -c "code", - (stdin)
 ```
+
+The runner gives the program the `sys.argv`, `sys.path`, `__file__` and
+`sys.modules["__main__"]` that `python` itself would, so paths next to the
+script, pickling and `multiprocessing` behave as they do without it.
 
 ```python
 import metal_arrow.pandas as mp
@@ -655,11 +662,15 @@ What it accelerates today:
   on masked integer arrays and on categoricals, with one key or several.
 - **Selecting and reordering rows of default frames.** The gather behind
   `iloc`, `take`, Boolean filters, reindexing and the reordering after a sort
-  runs on several threads for fixed-width NumPy-backed columns.
-- **Merges on default frames.** `merge` and `join` with `how="inner"` or
-  `"left"` on one integer or datetime key whose values on the right are
-  unique, the usual join of a fact table with a lookup table. The native GPU
-  lookup matches the keys and the threaded gather builds the columns.
+  runs on several threads for fixed-width NumPy-backed columns. Each thread
+  runs pandas' own kernel on a tile of the block of at least 131,072 values,
+  so a wide and short frame splits into a few tiles and is not slower than
+  pandas.
+- **Merges on default frames.** `merge` with `how="inner"` or `"left"` on one
+  integer or datetime column whose values on the right are unique, the usual
+  join of a fact table with a lookup table, and `join(..., how="inner")` on
+  the right frame's index. The native GPU lookup matches the keys and the
+  threaded gather builds the columns.
 - **Group keys on default frames.** `groupby` on an integer key whose values
   span at most twice the row count, such as ids and small codes. The groups
   are found by counting in several threads instead of hashing. `pivot_table`,
@@ -687,13 +698,28 @@ with two keys pandas still combines them itself.
 Everything else runs on pandas exactly as before. That includes the
 aggregation of a group-by, the combining of several group keys, group keys in
 first-seen order (`sort=False`), merges on several keys or on text and float
-keys, outer and right joins, and joins whose right-hand keys repeat.
+keys, outer and right joins, and joins whose right-hand keys repeat. It also
+includes left joins on the right frame's index, which is what
+`DataFrame.join` does by default (`df.join(lookup, on="key")`), and joins of
+two indexes: pandas matches those rows without the step accelerator mode
+hooks.
 
 `mp.enable()` is the narrower mode. It installs the sorts and the
 `pd.ArrowDtype` operations but not the gather, merge and group-key hooks. Those
 reach into private pandas internals and are installed only on the pandas
 versions they were tested with, today the 3.0 series
-([ADR 0012](docs/adr/0012-accelerator-mode-private-hooks.md)).
+([ADR 0012](docs/adr/0012-accelerator-mode-private-hooks.md)). `enable()` does
+not remove hooks that `install()` put in place earlier in the process: call
+`mp.uninstall()` first.
+
+`mp.disabled()` runs a block on stock pandas. It covers the thread, or asyncio
+task, that opens it, while other threads keep routing. After `mp.uninstall()`
+a hooked function that code bound to a name earlier (`from pandas import
+factorize`) runs pandas' original. During interpreter shutdown, in `atexit`
+handlers and in threads still running after the main thread ended, the
+thread pool takes no more work, and the gather, merge and group-key hooks hand
+their calls to pandas. A merge does the same when the native library cannot
+load.
 
 Rows with equal sort keys keep their original order for every `kind`. pandas
 promises that only for `mergesort` and `stable`; under its default `quicksort`
@@ -762,9 +788,14 @@ which still retains eligible native buffers ([ADR 0007](docs/adr/0007-own-export
 `accelerator_hooks`, native and fallback call counts and seconds, fallback
 reasons, residency hits and native context counters. Native errors delegate to pandas unless `MA_PANDAS_STRICT=1`.
 
-The default row thresholds come from `bench/pandas_dropin/sweep.py` and are
-stored per chip in `python/metal_arrow/pandas/thresholds.json`. The M4 Max
-measurements gave the following thresholds:
+The row thresholds come from `bench/pandas_dropin/sweep.py`, which stores
+them per chip in `python/metal_arrow/pandas/thresholds.json`. Only the M4 Max
+has been measured so far. Every other chip uses conservative defaults: for
+each operation the highest threshold a measured chip needed, which today are
+the M4 Max's below. The defaults before them routed the Arrow-backed
+`argsort` from 32,768 rows, where it was up to 20 times slower than PyArrow's
+on an M1 Ultra. `mp.status()["min_rows"]` shows the thresholds in force. The
+M4 Max measurements gave the following thresholds:
 
 | Operation | Native from |
 |---|---|
@@ -783,7 +814,8 @@ The NumPy-backed thresholds were measured with the main thread busy for
 gone idle. The merge and group-key thresholds come from the inputs pandas
 handles fastest, sorted merge keys and a group key with 50 distinct values;
 other inputs gain from fewer rows than the threshold asks for.
-`MA_PANDAS_MIN_ROWS` (or `mp.install(min_rows=...)`) overrides the
+`MA_PANDAS_MIN_ROWS` (a whole number of rows such as `0` or `1e6`; other
+values are ignored with a warning) or `mp.install(min_rows=...)` overrides the
 thresholds, and `mp.install(operations=...)` selects any subset of
 `{"take", "filter", "argsort", "lexsort", "numpy_argsort", "numpy_lexsort", "numpy_take", "numpy_join", "numpy_factorize"}`.
 

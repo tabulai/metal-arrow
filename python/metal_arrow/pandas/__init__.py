@@ -22,7 +22,7 @@ Everything it does not accelerate runs on pandas exactly as before, and
         .to_pandas()
     )
 
-    # 2. Accelerator mode for unchanged pandas code (``enable`` is the same call):
+    # 2. Accelerator mode for unchanged pandas code:
     mp.install()
 
 Importing ``metal_arrow.pandas`` registers the official public ``df.ma`` and
@@ -39,30 +39,36 @@ NumPy-backed columns, each once its input meets a row threshold:
   kinds.
 - Gathering rows (``numpy_take``): ``iloc``, ``take``, Boolean filters,
   reindexing and the reordering after a sort or merge, on several threads.
-- Merge key matching (``numpy_join``): ``merge`` and ``join`` with
-  ``how="inner"`` or ``"left"`` on one integer or datetime key whose values on
-  the right are unique.
+- Merge key matching (``numpy_join``): ``merge`` with ``how="inner"`` or
+  ``"left"`` on one integer or datetime column key whose values on the right
+  are unique. pandas matches a left join on the right frame's index, which
+  ``DataFrame.join`` does by default, and a join of two indexes without this
+  step, so those stay on pandas.
 - Group keys (``numpy_factorize``): a ``groupby`` that sorts its groups (the
   default), ``pivot_table``, ``crosstab`` and ``astype("category")`` on an
   integer key whose values span at most twice the row count.
 
 The last three hook private pandas internals and are installed only on the
 pandas versions they were tested with, today the 3.0 series (ADR 0012).
-``enable()`` leaves them out. For ``pd.ArrowDtype`` columns, ``argsort``,
-``lexsort``, ``take`` (iloc/loc/reindex with positions and DataFrame boolean
-filtering) and ``filter`` (Series boolean mask indexing) run through
-metal-arrow in both modes. Unsupported dtypes, options or small inputs use
+``enable()`` is the narrower mode that does not install them, but it does not
+remove hooks that ``install()`` put in place earlier: ``uninstall()`` does.
+For ``pd.ArrowDtype`` columns, ``argsort``, ``lexsort``, ``take``
+(iloc/loc/reindex with positions and DataFrame boolean filtering) and
+``filter`` (Series boolean mask indexing) run through metal-arrow in both
+modes. Unsupported dtypes, options or small inputs use
 pandas' and PyArrow's original code with identical results. For full
 relational speed (expression projection, joins, grouped aggregations, top-k),
 use ``ma.from_pandas(df)`` or ``df.ma``.
 
 Environment variables: ``MA_PANDAS_MIN_ROWS`` (one threshold for every
-operation), ``MA_PANDAS_EXECUTION`` (gpu, cpu or auto), ``MA_PANDAS_STRICT=1``
-(raise native errors instead of falling back), ``MA_PANDAS_REPORT=1`` (print
-the report when ``python -m metal_arrow.pandas`` ends), ``MA_MEMORY_LIMIT``
-and ``MA_RESIDENCY_BYTES`` (bytes).
+operation, a whole number such as 0, 100000 or 1e6), ``MA_PANDAS_EXECUTION``
+(gpu, cpu or auto), ``MA_PANDAS_STRICT=1`` (raise native errors instead of
+falling back), ``MA_PANDAS_REPORT=1`` (print the report when
+``python -m metal_arrow.pandas`` ends), ``MA_MEMORY_LIMIT`` and
+``MA_RESIDENCY_BYTES`` (bytes).
 """
 import contextlib
+from collections.abc import Mapping
 
 from .. import _residency
 from .._table import from_pandas
@@ -92,7 +98,11 @@ except ImportError:
 
 
 def enable(operations=None, min_rows=None, execution=None, strict=None):
-    """Install the patches (once) and route supported operations natively."""
+    """Install the patches (once) and route supported operations natively.
+
+    enable() installs the five entry points of ADR 0010 and ADR 0011, not the
+    private hooks of accelerator mode. Hooks that install() put in place stay
+    in place and keep routing until uninstall()."""
     configure(operations=operations, min_rows=min_rows, execution=execution, strict=strict)
     _patch.install()
     _routing.config.enabled = True
@@ -125,40 +135,59 @@ def uninstall():
 
 @contextlib.contextmanager
 def disabled():
-    """Temporarily run everything on the original pandas/PyArrow path."""
-    previous = _routing.config.enabled
-    _routing.config.enabled = False
+    """Run everything inside the block on the original pandas/PyArrow path.
+
+    The block covers the thread, or asyncio task, that opens it. Other threads
+    keep routing, and blocks in several threads may overlap and end in any
+    order."""
+    previous = _routing._suspended.get()
+    _routing._suspended.set(True)
     try:
         yield
     finally:
-        _routing.config.enabled = previous
+        _routing._suspended.set(previous)
 
 
 def configure(operations=None, min_rows=None, execution=None, strict=None):
     """operations: subset of take, filter, argsort, lexsort, numpy_argsort,
     numpy_lexsort and, for accelerator mode, numpy_take, numpy_join and
-    numpy_factorize. min_rows: int or {operation: int}. execution: "gpu",
-    "cpu" or "auto"."""
-    from .. import _ffi as f
+    numpy_factorize. min_rows: a whole number of rows (0 or more) for every
+    operation, or {operation: rows}. execution: "gpu", "cpu" or "auto".
+    Invalid arguments raise before anything changes."""
     config = _routing.config
+    known = (*_routing.OPERATIONS, *_routing.ACCELERATOR_OPERATIONS)
+    # Check every argument before changing anything.
     if operations is not None:
-        unknown = set(operations) - set(_routing.OPERATIONS) - set(_routing.ACCELERATOR_OPERATIONS)
+        if isinstance(operations, str):
+            raise TypeError(f"operations must be a collection of operation names, not the string {operations!r}")
+        unknown = set(operations) - set(known)
         if unknown:
-            raise ValueError(f"unknown operations: {sorted(unknown)}")
+            raise ValueError(f"unknown operations: {sorted(map(str, unknown))}")
+    if min_rows is not None:
+        if isinstance(min_rows, Mapping):
+            unknown = set(min_rows) - set(known)
+            if unknown:
+                raise ValueError(f"unknown operations in min_rows: {sorted(map(str, unknown))}")
+            thresholds = {op: _routing.row_count(rows, f"min_rows[{op!r}]") for op, rows in min_rows.items()}
+        else:
+            thresholds = dict.fromkeys(known, _routing.row_count(min_rows))
+    if execution is not None and execution not in _routing.EXECUTIONS:
+        raise ValueError(f"execution must be 'gpu', 'cpu' or 'auto', not {execution!r}")
+    if operations is not None:
         config.operations = set(operations)
     if min_rows is not None:
-        if isinstance(min_rows, int):
-            config.min_rows = {op: min_rows for op in (*_routing.OPERATIONS, *_routing.ACCELERATOR_OPERATIONS)}
-        else:
-            config.min_rows.update(min_rows)
+        config.min_rows.update(thresholds)
     if execution is not None:
-        config.execution = {"gpu": f.GPU, "cpu": f.CPU, "auto": f.AUTO}[execution]
+        config.execution = _routing.EXECUTIONS[execution]
     if strict is not None:
         config.strict = bool(strict)
 
 
 def status():
-    """Counts of native and fallback calls, fallback reasons and residency."""
+    """Counts of native and fallback calls, fallback reasons and residency.
+
+    ``enabled`` says whether calls made here route: it is False inside a
+    disabled() block of this thread."""
     from .._context import _context
     counts, reasons = _routing.snapshot()
     config = _routing.config
@@ -166,8 +195,8 @@ def status():
     if _context is not None and _context.handle is not None:
         native = {"metal_storage": _context.metal, **_context.counters()}
     return {
-        "enabled": config.enabled,
-        "installed": bool(_patch._originals),
+        "enabled": _routing.routing(),
+        "installed": bool(_patch._installed),
         "operations": sorted(op for op in config.operations
                              if op in _routing.OPERATIONS or op in _patch.accelerator_operations()),
         "accelerator_hooks": _patch.accelerator_operations(),

@@ -31,6 +31,8 @@ try:
 except OSError:
     NATIVE = False
 
+PANDAS_3 = int(pd.__version__.split(".")[0]) >= 3
+
 
 def default_frame(n=4000, seed=3):
     """What pandas builds by default: NumPy-backed numbers, datetime arrays, str labels."""
@@ -58,7 +60,7 @@ def default_frame(n=4000, seed=3):
 class NumpySortTest(unittest.TestCase):
     def setUp(self):
         mp.install(min_rows=0, strict=True)
-        if "nargsort" not in _patch._originals:
+        if "nargsort" not in _patch._installed:
             self.skipTest("no NumPy sort hook available on this pandas version")
         mp.reset_stats()
 
@@ -135,6 +137,8 @@ class NumpySortTest(unittest.TestCase):
                     expected = call()
                 before = self.native_calls("numpy_argsort")
                 self.assert_same(call(), expected)
+                if name == "argsort" and not PANDAS_3:
+                    continue  # pandas 2 sorts a Series' NumPy values with np.argsort itself
                 self.assertGreater(self.native_calls("numpy_argsort"), before, f"{name} stayed on pandas")
 
     def test_keys_the_native_sort_does_not_take_stay_on_pandas(self):
@@ -219,6 +223,8 @@ class GatherTest(unittest.TestCase):
         mp.install(min_rows=0, strict=True)
         if "numpy_take" not in mp.status()["accelerator_hooks"]:
             self.skipTest("no gather hook for this pandas version")
+        # The frames here are small: let every gather split between threads.
+        self.enterContext(mock.patch.object(_patch, "_GATHER_TASK", 1))
         mp.reset_stats()
 
     def tearDown(self):
@@ -306,11 +312,16 @@ class GatherTest(unittest.TestCase):
         self.assertTrue(filled["day"].isna().any())
         self.same(lambda: df[["i", "f"]].reindex(missing, fill_value=7))
         self.same(lambda: df["i"].reindex(missing))
-        self.same(lambda: pd.DataFrame(np.arange(6000).reshape(1000, 6), copy=False).reindex(missing))
+        self.same(lambda: pd.DataFrame(np.arange(6000.0).reshape(1000, 6), copy=False).reindex(missing))
         # A Boolean column filled with NaN becomes object, which pandas builds itself.
         mp.reset_stats()
         self.same(lambda: df[["flag"]].reindex(missing), expect_gather=False)
         self.assertIn("numpy_take: missing positions fill to object", mp.status()["fallback_reasons"])
+        # So does a fill that changes the dtype of a Fortran-ordered block, which pandas
+        # fills with a kernel that holds the interpreter lock.
+        self.same(lambda: pd.DataFrame(np.arange(6000).reshape(1000, 6), copy=False).reindex(missing),
+                  expect_gather=False)
+        self.assertIn("numpy_take: missing positions turn int64 into float64", mp.status()["fallback_reasons"])
 
     def test_gathers_that_are_not_fixed_width_stay_on_pandas(self):
         df = default_frame(1000).reset_index(drop=True)
@@ -390,6 +401,7 @@ class MergeTest(unittest.TestCase):
         mp.install(min_rows=0, strict=True)
         if "numpy_join" not in mp.status()["accelerator_hooks"]:
             self.skipTest("no merge hook for this pandas version")
+        self.enterContext(mock.patch.object(_patch, "_GATHER_TASK", 1))
         mp.reset_stats()
         rng = np.random.default_rng(12)
         n, m = 3000, 400
@@ -491,6 +503,24 @@ class MergeTest(unittest.TestCase):
         shuffled_left, shuffled_right = left.iloc[order], right.iloc[order]
         self.same(lambda: shuffled_left.merge(shuffled_right, on="id"))
         self.same(lambda: left.merge(right.iloc[::-1], on="id", how="left"))
+
+    def test_join_on_the_right_index_is_matched_natively_only_for_inner_joins(self):
+        # pandas finds the rows of a left join on the right frame's index, and of a
+        # join of two indexes, without get_join_indexers. DataFrame.join does a
+        # left join by default.
+        orders, customers = self.orders, self.customers.set_index("customer_id")
+        cases = {
+            "join, default left": (lambda: orders.join(customers, on="customer_id"), 0),
+            "join, left": (lambda: orders.join(customers, on="customer_id", how="left"), 0),
+            "join, inner": (lambda: orders.join(customers, on="customer_id", how="inner"), 1),
+            "merge, right_index, left": (lambda: orders.merge(customers, left_on="customer_id", right_index=True,
+                                                              how="left"), 0),
+            "merge, right_index, inner": (lambda: orders.merge(customers, left_on="customer_id", right_index=True), 1),
+            "index to index": (lambda: orders.set_index("customer_id").join(customers, how="inner"), 0),
+        }
+        for name, (call, natively) in cases.items():
+            with self.subTest(name=name):
+                self.same(call, natively=natively)
 
     def test_threads_drop_unmatched_rows_in_order(self):
         rng = np.random.default_rng(13)
@@ -673,7 +703,7 @@ class FrontDoorTest(unittest.TestCase):
         try:
             status = mp.status()
             self.assertTrue(status["installed"] and status["enabled"])
-            if "nargsort" not in _patch._originals:
+            if "nargsort" not in _patch._installed:
                 self.skipTest("no NumPy sort hook available on this pandas version")
             for module in (sorting, frame, series):
                 self.assertIs(module.nargsort, _patch._nargsort)
@@ -696,7 +726,9 @@ class FrontDoorTest(unittest.TestCase):
         text = mp.report()
         self.assertIn("accelerator mode is on", text)
         self.assertRegex(text, r"sort, one key +1 ")
-        self.assertRegex(text, r"sort, several keys +1 +\d+\.\d+ +1 +\d+\.\d+ +1 x type large_string")
+        # pandas 3 keeps text in Arrow strings, pandas 2 in object arrays.
+        text_type = "object" if df["label"].dtype == object else "large_string"
+        self.assertRegex(text, rf"sort, several keys +1 +\d+\.\d+ +1 +\d+\.\d+ +1 x type {text_type}")
         before = mp.status()
         df.sort_values("f")
         since = mp.report(since=before)

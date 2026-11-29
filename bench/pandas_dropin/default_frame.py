@@ -4,7 +4,9 @@
 
 The frame is what pandas builds by default: NumPy-backed integers and floats
 and a datetime column. The cases are sorts, row selection, merges with a
-customer table and group-bys. Each case runs stock pandas and accelerator mode
+customer table and group-bys. The wide-frame cases select and sort the rows of
+a second frame of 1,000 float columns, which pandas holds in one block, with a
+thousandth as many rows. Each case runs stock pandas and accelerator mode
 in alternation in one process. The accelerated result is checked against stock
 pandas before timing (against its stable sort for single-key sorts), and the
 report records how many calls of each routed operation the timed runs made and
@@ -39,6 +41,12 @@ def frame(rows, seed):
 
 
 ROUTED = ("numpy_argsort", "numpy_lexsort", "numpy_take", "numpy_join", "numpy_factorize")
+WIDE_COLUMNS = 1000
+
+
+def wide_frame(rows, seed):
+    rng = np.random.default_rng(seed + 1)
+    return pd.DataFrame({f"w{i}": rng.normal(size=rows) for i in range(WIDE_COLUMNS)})
 
 
 def cases(df):
@@ -49,6 +57,9 @@ def cases(df):
     known = known[:max(len(known) * 9 // 10, 1)]
     customers = pd.DataFrame({"customer_id": known, "segment": rng.integers(0, 5, len(known)).astype(np.int8),
                               "credit": rng.normal(1000, 200, len(known))})
+    wide = wide_frame(max(len(df) // WIDE_COLUMNS, 1), len(df))
+    wide_positions = rng.permutation(len(wide))
+    wide_name = f"wide ({len(wide):,} x {WIDE_COLUMNS:,})"
     return {
         "sort_values, one int key": dict(by="customer_id"),
         "sort_values, one float key": dict(by="amount"),
@@ -69,6 +80,9 @@ def cases(df):
         "groupby([store, customer_id]).sum()": dict(
             run=lambda frame: frame.groupby(["store", "customer_id"])["amount"].sum()),
         "customer_id.value_counts()": dict(run=lambda frame: frame["customer_id"].value_counts()),
+        f"{wide_name}: iloc[...]": dict(run=lambda frame: wide.iloc[wide_positions]),
+        f"{wide_name}: w0 > 0": dict(run=lambda frame: wide[wide["w0"] > 0]),
+        f"{wide_name}: sort_values": dict(run=lambda frame: wide.sort_values("w1", kind="stable")),
     }
 
 
@@ -130,7 +144,7 @@ def main():
                   machine=platform.machine(), macos=platform.mac_ver()[0], python=sys.version.split()[0],
                   pandas=pd.__version__, numpy=np.__version__, min_rows=mp.status()["min_rows"],
                   rounds=args.rounds, seed=args.seed, results=[])
-    print(f"{'rows':>11}  {'case':36} {'pandas':>9} {'accelerator':>12} {'speedup':>8} "
+    print(f"{'rows':>11}  {'case':38} {'pandas':>9} {'accelerator':>12} {'speedup':>8} "
           f"{'sort':>8} {'gather':>8} {'match':>8} {'keys':>8}")
     for rows in args.sizes:
         df = frame(rows, args.seed)
@@ -139,7 +153,7 @@ def main():
             report["results"].append(entry)
             median = entry["median_ms"]
             spent = entry["routed_ms_per_run"]
-            print(f"{rows:>11,}  {name:36} {median['pandas']:8.1f}  {median['accelerator']:11.1f} "
+            print(f"{rows:>11,}  {name:38} {median['pandas']:8.1f}  {median['accelerator']:11.1f} "
                   f"{median['pandas'] / median['accelerator']:7.1f}x "
                   f"{spent['numpy_argsort'] + spent['numpy_lexsort']:7.1f} {spent['numpy_take']:8.1f} "
                   f"{spent['numpy_join']:8.1f} {spent['numpy_factorize']:8.1f}", flush=True)
