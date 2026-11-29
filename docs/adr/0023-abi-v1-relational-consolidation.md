@@ -53,8 +53,8 @@ declared domain").
 | `ma_chunked_inner_gather_i32_writable` | `ma_arrow.h` | `ma_table_join_writable` | `ma.join_unique(..., output="pandas")` |
 | `ma_chunked_count_where_many` | `ma_arrow.h` | none: `ma_chunked_count_where` and `ma_table_count_expr` count one predicate per call | none (`PreparedCountWhere.count_where_many` was removed) |
 
-Whether to restore a fused multi-predicate count is a separate, open decision.
-This ADR only records that f578b4e removed it.
+Restoring a fused multi-predicate count is an open item tracked outside this
+ADR, which only records that f578b4e removed it.
 
 ### Removed structs
 
