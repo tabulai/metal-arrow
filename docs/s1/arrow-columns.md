@@ -114,7 +114,9 @@ charge. Roots, children and dictionaries can be moved under Arrow C ownership
 rules. Export owners survive original columns, chunk collections and contexts;
 release never frees the consumer's root struct. Native releases can run on another
 thread without Python or the GIL. Inherited native handles and exports reject
-use after `fork`; child cleanup avoids inherited allocator/Metal state.
+use after `fork`; child cleanup avoids inherited allocator/Metal state. Buffers
+exported from shared Metal storage are not mapped in a fork child at all
+(Metal maps them with `VM_INHERIT_NONE`), so a child that reads them faults.
 
 All exported buffers are completed and CPU-readable, including those allocated
 in shared Metal storage. GPU storage does not imply GPU execution. Array/schema

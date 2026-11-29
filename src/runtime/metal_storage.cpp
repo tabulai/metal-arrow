@@ -45,7 +45,7 @@ struct BufferOwner {
     MTL::Buffer* buffer = nullptr;
 
     ~BufferOwner() {
-        if (::getpid() == metal_process && buffer) buffer->release();
+        if (original_process() && buffer) buffer->release();
         // The shared device owner survives the buffer release and any static
         // cache teardown; no Python object, callback or GIL is involved.
     }
@@ -54,7 +54,7 @@ struct BufferOwner {
 
 bool metal_event_complete(void* event, uint64_t value) noexcept {
     if (!event || !value) return true;
-    if (::getpid() != metal_process) return false;
+    if (!original_process()) return false;
     return static_cast<MTL::SharedEvent*>(event)->signaledValue() >= value;
 }
 

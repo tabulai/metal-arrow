@@ -28,7 +28,9 @@ threadgroups, which ballot ranking and every threadgroup layout assume. A
 order and see earlier writes, all buffers are hazard-tracked, and the host
 reads results only after `commit_and_wait`. A failed command buffer becomes
 `MA_EBACKEND`. The fork guard runs before any lazy runtime state is touched,
-so a child process gets `MA_ESTATE` rather than inherited Metal objects.
+so a child process gets `MA_ESTATE` rather than inherited Metal objects. The
+guard covers every process that forked without exec, including one that
+loads the library only after the fork ([CPU foundation](storage-cpu-foundation.md)).
 
 `ma_context_execution_info` reports monotonic per-context counters: completed
 GPU operations, command buffers, dispatches and summed GPU time from command

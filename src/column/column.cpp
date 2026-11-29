@@ -12,9 +12,6 @@
 #include <string_view>
 #include <unordered_set>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <dispatch/dispatch.h>
-#endif
 
 namespace {
 using namespace ma::detail;
@@ -293,23 +290,18 @@ void copy_import_payload([[maybe_unused]] ma_context* ctx, uint8_t* destination,
     constexpr size_t min_lane_bytes = 8u << 20;
     if (bytes >= 2 * min_lane_bytes) {
         // Large snapshots can use more memory bandwidth without adding workers
-        // to the smaller imports. GCD schedules this bounded synchronous copy.
+        // to the smaller imports. This bounded copy is synchronous.
         const size_t max_lanes = bytes >= (256u << 20) ? 16 : 4;
         const size_t lanes = std::min(max_lanes, bytes / min_lane_bytes);
-        struct Copy {
-            uint8_t* destination;
-            const uint8_t* source;
-            size_t bytes, stride, lanes;
-        };
         // Keep the first lanes page-aligned on Apple Silicon; the final lane
         // owns the remainder. All copies complete before the producer is released.
         constexpr size_t alignment = 16u << 10;
-        Copy copy{destination, static_cast<const uint8_t*>(source), bytes, bytes / lanes / alignment * alignment, lanes};
-        dispatch_apply_f(lanes, static_cast<dispatch_queue_t>(nullptr), &copy, [](void* data, size_t lane) {
-            const auto& work = *static_cast<const Copy*>(data);
-            const size_t start = lane * work.stride;
-            const size_t length = lane + 1 == work.lanes ? work.bytes - start : work.stride;
-            std::memcpy(work.destination + start, work.source + start, length);
+        const size_t stride = bytes / lanes / alignment * alignment;
+        const auto* from = static_cast<const uint8_t*>(source);
+        parallel::apply(lanes, [&](size_t lane) noexcept {
+            const size_t start = lane * stride;
+            const size_t length = lane + 1 == lanes ? bytes - start : stride;
+            std::memcpy(destination + start, from + start, length);
         });
         return;
     }

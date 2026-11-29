@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ma/detail/parallel.hpp"
 #include "ma/detail/relational_group.hpp"
 #include "ma/detail/sort.hpp"
 #include "ma_runtime.h"
@@ -9,7 +10,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <dispatch/dispatch.h>
 
 namespace ma::detail {
 namespace grouped_float {
@@ -42,7 +42,7 @@ inline void finish_dense_float_sums(ma_context* ctx, const int32_t* keys, const 
     auto* partials = partial_storage.data();
     auto* cursors = cursor_storage.data();
 
-    dispatch_apply(std::min(buckets, cardinality), static_cast<dispatch_queue_t>(nullptr), ^(size_t bucket) {
+    parallel::apply(std::min(buckets, cardinality), [&](size_t bucket) noexcept {
         const uint32_t lo = offsets[bucket], hi = offsets[bucket + 1];
         if (hi == lo) return;
         // Per-bucket upper bound: floor(rows/64) plus the number of keys.
@@ -103,7 +103,7 @@ inline void finish_small_dense_float_sums(ma_context* ctx, const int32_t* keys, 
     std::fill_n(partials, total_blocks, -0.);
     std::atomic<bool> input_nan{false};
     auto* input_nan_flag = &input_nan;
-    dispatch_apply(slices, static_cast<dispatch_queue_t>(nullptr), ^(size_t slice) {
+    parallel::apply(slices, [&](size_t slice) noexcept {
         auto* state = all + slice * cardinality;
         const auto lo = uint64_t(rows_per_slice) * slice;
         const auto hi = std::min<uint64_t>(rows, lo + rows_per_slice);
@@ -123,10 +123,10 @@ inline void finish_small_dense_float_sums(ma_context* ctx, const int32_t* keys, 
         }
         if (slice_nan) input_nan_flag->store(true, std::memory_order_relaxed);
     });
-    // Do not unwind through a dispatch block or use incomplete head storage.
+    // Do not unwind through a parallel iteration or use incomplete head storage.
     if (input_nan.load(std::memory_order_relaxed))
         throw Error(MA_ENOTSUP, "dense grouped reduction requires non-NaN float inputs");
-    dispatch_apply(cardinality, static_cast<dispatch_queue_t>(nullptr), ^(size_t k) {
+    parallel::apply(cardinality, [&](size_t k) noexcept {
         if (!slots[k].count) return;
         auto* sums = partials + all[k].block_base;
         for (uint32_t slice = 0; slice < slices; ++slice) {

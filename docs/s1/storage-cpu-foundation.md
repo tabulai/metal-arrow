@@ -77,9 +77,31 @@ and import it; the destination then retains and charges that allocation.
 
 Inherited contexts and buffers fail before touching inherited locks after
 `fork`. Child release is deliberately a no-op rather than calling inherited
-Metal/allocator state. Use `spawn`/`exec`; arbitrary fork-after-threading CPU
-continuation is not promised. The Metal backend separately guards its lazy
-device initialization and native resource destruction.
+Metal/allocator state. The Metal backend separately guards its lazy device
+initialization and native resource destruction.
+
+A process that has forked and not called exec never initializes Metal. This
+covers multiprocessing `fork` and `forkserver` workers, pre-fork server workers
+and daemons that do not re-exec; use `spawn` or exec when children need the
+GPU. Metal storage in such a process fails with `MA_ESTATE` before the device
+or the Objective-C runtime is touched. That holds whether it forked after the
+library loaded or loaded the library itself after the fork. `src/runtime/process.cpp` reads the
+kernel's fork-until-exec flag (`AFORK`) at load and registers a
+`pthread_atfork` child handler. Fresh CPU-storage contexts work in such a
+child. Its parallel CPU loops run on short-lived threads rather than
+libdispatch, which poisons its queues in the child of a process that had
+started dispatch workers. `parallel::apply` is the only caller of
+`dispatch_apply`. The Python package resets its module locks in the child, and
+the shared context it creates there uses CPU storage. `tests/native/fork_test.cpp`,
+`fork_late_load_test.cpp` and `tests/s1/test_fork.py` cover fork after import,
+after the first native call and during first context creation.
+
+Two limits remain. Metal maps shared buffers with `VM_INHERIT_NONE`, so Arrow
+data a parent exported from Metal storage is not mapped in the child, and
+reading it there faults. Copy what a child needs before forking, or use
+`spawn`. A host that never loaded Foundation can still abort inside
+Foundation's own initializers when a child of its multithreaded process first
+loads the Metal build. CPython links CoreFoundation, so Python is not affected.
 
 ## Admission and failures
 

@@ -523,6 +523,11 @@ class PreparedCountWhere:
 
     def close(self):
         """Release the native key. Repeated calls are safe."""
+        if self._context.pid != os.getpid():
+            # Releasing is a no-op in another process; another thread may
+            # have held the inherited lock at fork.
+            self._finalizer()
+            return
         with self._lock:
             self._finalizer()
 

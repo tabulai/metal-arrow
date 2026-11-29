@@ -66,9 +66,11 @@ class _ContextBorrow:
             entry[1] += 1
             self._entered = True
             return entry[0]
+        # Check before taking the lock: another thread may have held an
+        # inherited context's lock when this process forked.
+        if ctx.pid != os.getpid():
+            raise NativeError(f.ESTATE, "inherited context is unusable after fork")
         with ctx.lock:
-            if ctx.pid != os.getpid():
-                raise NativeError(f.ESTATE, "inherited context is unusable after fork")
             handle = ctx.handle
             if not handle:
                 raise NativeError(f.ESTATE, "context is closed")
@@ -216,10 +218,15 @@ class Context:
                 getattr(self.lib, f"ma_{kind}_release")(handle)
 
     def close(self):
+        if os.getpid() != self.pid:
+            # Another process's context: never wait on its inherited lock
+            # or release its handle.
+            self.handle = None
+            return
         with self.lock:
             handle = self.handle
             self.handle = None
-            if handle is not None and os.getpid() == self.pid:
+            if handle is not None:
                 if self.use_native("ma_context_release"):
                     self._native.release_handle(_native.HANDLE_CONTEXT, handle)
                 else:
@@ -448,13 +455,27 @@ _context = None
 
 
 def get_context():
-    """The shared context, created on first use (and again after a fork)."""
+    """The shared context, created on first use (and again after a fork).
+
+    A forked child gets a CPU-storage context: the native library never
+    initializes Metal in a process that forked without exec.
+    """
     global _context
     with _lock:
         if _context is None or _context.pid != os.getpid():
             # A context inherited through fork must not be used or released.
             _context = Context()
         return _context
+
+
+def _after_fork_in_child():
+    # Another thread may have held the lock at fork, for example while
+    # creating the first context; the child would wait for it forever.
+    global _lock
+    _lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def _close():

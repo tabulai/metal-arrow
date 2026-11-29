@@ -10,6 +10,8 @@ extern "C" {
  * Functions returning status leave public outputs unchanged on failure.
  * Retain/release are thread-safe; callers keep handles alive during each call.
  * Inherited handles are unusable after fork (including release); use exec/spawn.
+ * A process that forked without exec never uses Metal (MA_ESTATE), even if it
+ * loads the library after the fork; its new CPU-storage contexts work.
  */
 #define MA_RUNTIME_ABI_VERSION 1u
 typedef struct ma_context ma_context;

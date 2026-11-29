@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes as c
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import sysconfig
@@ -33,6 +34,16 @@ _lock = threading.Lock()
 _ext_module: ModuleType | None = None
 _bridges: dict[str, "NativeBridge"] = {}
 _chip_cache: str | None = None
+
+
+def _after_fork_in_child() -> None:
+    # Another thread may have held the lock at fork. The loaded extension and
+    # its bridges stay valid in the child.
+    global _lock
+    _lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def _candidate_dirs(hint_lib_path: Path | str | None = None) -> list[Path]:

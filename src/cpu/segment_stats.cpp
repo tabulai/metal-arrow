@@ -3,6 +3,7 @@
 #include "ma/detail/sort.hpp"
 #include "ma/detail/views.hpp"
 #include "ma/detail/correlation.hpp"
+#include "ma/detail/parallel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,9 +12,6 @@
 #include <limits>
 #include <numeric>
 #include <thread>
-#ifdef __APPLE__
-#include <dispatch/dispatch.h>
-#endif
 
 namespace ma::detail::cpu {
 namespace {
@@ -86,21 +84,6 @@ struct Lane {
 unsigned lane_count(uint64_t rows, uint64_t groups) {
     return static_cast<unsigned>(std::max<uint64_t>(1, std::min({rows / 8192 + 1, groups,
             uint64_t(max_lanes), uint64_t(std::thread::hardware_concurrency())})));
-}
-
-template<class F> void parallel_lanes(unsigned lanes, F& run) {
-    if (lanes == 1) {
-        run(0);
-        return;
-    }
-#ifdef __APPLE__
-    dispatch_apply_f(lanes, static_cast<dispatch_queue_t>(nullptr), &run,
-                     [](void* fn, size_t i) { (*static_cast<F*>(fn))(i); });
-#else
-    std::array<std::jthread, max_lanes - 1> threads;
-    for (unsigned i = 1; i < lanes; ++i) threads[i - 1] = std::jthread([&run, i] { run(i); });
-    run(0);
-#endif
 }
 
 struct Output {
@@ -211,7 +194,7 @@ void segment_median_stddev(ma_context* ctx, const ma_fixed_width_view& offsets,
                     if (medians) medians[group] = n ? median_of(work, n) : 0;
                 }
             };
-            parallel_lanes(lanes, run);
+            parallel::run_lanes(lanes, run);
         };
         const auto typed = [&](auto position) {
             if (values.byte_width == 4) reduce(int32_t{}, position);
@@ -279,7 +262,7 @@ void segment_binary_i32(ma_context* ctx, const ma_fixed_width_view& offsets,
                 scores[g] = val.value_or(0.);
             }
         };
-        parallel_lanes(lanes, run);
+        parallel::run_lanes(lanes, run);
     };
     if (!positions) reduce([](uint64_t i) { return i; });
     else if (positions->byte_width == 4) reduce([&](uint64_t i) { return at<uint32_t>(order.base(), i); });

@@ -1,5 +1,6 @@
 #pragma once
 #include "ma/detail/backend.hpp"
+#include "ma/detail/process.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,10 +9,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
 #include <thread>
+#include <type_traits>
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #endif
@@ -23,13 +26,14 @@ namespace ma::detail::parallel {
 
 constexpr unsigned max_lanes = 32;
 
-inline unsigned hardware_lanes() noexcept {
-    static const unsigned cached = []() noexcept {
-        const unsigned hw = std::thread::hardware_concurrency();
-        return std::clamp<unsigned>(hw ? hw : 4u, 1u, max_lanes);
-    }();
-    return cached;
-}
+// Computed when the library loads rather than in a function-local static,
+// whose guard another thread could hold at fork, blocking the child forever.
+inline const unsigned hardware_lane_count = []() noexcept {
+    const unsigned hw = std::thread::hardware_concurrency();
+    return std::clamp<unsigned>(hw ? hw : 4u, 1u, max_lanes);
+}();
+
+inline unsigned hardware_lanes() noexcept { return hardware_lane_count ? hardware_lane_count : 1u; }
 
 inline unsigned choose_lanes(uint64_t items, uint64_t min_items_per_lane = 16384) noexcept {
     if (items == 0 || min_items_per_lane == 0 || items <= min_items_per_lane) return 1u;
@@ -70,9 +74,40 @@ private:
     char message_[256]{};
 };
 
-// Executes fn(lane_index) across [0, lanes) using macOS GCD (or std::jthread
-// on non-Apple platforms). Catches any exception thrown inside fn so unwinding
-// never crosses C libdispatch frames, and rethrows the lowest-lane failure.
+// Runs step(context, i) for every i in [0, count) on up to hardware_lanes()
+// short-lived threads, the calling thread among them. A call from one of
+// those threads (a nested loop) runs inline. Out of line, in parallel.cpp.
+void apply_on_threads(size_t count, void* context, void (*step)(void*, size_t) noexcept) noexcept;
+
+// Runs fn(i) once for every i in [0, count), concurrently and in no order;
+// fn must not throw. The original process uses dispatch_apply on the global
+// queue. A forked child must not: libdispatch poisons its queues in the child
+// of a process that had started dispatch workers, and the first use faults.
+// The child, and other platforms, use apply_on_threads instead.
+template<class F>
+inline void apply(size_t count, F&& fn) noexcept {
+    static_assert(std::is_nothrow_invocable_v<F&, size_t>, "apply() needs a non-throwing callable");
+    if (count == 0) return;
+    if (count == 1) {
+        fn(size_t{0});
+        return;
+    }
+    auto* target = std::addressof(fn);
+    using Target = decltype(target);
+    void* context = const_cast<void*>(static_cast<const void*>(target));
+    constexpr auto step = [](void* ctx, size_t i) noexcept { (*static_cast<Target>(ctx))(i); };
+#ifdef __APPLE__
+    if (!forked_child()) {
+        dispatch_apply_f(count, static_cast<dispatch_queue_t>(nullptr), context, step);
+        return;
+    }
+#endif
+    apply_on_threads(count, context, step);
+}
+
+// Executes fn(lane_index) once for each lane in [0, lanes) through apply().
+// Catches any exception thrown inside fn so unwinding never crosses
+// libdispatch or thread frames, and rethrows the lowest-lane failure.
 template<class F>
 inline void run_lanes(unsigned lanes, F&& fn) {
     if (lanes == 0) return;
@@ -82,7 +117,8 @@ inline void run_lanes(unsigned lanes, F&& fn) {
     }
     lanes = std::min(lanes, max_lanes);
     EarliestError unexpected;
-    auto safe_step = [&](unsigned lane) noexcept {
+    auto safe_step = [&](size_t index) noexcept {
+        const auto lane = static_cast<unsigned>(index);
         try {
             fn(lane);
         } catch (const Error& err) {
@@ -95,18 +131,7 @@ inline void run_lanes(unsigned lanes, F&& fn) {
             unexpected.record(lane, MA_EBACKEND, "unknown native exception");
         }
     };
-#ifdef __APPLE__
-    using Step = decltype(safe_step);
-    dispatch_apply_f(lanes, static_cast<dispatch_queue_t>(nullptr), &safe_step,
-                     [](void* ctx, size_t i) noexcept { (*static_cast<Step*>(ctx))(static_cast<unsigned>(i)); });
-#else
-    std::array<std::jthread, max_lanes - 1> threads;
-    for (unsigned i = 1; i < lanes; ++i) threads[i - 1] = std::jthread([&safe_step, i]() noexcept { safe_step(i); });
-    safe_step(0u);
-    for (unsigned i = 1; i < lanes; ++i) {
-        if (threads[i - 1].joinable()) threads[i - 1].join();
-    }
-#endif
+    apply(lanes, safe_step);
     unexpected.rethrow();
 }
 

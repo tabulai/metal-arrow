@@ -32,7 +32,8 @@ add_library(macore SHARED src/runtime/storage.cpp src/runtime/policy.cpp
   src/column/selection.cpp src/column/predicate.cpp src/column/project.cpp src/column/top_k.cpp
   src/column/table.cpp src/column/keys.cpp src/column/sort.cpp
   src/cpu/segment_stats.cpp
-  src/column/encode.cpp src/column/relational_join.cpp src/column/relational_group.cpp)
+  src/column/encode.cpp src/column/relational_join.cpp src/column/relational_group.cpp
+  src/runtime/process.cpp src/runtime/parallel.cpp)
 add_library(metal_arrow::core ALIAS macore)
 set_target_properties(macore PROPERTIES OUTPUT_NAME metalarrow)
 target_include_directories(macore PUBLIC include)
@@ -212,6 +213,24 @@ endif()
 add_executable(ma_runtime_c_test tests/native/runtime_c_test.c)
 target_link_libraries(ma_runtime_c_test PRIVATE macore)
 add_test(NAME runtime_c_api COMMAND ma_runtime_c_test)
+# Fork children: one test links the core, so it loads before any fork; the
+# other loads it only in a fork child, through dlopen.
+add_executable(ma_fork_test tests/native/fork_test.cpp)
+target_link_libraries(ma_fork_test PRIVATE macore Threads::Threads ${CMAKE_DL_LIBS})
+add_executable(ma_fork_late_load_test tests/native/fork_late_load_test.cpp)
+target_include_directories(ma_fork_late_load_test PRIVATE include)
+target_link_libraries(ma_fork_late_load_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+add_dependencies(ma_fork_late_load_test macore)
+if(MA_ENABLE_METAL)
+  target_compile_definitions(ma_fork_test PRIVATE MA_TEST_METAL=1)
+  target_compile_definitions(ma_fork_late_load_test PRIVATE MA_TEST_METAL=1)
+  # Like CPython, the host links CoreFoundation, which loads the system
+  # frameworks before the fork. Loading Foundation for the first time in the
+  # child of a multithreaded process aborts inside Foundation itself.
+  target_link_libraries(ma_fork_late_load_test PRIVATE "-framework CoreFoundation")
+endif()
+add_test(NAME fork_children COMMAND ma_fork_test)
+add_test(NAME fork_late_load COMMAND ma_fork_late_load_test $<TARGET_FILE:macore>)
 
 foreach(name IN ITEMS arrow_schema arrow_column arrow_stream arrow_selection arrow_table sort encode buffer_cache
              construction)

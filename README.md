@@ -181,6 +181,14 @@ Factorization groups by sorting, not hashing, with explicit first/sorted order, 
 policy and PyArrow-bitwise or pandas-numeric float equivalence; dictionary
 encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factorization.md).
 
+Forked children run on the CPU. A process that forked without exec, such as a
+multiprocessing `fork` or `forkserver` worker or a pre-fork server worker, never
+initializes Metal. Its contexts use CPU storage, and its parallel CPU routes run
+on threads instead of libdispatch. Use `spawn` when workers need the GPU. Arrow
+data the parent exported from Metal storage is not mapped in a child, so copy
+what the children need before forking. See the
+[CPU foundation contract](docs/s1/storage-cpu-foundation.md).
+
 ## Pandas GPU examples
 
 Three [runnable pandas examples](examples/README.md) demonstrate explicit GPU

@@ -76,7 +76,7 @@ struct Runtime {
     std::unordered_map<std::string, MTL::ComputePipelineState*> pipelines;
 
     ~Runtime() {
-        if (::getpid() != metal_process) return; // never enter inherited Metal state
+        if (!original_process()) return; // never enter inherited Metal state
         for (auto& entry : pipelines) entry.second->release();
 #ifdef MA_HAS_PIPELINE_ARCHIVE
         if (archive) archive->release();
@@ -171,7 +171,7 @@ struct BatchSubmission final : AsyncSync {
         if (event) event->retain();
     }
     ~BatchSubmission() override {
-        if (::getpid() != metal_process) return;
+        if (!original_process()) return;
         if (command) command->release();
         if (event) event->release();
     }
@@ -192,7 +192,7 @@ struct BatchSubmission final : AsyncSync {
             throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command->error()));
     }
     bool completed() noexcept override {
-        if (::getpid() != metal_process) return false;
+        if (!original_process()) return false;
         std::lock_guard lock(mutex);
         return retired;
     }
@@ -218,7 +218,7 @@ Batch::Batch(ma_context* context) : context_(context) {
 }
 Batch::~Batch() {
     // An abandoned batch is never committed: no work is submitted.
-    if (::getpid() != metal_process) return;
+    if (!original_process()) return;
     if (!committed_ && encoder_) encoder_->endEncoding();
     if (command_) command_->release();
 }
