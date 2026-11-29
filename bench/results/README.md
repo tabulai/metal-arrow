@@ -32,6 +32,19 @@ The Polars engine qualification measures first use and repeat collection for a
 16M-row star query on the M4 Max. It records native GPU dispatches and verifies
 every result against an independent reference. [Polars engine results](polars-engine/README.md)
 
+The November 8 M4 Max semi/anti join experiment compared Arrow C-stream
+imports and batched Metal membership against the exact PR #27 and #28
+builds and stock Polars. The candidate improved 31 of 32 repeat medians
+against PR #28 and passed all 16 duplicate-key guards. It missed all four
+1M unique-key restoration targets and was retired. The raw observations,
+policy, and audits are preserved for those historical builds.
+[Membership batching report and evidence](polars-relational/m4-max-2026-11-08-membership-batch.md)
+
+For a fresh clone, fetch the archived PR head with
+`git fetch origin refs/pull/30/head` before following the report's worktree
+commands. The coordinator and worker run from the pinned revisions listed
+there. [Historical benchmark coordinator](https://github.com/tabulai/metal-arrow/blob/a86ad86a90840af9e2b0f0538ecfef5ed3551c26/bench/polars_relational/membership_stream.py)
+
 The November 7 M1 Ultra run measures all ten H2O group-by queries on merged commit `9736954`, from shared pandas input through pandas output. Metal Arrow recorded the lowest median in all 20 cases at 10M and 100M rows. All 492 reported outputs passed validation. [Complete comparison, raw samples and replay](h2o-merged-m1-ultra-2026-11-07/README.md)
 
 At 100M rows on the M1 Ultra, H2O Q9 took 86.01 ms with Metal Arrow, 117.16 ms with DuckDB and 349.25 ms with PyArrow, from a shared pandas frame to a pandas result. [Q9 timings at both scales, accuracy checks and replay](h2o-q9-pandas-m1-ultra-2026-11-06/README.md)
