@@ -426,6 +426,10 @@ broadcasts through Polars. Results retain the Polars container type, names and
 dtypes. These eager selection helpers take materialized inputs. For lazy
 queries, see the [Polars engine guide](docs/polars-engine.md).
 
+The November 8 M4 Max study of batched semi/anti membership recorded a
+prototype that missed its 1M unique-key latency targets.
+[Historical report and raw measurements](bench/results/polars-relational/m4-max-2026-11-08-membership-batch.md)
+
 `filter_where` compares a named integer column with an in-range integer
 scalar using `==`, `!=`, `<`, `<=`, `>` or `>=`. For a Series, pass its
 name or `None`. A null predicate drops the row. Metal evaluates the comparison
