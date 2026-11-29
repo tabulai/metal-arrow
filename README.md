@@ -132,6 +132,13 @@ New GPU routes follow the [kernel conventions](docs/s1/kernel-conventions.md)
 and [ABI conventions](docs/s1/abi-conventions.md). Their native tests build on
 `tests/native/route_harness.hpp`, which compares the CPU route with forced GPU
 and also checks command-buffer counts, memory budgets and steady-state reuse.
+
+To check Python wheel compatibility, build once with Python 3.13 using
+`python -m pip wheel . --no-deps -w .build/dist`. Install that same wheel in
+separate Python 3.11, 3.12 and 3.13 environments. In each environment, run
+`python -I tests/s1/test_python_abi_compat.py` with `MA_LIBRARY` and
+`MA_S1_LIBRARY` unset so the test loads the packaged native library.
+
 The [mutation runner](docs/s1/mutations.md) checks that the tests notice
 seeded bugs:
 
@@ -836,7 +843,7 @@ M4 Max measurements gave the following thresholds:
 | Merge key matching, NumPy-backed | 1M rows, both sides together |
 | Group keys, NumPy-backed | 512K rows |
 | Multi-key sort, Arrow-backed | 256K rows |
-| Take, Arrow-backed | 2M rows |
+| Take, Arrow-backed | 2,097,152 requested positions, regardless of source length |
 | Single-key argsort, Arrow-backed | 4M rows |
 | Series Boolean-mask filter, Arrow-backed | never (PyArrow was faster at every tested size) |
 

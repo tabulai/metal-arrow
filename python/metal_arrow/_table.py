@@ -5,6 +5,7 @@ from collections import namedtuple
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 import ctypes as c
+from functools import cache, partial
 from numbers import Integral
 import os
 import sys
@@ -81,12 +82,7 @@ class _UnsupportedDeviceError(BufferError, NotImplementedError):
 # ---------------------------------------------------------------------------
 
 _py = c.PyDLL(None)
-_py_raw = c.PyDLL(None)
 _libc = c.CDLL(None)
-
-_PyCapsule_New = _py.PyCapsule_New
-_PyCapsule_New.argtypes = [c.c_void_p, c.c_char_p, c.c_void_p]
-_PyCapsule_New.restype = c.py_object
 
 _PyCapsule_GetPointer = _py.PyCapsule_GetPointer
 _PyCapsule_GetPointer.argtypes = [c.py_object, c.c_char_p]
@@ -100,29 +96,9 @@ _PyCapsule_SetName = _py.PyCapsule_SetName
 _PyCapsule_SetName.argtypes = [c.py_object, c.c_char_p]
 _PyCapsule_SetName.restype = c.c_int
 
-_PyCapsule_GetPointer_Raw = _py_raw.PyCapsule_GetPointer
-_PyCapsule_GetPointer_Raw.argtypes = [c.c_void_p, c.c_char_p]
-_PyCapsule_GetPointer_Raw.restype = c.c_void_p
-
-_PyCapsule_IsValid_Raw = _py_raw.PyCapsule_IsValid
-_PyCapsule_IsValid_Raw.argtypes = [c.c_void_p, c.c_char_p]
-_PyCapsule_IsValid_Raw.restype = c.c_int
-
-_PyErr_GetRaisedException_Raw = _py_raw.PyErr_GetRaisedException
-_PyErr_GetRaisedException_Raw.argtypes = []
-_PyErr_GetRaisedException_Raw.restype = c.c_void_p
-
-_Py_DecRef_Raw = _py_raw.Py_DecRef
-_Py_DecRef_Raw.argtypes = [c.c_void_p]
-_Py_DecRef_Raw.restype = None
-
 _PyMem_RawCalloc = _libc.calloc
 _PyMem_RawCalloc.argtypes = [c.c_size_t, c.c_size_t]
 _PyMem_RawCalloc.restype = c.c_void_p
-
-_PyMem_RawFree = _libc.free
-_PyMem_RawFree.argtypes = [c.c_void_p]
-_PyMem_RawFree.restype = None
 
 # Capsule name byte constants (must stay alive at module scope)
 _CAP_ARROW_SCHEMA = b"arrow_schema"
@@ -190,182 +166,42 @@ class _DLManagedTensorVersioned(c.Structure):
     ]
 
 
-class _DLPackLegacyBlock(c.Structure):
+class _DLPackOwner(c.Structure):
     _fields_ = [
-        ("managed", _DLManagedTensor),
-        ("shape", c.c_int64 * 1),
-        ("strides", c.c_int64 * 1),
         ("view_release", c.c_void_p),
         ("view_owner", c.c_void_p),
         ("arrow_array", f.ArrowArray),
         ("pid", c.c_int64),
     ]
+
+
+class _DLPackLegacyBlock(c.Structure):
+    _fields_ = [("managed", _DLManagedTensor), ("shape", c.c_int64 * 1),
+                ("strides", c.c_int64 * 1), ("owner", _DLPackOwner)]
 
 
 class _DLPackVersionedBlock(c.Structure):
-    _fields_ = [
-        ("managed", _DLManagedTensorVersioned),
-        ("shape", c.c_int64 * 1),
-        ("strides", c.c_int64 * 1),
-        ("view_release", c.c_void_p),
-        ("view_owner", c.c_void_p),
-        ("arrow_array", f.ArrowArray),
-        ("pid", c.c_int64),
-    ]
+    _fields_ = [("managed", _DLManagedTensorVersioned), ("shape", c.c_int64 * 1),
+                ("strides", c.c_int64 * 1), ("owner", _DLPackOwner)]
 
 
-# IMPORTANT: Use c_void_p (not py_object) for PyCapsule_Destructor so ctypes
-# never resurrects a 0-refcount capsule via Py_INCREF/Py_DECREF during tp_dealloc!
-_CAPSULE_DTOR_TYPE = c.CFUNCTYPE(None, c.c_void_p)
-_DLPACK_DELETER_TYPE = c.CFUNCTYPE(None, c.c_void_p)
-
-
-def _bind_dtors():
-    cast = c.cast
-    ArrowSchema_p = c.POINTER(f.ArrowSchema)
-    ArrowArray_p = c.POINTER(f.ArrowArray)
-    ArrowStream_p = c.POINTER(f.ArrowArrayStream)
-    ArrowDevArray_p = c.POINTER(_ArrowDeviceArray)
-    LegacyBlock_p = c.POINTER(_DLPackLegacyBlock)
-    VerBlock_p = c.POINTER(_DLPackVersionedBlock)
-    owner_cb_t = c.CFUNCTYPE(None, c.c_void_p)
-    getpid = os.getpid
-    release_export = f.release_export
-    get_exc = _PyErr_GetRaisedException_Raw
-    dec_ref = _Py_DecRef_Raw
-    is_valid = _PyCapsule_IsValid_Raw
-    get_ptr = _PyCapsule_GetPointer_Raw
-    raw_free = _PyMem_RawFree
-    cap_schema = _CAP_ARROW_SCHEMA
-    cap_array = _CAP_ARROW_ARRAY
-    cap_stream = _CAP_ARROW_STREAM
-    cap_dev = _CAP_ARROW_DEVICE_ARRAY
-    cap_dlt = _CAP_DLTENSOR
-    cap_dlt_ver = _CAP_DLTENSOR_VER
-
-    @_CAPSULE_DTOR_TYPE
-    def schema_dtor(cap_raw):
-        saved = get_exc()
+@cache
+def _dlpack_capsule_factory(library_path):
+    # A caller using an older core can get the private Python binding helper
+    # from the installed wheel or the local build.
+    for path in (library_path, f._PACKAGE_LIB, f._CHECKOUT_LIB):
+        if path is None:
+            continue
         try:
-            if cap_raw and is_valid(cap_raw, cap_schema):
-                ptr = get_ptr(cap_raw, cap_schema)
-                if ptr:
-                    sc = cast(ptr, ArrowSchema_p)
-                    release_export(sc.contents)
-                    raw_free(ptr)
-        finally:
-            if saved:
-                dec_ref(saved)
-
-    @_CAPSULE_DTOR_TYPE
-    def array_dtor(cap_raw):
-        saved = get_exc()
-        try:
-            if cap_raw and is_valid(cap_raw, cap_array):
-                ptr = get_ptr(cap_raw, cap_array)
-                if ptr:
-                    arr = cast(ptr, ArrowArray_p)
-                    release_export(arr.contents)
-                    raw_free(ptr)
-        finally:
-            if saved:
-                dec_ref(saved)
-
-    @_CAPSULE_DTOR_TYPE
-    def stream_dtor(cap_raw):
-        saved = get_exc()
-        try:
-            if cap_raw and is_valid(cap_raw, cap_stream):
-                ptr = get_ptr(cap_raw, cap_stream)
-                if ptr:
-                    st = cast(ptr, ArrowStream_p)
-                    release_export(st.contents)
-                    raw_free(ptr)
-        finally:
-            if saved:
-                dec_ref(saved)
-
-    @_CAPSULE_DTOR_TYPE
-    def dev_array_dtor(cap_raw):
-        saved = get_exc()
-        try:
-            if cap_raw and is_valid(cap_raw, cap_dev):
-                ptr = get_ptr(cap_raw, cap_dev)
-                if ptr:
-                    dev = cast(ptr, ArrowDevArray_p)
-                    release_export(dev.contents.array)
-                    raw_free(ptr)
-        finally:
-            if saved:
-                dec_ref(saved)
-
-    def free_dlpack_contents(blk):
-        if getpid() == blk.pid:
-            if blk.view_release:
-                owner_cb_t(blk.view_release)(blk.view_owner)
-                blk.view_release = None
-            release_export(blk.arrow_array)
-
-    @_DLPACK_DELETER_TYPE
-    def legacy_deleter(ptr):
-        if ptr:
-            blk = cast(ptr, LegacyBlock_p).contents
-            free_dlpack_contents(blk)
-            raw_free(ptr)
-
-    @_DLPACK_DELETER_TYPE
-    def ver_deleter(ptr):
-        if ptr:
-            blk = cast(ptr, VerBlock_p).contents
-            free_dlpack_contents(blk)
-            raw_free(ptr)
-
-    @_CAPSULE_DTOR_TYPE
-    def legacy_cap_dtor(cap_raw):
-        saved = get_exc()
-        try:
-            if cap_raw and is_valid(cap_raw, cap_dlt):
-                ptr = get_ptr(cap_raw, cap_dlt)
-                if ptr:
-                    legacy_deleter(ptr)
-        finally:
-            if saved:
-                dec_ref(saved)
-
-    @_CAPSULE_DTOR_TYPE
-    def ver_cap_dtor(cap_raw):
-        saved = get_exc()
-        try:
-            if cap_raw and is_valid(cap_raw, cap_dlt_ver):
-                ptr = get_ptr(cap_raw, cap_dlt_ver)
-                if ptr:
-                    ver_deleter(ptr)
-        finally:
-            if saved:
-                dec_ref(saved)
-
-    return (
-        schema_dtor,
-        array_dtor,
-        stream_dtor,
-        dev_array_dtor,
-        legacy_deleter,
-        ver_deleter,
-        legacy_cap_dtor,
-        ver_cap_dtor,
-    )
-
-
-(
-    _arrow_schema_cap_dtor,
-    _arrow_array_cap_dtor,
-    _arrow_stream_cap_dtor,
-    _arrow_device_array_cap_dtor,
-    _dlpack_legacy_deleter,
-    _dlpack_versioned_deleter,
-    _dlpack_legacy_cap_dtor,
-    _dlpack_versioned_cap_dtor,
-) = _bind_dtors()
+            # The factory creates a Python object and must be called with the GIL.
+            factory = c.PyDLL(path).metal_arrow_py_dlpack_capsule
+        except (AttributeError, OSError):
+            continue
+        factory.argtypes = [c.c_void_p] * 6 + [c.c_int]
+        factory.restype = c.py_object
+        return partial(factory, _py.PyCapsule_New, _py.PyErr_Fetch, _py.PyErr_Restore,
+                       _py.PyCapsule_IsValid, _PyCapsule_GetPointer)
+    raise OSError("ctypes DLPack export requires the capsule helper from the metal-arrow build")
 
 
 # ---------------------------------------------------------------------------
@@ -391,21 +227,32 @@ def _active_ctx_handle(context):
 # Low-level capsule export/import with _ma_native fast path + ctypes fallback
 # ---------------------------------------------------------------------------
 
+def _empty_root(capsule, name, struct):
+    # Reuse the producer's root allocation and native capsule destructor. Its
+    # original empty payload is released before the C exporter writes to it.
+    root = c.cast(_PyCapsule_GetPointer(capsule, name), c.POINTER(struct))
+    f.release_export(root.contents.array if struct is _ArrowDeviceArray else root.contents)
+    return root
+
+
+def _schema_capsule(export, context, handle):
+    capsule = pa.null().__arrow_c_schema__()
+    context.check(export(handle, _empty_root(capsule, _CAP_ARROW_SCHEMA, f.ArrowSchema)))
+    return capsule
+
+
+def _stream_capsule(export, context, handle):
+    capsule = pa.chunked_array([], type=pa.null()).__arrow_c_stream__()
+    context.check(export(handle, _empty_root(capsule, _CAP_ARROW_STREAM, f.ArrowArrayStream)))
+    return capsule
+
+
 def _export_col_schema_capsule(context, col_h):
     if _use_native(context, "ma_column_export_schema"):
         st, err, cap = context._native.export_column_schema_capsule(col_h)
         context._raise_status(st, err)
         return cap
-    ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowSchema))
-    if not ptr:
-        raise MemoryError("failed to allocate ArrowSchema")
-    try:
-        sc = c.cast(ptr, c.POINTER(f.ArrowSchema))
-        context.check(context.lib.ma_column_export_schema(col_h, sc))
-        return _PyCapsule_New(ptr, _CAP_ARROW_SCHEMA, c.cast(_arrow_schema_cap_dtor, c.c_void_p))
-    except BaseException:
-        _PyMem_RawFree(ptr)
-        raise
+    return _schema_capsule(context.lib.ma_column_export_schema, context, col_h)
 
 
 def _export_col_array_capsules(context, col_h):
@@ -413,37 +260,10 @@ def _export_col_array_capsules(context, col_h):
         st, err, pair = context._native.export_column_array_capsules(col_h)
         context._raise_status(st, err)
         return pair
-    s_ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowSchema))
-    a_ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowArray))
-    if not s_ptr or not a_ptr:
-        if s_ptr:
-            _PyMem_RawFree(s_ptr)
-        if a_ptr:
-            _PyMem_RawFree(a_ptr)
-        raise MemoryError("failed to allocate Arrow export structs")
-    sc = c.cast(s_ptr, c.POINTER(f.ArrowSchema))
-    arr = c.cast(a_ptr, c.POINTER(f.ArrowArray))
-    try:
-        context.check(context.lib.ma_column_export(col_h, arr, sc))
-    except BaseException:
-        _PyMem_RawFree(s_ptr)
-        _PyMem_RawFree(a_ptr)
-        raise
-    try:
-        s_cap = _PyCapsule_New(s_ptr, _CAP_ARROW_SCHEMA, c.cast(_arrow_schema_cap_dtor, c.c_void_p))
-    except BaseException:
-        f.release_export(sc.contents)
-        _PyMem_RawFree(s_ptr)
-        f.release_export(arr.contents)
-        _PyMem_RawFree(a_ptr)
-        raise
-    try:
-        a_cap = _PyCapsule_New(a_ptr, _CAP_ARROW_ARRAY, c.cast(_arrow_array_cap_dtor, c.c_void_p))
-    except BaseException:
-        f.release_export(arr.contents)
-        _PyMem_RawFree(a_ptr)
-        raise
-    return s_cap, a_cap
+    schema, array = pa.nulls(0).__arrow_c_array__()
+    context.check(context.lib.ma_column_export(col_h, _empty_root(array, _CAP_ARROW_ARRAY, f.ArrowArray),
+                                               _empty_root(schema, _CAP_ARROW_SCHEMA, f.ArrowSchema)))
+    return schema, array
 
 
 def _export_col_device_capsules(context, col_h, device_type, device_id):
@@ -451,40 +271,13 @@ def _export_col_device_capsules(context, col_h, device_type, device_id):
         st, err, pair = context._native.export_column_device_capsules(col_h, int(device_type), int(device_id))
         context._raise_status(st, err)
         return pair
-    s_ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowSchema))
-    d_ptr = _PyMem_RawCalloc(1, c.sizeof(_ArrowDeviceArray))
-    if not s_ptr or not d_ptr:
-        if s_ptr:
-            _PyMem_RawFree(s_ptr)
-        if d_ptr:
-            _PyMem_RawFree(d_ptr)
-        raise MemoryError("failed to allocate ArrowDeviceArray export structs")
-    sc = c.cast(s_ptr, c.POINTER(f.ArrowSchema))
-    dev = c.cast(d_ptr, c.POINTER(_ArrowDeviceArray))
-    try:
-        context.check(context.lib.ma_column_export(col_h, c.byref(dev.contents.array), sc))
-        dev.contents.device_id = int(device_id)
-        dev.contents.device_type = int(device_type)
-        dev.contents.sync_event = None
-    except BaseException:
-        _PyMem_RawFree(s_ptr)
-        _PyMem_RawFree(d_ptr)
-        raise
-    try:
-        s_cap = _PyCapsule_New(s_ptr, _CAP_ARROW_SCHEMA, c.cast(_arrow_schema_cap_dtor, c.c_void_p))
-    except BaseException:
-        f.release_export(sc.contents)
-        _PyMem_RawFree(s_ptr)
-        f.release_export(dev.contents.array)
-        _PyMem_RawFree(d_ptr)
-        raise
-    try:
-        d_cap = _PyCapsule_New(d_ptr, _CAP_ARROW_DEVICE_ARRAY, c.cast(_arrow_device_array_cap_dtor, c.c_void_p))
-    except BaseException:
-        f.release_export(dev.contents.array)
-        _PyMem_RawFree(d_ptr)
-        raise
-    return s_cap, d_cap
+    schema, device = pa.nulls(0).__arrow_c_device_array__()
+    root = _empty_root(device, _CAP_ARROW_DEVICE_ARRAY, _ArrowDeviceArray)
+    context.check(context.lib.ma_column_export(col_h, c.byref(root.contents.array),
+                                               _empty_root(schema, _CAP_ARROW_SCHEMA, f.ArrowSchema)))
+    root.contents.device_id, root.contents.device_type = device_id, device_type
+    root.contents.sync_event = None
+    return schema, device
 
 
 def _export_chunked_schema_capsule(context, chunked_h):
@@ -492,16 +285,7 @@ def _export_chunked_schema_capsule(context, chunked_h):
         st, err, cap = context._native.export_chunked_schema_capsule(chunked_h)
         context._raise_status(st, err)
         return cap
-    ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowSchema))
-    if not ptr:
-        raise MemoryError("failed to allocate ArrowSchema")
-    try:
-        sc = c.cast(ptr, c.POINTER(f.ArrowSchema))
-        context.check(context.lib.ma_chunked_export_schema(chunked_h, sc))
-        return _PyCapsule_New(ptr, _CAP_ARROW_SCHEMA, c.cast(_arrow_schema_cap_dtor, c.c_void_p))
-    except BaseException:
-        _PyMem_RawFree(ptr)
-        raise
+    return _schema_capsule(context.lib.ma_chunked_export_schema, context, chunked_h)
 
 
 def _export_chunked_stream_capsule(context, chunked_h):
@@ -509,16 +293,7 @@ def _export_chunked_stream_capsule(context, chunked_h):
         st, err, cap = context._native.export_chunked_stream_capsule(chunked_h)
         context._raise_status(st, err)
         return cap
-    ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowArrayStream))
-    if not ptr:
-        raise MemoryError("failed to allocate ArrowArrayStream")
-    try:
-        st = c.cast(ptr, c.POINTER(f.ArrowArrayStream))
-        context.check(context.lib.ma_chunked_export_stream(chunked_h, st))
-        return _PyCapsule_New(ptr, _CAP_ARROW_STREAM, c.cast(_arrow_stream_cap_dtor, c.c_void_p))
-    except BaseException:
-        _PyMem_RawFree(ptr)
-        raise
+    return _stream_capsule(context.lib.ma_chunked_export_stream, context, chunked_h)
 
 
 def _export_table_schema_capsule(context, tbl_h):
@@ -526,16 +301,7 @@ def _export_table_schema_capsule(context, tbl_h):
         st, err, cap = context._native.export_table_schema_capsule(tbl_h)
         context._raise_status(st, err)
         return cap
-    ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowSchema))
-    if not ptr:
-        raise MemoryError("failed to allocate ArrowSchema")
-    try:
-        sc = c.cast(ptr, c.POINTER(f.ArrowSchema))
-        context.check(context.lib.ma_table_export_schema(tbl_h, sc))
-        return _PyCapsule_New(ptr, _CAP_ARROW_SCHEMA, c.cast(_arrow_schema_cap_dtor, c.c_void_p))
-    except BaseException:
-        _PyMem_RawFree(ptr)
-        raise
+    return _schema_capsule(context.lib.ma_table_export_schema, context, tbl_h)
 
 
 def _export_table_stream_capsule(context, tbl_h):
@@ -543,16 +309,7 @@ def _export_table_stream_capsule(context, tbl_h):
         st, err, cap = context._native.export_table_stream_capsule(tbl_h)
         context._raise_status(st, err)
         return cap
-    ptr = _PyMem_RawCalloc(1, c.sizeof(f.ArrowArrayStream))
-    if not ptr:
-        raise MemoryError("failed to allocate ArrowArrayStream")
-    try:
-        st = c.cast(ptr, c.POINTER(f.ArrowArrayStream))
-        context.check(context.lib.ma_table_export_stream(tbl_h, st))
-        return _PyCapsule_New(ptr, _CAP_ARROW_STREAM, c.cast(_arrow_stream_cap_dtor, c.c_void_p))
-    except BaseException:
-        _PyMem_RawFree(ptr)
-        raise
+    return _stream_capsule(context.lib.ma_table_export_stream, context, tbl_h)
 
 
 def _import_table_stream_capsule(context, stream_cap):
@@ -669,6 +426,7 @@ def _dlpack_dtype(pa_type):
 
 
 def _export_dlpack_ctypes(context, col_h, dtype_code, dtype_bits, length, target_device_type, versioned, force_copy):
+    make_capsule = _dlpack_capsule_factory(getattr(context.lib, "_name", None))
     is_copied = bool(force_copy)
     buf_h = c.c_void_p()
     view = f.BufferView()
@@ -741,13 +499,14 @@ def _export_dlpack_ctypes(context, col_h, dtype_code, dtype_bits, length, target
     blk = c.cast(ptr, c.POINTER(blk_cls)).contents
     blk.shape[0] = int(length)
     blk.strides[0] = 1
-    blk.pid = os.getpid()
+    owner = blk.owner
+    owner.pid = os.getpid()
     if view.release:
-        blk.view_release = view.release
-        blk.view_owner = view.owner
+        owner.view_release = view.release
+        owner.view_owner = view.owner
         view.release = None
     if exported_arr.release:
-        c.memmove(c.addressof(blk.arrow_array), c.addressof(exported_arr), c.sizeof(f.ArrowArray))
+        c.memmove(c.addressof(owner.arrow_array), c.addressof(exported_arr), c.sizeof(f.ArrowArray))
         exported_arr.release = None
 
     dlt = blk.managed.dl_tensor
@@ -765,22 +524,9 @@ def _export_dlpack_ctypes(context, col_h, dtype_code, dtype_bits, length, target
     if versioned:
         blk.managed.version.major = 1
         blk.managed.version.minor = 0
-        blk.managed.manager_ctx = ptr
-        blk.managed.deleter = c.cast(_dlpack_versioned_deleter, c.c_void_p)
         blk.managed.flags = DLPACK_FLAG_IS_COPIED if is_copied else DLPACK_FLAG_READ_ONLY
-        try:
-            return _PyCapsule_New(ptr, _CAP_DLTENSOR_VER, c.cast(_dlpack_versioned_cap_dtor, c.c_void_p))
-        except BaseException:
-            _dlpack_versioned_deleter(ptr)
-            raise
-    else:
-        blk.managed.manager_ctx = ptr
-        blk.managed.deleter = c.cast(_dlpack_legacy_deleter, c.c_void_p)
-        try:
-            return _PyCapsule_New(ptr, _CAP_DLTENSOR, c.cast(_dlpack_legacy_cap_dtor, c.c_void_p))
-        except BaseException:
-            _dlpack_legacy_deleter(ptr)
-            raise
+    blk.managed.manager_ctx = c.addressof(owner)
+    return make_capsule(ptr, versioned)
 
 
 # ---------------------------------------------------------------------------

@@ -171,7 +171,8 @@ def _take(self, indices, allow_fill=False, fill_value=None):
     original = lambda: _originals["take"](self, indices, allow_fill=allow_fill, fill_value=fill_value)
     data = self._pa_array
     n = len(data)
-    reason = _gate("take", max(n, np.size(indices)), data.type, _movable)
+    # A short indexer does little gather work, even if importing the source is expensive.
+    reason = _gate("take", np.size(indices), data.type, _movable)
     if reason:
         return _fallback("take", reason, original)
     indices_array = np.asanyarray(indices)
@@ -292,6 +293,12 @@ def _mixed_zero_signs(column):
     return bool(signs.any()) and not bool(signs.all())
 
 
+def _numpy_sortable(values):
+    dtype = values.dtype
+    return (values.ndim == 1 and dtype.isnative
+            and (dtype.kind in "iubmM" or dtype.type in (np.float32, np.float64)))
+
+
 def _numpy_sort_key(values, mask=None):
     """A 1-D NumPy sort key as an Arrow array whose nulls are pandas' missing rows.
 
@@ -300,7 +307,7 @@ def _numpy_sort_key(values, mask=None):
     it to nargsort. In a plain float array NaN is missing, as it is for pandas.
     """
     dtype = values.dtype
-    if values.ndim != 1 or not dtype.isnative:
+    if not _numpy_sortable(values):
         return None, f"type {dtype}"
     if dtype.kind in "mM":
         if mask is None:
@@ -313,8 +320,6 @@ def _numpy_sort_key(values, mask=None):
         elif nan.any() and not mask[nan].all():
             # Beside a mask, NaN is a value that NumPy orders after the numbers.
             return None, "float key with NaN beside a mask"
-    elif dtype.kind not in "iub":
-        return None, f"type {dtype}"
     if mask is not None and not mask.any():
         mask = None
     return pa.chunked_array([pa.array(values, mask=mask)]), None
@@ -364,15 +369,19 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
     reason = r.fallback_reason(op, rows)
     if reason:
         return _fallback(op, reason, original)
-    # A zero threshold asks for every supported sort to run natively.
-    if op == "numpy_lexsort" and r.config.min_rows[op] > 0 and not any(
-            _many_distinct(values) for (values, _), arrow_backed in zip(held, from_arrow)
-            if values is not None and not arrow_backed):
-        return _fallback(op, "few distinct key values", original)
-    columns = []
-    for (values, source), arrow_backed in zip(held, from_arrow):
+    # np.unique sorts its sample. pandas can order mixed object keys (e.g. ints
+    # and strings) that NumPy cannot compare, so check all key types first.
+    for values, source in held:
         if values is None:
             return _fallback(op, source, original)
+        if source is False and not _numpy_sortable(values):
+            return _fallback(op, f"type {values.dtype}", original)
+    # A zero threshold asks for every supported sort to run natively.
+    if op == "numpy_lexsort" and r.config.min_rows[op] > 0 and not any(
+            _many_distinct(values) for values, arrow_backed in held if not arrow_backed):
+        return _fallback(op, "few distinct key values", original)
+    columns = []
+    for values, arrow_backed in held:
         if len(values) != rows:
             return original()
         column, reason = (values, None) if arrow_backed else _numpy_sort_key(values)

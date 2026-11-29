@@ -20,6 +20,7 @@
 #include <sys/sysctl.h>
 #endif
 
+#include "dlpack.hpp"
 #include "ma.h"
 #include "ma_runtime.h"
 #include "ma_arrow.h"
@@ -37,8 +38,6 @@ constexpr const char* kArrowSchemaCapsuleName = "arrow_schema";
 constexpr const char* kArrowArrayCapsuleName = "arrow_array";
 constexpr const char* kArrowDeviceArrayCapsuleName = "arrow_device_array";
 constexpr const char* kArrowStreamCapsuleName = "arrow_array_stream";
-constexpr const char* kDLPackLegacyCapsuleName = "dltensor";
-constexpr const char* kDLPackVersionedCapsuleName = "dltensor_versioned";
 
 constexpr int32_t kDLCPU = 1;
 constexpr int32_t kDLMetal = 8;
@@ -54,46 +53,6 @@ struct ArrowDeviceArray {
     int64_t reserved[3];
 };
 static_assert(sizeof(ArrowDeviceArray) == 128, "ArrowDeviceArray must be 128 bytes");
-
-struct DLPackVersion {
-    uint32_t major;
-    uint32_t minor;
-};
-
-struct DLDevice {
-    int32_t device_type;
-    int32_t device_id;
-};
-
-struct DLDataType {
-    uint8_t code;
-    uint8_t bits;
-    uint16_t lanes;
-};
-
-struct DLTensor {
-    void* data;
-    DLDevice device;
-    int32_t ndim;
-    DLDataType dtype;
-    int64_t* shape;
-    int64_t* strides;
-    uint64_t byte_offset;
-};
-
-struct DLManagedTensor {
-    DLTensor dl_tensor;
-    void* manager_ctx;
-    void (*deleter)(DLManagedTensor* self);
-};
-
-struct DLManagedTensorVersioned {
-    DLPackVersion version;
-    void* manager_ctx;
-    void (*deleter)(DLManagedTensorVersioned* self);
-    uint64_t flags;
-    DLTensor dl_tensor;
-};
 
 template <typename FnPtr>
 bool load_symbol(void* dl_handle, const char* name, FnPtr& out) noexcept {
@@ -516,27 +475,13 @@ void dlpack_versioned_deleter(DLManagedTensorVersioned* self) noexcept {
 
 void destroy_dlpack_legacy_capsule(PyObject* cap) {
     if (PyCapsule_IsValid(cap, kDLPackLegacyCapsuleName)) {
-        auto* m = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(cap, kDLPackLegacyCapsuleName));
-        if (m == nullptr) {
-            PyErr_Clear();
-            return;
-        }
-        if (m->deleter != nullptr) {
-            m->deleter(m);
-        }
+        release_dlpack_tensor<DLManagedTensor>(PyCapsule_GetPointer(cap, kDLPackLegacyCapsuleName));
     }
 }
 
 void destroy_dlpack_versioned_capsule(PyObject* cap) {
     if (PyCapsule_IsValid(cap, kDLPackVersionedCapsuleName)) {
-        auto* m = static_cast<DLManagedTensorVersioned*>(PyCapsule_GetPointer(cap, kDLPackVersionedCapsuleName));
-        if (m == nullptr) {
-            PyErr_Clear();
-            return;
-        }
-        if (m->deleter != nullptr) {
-            m->deleter(m);
-        }
+        release_dlpack_tensor<DLManagedTensorVersioned>(PyCapsule_GetPointer(cap, kDLPackVersionedCapsuleName));
     }
 }
 
@@ -918,12 +863,14 @@ void noop_schema_release(ArrowSchema* s) noexcept {
 }
 
 PyObject* py_bind_library(PyObject*, PyObject* args) {
-    const char* path_c = nullptr;
-    Py_ssize_t path_len = 0;
-    if (!PyArg_ParseTuple(args, "s#", &path_c, &path_len)) {
+    PyObject* path_obj = nullptr;
+    std::string path;
+    if (!PyArg_ParseTuple(args, "O:bind_library", &path_obj) ||
+        !parse_c_string_arg(path_obj, path, "library path")) return nullptr;
+    if (path.find('\0') != std::string::npos) {
+        PyErr_SetString(PyExc_ValueError, "library path contains an embedded NUL");
         return nullptr;
     }
-    std::string path(path_c, static_cast<size_t>(path_len));
     std::lock_guard<std::mutex> lock(g_lib_mutex);
     auto it = g_libs_by_path.find(path);
     if (it != g_libs_by_path.end()) {

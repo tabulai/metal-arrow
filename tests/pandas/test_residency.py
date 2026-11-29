@@ -42,16 +42,16 @@ class ResidencyTest(unittest.TestCase):
 
     def check_mutation(self, series, mutate, positions):
         first = series.take(positions)
-        initial = first.array._pa_array.to_pylist()
+        initial = first.array._pa_array.to_numpy().copy()
         mutate()
         with mp.disabled():
             expected = series.take(positions)
-        self.assertNotEqual(initial, expected.array._pa_array.to_pylist())
+        self.assertFalse(np.array_equal(initial, expected.array._pa_array.to_numpy(), equal_nan=True))
         actual = series.take(positions)
         self.assertEqual(mp.status()["calls"]["take"]["native"], 2)
         self.assertEqual(mp.status()["residency"]["unregistered_imports"], 2)
         pd.testing.assert_series_equal(actual, expected, check_exact=True)
-        self.assertEqual(first.array._pa_array.to_pylist(), initial)
+        np.testing.assert_array_equal(first.array._pa_array.to_numpy(), initial)
 
     def test_numpy_values_through_readonly_view(self):
         values = np.array([7, 9, 10], dtype=np.int64)
@@ -65,8 +65,9 @@ class ResidencyTest(unittest.TestCase):
             os.environ.pop("MA_PANDAS_MIN_ROWS", None)
             thresholds = _routing.Config().min_rows
         mp.configure(min_rows=thresholds, strict=False)
-        values = np.full(thresholds["take"], 7, dtype=np.int64)
-        self.check_mutation(arrow_series(pa.array(values)), lambda: values.fill(22), [0])
+        values = np.array([7], dtype=np.int64)
+        positions = np.zeros(thresholds["take"], dtype=np.intp)
+        self.check_mutation(arrow_series(pa.array(values)), lambda: values.fill(22), positions)
 
     def test_sliced_arrow_pool_values(self):
         buf = pa.allocate_buffer(4 * 8)

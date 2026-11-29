@@ -26,7 +26,7 @@ if(MA_METAL_CPP_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/../metal-graph/third_p
   set(MA_METAL_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/metal-cpp"
     CACHE PATH "metal-cpp header directory" FORCE)
 endif()
-add_library(macore SHARED src/runtime/storage.cpp src/runtime/policy.cpp
+add_library(macore SHARED src/runtime/storage.cpp src/runtime/policy.cpp src/python/ctypes_dlpack.cpp
   src/cpu/primitives.cpp src/cpu/sort.cpp src/cpu/construction.cpp
   src/column/schema.cpp src/column/column.cpp src/column/chunked.cpp
   src/column/selection.cpp src/column/predicate.cpp src/column/host_scan.cpp src/column/host_rank.cpp
