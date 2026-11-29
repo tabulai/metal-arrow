@@ -40,6 +40,7 @@ so unsupported dtypes, options and small inputs keep PyArrow's exact behaviour.
 The originals stay saved after ``uninstall()``, so a patched function that
 code bound to a name while it was installed still runs pandas' original.
 """
+import itertools
 import os
 import sys
 import threading
@@ -538,26 +539,50 @@ def _cut(total, parts):
 
 
 def _spread(work, items):
-    """[work(item) for item in items], on the pool's threads when there are several.
+    """[work(item) for item in items], shared by the calling thread and the pool's threads.
 
-    When the pool takes no more work, as during interpreter shutdown (atexit
-    handlers, threads still running after the main thread ended), it waits for
-    the work already handed over and raises _PoolClosed, so that the caller
-    falls back to pandas.
+    Every thread takes the next item until none is left, the calling thread
+    included, and the calling thread then waits only for items that another
+    thread has started. On a busy machine, where the pool's threads may start
+    late, it therefore does the work itself rather than wait for them. When
+    the pool takes no work at all, as during interpreter shutdown (atexit
+    handlers, threads still running after the main thread ended), it raises
+    _PoolClosed, so that the caller falls back to pandas.
     """
     items = list(items)
-    if len(items) == 1:
-        return [work(items[0])]
-    futures = []
+    count = len(items)
+    if count <= 1:
+        return [work(item) for item in items]
+    results, errors = [None] * count, []
+    claims, finished = itertools.count(), itertools.count(1)  # next() is atomic under the GIL
+    done = threading.Event()
+
+    def drain():
+        for index in claims:
+            if index >= count:
+                return
+            try:
+                results[index] = work(items[index])
+            except Exception as error:  # raised in the calling thread below
+                errors.append(error)
+            finally:
+                if next(finished) == count:
+                    done.set()
+
+    helpers = 0
     try:
         pool = _pool()
-        for item in items:
-            futures.append(pool.submit(work, item))
+        for _ in range(min(count, _gather_workers()) - 1):
+            pool.submit(drain)
+            helpers += 1
     except RuntimeError as error:
-        for future in futures:
-            future.exception()  # waits for it; its outcome no longer matters
-        raise _PoolClosed() from error
-    return [future.result() for future in futures]
+        if not helpers:
+            raise _PoolClosed() from error
+    drain()
+    done.wait()
+    if errors:
+        raise errors[0]
+    return results
 
 
 def _gather_tiles(count, columns, transposed, span=None):

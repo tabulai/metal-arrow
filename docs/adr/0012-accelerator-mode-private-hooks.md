@@ -53,7 +53,9 @@ internals for take, merge and group-by, and answered yes.
      own kernel once for its tile, on same-width integers, and the kernel
      writes straight into the result and releases the interpreter lock. The
      gathered bytes are therefore exactly pandas'. A gather too small for two
-     tiles stays on pandas' single call.
+     tiles stays on pandas' single call. The calling thread takes tiles as
+     well and waits only for tiles a pool thread has started, so pool threads
+     that a busy machine starts late do not hold it up.
    - It handles one- and two-dimensional arrays of fixed-width numeric,
      Boolean, `datetime64`, `timedelta64` and 8-byte complex values, in C or
      Fortran order.
@@ -168,7 +170,14 @@ speedups above and found these problems, all fixed in
   wide frames up to 6% slower. When the hook leaves a call to pandas, as for
   a fill that changes the dtype of a block with fewer than 32,768 rows,
   deciding that costs about 8 µs. `bench/pandas_dropin/default_frame.py` has
-  wide-frame cases.
+  wide-frame cases. Every threaded pass (gathers, merge passes, group keys)
+  now shares its items with the calling thread, which waits only for items a
+  pool thread has started. With 16 CPU-bound processes running beside it on
+  the 20-core M1 Ultra, that brought a 1,048 x 1,000 `iloc` back to stock
+  speed (1.28 ms against 1.26 ms; 1.51 ms before). The group keys of a
+  1M-row `groupby` still took 9 ms against 6 ms on stock pandas there,
+  because a thread the system deschedules while it holds the interpreter lock
+  stalls the others. Threaded passes need idle cores to pay off.
 - **Interpreter shutdown raised `RuntimeError`.** In `atexit` handlers and
   threads still running after the main thread ended, the pool refuses new
   work. The gather, merge and group-key hooks now hand such calls to pandas.
