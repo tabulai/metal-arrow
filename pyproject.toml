@@ -6,7 +6,7 @@ build-backend = "scikit_build_core.build"
 name = "metal-arrow"
 version = "0.1.0.dev0"
 description = "Arrow-compatible Metal execution on Apple silicon for pandas and Polars"
-readme = "README.md"
+readme = "docs/pypi.md"
 requires-python = ">=3.11"
 dependencies = ["numpy>=2", "pyarrow>=20", "pandas>=2.2,<4"]
 
@@ -18,6 +18,7 @@ polars-engine = ["polars==1.44.2"]
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 wheel.packages = ["python/metal_arrow"]
+wheel.license-files = ["third_party/arrow/LICENSE", "third_party/arrow/NOTICE", "third_party/metal-cpp/LICENSE.txt"]
 # Python 3.11+ Stable ABI (abi3): one compiled extension wheel serves Python >= 3.11.
 wheel.py-api = "cp311"
 build-dir = ".build/wheel"
