@@ -457,6 +457,10 @@ with mapl.prepare_count_where(frame, "a", execution="gpu") as key:
     below_four = key.count_where("<", 4)  # 2
 ```
 
+For ordinary Polars inputs, GPU preparation can copy integer value buffers
+of at least 8 MiB in parallel into the owned snapshot. The copy finishes
+before the importer releases the source. [Snapshot preparation contract](docs/s1/arrow-columns.md)
+
 If a frame already shares its integer key with immutable Python `bytes`,
 Metal can import the key directly. One example is an uncompressed Arrow IPC
 file already in memory.
@@ -560,6 +564,16 @@ tested size through 256 predicates.
 [Prepared-key sweep](bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where.md),
 [confirmation run](bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where-confirmation.md)
 and [larger batches](bench/results/polars-poc/m4-max-2026-11-06-prepared-count-where-large-batches.md).
+
+In the November 6 fused-count experiments on the M4 Max, fresh zero-copy
+import, counting and release beat a single Polars query at two through eight
+predicates on 16.8M rows in all eight processes that reused IPC addresses.
+At eight predicates the pooled medians were 1.831 ms for Metal and 2.366 ms
+for Polars. With disjoint IPC pages, they were 3.414 and 4.434 ms. At 1.05M
+rows, results varied across the two sweeps. [First sweep](bench/results/polars-poc/m4-max-2026-11-06-first-read.md),
+[repeat](bench/results/polars-poc/m4-max-2026-11-06-first-read-repeat.md),
+[disjoint-page control](bench/results/polars-poc/m4-max-2026-11-06-fresh-read-distinct.md),
+and [ordinary-frame snapshot sweep](bench/results/polars-poc/m4-max-2026-11-06-owned-snapshot.md).
 
 The [direct predicate count benchmark](bench/results/polars-poc/m4-max-2026-11-06-count-where.md)
 starts from the integer key on each call. At 16.8M rows on the M4 Max,

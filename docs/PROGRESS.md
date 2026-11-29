@@ -35,6 +35,74 @@ distinct keys at 1.8 times. After main-thread work they are `cum_sum` and
 `count_where` at 1,048,576 rows and below, and one of those filters.
 [Results for every size, method and regime](../bench/results/polars-poc/m4-max-2026-11-24-host-routes.md)
 
+## 2026-11-06 — Faster GPU count preparation for ordinary Polars frames
+
+This experiment split large integer value copies into disjoint ranges in
+the owned Metal buffer. It applied to ordinary Polars key snapshots and to
+chunks that needed a snapshot in `auto` mode. The importer released the
+Arrow producer after all copies finished. The cutoff was 8 MiB of values per
+chunk, with at most 12 ranges and one parallel copy per process. A standalone
+M4 Max measurement copied 128 MiB into a warm
+shared Metal buffer in 0.74–0.80 ms with 12 ranges, versus 1.74–1.80 ms
+serially. [Copy measurements, probe source and build patches](../bench/results/polars-poc/m4-max-2026-11-06-owned-snapshot-copy.json.gz).
+
+Two sweeps alternated the previous and optimized builds across eight
+process pairs. They measured nullable Int64 keys in ordinary, single-chunk
+Polars frames on the M4 Max. Each call included a fresh import, one fused
+dispatch, the result tuple and key release. Polars ran one select with
+prebuilt expressions. Every answer matched PyArrow. The existing-frame
+case reused the source frame but prepared a new snapshot on every call.
+In the fresh case each engine had first access to its own byte-identical
+frame over new mutable buffers. Earlier key buffers stayed live and their
+byte ranges were checked for overlap. Frame creation was common setup.
+
+| 16,777,216 rows | Predicates | Previous snapshot (ms) | Optimized snapshot (ms) | Single Polars query (ms) | Processes where Metal beat Polars |
+|---|---:|---:|---:|---:|---:|
+| Fresh | 2 | 5.352 | 2.594 | 4.562 | 8/8 |
+| Fresh | 4 | 5.351 | 2.603 | 4.554 | 8/8 |
+| Fresh | 8 | 5.425 | 2.735 | 4.814 | 8/8 |
+| Existing | 2 | 3.338 | 1.998 | 2.244 | 8/8 |
+| Existing | 4 | 3.266 | 2.154 | 2.213 | 5/8 |
+| Existing | 8 | 3.458 | 2.258 | 2.356 | 6/8 |
+
+These are pooled medians of 128 calls per engine per cell. On fresh 16.8M-row
+frames Metal won all 896 individual comparisons across two through eight
+predicates. At eight, importing the 130 MiB key took 1.258 ms, down from
+3.915 ms. On existing 16.8M-row frames the optimized snapshot beat the
+previous snapshot in every process at all seven counts. Only two predicates
+beat Polars in every process. At 1.05M and 4.19M rows, no count met that
+criterion for either input. [First sweep](../bench/results/polars-poc/m4-max-2026-11-06-owned-snapshot.md)
+and [independent repeat](../bench/results/polars-poc/m4-max-2026-11-06-owned-snapshot-repeat.md).
+
+The earlier four-chunk IPC workload gives a separate control. At eight
+predicates on fresh 16.8M-row inputs, the optimized snapshot took 3.022 ms
+versus 5.467 ms previously, 3.777 ms for strict zero-copy and 4.688 ms
+for Polars. On a reused IPC frame, strict zero-copy led at 1.883 ms,
+compared with 2.374 ms for the snapshot and 2.359 ms for Polars.
+[Matched IPC runs](../bench/results/polars-poc/m4-max-2026-11-06-owned-snapshot-ipc.md).
+
+The native suites passed all 43 Metal, 43 ASan/UBSan and 22 CPU-only
+tests. Both GPU column tests passed under TSan. All 35 Polars adapter
+tests passed with the optimized library on Polars 1.3.0 and 1.44.2, and
+with the previous native library on 1.44.2. Coverage includes a large
+sliced mutable key, an uneven copy tail, and a producer that overwrites
+its bytes as soon as the importer releases it.
+
+Use the historical fused-count adapter in both source trees to reproduce
+the measured comparison. The current harness takes `--fused` when both
+adapters provide that API. The copy-probe archive above includes
+the base Git revision, the patch from that revision to the measured
+baseline, and the patch from baseline to candidate. Point `BASELINE_ROOT`
+and `CANDIDATE_ROOT` at those source trees and pass their matching libraries.
+The repeat uses seed `20261204` and 18 measurements.
+
+```sh
+PYTHONPATH=python python -m bench.polars_poc.snapshot_count_where \
+  --baseline-root "$BASELINE_ROOT" --baseline-library "$BASELINE_LIB" \
+  --candidate-root "$CANDIDATE_ROOT" --candidate-library "$CANDIDATE_LIB" \
+  --fused --seed 20261140 --repeat 14 --out .build/snapshot.md
+```
+
 ## 2026-11-06 — R4 qualification on the M4 Max
 
 The frozen 16M Arrow pipeline passed both speed gates on pandas 3.0.5 and
@@ -120,6 +188,152 @@ processes. All 32 trials matched the oracle. The 3.0.5 measurements include
 stock, the pinned adapter and the isolated R1 fix. The 3.1.1 measurements
 cover stock under the existing package constraint. Each cell has two paired
 trials. Release-speed qualification follows implementation of the new operations.
+
+## 2026-11-06 — First GPU read of newly allocated IPC inputs
+
+The measured importer asked macOS for the bounds and protection of the
+innermost VM region using its short query. The previous call also requested
+page statistics. The validity check in that build walked contiguous words to
+vectorize its population count, including for sliced bitmaps.
+On four new, disjoint IPC key ranges, the profiled median for the region
+checks and autorelease pools fell from 0.727 to 0.018 ms, and key preparation
+from 0.988 to 0.231 ms. First-read residency still costs time: in this
+instrumented eight-predicate case, commit to GPU start rose from 1.439 to
+2.517 ms. [Phase timings and reproduction](../bench/results/polars-poc/m4-max-2026-11-06-fresh-read-import-profile.md).
+
+The uninstrumented M4 Max tests compared fresh zero-copy import, one fused
+GPU count, scalar readback and release with one Polars 1.44.2 select
+returning the same tuple. IPC allocation and opening were common setup.
+Each result matched PyArrow. The comparison begins with the previous
+asynchronous residency optimization already enabled.
+
+Both sweeps created fresh IPC owners for every comparison. When each
+comparison released its owners, the allocator reused four key ranges at
+16,777,216 rows. Across eight optimized-build processes and 144 measured
+calls per engine per cell, Metal led at every count from two through eight
+in every process. At 4,194,304 rows only two predicates met that criterion.
+At 1,048,576 rows no count did.
+[First sweep](../bench/results/polars-poc/m4-max-2026-11-06-first-read.md)
+and [second sweep](../bench/results/polars-poc/m4-max-2026-11-06-first-read-repeat.md).
+
+| Predicates at 16,777,216 rows | Previous zero-copy (ms) | Optimized zero-copy (ms) | Single Polars query (ms) |
+|---:|---:|---:|---:|
+| 2 | 2.334 | 1.739 | 2.249 |
+| 3 | 2.361 | 1.776 | 2.068 |
+| 4 | 2.295 | 1.704 | 2.233 |
+| 5 | 2.394 | 1.848 | 2.171 |
+| 6 | 2.375 | 1.856 | 2.239 |
+| 7 | 2.378 | 1.831 | 2.285 |
+| 8 | 2.415 | 1.831 | 2.366 |
+
+At eight predicates, median preparation fell from 1.205 to 0.213 ms in the
+release-and-reallocate sweeps. Wait outside GPU execution rose from 0.513
+to 0.933 ms. GPU execution took 0.612 and 0.619 ms respectively. These
+phases have independent medians.
+
+A second control kept all IPC files alive through each process and checked
+that each new key occupied disjoint virtual pages. On these 16.8M-row
+frames, zero-copy Metal won all three process medians at two and four
+through eight predicates. It won two of three at three predicates, with
+pooled medians of 3.570 ms for Metal and 3.609 ms for Polars. At eight the
+medians were 3.414 and 4.434 ms. Across all seven counts, 180 of 315
+individual paired calls favored Metal. The previous importer was competitive
+on these pages: the optimized build was faster in five of nine matched
+before/after blocks at two, four and eight. The pooled eight-predicate
+Metal median rose from 3.346 to 3.414 ms. The observed improvement over
+the previous importer is clearest when the allocator can recycle addresses.
+[Disjoint-address comparison, route order and before/after control](../bench/results/polars-poc/m4-max-2026-11-06-fresh-read-distinct.md).
+
+When each engine instead received its own byte-identical fresh input and
+always went first on that input, zero-copy Metal won all 21 process medians
+and 212 of 273 individual comparisons at 16.8M rows. The median at two
+predicates was 3.645 ms vs 4.304 for Polars, and at eight it was 3.351 vs
+4.697 ms. An experimental snapshot split the timed copy of the 130 MiB key
+across eight CPU workers and reached 2.899 ms at eight predicates. The
+experimental copy is provided as a reproducible patch with its measurements.
+[All seven counts and copy experiment](../bench/results/polars-poc/m4-max-2026-11-06-fresh-read-independent.md).
+
+The Metal and ASan/UBSan native suites each passed 43/43, including tests
+that reject unreadable and split VM ranges. The CPU-only suite passed
+22/22, and all 34 adapter tests passed on both Polars 1.3.0 and 1.44.2.
+
+Use the historical fused-count adapter to repeat the measured strict-path
+experiment. The first command allows address recycling.
+The second holds the earlier inputs live, so it runs one size and one
+predicate count per process.
+
+```sh
+PYTHONPATH=python python -m bench.polars_poc.zero_copy_count_where --fused --fresh-input \
+  --rows 1M,4M,16M --predicates 2,3,4,5,6,7,8 --warmup 3 --repeat 15
+PYTHONPATH=python python -m bench.polars_poc.zero_copy_count_where --fused --distinct-input \
+  --rows 16M --predicates 8 --warmup 2 --repeat 15
+```
+
+## 2026-11-06 — Reducing submission time on freshly imported GPU keys
+
+The delay was concentrated in CPU driver scheduling on the first GPU read
+of a newly registered key. At 16,777,216 rows and eight predicates, Metal's
+driver scheduling interval had a median of 1.102 ms. A second read on the
+same prepared key reached the GPU in 0.066 ms including scheduling.
+The experimental adapter asked Metal to prepare eligible immutable pages for GPU
+access while the host imports the remaining chunks. In the instrumented
+build, first-read driver scheduling fell to 0.178 ms. From GPU completion
+to the return of the host wait, the medians were 0.076 ms before and
+0.097 ms after. The native call still waits for completion and checks Metal's
+status before reading the counts. [Before timeline](../bench/results/polars-poc/m4-max-2026-11-06-command-timeline-before.json),
+[after timeline](../bench/results/polars-poc/m4-max-2026-11-06-command-timeline-after.json)
+and [import and lifetime contract](s1/arrow-columns.md).
+
+The end-to-end comparison used uninstrumented builds on the M4 Max,
+Polars 1.44.2 with 16 threads, and the same nullable Int64 workload. Four
+pairs of processes alternated builds and varied the input and route-order
+seed between pairs. Each measurement imported the key, counted all
+predicates in one dispatch, returned the tuple and released the key. The
+Polars comparison used one select on the same eager frame with prebuilt
+expressions. Every answer matched PyArrow.
+
+| Predicates on 16,777,216 rows | Zero-copy before (ms) | Zero-copy after (ms) | Single Polars query (ms) | Non-GPU wait before → after (ms) |
+|---:|---:|---:|---:|---:|
+| 2 | 2.689 | 1.893 | 2.231 | 1.259 → 0.428 |
+| 4 | 2.687 | 1.888 | 2.206 | 1.270 → 0.402 |
+| 8 | 2.837 | 1.956 | 2.328 | 1.266 → 0.420 |
+
+These are pooled medians across 60 calls per route and batch size. Zero-copy
+Metal led at every size from two through eight when starting from an existing
+four-chunk IPC-backed frame. At eight predicates, median preparation rose
+from 0.993 to 1.065 ms, while total time fell by 0.881 ms. The two- and
+eight-predicate wins each appeared in all four candidate process blocks. At
+4,194,304 rows, with one input chunk, Polars led across the range. The
+1,048,576-row results varied by predicate count. [Timings for all 21 cases
+and paired raw samples](../bench/results/polars-poc/m4-max-2026-11-06-submission-wait.md).
+
+With newly allocated IPC owners for each comparison, the 16.8M-row
+two-predicate medians were within 0.011 ms of Polars in two sweeps. At eight
+predicates, Metal led 2.268 to 2.355 ms in the first sweep and Polars led
+2.348 to 2.433 ms in the second. Polars led at three through seven in both.
+On an ordinary single-chunk frame at eight predicates, copying Metal took
+3.295 ms and Polars took 2.366 ms. Copying the key into immutable storage
+and then borrowing it took 4.092 ms. [Fresh owners](../bench/results/polars-poc/m4-max-2026-11-06-submission-wait-fresh.md),
+[first-use repeat](../bench/results/polars-poc/m4-max-2026-11-06-submission-wait-first-use-repeat.md)
+and [ordinary frames](../bench/results/polars-poc/m4-max-2026-11-06-submission-wait-ordinary.md).
+
+The Metal adapter suite passed all 34 tests on Polars 1.3.0 and 1.44.2.
+Both native Metal suites passed 43/43, including the ASan/UBSan build and
+GPU shader validation. The two GPU-column tests also passed under TSan.
+The new lifetime test forces a failed import after an eligible values span
+has been registered, retries, and releases the key without submitting work.
+
+To reproduce the paired sweep, build the historical optimized adapter
+and baseline commit `3eb13c4`. Pass both checkout paths with their matching
+Metal libraries.
+Add `--fresh-input` to allocate new IPC owners for each comparison.
+
+```sh
+PYTHONPATH=python python3 -B -m bench.polars_poc.submission_wait \
+  --baseline-root "$BASELINE_ROOT" --baseline-library "$BASELINE_LIB" \
+  --candidate-root "$CANDIDATE_ROOT" --candidate-library "$CANDIDATE_LIB" \
+  --fused --warmup 3 --repeat 15 --out .build/submission.md
+```
 
 ## 2026-11-06 — Small batches of fused integer predicates
 

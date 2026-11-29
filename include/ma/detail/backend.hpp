@@ -36,7 +36,7 @@ RawAllocation allocate_metal(uint64_t capacity);
 void prepare_cached_metal(RawAllocation&);
 void discard_cached_metal(RawAllocation&);
 // Wrap a verified, page-aligned span without transferring ownership of the pages.
-RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer);
+RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer, bool prefetch);
 // Shared-event synchronization and foreign Metal descriptor verification.
 bool metal_event_complete(void* event, uint64_t value) noexcept;
 uint64_t wait_metal_event(void* event, uint64_t value);

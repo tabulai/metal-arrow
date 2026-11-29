@@ -8,12 +8,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <random>
+#include <semaphore>
 #include <string_view>
 #include <sys/mman.h>
 
@@ -1622,14 +1624,62 @@ void immutable_integer_import() {
     CHECK(ma_column_import_integer_nocopy(ctx, &split.array, &split.schema,
           mapping, 2 * page, nullptr, 0, &column) == MA_ENOTSUP);
     CHECK(column == sentinel && split.array.release && split.schema.release);
+    CHECK(mprotect(mapping + page, page, PROT_NONE) == 0);
+    Fixture unreadable("C", 8, {nullptr, mapping + page});
+    CHECK(ma_column_import_integer_nocopy(ctx, &unreadable.array, &unreadable.schema,
+          mapping + page, page, nullptr, 0, &column) == MA_ENOTSUP);
+    CHECK(column == sentinel && unreadable.array.release && unreadable.schema.release);
     // Nine bits need two bytes. Only the first is witnessed and readable;
     // the validator must reject the span before trying to count its bits.
-    CHECK(mprotect(mapping + page, page, PROT_NONE) == 0);
     Fixture guard("C", 9, {mapping + page - 1, values}, -1);
     CHECK(ma_column_import_integer_nocopy(ctx, &guard.array, &guard.schema,
           mapping, page, mapping + page - 1, 1, &column) == MA_ENOTSUP);
     CHECK(column == sentinel && guard.array.release && guard.schema.release);
     CHECK(munmap(mapping, 2 * page) == 0);
+    ma_context_release(ctx);
+}
+
+void release_prefetched_integer_import() {
+    current = "release prefetched integer import";
+    // Separate registrations allow a request for the values before the bitmap
+    // is admitted. No GPU command consumes either import.
+    constexpr size_t values_bytes = 8u << 20;
+    constexpr size_t rows = values_bytes / sizeof(uint64_t);
+    constexpr size_t bitmap_bytes = rows / 8;
+    auto* values = static_cast<uint8_t*>(mmap(nullptr, values_bytes + bitmap_bytes,
+        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    CHECK(values != MAP_FAILED);
+    auto* bitmap = values + values_bytes;
+    std::memset(bitmap, 0xff, bitmap_bytes);
+    bitmap[0] = 0xfe;
+    Fixture input("L", rows, {bitmap, values}, 1);
+    std::counting_semaphore<> releases{0};
+    input.array.private_data = &releases;
+    input.array.release = [](ArrowArray* array) {
+        array->release = nullptr;
+        static_cast<std::counting_semaphore<>*>(array->private_data)->release();
+    };
+    const auto import_key = [&](ma_context* ctx, ma_column** out) {
+        return ma_column_import_integer_nocopy_for_execution(ctx, &input.array, &input.schema,
+            values, values_bytes, bitmap, bitmap_bytes, MA_EXECUTION_GPU, out);
+    };
+    ma_column* column = nullptr;
+    auto* tight = gpu_context(MA_BUFFER_METAL, values_bytes);
+    CHECK(import_key(tight, &column) == MA_EOOM);
+    CHECK(!column && input.array.release && input.schema.release && !releases.try_acquire());
+    CHECK(memory(tight).borrowed_bytes == 0 && memory(tight).allocation_count == 0);
+    ma_context_release(tight);
+
+    auto* ctx = gpu_context();
+    CHECK(import_key(ctx, &column) == MA_OK && column);
+    CHECK(!input.array.release && !input.schema.release && !releases.try_acquire());
+    ma_column_release(column);
+    // Metal may release the producer on a driver thread. Its pages must be
+    // safe to unmap as soon as that callback runs.
+    CHECK(releases.try_acquire_for(std::chrono::seconds(5)) && !releases.try_acquire());
+    CHECK(memory(ctx).borrowed_bytes == 0 && memory(ctx).allocation_count == 0);
+    CHECK(counters(ctx).gpu_command_buffers == 0);
+    CHECK(munmap(values, values_bytes + bitmap_bytes) == 0);
     ma_context_release(ctx);
 }
 
@@ -2562,6 +2612,7 @@ int main() {
     scalar_predicate_count(ctx);
     predicate_count_budget();
     immutable_integer_import();
+    release_prefetched_integer_import();
     abi_v1_table_routes(ctx);
     zero_host_fill_bytes_on_warm_gpu_routes(ctx);
     multikey_sort_fusion_and_budget_fallback(ctx);

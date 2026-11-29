@@ -15,6 +15,10 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#ifdef MA_BENCH_COMMAND_TIMELINE
+#include <array>
+#include <time.h>
+#endif
 
 extern "C" {
 extern const unsigned char ma_metallib_data[];
@@ -38,6 +42,11 @@ static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof
 
 namespace ma::detail::gpu {
 namespace {
+#ifdef MA_BENCH_COMMAND_TIMELINE
+// Match the host timebase of the command buffer's driver and GPU timestamps.
+thread_local std::array<uint64_t, 9> command_timeline;
+uint64_t uptime_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+#endif
 std::string describe(NS::Error* error) {
     const NS::String* text = error ? error->localizedDescription() : nullptr;
     const char* bytes = text ? text->utf8String() : nullptr;
@@ -199,6 +208,11 @@ struct BatchSubmission final : AsyncSync {
 };
 } // namespace
 
+#ifdef MA_BENCH_COMMAND_TIMELINE
+// Read on the dispatching thread after a synchronous count.
+extern "C" const uint64_t* ma_bench_last_command_timeline() { return command_timeline.data(); }
+#endif
+
 void require_runtime() { runtime(); }
 
 uint64_t address(const ma_buffer* buffer, ma_context* context) {
@@ -316,6 +330,9 @@ PreparedGpuBatch Batch::encode_batch(const ma_buffer* const* outputs, size_t out
             encoder_->setBuffer(buffers[index].buffer, static_cast<NS::UInteger>(buffers[index].offset), index + 1);
         encoder_->dispatchThreadgroups(MTL::Size(cmd.threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
     }
+#ifdef MA_BENCH_COMMAND_TIMELINE
+    end_encoding_ns_ = uptime_ns();
+#endif
     encoder_->endEncoding();
     encoder_ = nullptr;
     return prepared;
@@ -325,18 +342,37 @@ void Batch::commit_and_wait() {
     auto& state = runtime();
     PreparedGpuBatch prepared;
     std::chrono::steady_clock::time_point submitted;
+#ifdef MA_BENCH_COMMAND_TIMELINE
+    uint64_t encode_start_ns, commit_ns, commit_return_ns;
+#endif
     {
         AutoreleasePool pool;
         std::lock_guard submit_lock(state.submit_mutex);
+#ifdef MA_BENCH_COMMAND_TIMELINE
+        encode_start_ns = uptime_ns();
+#endif
         command_ = state.queue->commandBuffer();
         if (!command_) throw Error(MA_EBACKEND, "Metal command buffer creation failed");
         command_->retain();
         prepared = encode_batch(nullptr, 0);
         committed_ = true;
         submitted = std::chrono::steady_clock::now();
+#ifdef MA_BENCH_COMMAND_TIMELINE
+        commit_ns = uptime_ns();
+#endif
         command_->commit();
+#ifdef MA_BENCH_COMMAND_TIMELINE
+        commit_return_ns = uptime_ns();
+#endif
     }
     command_->waitUntilCompleted();
+#ifdef MA_BENCH_COMMAND_TIMELINE
+    const auto wait_return_ns = uptime_ns();
+    const auto to_ns = [](double host_seconds) { return static_cast<uint64_t>(host_seconds * 1e9); };
+    command_timeline = {encode_start_ns, end_encoding_ns_, commit_ns, commit_return_ns,
+                        to_ns(command_->kernelStartTime()), to_ns(command_->kernelEndTime()),
+                        to_ns(command_->GPUStartTime()), to_ns(command_->GPUEndTime()), wait_return_ns};
+#endif
     record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                    std::chrono::steady_clock::now() - submitted).count()));
     const double seconds = command_->GPUEndTime() - command_->GPUStartTime();

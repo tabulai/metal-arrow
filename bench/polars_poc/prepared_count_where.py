@@ -40,6 +40,12 @@ def predicates(n):
             for i in range(n)]
 
 
+def prepared_counts(key, specs, *, fused):
+    if fused:
+        return key.count_where_many(specs)
+    return tuple(key.count_where(op, value) for op, value in specs)
+
+
 def measure(rows, counts, args):
     frame = make_frame(rows, args.seed + rows)
     if args.hot_key:
@@ -84,10 +90,7 @@ def measure(rows, counts, args):
                 if name in ("metal_fused", "metal_prepared"):
                     with mp.prepare_count_where(frame, "i64", execution="gpu") as key:
                         prepared_at = time.perf_counter_ns()
-                        if name == "metal_fused":
-                            result = key.count_where_many(subset)
-                        else:
-                            result = tuple(key.count_where(op, value) for op, value in subset)
+                        result = prepared_counts(key, subset, fused=name == "metal_fused")
                 elif name == "metal_one_shot":
                     result = tuple(mp.count_where(frame, "i64", op, value, execution="gpu") for op, value in subset)
                 elif name == "polars_series":

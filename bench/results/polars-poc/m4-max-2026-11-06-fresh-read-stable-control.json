@@ -1,0 +1,2969 @@
+{
+  "provenance": {
+    "utc": "2026-11-06T13:55:22.459303+00:00",
+    "machine": "Apple M4 Max",
+    "memory_bytes": 137438953472,
+    "macos": "26.6.2",
+    "python": "3.13.3",
+    "polars": "1.44.2",
+    "pyarrow": "20.0.0",
+    "numpy": "2.5.2",
+    "polars_threads": 16,
+    "git_head": "3eb13c4ff2f2a02b1b101ccc595ec685948c988e",
+    "git_dirty": true,
+    "source_sha256": {
+      "python/metal_arrow/polars.py": "311caff56cf79147c74b8b95ee1fd93f89a319633451cde589cb3f240047d749",
+      "src/column/column.cpp": "afc6252f543212fa43a267d16fbc895a75c466c05ec0ff51d9be0d94558d85ff",
+      "src/runtime/gpu_columns.cpp": "07c0985d9ae4a77b0b42a82ce2a2e8fd0cf8ebaa96de87c95fd7a9c00f15cd58",
+      "src/kernels/columns.metal": "69f3af5162bb69c400655ca0ed7f08b2c7eda83620d462cbbecfbf81aa4967b9",
+      "src/kernels/select.metal": "c7a8ce4072a2d9edee74b6d842b2a6a312221ca18e97f4bcec98b55abf9128a1",
+      "src/kernels/ma_kernels.h": "ceb1fba4d5de0801033100f2921a831c56c2c0d7452856709ce4a58de052023c",
+      "CMakeLists.txt": "344674011a62c1afb6322d28644e781dcc93055e59c8d32832f72c8b40fa2320",
+      "include/ma/detail/cpu.hpp": "fe9eff8142c8fc5c8809f1a3ea0830d4f71895653a0ffc472871653d9110851a",
+      "bench/polars_poc/selection.py": "26237b151df9d39e3640a6294e1541bd08bc82d50ebbff9a97f4023a9b876c4b",
+      "include/ma_arrow.h": "2a54a377b78157de1261149f3f207732c6e784ccf854e7db47a381759f11249f",
+      "include/ma/detail/backend.hpp": "45f64dc8929e9ea95d53cfe64cd680583becd4cecd48de1136200b4d6e746891",
+      "include/ma/detail/storage.hpp": "7798e6bce1fb8b320b43df6e20d95aa91139c16eb6f6bf1104400cdacfda307c",
+      "python/metal_arrow/_context.py": "cf720d650efcbb380f22fa2c8ade3c69aded330729065e1085ff8d9e96ee63eb",
+      "python/metal_arrow/_ffi.py": "6939003905d0dfb9fec615d01a6939ee6d64da836f0d1e6e39a6c4ec8e193554",
+      "src/runtime/metal_compute.cpp": "381696e395349a5f38723bb547953919d5557ab1220b4218f34a1a5b3ace1f97",
+      "src/runtime/metal_compute.hpp": "9e8e4e8d046fa23d673cd26b181471b39372eef03f8eef9d4e85151581e383f5",
+      "src/runtime/gpu_filter_count.cpp": "81bf4971e33c1e7df9df5dfff595e28330e159e69b5a47eb95711a6f9be748bb",
+      "src/runtime/metal_storage.cpp": "e310bff7c1aac091442e8490cd8afc5368842d3376f4e5c30ec0f5b0c0ea0a02",
+      "src/runtime/storage.cpp": "ae967f5c21223e08892fbc3a37eb79914155a4611d442a50e61a67b85929afbb",
+      "src/kernels/predicate.metal": "9a7bad4d3d86df8f9a2786a8fad673d2feca0c97df9512de0fecf07d438f454c",
+      "bench/polars_poc/zero_copy_count_where.py": "ffd8cd65ab43a3014c3acc5053ce9d10c73151e15536265c54094a805e9fc72e",
+      "bench/polars_poc/command_timeline.py": "f8ad562b645318a6d0c975f35f705670cab40c08f7723bc63e41fe8fdbfe0d15"
+    },
+    "library": "/Users/tunguz/Programming/metal-arrow/.build/wait-timeline/libmetalarrow.dylib",
+    "library_sha256": "bdf4d96cefe9b0c1e02d09ab1f77b4e2000e1db6bf042f93cf0e877047e8b6df",
+    "metal_storage": true
+  },
+  "seed": 20261106,
+  "repeat": 31,
+  "warmup": 3,
+  "fresh_input": false,
+  "results": [
+    {
+      "rows": 16777216,
+      "key_bytes": 136314880,
+      "predicates": 8,
+      "samples": [
+        {
+          "iteration": 0,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1899958,
+          "count_ns": 1160292,
+          "ns_since_commit": {
+            "encode_start": -5583,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 3250,
+            "driver_start": 10042,
+            "driver_end": 73542,
+            "gpu_start": 320583,
+            "gpu_end": 963708,
+            "wait_return": 1124625
+          }
+        },
+        {
+          "iteration": 0,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1899958,
+          "count_ns": 1138292,
+          "ns_since_commit": {
+            "encode_start": -4667,
+            "end_encoding_call": -333,
+            "commit_call": 0,
+            "commit_return": 2917,
+            "driver_start": 8042,
+            "driver_end": 32208,
+            "gpu_start": 257083,
+            "gpu_end": 938292,
+            "wait_return": 1084417
+          }
+        },
+        {
+          "iteration": 0,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1107041,
+          "count_ns": 1547958,
+          "ns_since_commit": {
+            "encode_start": -21834,
+            "end_encoding_call": -834,
+            "commit_call": 0,
+            "commit_return": 9166,
+            "driver_start": 18541,
+            "driver_end": 131625,
+            "gpu_start": 511250,
+            "gpu_end": 1345125,
+            "wait_return": 1481375
+          }
+        },
+        {
+          "iteration": 0,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1107041,
+          "count_ns": 1309084,
+          "ns_since_commit": {
+            "encode_start": -3916,
+            "end_encoding_call": -291,
+            "commit_call": 0,
+            "commit_return": 3042,
+            "driver_start": 7625,
+            "driver_end": 32000,
+            "gpu_start": 322709,
+            "gpu_end": 1160084,
+            "wait_return": 1238459
+          }
+        },
+        {
+          "iteration": 1,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 430083,
+          "count_ns": 1719833,
+          "ns_since_commit": {
+            "encode_start": -4875,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 7333,
+            "driver_start": 14417,
+            "driver_end": 379708,
+            "gpu_start": 700667,
+            "gpu_end": 1551542,
+            "wait_return": 1681000
+          }
+        },
+        {
+          "iteration": 1,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 430083,
+          "count_ns": 859208,
+          "ns_since_commit": {
+            "encode_start": -4333,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 2750,
+            "driver_start": 11792,
+            "driver_end": 36542,
+            "gpu_start": 70417,
+            "gpu_end": 751292,
+            "wait_return": 832083
+          }
+        },
+        {
+          "iteration": 1,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1907208,
+          "count_ns": 1322208,
+          "ns_since_commit": {
+            "encode_start": -5500,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2625,
+            "driver_start": 8000,
+            "driver_end": 28875,
+            "gpu_start": 352875,
+            "gpu_end": 1210166,
+            "wait_return": 1291791
+          }
+        },
+        {
+          "iteration": 1,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1907208,
+          "count_ns": 784084,
+          "ns_since_commit": {
+            "encode_start": -4584,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2750,
+            "driver_start": 7541,
+            "driver_end": 33250,
+            "gpu_start": 67875,
+            "gpu_end": 684166,
+            "wait_return": 754208
+          }
+        },
+        {
+          "iteration": 2,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1228542,
+          "count_ns": 1567084,
+          "ns_since_commit": {
+            "encode_start": -24625,
+            "end_encoding_call": -875,
+            "commit_call": 0,
+            "commit_return": 8708,
+            "driver_start": 15667,
+            "driver_end": 234417,
+            "gpu_start": 793792,
+            "gpu_end": 1405792,
+            "wait_return": 1504375
+          }
+        },
+        {
+          "iteration": 2,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1228542,
+          "count_ns": 1101042,
+          "ns_since_commit": {
+            "encode_start": -4292,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3250,
+            "driver_start": 8291,
+            "driver_end": 31916,
+            "gpu_start": 574125,
+            "gpu_end": 998750,
+            "wait_return": 1068666
+          }
+        },
+        {
+          "iteration": 2,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1881375,
+          "count_ns": 896291,
+          "ns_since_commit": {
+            "encode_start": -6208,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3417,
+            "driver_start": 9083,
+            "driver_end": 54167,
+            "gpu_start": 471417,
+            "gpu_end": 781292,
+            "wait_return": 869250
+          }
+        },
+        {
+          "iteration": 2,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1881375,
+          "count_ns": 424125,
+          "ns_since_commit": {
+            "encode_start": -3209,
+            "end_encoding_call": -84,
+            "commit_call": 0,
+            "commit_return": 1916,
+            "driver_start": 6291,
+            "driver_end": 31166,
+            "gpu_start": 61500,
+            "gpu_end": 331375,
+            "wait_return": 398583
+          }
+        },
+        {
+          "iteration": 3,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1144500,
+          "count_ns": 1281541,
+          "ns_since_commit": {
+            "encode_start": -15125,
+            "end_encoding_call": -667,
+            "commit_call": 0,
+            "commit_return": 5958,
+            "driver_start": 18083,
+            "driver_end": 125292,
+            "gpu_start": 663333,
+            "gpu_end": 1122167,
+            "wait_return": 1234542
+          }
+        },
+        {
+          "iteration": 3,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1144500,
+          "count_ns": 435291,
+          "ns_since_commit": {
+            "encode_start": -4958,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 3084,
+            "driver_start": 7584,
+            "driver_end": 33209,
+            "gpu_start": 68000,
+            "gpu_end": 331709,
+            "wait_return": 406709
+          }
+        },
+        {
+          "iteration": 3,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1904167,
+          "count_ns": 1273708,
+          "ns_since_commit": {
+            "encode_start": -4917,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2542,
+            "driver_start": 7917,
+            "driver_end": 22833,
+            "gpu_start": 538583,
+            "gpu_end": 1159333,
+            "wait_return": 1249083
+          }
+        },
+        {
+          "iteration": 3,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1904167,
+          "count_ns": 1299666,
+          "ns_since_commit": {
+            "encode_start": -5458,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3417,
+            "driver_start": 8708,
+            "driver_end": 34167,
+            "gpu_start": 613042,
+            "gpu_end": 1189042,
+            "wait_return": 1267667
+          }
+        },
+        {
+          "iteration": 4,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1898208,
+          "count_ns": 995584,
+          "ns_since_commit": {
+            "encode_start": -4625,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2334,
+            "driver_start": 7750,
+            "driver_end": 23625,
+            "gpu_start": 467584,
+            "gpu_end": 890584,
+            "wait_return": 971834
+          }
+        },
+        {
+          "iteration": 4,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1898208,
+          "count_ns": 1155458,
+          "ns_since_commit": {
+            "encode_start": -3708,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2333,
+            "driver_start": 6792,
+            "driver_end": 28958,
+            "gpu_start": 534083,
+            "gpu_end": 1058667,
+            "wait_return": 1131167
+          }
+        },
+        {
+          "iteration": 4,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 886959,
+          "count_ns": 688708,
+          "ns_since_commit": {
+            "encode_start": -4125,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2542,
+            "driver_start": 6334,
+            "driver_end": 273709,
+            "gpu_start": 308459,
+            "gpu_end": 581459,
+            "wait_return": 662584
+          }
+        },
+        {
+          "iteration": 4,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 886959,
+          "count_ns": 440167,
+          "ns_since_commit": {
+            "encode_start": -3375,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2208,
+            "driver_start": 10583,
+            "driver_end": 39667,
+            "gpu_start": 72292,
+            "gpu_end": 341583,
+            "wait_return": 415208
+          }
+        },
+        {
+          "iteration": 5,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 994750,
+          "count_ns": 1015500,
+          "ns_since_commit": {
+            "encode_start": -18417,
+            "end_encoding_call": -875,
+            "commit_call": 0,
+            "commit_return": 8166,
+            "driver_start": 17666,
+            "driver_end": 173000,
+            "gpu_start": 479250,
+            "gpu_end": 882166,
+            "wait_return": 958666
+          }
+        },
+        {
+          "iteration": 5,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 994750,
+          "count_ns": 480000,
+          "ns_since_commit": {
+            "encode_start": -8041,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 3834,
+            "driver_start": 10000,
+            "driver_end": 38334,
+            "gpu_start": 63375,
+            "gpu_end": 357834,
+            "wait_return": 447167
+          }
+        },
+        {
+          "iteration": 5,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1974417,
+          "count_ns": 1216333,
+          "ns_since_commit": {
+            "encode_start": -16625,
+            "end_encoding_call": -458,
+            "commit_call": 0,
+            "commit_return": 8334,
+            "driver_start": 23875,
+            "driver_end": 60959,
+            "gpu_start": 575334,
+            "gpu_end": 1079959,
+            "wait_return": 1164459
+          }
+        },
+        {
+          "iteration": 5,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1974417,
+          "count_ns": 1169625,
+          "ns_since_commit": {
+            "encode_start": -4417,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 3083,
+            "driver_start": 8750,
+            "driver_end": 39791,
+            "gpu_start": 585625,
+            "gpu_end": 1003666,
+            "wait_return": 1132291
+          }
+        },
+        {
+          "iteration": 6,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1085166,
+          "count_ns": 1139750,
+          "ns_since_commit": {
+            "encode_start": -4208,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2417,
+            "driver_start": 6417,
+            "driver_end": 158292,
+            "gpu_start": 449833,
+            "gpu_end": 1036417,
+            "wait_return": 1111750
+          }
+        },
+        {
+          "iteration": 6,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1085166,
+          "count_ns": 429083,
+          "ns_since_commit": {
+            "encode_start": -5167,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2625,
+            "driver_start": 7667,
+            "driver_end": 30833,
+            "gpu_start": 62292,
+            "gpu_end": 334333,
+            "wait_return": 398083
+          }
+        },
+        {
+          "iteration": 6,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 2089333,
+          "count_ns": 1066084,
+          "ns_since_commit": {
+            "encode_start": -13541,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 5917,
+            "driver_start": 16834,
+            "driver_end": 46250,
+            "gpu_start": 459209,
+            "gpu_end": 907209,
+            "wait_return": 1015667
+          }
+        },
+        {
+          "iteration": 6,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 2089333,
+          "count_ns": 453125,
+          "ns_since_commit": {
+            "encode_start": -4000,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2959,
+            "driver_start": 8334,
+            "driver_end": 41125,
+            "gpu_start": 77209,
+            "gpu_end": 343209,
+            "wait_return": 415792
+          }
+        },
+        {
+          "iteration": 7,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1149375,
+          "count_ns": 1200167,
+          "ns_since_commit": {
+            "encode_start": -14458,
+            "end_encoding_call": -417,
+            "commit_call": 0,
+            "commit_return": 7000,
+            "driver_start": 12958,
+            "driver_end": 130333,
+            "gpu_start": 486917,
+            "gpu_end": 1037833,
+            "wait_return": 1150042
+          }
+        },
+        {
+          "iteration": 7,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1149375,
+          "count_ns": 1256166,
+          "ns_since_commit": {
+            "encode_start": -3917,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 6000,
+            "driver_start": 11291,
+            "driver_end": 40625,
+            "gpu_start": 568125,
+            "gpu_end": 1129666,
+            "wait_return": 1212250
+          }
+        },
+        {
+          "iteration": 7,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1885500,
+          "count_ns": 1162542,
+          "ns_since_commit": {
+            "encode_start": -4792,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2833,
+            "driver_start": 8958,
+            "driver_end": 40542,
+            "gpu_start": 578292,
+            "gpu_end": 1058917,
+            "wait_return": 1139042
+          }
+        },
+        {
+          "iteration": 7,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1885500,
+          "count_ns": 423375,
+          "ns_since_commit": {
+            "encode_start": -4500,
+            "end_encoding_call": -333,
+            "commit_call": 0,
+            "commit_return": 2875,
+            "driver_start": 7417,
+            "driver_end": 30667,
+            "gpu_start": 61917,
+            "gpu_end": 325167,
+            "wait_return": 394375
+          }
+        },
+        {
+          "iteration": 8,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1093666,
+          "count_ns": 1212625,
+          "ns_since_commit": {
+            "encode_start": -18375,
+            "end_encoding_call": -666,
+            "commit_call": 0,
+            "commit_return": 9125,
+            "driver_start": 18250,
+            "driver_end": 130084,
+            "gpu_start": 519459,
+            "gpu_end": 1047459,
+            "wait_return": 1161667
+          }
+        },
+        {
+          "iteration": 8,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1093666,
+          "count_ns": 437625,
+          "ns_since_commit": {
+            "encode_start": -4417,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3375,
+            "driver_start": 9041,
+            "driver_end": 38625,
+            "gpu_start": 77416,
+            "gpu_end": 342375,
+            "wait_return": 408708
+          }
+        },
+        {
+          "iteration": 8,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1835833,
+          "count_ns": 1267375,
+          "ns_since_commit": {
+            "encode_start": -5667,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3750,
+            "driver_start": 9417,
+            "driver_end": 27167,
+            "gpu_start": 516083,
+            "gpu_end": 1153208,
+            "wait_return": 1236167
+          }
+        },
+        {
+          "iteration": 8,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1835833,
+          "count_ns": 449250,
+          "ns_since_commit": {
+            "encode_start": -4250,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2708,
+            "driver_start": 7333,
+            "driver_end": 78458,
+            "gpu_start": 70167,
+            "gpu_end": 342542,
+            "wait_return": 421292
+          }
+        },
+        {
+          "iteration": 9,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1927958,
+          "count_ns": 473709,
+          "ns_since_commit": {
+            "encode_start": -6333,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3250,
+            "driver_start": 12292,
+            "driver_end": 30292,
+            "gpu_start": 62792,
+            "gpu_end": 372292,
+            "wait_return": 441208
+          }
+        },
+        {
+          "iteration": 9,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1927958,
+          "count_ns": 415250,
+          "ns_since_commit": {
+            "encode_start": -3334,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2166,
+            "driver_start": 7000,
+            "driver_end": 32750,
+            "gpu_start": 65875,
+            "gpu_end": 328541,
+            "wait_return": 391083
+          }
+        },
+        {
+          "iteration": 9,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1111959,
+          "count_ns": 1256833,
+          "ns_since_commit": {
+            "encode_start": -12833,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 5334,
+            "driver_start": 17250,
+            "driver_end": 261584,
+            "gpu_start": 527750,
+            "gpu_end": 1132125,
+            "wait_return": 1215500
+          }
+        },
+        {
+          "iteration": 9,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1111959,
+          "count_ns": 427000,
+          "ns_since_commit": {
+            "encode_start": -4708,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 5292,
+            "driver_start": 9750,
+            "driver_end": 31709,
+            "gpu_start": 63709,
+            "gpu_end": 329750,
+            "wait_return": 398875
+          }
+        },
+        {
+          "iteration": 10,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1839667,
+          "count_ns": 1038834,
+          "ns_since_commit": {
+            "encode_start": -4625,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2750,
+            "driver_start": 7791,
+            "driver_end": 23375,
+            "gpu_start": 457250,
+            "gpu_end": 927416,
+            "wait_return": 1016416
+          }
+        },
+        {
+          "iteration": 10,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1839667,
+          "count_ns": 430375,
+          "ns_since_commit": {
+            "encode_start": -3250,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2208,
+            "driver_start": 6416,
+            "driver_end": 32875,
+            "gpu_start": 64750,
+            "gpu_end": 337000,
+            "wait_return": 406541
+          }
+        },
+        {
+          "iteration": 10,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1202958,
+          "count_ns": 1097709,
+          "ns_since_commit": {
+            "encode_start": -22833,
+            "end_encoding_call": -792,
+            "commit_call": 0,
+            "commit_return": 7458,
+            "driver_start": 16667,
+            "driver_end": 321792,
+            "gpu_start": 494042,
+            "gpu_end": 934083,
+            "wait_return": 1041167
+          }
+        },
+        {
+          "iteration": 10,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1202958,
+          "count_ns": 451333,
+          "ns_since_commit": {
+            "encode_start": -5000,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 3209,
+            "driver_start": 9000,
+            "driver_end": 38459,
+            "gpu_start": 77250,
+            "gpu_end": 345875,
+            "wait_return": 424542
+          }
+        },
+        {
+          "iteration": 11,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1849500,
+          "count_ns": 1267541,
+          "ns_since_commit": {
+            "encode_start": -5833,
+            "end_encoding_call": -417,
+            "commit_call": 0,
+            "commit_return": 3167,
+            "driver_start": 12208,
+            "driver_end": 37792,
+            "gpu_start": 515667,
+            "gpu_end": 1155667,
+            "wait_return": 1240542
+          }
+        },
+        {
+          "iteration": 11,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1849500,
+          "count_ns": 446625,
+          "ns_since_commit": {
+            "encode_start": -4875,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2125,
+            "driver_start": 6250,
+            "driver_end": 35709,
+            "gpu_start": 73750,
+            "gpu_end": 338334,
+            "wait_return": 415375
+          }
+        },
+        {
+          "iteration": 11,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 729500,
+          "count_ns": 994833,
+          "ns_since_commit": {
+            "encode_start": -4125,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 5041,
+            "driver_start": 9500,
+            "driver_end": 225875,
+            "gpu_start": 459875,
+            "gpu_end": 876000,
+            "wait_return": 968583
+          }
+        },
+        {
+          "iteration": 11,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 729500,
+          "count_ns": 442750,
+          "ns_since_commit": {
+            "encode_start": -3000,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2250,
+            "driver_start": 6584,
+            "driver_end": 36709,
+            "gpu_start": 67125,
+            "gpu_end": 340500,
+            "wait_return": 417875
+          }
+        },
+        {
+          "iteration": 12,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 887125,
+          "count_ns": 968833,
+          "ns_since_commit": {
+            "encode_start": -13792,
+            "end_encoding_call": -500,
+            "commit_call": 0,
+            "commit_return": 5708,
+            "driver_start": 13833,
+            "driver_end": 214833,
+            "gpu_start": 471292,
+            "gpu_end": 753667,
+            "wait_return": 916042
+          }
+        },
+        {
+          "iteration": 12,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 887125,
+          "count_ns": 441875,
+          "ns_since_commit": {
+            "encode_start": -3875,
+            "end_encoding_call": -291,
+            "commit_call": 0,
+            "commit_return": 2292,
+            "driver_start": 6625,
+            "driver_end": 32000,
+            "gpu_start": 63875,
+            "gpu_end": 333584,
+            "wait_return": 405875
+          }
+        },
+        {
+          "iteration": 12,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1875750,
+          "count_ns": 1314583,
+          "ns_since_commit": {
+            "encode_start": -4542,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2625,
+            "driver_start": 7167,
+            "driver_end": 20167,
+            "gpu_start": 538917,
+            "gpu_end": 1152542,
+            "wait_return": 1284542
+          }
+        },
+        {
+          "iteration": 12,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1875750,
+          "count_ns": 443500,
+          "ns_since_commit": {
+            "encode_start": -4125,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2584,
+            "driver_start": 7959,
+            "driver_end": 33125,
+            "gpu_start": 64625,
+            "gpu_end": 324459,
+            "wait_return": 402042
+          }
+        },
+        {
+          "iteration": 13,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1094000,
+          "count_ns": 773375,
+          "ns_since_commit": {
+            "encode_start": -10916,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 7667,
+            "driver_start": 14125,
+            "driver_end": 328709,
+            "gpu_start": 363584,
+            "gpu_end": 653625,
+            "wait_return": 731042
+          }
+        },
+        {
+          "iteration": 13,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1094000,
+          "count_ns": 444541,
+          "ns_since_commit": {
+            "encode_start": -3791,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2375,
+            "driver_start": 8584,
+            "driver_end": 34000,
+            "gpu_start": 72584,
+            "gpu_end": 340750,
+            "wait_return": 419084
+          }
+        },
+        {
+          "iteration": 13,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1980042,
+          "count_ns": 1281709,
+          "ns_since_commit": {
+            "encode_start": -14375,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 6708,
+            "driver_start": 20042,
+            "driver_end": 84542,
+            "gpu_start": 613292,
+            "gpu_end": 1123667,
+            "wait_return": 1225083
+          }
+        },
+        {
+          "iteration": 13,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1980042,
+          "count_ns": 433292,
+          "ns_since_commit": {
+            "encode_start": -5417,
+            "end_encoding_call": -333,
+            "commit_call": 0,
+            "commit_return": 3333,
+            "driver_start": 7958,
+            "driver_end": 32708,
+            "gpu_start": 64333,
+            "gpu_end": 331667,
+            "wait_return": 395083
+          }
+        },
+        {
+          "iteration": 14,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1045417,
+          "count_ns": 555875,
+          "ns_since_commit": {
+            "encode_start": -4208,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2375,
+            "driver_start": 6459,
+            "driver_end": 153875,
+            "gpu_start": 185125,
+            "gpu_end": 457459,
+            "wait_return": 529500
+          }
+        },
+        {
+          "iteration": 14,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1045417,
+          "count_ns": 421833,
+          "ns_since_commit": {
+            "encode_start": -3333,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2125,
+            "driver_start": 6250,
+            "driver_end": 29584,
+            "gpu_start": 60959,
+            "gpu_end": 335084,
+            "wait_return": 397875
+          }
+        },
+        {
+          "iteration": 14,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1871584,
+          "count_ns": 1271333,
+          "ns_since_commit": {
+            "encode_start": -3750,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2333,
+            "driver_start": 7125,
+            "driver_end": 19916,
+            "gpu_start": 498625,
+            "gpu_end": 1161416,
+            "wait_return": 1249833
+          }
+        },
+        {
+          "iteration": 14,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1871584,
+          "count_ns": 493500,
+          "ns_since_commit": {
+            "encode_start": -2833,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 1875,
+            "driver_start": 6292,
+            "driver_end": 35458,
+            "gpu_start": 67583,
+            "gpu_end": 400042,
+            "wait_return": 460167
+          }
+        },
+        {
+          "iteration": 15,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1115417,
+          "count_ns": 1231917,
+          "ns_since_commit": {
+            "encode_start": -14000,
+            "end_encoding_call": -417,
+            "commit_call": 0,
+            "commit_return": 6500,
+            "driver_start": 15375,
+            "driver_end": 122916,
+            "gpu_start": 488125,
+            "gpu_end": 1045375,
+            "wait_return": 1181041
+          }
+        },
+        {
+          "iteration": 15,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1115417,
+          "count_ns": 452042,
+          "ns_since_commit": {
+            "encode_start": -3542,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2750,
+            "driver_start": 8000,
+            "driver_end": 64000,
+            "gpu_start": 66250,
+            "gpu_end": 331375,
+            "wait_return": 408500
+          }
+        },
+        {
+          "iteration": 15,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1885333,
+          "count_ns": 985916,
+          "ns_since_commit": {
+            "encode_start": -4500,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 8041,
+            "driver_start": 14250,
+            "driver_end": 45000,
+            "gpu_start": 559666,
+            "gpu_end": 891250,
+            "wait_return": 963791
+          }
+        },
+        {
+          "iteration": 15,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1885333,
+          "count_ns": 414084,
+          "ns_since_commit": {
+            "encode_start": -3834,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2333,
+            "driver_start": 6750,
+            "driver_end": 48666,
+            "gpu_start": 59625,
+            "gpu_end": 325500,
+            "wait_return": 388958
+          }
+        },
+        {
+          "iteration": 16,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1987959,
+          "count_ns": 1226667,
+          "ns_since_commit": {
+            "encode_start": -19583,
+            "end_encoding_call": -458,
+            "commit_call": 0,
+            "commit_return": 13334,
+            "driver_start": 27209,
+            "driver_end": 68875,
+            "gpu_start": 610459,
+            "gpu_end": 1068000,
+            "wait_return": 1169917
+          }
+        },
+        {
+          "iteration": 16,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1987959,
+          "count_ns": 431458,
+          "ns_since_commit": {
+            "encode_start": -3459,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2625,
+            "driver_start": 8541,
+            "driver_end": 59666,
+            "gpu_start": 64000,
+            "gpu_end": 329250,
+            "wait_return": 406416
+          }
+        },
+        {
+          "iteration": 16,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1085375,
+          "count_ns": 557042,
+          "ns_since_commit": {
+            "encode_start": -3833,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2708,
+            "driver_start": 7167,
+            "driver_end": 166042,
+            "gpu_start": 195167,
+            "gpu_end": 466417,
+            "wait_return": 531667
+          }
+        },
+        {
+          "iteration": 16,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1085375,
+          "count_ns": 415458,
+          "ns_since_commit": {
+            "encode_start": -3375,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 1834,
+            "driver_start": 5875,
+            "driver_end": 43459,
+            "gpu_start": 59084,
+            "gpu_end": 332875,
+            "wait_return": 391834
+          }
+        },
+        {
+          "iteration": 17,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1112333,
+          "count_ns": 1041333,
+          "ns_since_commit": {
+            "encode_start": -13583,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 5542,
+            "driver_start": 13292,
+            "driver_end": 195417,
+            "gpu_start": 500333,
+            "gpu_end": 901542,
+            "wait_return": 999875
+          }
+        },
+        {
+          "iteration": 17,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1112333,
+          "count_ns": 444208,
+          "ns_since_commit": {
+            "encode_start": -3916,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2584,
+            "driver_start": 7375,
+            "driver_end": 36209,
+            "gpu_start": 76334,
+            "gpu_end": 341834,
+            "wait_return": 420084
+          }
+        },
+        {
+          "iteration": 17,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1881542,
+          "count_ns": 1338958,
+          "ns_since_commit": {
+            "encode_start": -4292,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 6125,
+            "driver_start": 11791,
+            "driver_end": 35875,
+            "gpu_start": 611375,
+            "gpu_end": 1231250,
+            "wait_return": 1315666
+          }
+        },
+        {
+          "iteration": 17,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1881542,
+          "count_ns": 414750,
+          "ns_since_commit": {
+            "encode_start": -3750,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2292,
+            "driver_start": 7167,
+            "driver_end": 29917,
+            "gpu_start": 60917,
+            "gpu_end": 323583,
+            "wait_return": 389458
+          }
+        },
+        {
+          "iteration": 18,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1959459,
+          "count_ns": 1164250,
+          "ns_since_commit": {
+            "encode_start": -13792,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 6708,
+            "driver_start": 18083,
+            "driver_end": 52792,
+            "gpu_start": 348542,
+            "gpu_end": 1038542,
+            "wait_return": 1119875
+          }
+        },
+        {
+          "iteration": 18,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1959459,
+          "count_ns": 427042,
+          "ns_since_commit": {
+            "encode_start": -4791,
+            "end_encoding_call": -125,
+            "commit_call": 0,
+            "commit_return": 3250,
+            "driver_start": 7959,
+            "driver_end": 33584,
+            "gpu_start": 62625,
+            "gpu_end": 336500,
+            "wait_return": 399250
+          }
+        },
+        {
+          "iteration": 18,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1079208,
+          "count_ns": 698958,
+          "ns_since_commit": {
+            "encode_start": -5208,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2167,
+            "driver_start": 11792,
+            "driver_end": 296917,
+            "gpu_start": 324667,
+            "gpu_end": 601542,
+            "wait_return": 670375
+          }
+        },
+        {
+          "iteration": 18,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "snapshot",
+            "zero_copy"
+          ],
+          "prepare_ns": 1079208,
+          "count_ns": 431125,
+          "ns_since_commit": {
+            "encode_start": -3542,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 1958,
+            "driver_start": 6375,
+            "driver_end": 29666,
+            "gpu_start": 58750,
+            "gpu_end": 339166,
+            "wait_return": 400333
+          }
+        },
+        {
+          "iteration": 19,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1831792,
+          "count_ns": 1095000,
+          "ns_since_commit": {
+            "encode_start": -4541,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2334,
+            "driver_start": 8000,
+            "driver_end": 61334,
+            "gpu_start": 473500,
+            "gpu_end": 943334,
+            "wait_return": 1065959
+          }
+        },
+        {
+          "iteration": 19,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1831792,
+          "count_ns": 459250,
+          "ns_since_commit": {
+            "encode_start": -3250,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2833,
+            "driver_start": 7917,
+            "driver_end": 37583,
+            "gpu_start": 76083,
+            "gpu_end": 339417,
+            "wait_return": 411292
+          }
+        },
+        {
+          "iteration": 19,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 697417,
+          "count_ns": 617625,
+          "ns_since_commit": {
+            "encode_start": -3834,
+            "end_encoding_call": -334,
+            "commit_call": 0,
+            "commit_return": 5416,
+            "driver_start": 12416,
+            "driver_end": 213375,
+            "gpu_start": 244500,
+            "gpu_end": 514125,
+            "wait_return": 592875
+          }
+        },
+        {
+          "iteration": 19,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 697417,
+          "count_ns": 459333,
+          "ns_since_commit": {
+            "encode_start": -3042,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2375,
+            "driver_start": 8291,
+            "driver_end": 35291,
+            "gpu_start": 74750,
+            "gpu_end": 343625,
+            "wait_return": 426250
+          }
+        },
+        {
+          "iteration": 20,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 982792,
+          "count_ns": 1119416,
+          "ns_since_commit": {
+            "encode_start": -20000,
+            "end_encoding_call": -916,
+            "commit_call": 0,
+            "commit_return": 8792,
+            "driver_start": 18584,
+            "driver_end": 175209,
+            "gpu_start": 530709,
+            "gpu_end": 904709,
+            "wait_return": 1058584
+          }
+        },
+        {
+          "iteration": 20,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 982792,
+          "count_ns": 442500,
+          "ns_since_commit": {
+            "encode_start": -3292,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 2208,
+            "driver_start": 6375,
+            "driver_end": 28541,
+            "gpu_start": 60416,
+            "gpu_end": 329000,
+            "wait_return": 395791
+          }
+        },
+        {
+          "iteration": 20,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1973708,
+          "count_ns": 1274833,
+          "ns_since_commit": {
+            "encode_start": -17250,
+            "end_encoding_call": -459,
+            "commit_call": 0,
+            "commit_return": 9416,
+            "driver_start": 23125,
+            "driver_end": 64750,
+            "gpu_start": 557625,
+            "gpu_end": 1132625,
+            "wait_return": 1225458
+          }
+        },
+        {
+          "iteration": 20,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1973708,
+          "count_ns": 433000,
+          "ns_since_commit": {
+            "encode_start": -4833,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 3125,
+            "driver_start": 7792,
+            "driver_end": 30417,
+            "gpu_start": 62208,
+            "gpu_end": 334417,
+            "wait_return": 401750
+          }
+        },
+        {
+          "iteration": 21,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 2026500,
+          "count_ns": 489042,
+          "ns_since_commit": {
+            "encode_start": -7083,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 3667,
+            "driver_start": 9584,
+            "driver_end": 27334,
+            "gpu_start": 47000,
+            "gpu_end": 370584,
+            "wait_return": 453334
+          }
+        },
+        {
+          "iteration": 21,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 2026500,
+          "count_ns": 434333,
+          "ns_since_commit": {
+            "encode_start": -4458,
+            "end_encoding_call": -167,
+            "commit_call": 0,
+            "commit_return": 2375,
+            "driver_start": 6417,
+            "driver_end": 30417,
+            "gpu_start": 63917,
+            "gpu_end": 354042,
+            "wait_return": 406042
+          }
+        },
+        {
+          "iteration": 21,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1121541,
+          "count_ns": 720833,
+          "ns_since_commit": {
+            "encode_start": -5708,
+            "end_encoding_call": -333,
+            "commit_call": 0,
+            "commit_return": 3042,
+            "driver_start": 8458,
+            "driver_end": 300542,
+            "gpu_start": 333292,
+            "gpu_end": 622042,
+            "wait_return": 693042
+          }
+        },
+        {
+          "iteration": 21,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1121541,
+          "count_ns": 425166,
+          "ns_since_commit": {
+            "encode_start": -4625,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2667,
+            "driver_start": 7083,
+            "driver_end": 28958,
+            "gpu_start": 60042,
+            "gpu_end": 340083,
+            "wait_return": 397333
+          }
+        },
+        {
+          "iteration": 22,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1390125,
+          "count_ns": 1137959,
+          "ns_since_commit": {
+            "encode_start": -13875,
+            "end_encoding_call": -417,
+            "commit_call": 0,
+            "commit_return": 6292,
+            "driver_start": 14292,
+            "driver_end": 205333,
+            "gpu_start": 357792,
+            "gpu_end": 969417,
+            "wait_return": 1062833
+          }
+        },
+        {
+          "iteration": 22,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1390125,
+          "count_ns": 970209,
+          "ns_since_commit": {
+            "encode_start": -14750,
+            "end_encoding_call": -625,
+            "commit_call": 0,
+            "commit_return": 6250,
+            "driver_start": 15250,
+            "driver_end": 52625,
+            "gpu_start": 79750,
+            "gpu_end": 827500,
+            "wait_return": 893958
+          }
+        },
+        {
+          "iteration": 22,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 2245709,
+          "count_ns": 1126667,
+          "ns_since_commit": {
+            "encode_start": -13792,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 6416,
+            "driver_start": 23000,
+            "driver_end": 63541,
+            "gpu_start": 346791,
+            "gpu_end": 955125,
+            "wait_return": 1055916
+          }
+        },
+        {
+          "iteration": 22,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 2245709,
+          "count_ns": 874042,
+          "ns_since_commit": {
+            "encode_start": -19250,
+            "end_encoding_call": -792,
+            "commit_call": 0,
+            "commit_return": 10000,
+            "driver_start": 21125,
+            "driver_end": 64625,
+            "gpu_start": 95916,
+            "gpu_end": 701625,
+            "wait_return": 778333
+          }
+        },
+        {
+          "iteration": 23,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1216333,
+          "count_ns": 1376083,
+          "ns_since_commit": {
+            "encode_start": -20459,
+            "end_encoding_call": -667,
+            "commit_call": 0,
+            "commit_return": 8375,
+            "driver_start": 15416,
+            "driver_end": 300125,
+            "gpu_start": 585750,
+            "gpu_end": 1198875,
+            "wait_return": 1302000
+          }
+        },
+        {
+          "iteration": 23,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1216333,
+          "count_ns": 870833,
+          "ns_since_commit": {
+            "encode_start": -12584,
+            "end_encoding_call": -417,
+            "commit_call": 0,
+            "commit_return": 9541,
+            "driver_start": 21125,
+            "driver_end": 64250,
+            "gpu_start": 123041,
+            "gpu_end": 731250,
+            "wait_return": 806375
+          }
+        },
+        {
+          "iteration": 23,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 2153291,
+          "count_ns": 1091708,
+          "ns_since_commit": {
+            "encode_start": -14792,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 6750,
+            "driver_start": 17916,
+            "driver_end": 47166,
+            "gpu_start": 327500,
+            "gpu_end": 937625,
+            "wait_return": 1034583
+          }
+        },
+        {
+          "iteration": 23,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 2153291,
+          "count_ns": 805875,
+          "ns_since_commit": {
+            "encode_start": -12958,
+            "end_encoding_call": -583,
+            "commit_call": 0,
+            "commit_return": 6458,
+            "driver_start": 14167,
+            "driver_end": 46333,
+            "gpu_start": 74458,
+            "gpu_end": 671167,
+            "wait_return": 746667
+          }
+        },
+        {
+          "iteration": 24,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 2057417,
+          "count_ns": 1069292,
+          "ns_since_commit": {
+            "encode_start": -12292,
+            "end_encoding_call": -458,
+            "commit_call": 0,
+            "commit_return": 7500,
+            "driver_start": 16292,
+            "driver_end": 50542,
+            "gpu_start": 330583,
+            "gpu_end": 941167,
+            "wait_return": 1022708
+          }
+        },
+        {
+          "iteration": 24,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 2057417,
+          "count_ns": 783125,
+          "ns_since_commit": {
+            "encode_start": -6500,
+            "end_encoding_call": -291,
+            "commit_call": 0,
+            "commit_return": 3500,
+            "driver_start": 9459,
+            "driver_end": 59584,
+            "gpu_start": 71084,
+            "gpu_end": 677834,
+            "wait_return": 746625
+          }
+        },
+        {
+          "iteration": 24,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1081958,
+          "count_ns": 913000,
+          "ns_since_commit": {
+            "encode_start": -8167,
+            "end_encoding_call": -459,
+            "commit_call": 0,
+            "commit_return": 4041,
+            "driver_start": 9875,
+            "driver_end": 157625,
+            "gpu_start": 190416,
+            "gpu_end": 802125,
+            "wait_return": 876375
+          }
+        },
+        {
+          "iteration": 24,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1081958,
+          "count_ns": 752500,
+          "ns_since_commit": {
+            "encode_start": -4083,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2375,
+            "driver_start": 7709,
+            "driver_end": 32584,
+            "gpu_start": 59959,
+            "gpu_end": 658584,
+            "wait_return": 723084
+          }
+        },
+        {
+          "iteration": 25,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1099875,
+          "count_ns": 1422333,
+          "ns_since_commit": {
+            "encode_start": -17167,
+            "end_encoding_call": -834,
+            "commit_call": 0,
+            "commit_return": 6958,
+            "driver_start": 17250,
+            "driver_end": 168666,
+            "gpu_start": 515041,
+            "gpu_end": 1247125,
+            "wait_return": 1355041
+          }
+        },
+        {
+          "iteration": 25,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1099875,
+          "count_ns": 953125,
+          "ns_since_commit": {
+            "encode_start": -12292,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 3458,
+            "driver_start": 12375,
+            "driver_end": 39916,
+            "gpu_start": 68500,
+            "gpu_end": 743125,
+            "wait_return": 883291
+          }
+        },
+        {
+          "iteration": 25,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1895667,
+          "count_ns": 1125708,
+          "ns_since_commit": {
+            "encode_start": -6666,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 3042,
+            "driver_start": 8459,
+            "driver_end": 67959,
+            "gpu_start": 330209,
+            "gpu_end": 1002834,
+            "wait_return": 1095417
+          }
+        },
+        {
+          "iteration": 25,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "polars",
+            "zero_copy",
+            "snapshot"
+          ],
+          "prepare_ns": 1895667,
+          "count_ns": 872458,
+          "ns_since_commit": {
+            "encode_start": -6000,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 2916,
+            "driver_start": 8750,
+            "driver_end": 35875,
+            "gpu_start": 68625,
+            "gpu_end": 676250,
+            "wait_return": 828916
+          }
+        },
+        {
+          "iteration": 26,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1994417,
+          "count_ns": 798250,
+          "ns_since_commit": {
+            "encode_start": -7833,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 3584,
+            "driver_start": 12959,
+            "driver_end": 32750,
+            "gpu_start": 64959,
+            "gpu_end": 692625,
+            "wait_return": 764167
+          }
+        },
+        {
+          "iteration": 26,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1994417,
+          "count_ns": 793916,
+          "ns_since_commit": {
+            "encode_start": -4458,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 3084,
+            "driver_start": 12334,
+            "driver_end": 35834,
+            "gpu_start": 65250,
+            "gpu_end": 688250,
+            "wait_return": 764375
+          }
+        },
+        {
+          "iteration": 26,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1115208,
+          "count_ns": 1418875,
+          "ns_since_commit": {
+            "encode_start": -14292,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 6458,
+            "driver_start": 15041,
+            "driver_end": 148250,
+            "gpu_start": 452250,
+            "gpu_end": 1167791,
+            "wait_return": 1363666
+          }
+        },
+        {
+          "iteration": 26,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "polars",
+            "zero_copy"
+          ],
+          "prepare_ns": 1115208,
+          "count_ns": 912084,
+          "ns_since_commit": {
+            "encode_start": -6417,
+            "end_encoding_call": -334,
+            "commit_call": 0,
+            "commit_return": 4375,
+            "driver_start": 11666,
+            "driver_end": 46916,
+            "gpu_start": 83625,
+            "gpu_end": 758541,
+            "wait_return": 866291
+          }
+        },
+        {
+          "iteration": 27,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 604500,
+          "count_ns": 1115583,
+          "ns_since_commit": {
+            "encode_start": -5750,
+            "end_encoding_call": -209,
+            "commit_call": 0,
+            "commit_return": 3500,
+            "driver_start": 10416,
+            "driver_end": 260375,
+            "gpu_start": 271791,
+            "gpu_end": 953666,
+            "wait_return": 1075208
+          }
+        },
+        {
+          "iteration": 27,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 604500,
+          "count_ns": 886875,
+          "ns_since_commit": {
+            "encode_start": -5875,
+            "end_encoding_call": -333,
+            "commit_call": 0,
+            "commit_return": 3500,
+            "driver_start": 28958,
+            "driver_end": 52042,
+            "gpu_start": 82708,
+            "gpu_end": 688042,
+            "wait_return": 834833
+          }
+        },
+        {
+          "iteration": 27,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1898708,
+          "count_ns": 1132417,
+          "ns_since_commit": {
+            "encode_start": -5458,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2708,
+            "driver_start": 10917,
+            "driver_end": 26833,
+            "gpu_start": 315542,
+            "gpu_end": 957042,
+            "wait_return": 1093083
+          }
+        },
+        {
+          "iteration": 27,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "snapshot",
+            "polars"
+          ],
+          "prepare_ns": 1898708,
+          "count_ns": 815542,
+          "ns_since_commit": {
+            "encode_start": -4208,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 5375,
+            "driver_start": 10958,
+            "driver_end": 48792,
+            "gpu_start": 87042,
+            "gpu_end": 704208,
+            "wait_return": 775417
+          }
+        },
+        {
+          "iteration": 28,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1967000,
+          "count_ns": 1064875,
+          "ns_since_commit": {
+            "encode_start": -15750,
+            "end_encoding_call": -667,
+            "commit_call": 0,
+            "commit_return": 5917,
+            "driver_start": 16292,
+            "driver_end": 49167,
+            "gpu_start": 339917,
+            "gpu_end": 957792,
+            "wait_return": 1017833
+          }
+        },
+        {
+          "iteration": 28,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1967000,
+          "count_ns": 939209,
+          "ns_since_commit": {
+            "encode_start": -5208,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2209,
+            "driver_start": 7084,
+            "driver_end": 30334,
+            "gpu_start": 46084,
+            "gpu_end": 833084,
+            "wait_return": 907459
+          }
+        },
+        {
+          "iteration": 28,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1141375,
+          "count_ns": 1013583,
+          "ns_since_commit": {
+            "encode_start": -5125,
+            "end_encoding_call": -292,
+            "commit_call": 0,
+            "commit_return": 2500,
+            "driver_start": 9375,
+            "driver_end": 155250,
+            "gpu_start": 175166,
+            "gpu_end": 878166,
+            "wait_return": 973708
+          }
+        },
+        {
+          "iteration": 28,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1141375,
+          "count_ns": 1044708,
+          "ns_since_commit": {
+            "encode_start": -4666,
+            "end_encoding_call": -291,
+            "commit_call": 0,
+            "commit_return": 2792,
+            "driver_start": 10459,
+            "driver_end": 44709,
+            "gpu_start": 69084,
+            "gpu_end": 802459,
+            "wait_return": 957417
+          }
+        },
+        {
+          "iteration": 29,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1982667,
+          "count_ns": 1312541,
+          "ns_since_commit": {
+            "encode_start": -21166,
+            "end_encoding_call": -708,
+            "commit_call": 0,
+            "commit_return": 9084,
+            "driver_start": 21834,
+            "driver_end": 65875,
+            "gpu_start": 501709,
+            "gpu_end": 1164084,
+            "wait_return": 1253750
+          }
+        },
+        {
+          "iteration": 29,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1982667,
+          "count_ns": 435166,
+          "ns_since_commit": {
+            "encode_start": -4625,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2875,
+            "driver_start": 8250,
+            "driver_end": 27875,
+            "gpu_start": 58375,
+            "gpu_end": 339625,
+            "wait_return": 397541
+          }
+        },
+        {
+          "iteration": 29,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1194625,
+          "count_ns": 614708,
+          "ns_since_commit": {
+            "encode_start": -5125,
+            "end_encoding_call": -250,
+            "commit_call": 0,
+            "commit_return": 2709,
+            "driver_start": 7709,
+            "driver_end": 203625,
+            "gpu_start": 237709,
+            "gpu_end": 512709,
+            "wait_return": 588709
+          }
+        },
+        {
+          "iteration": 29,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "snapshot",
+            "zero_copy",
+            "polars"
+          ],
+          "prepare_ns": 1194625,
+          "count_ns": 411083,
+          "ns_since_commit": {
+            "encode_start": -3041,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 2292,
+            "driver_start": 7084,
+            "driver_end": 29834,
+            "gpu_start": 60625,
+            "gpu_end": 330750,
+            "wait_return": 387834
+          }
+        },
+        {
+          "iteration": 30,
+          "mode": "zero_copy",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1019792,
+          "count_ns": 1101709,
+          "ns_since_commit": {
+            "encode_start": -14208,
+            "end_encoding_call": -375,
+            "commit_call": 0,
+            "commit_return": 6250,
+            "driver_start": 13958,
+            "driver_end": 184417,
+            "gpu_start": 466083,
+            "gpu_end": 873417,
+            "wait_return": 1051208
+          }
+        },
+        {
+          "iteration": 30,
+          "mode": "zero_copy",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1019792,
+          "count_ns": 467167,
+          "ns_since_commit": {
+            "encode_start": -3708,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 4042,
+            "driver_start": 9584,
+            "driver_end": 38459,
+            "gpu_start": 77750,
+            "gpu_end": 344084,
+            "wait_return": 420834
+          }
+        },
+        {
+          "iteration": 30,
+          "mode": "snapshot",
+          "visit": "first",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1939916,
+          "count_ns": 1217125,
+          "ns_since_commit": {
+            "encode_start": -13708,
+            "end_encoding_call": -417,
+            "commit_call": 0,
+            "commit_return": 9042,
+            "driver_start": 22292,
+            "driver_end": 51417,
+            "gpu_start": 570792,
+            "gpu_end": 1049042,
+            "wait_return": 1158125
+          }
+        },
+        {
+          "iteration": 30,
+          "mode": "snapshot",
+          "visit": "second",
+          "route_order": [
+            "zero_copy",
+            "polars",
+            "snapshot"
+          ],
+          "prepare_ns": 1939916,
+          "count_ns": 451208,
+          "ns_since_commit": {
+            "encode_start": -4708,
+            "end_encoding_call": -208,
+            "commit_call": 0,
+            "commit_return": 3208,
+            "driver_start": 9792,
+            "driver_end": 42708,
+            "gpu_start": 79292,
+            "gpu_end": 348042,
+            "wait_return": 408458
+          }
+        }
+      ],
+      "summaries": [
+        {
+          "mode": "zero_copy",
+          "visit": "first",
+          "median_ms": {
+            "encoding": 0.013292,
+            "end_encoding": 0.000375,
+            "commit_call": 0.005958,
+            "driver_scheduling": 0.182125,
+            "commit_to_gpu_start": 0.466083,
+            "gpu_execution": 0.458834,
+            "gpu_end_to_wait_return": 0.098333,
+            "prepare": 1.094,
+            "count": 1.101709
+          }
+        },
+        {
+          "mode": "zero_copy",
+          "visit": "second",
+          "median_ms": {
+            "encoding": 0.003875,
+            "end_encoding": 0.00025,
+            "commit_call": 0.00275,
+            "driver_scheduling": 0.027,
+            "commit_to_gpu_start": 0.069084,
+            "gpu_execution": 0.273791,
+            "gpu_end_to_wait_return": 0.075125,
+            "prepare": 1.094,
+            "count": 0.451333
+          }
+        },
+        {
+          "mode": "snapshot",
+          "visit": "first",
+          "median_ms": {
+            "encoding": 0.006041,
+            "end_encoding": 0.00025,
+            "commit_call": 0.003667,
+            "driver_scheduling": 0.029416,
+            "commit_to_gpu_start": 0.471417,
+            "gpu_execution": 0.610125,
+            "gpu_end_to_wait_return": 0.088417,
+            "prepare": 1.907208,
+            "count": 1.160292
+          }
+        },
+        {
+          "mode": "snapshot",
+          "visit": "second",
+          "median_ms": {
+            "encoding": 0.00425,
+            "end_encoding": 0.00025,
+            "commit_call": 0.002875,
+            "driver_scheduling": 0.02575,
+            "commit_to_gpu_start": 0.067583,
+            "gpu_execution": 0.273875,
+            "gpu_end_to_wait_return": 0.071209,
+            "prepare": 1.907208,
+            "count": 0.451208
+          }
+        }
+      ]
+    }
+  ]
+}

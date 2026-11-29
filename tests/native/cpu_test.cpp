@@ -389,6 +389,16 @@ void bit_helper_checks() {
     using namespace ma::detail;
     uint64_t state = 0x9e3779b97f4a7c15ull;
     auto next = [&] { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; };
+    CHECK(cpu::count_set(nullptr, 0, 0) == 0);
+    for (unsigned offset = 0; offset < 17; ++offset) {
+        for (unsigned count : {0u, 1u, 63u, 64u, 65u, 127u, 128u, 129u, 4103u}) {
+            std::vector<uint8_t> source(cpu::bitmap_bytes(offset + count));
+            for (auto& byte : source) byte = static_cast<uint8_t>(next());
+            uint64_t expected = 0;
+            for (unsigned i = 0; i < count; ++i) expected += cpu::bit(source.data(), offset + i);
+            CHECK(cpu::count_set(source.data(), offset, count) == expected);
+        }
+    }
     for (unsigned bits = 1; bits <= 64; ++bits)
         for (unsigned offset = 0; offset < 72; ++offset) {
             std::vector<uint8_t> source((offset + bits + 7) / 8); // exactly the bytes holding the bits

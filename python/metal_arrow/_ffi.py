@@ -442,6 +442,11 @@ def load(path=None):
             "ma_host_cum_sum": [v, p(HostView), p(HostScanOptions), c.c_int, p(v)],
             "ma_host_rank": [v, p(HostView), p(HostRankOptions), c.c_int, p(v)],
         })
+    if hasattr(lib, "ma_column_import_for_execution"):
+        signatures["ma_column_import_for_execution"] = [v, p(ArrowArray), p(ArrowSchema), v, c.c_int, p(v)]
+    if hasattr(lib, "ma_column_import_integer_nocopy_for_execution"):
+        signatures["ma_column_import_integer_nocopy_for_execution"] = [
+            v, p(ArrowArray), p(ArrowSchema), v, c.c_uint64, v, c.c_uint64, c.c_int, p(v)]
     if hasattr(lib, "ma_chunked_fused_star_i64"):
         signatures["ma_chunked_fused_star_i64"] = [v, v, v, v, v, c.c_int64, p(v), p(v), p(v), p(v)]
     for name, arguments in signatures.items():

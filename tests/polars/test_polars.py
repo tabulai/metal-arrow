@@ -355,6 +355,34 @@ class PolarsSelectionTest(unittest.TestCase):
             with mp.prepare_count_where(frame, "key", execution=route) as fresh:
                 self.assertEqual(fresh.count_where(">", 2), 0)
 
+    def test_large_gpu_snapshot_survives_mutation_of_sliced_key(self):
+        if not self.context.metal:
+            self.skipTest("requires a Metal count")
+        rows = (1 << 22) + 13
+        values = np.arange(rows + 3, dtype=np.int64)
+        validity = bytearray([0xf7]) * ((len(values) + 7) // 8)
+        array = pa.Array.from_buffers(pa.int64(), len(values), [pa.py_buffer(validity), pa.py_buffer(values)])
+        key = pl.from_arrow(array.slice(3, rows)).rename("k")
+        # Include an odd-sized second chunk to cover both large and small snapshots.
+        key = pl.concat([key, pl.Series("k", [-1, None, rows + 3], dtype=pl.Int64)], rechunk=False)
+        predicates = [("==", -1), (">", rows // 2), ("==", 4), ("<=", rows)]
+        expected = ((key == -1).sum(), (key > rows // 2).sum(), (key == 4).sum(), (key <= rows).sum())
+        valid_rows = len(key) - key.null_count()
+        hinted_import = hasattr(self.context.lib, "ma_column_import_for_execution")
+        with patch.object(self.context, "lib", wraps=self.context.lib) as lib:
+            with mp.prepare_count_where(key, None, execution="gpu") as prepared:
+                self.assertEqual(prepared.zero_copy_bytes, 0)
+                self.assertEqual(prepared.copied_bytes, (rows + 3) * 8 + (rows + 7) // 8 + 1)
+                values.fill(-1)
+                validity[0] ^= 0b11000  # swap two bits inside the slice, preserving the declared null count
+                self.assertEqual(tuple(prepared.count_where(op, v) for op, v in predicates), expected)
+            if hinted_import:
+                self.assertEqual(lib.ma_column_import_for_execution.call_count, key.n_chunks())
+        # An unrelated immutable witness falls back to a fresh snapshot.
+        with mp.prepare_count_where(key, None, execution="gpu", import_mode="auto", immutable_owner=b"x") as fresh:
+            self.assertEqual(tuple(fresh.count_where(op, v) for op, v in predicates),
+                             (valid_rows - 1, 1, 0, valid_rows - 1))
+
     @staticmethod
     def _immutable_arrow_key():
         # Both logical spans have a full page of bytes-owned padding on either
@@ -394,6 +422,31 @@ class PolarsSelectionTest(unittest.TestCase):
             gc.collect()
             self.assertEqual((prepared.count_where(">=", 0), prepared.count_where("<", 0), prepared.count_where("==", 0)), expected)
         self.assertEqual(exported.to_pylist(), saved)
+
+    def test_zero_copy_residency_hint_follows_execution(self):
+        if not self.context.metal:
+            self.skipTest("guarded import requires Metal storage")
+        owner, array = self._immutable_arrow_key()
+        key = pl.from_arrow(array).rename("k")
+        expected = ((key >= 0).sum(), (key < 0).sum())
+        hint = "ma_column_import_integer_nocopy_for_execution"
+        hinted_import = hasattr(self.context.lib, hint)
+        with patch.object(self.context, "lib", wraps=self.context.lib) as lib:
+            for route in ("cpu", "auto", "gpu"):
+                lib.reset_mock()
+                with mp.prepare_count_where(key, None, execution=route, import_mode="zero_copy",
+                                            immutable_owner=owner) as prepared:
+                    self.assertEqual((prepared.count_where(">=", 0), prepared.count_where("<", 0)), expected)
+                gpu_hint = route == "gpu" and hinted_import
+                self.assertEqual(lib.ma_column_import_integer_nocopy.call_count, int(not gpu_hint))
+                if hinted_import:
+                    self.assertEqual(getattr(lib, hint).call_count, int(gpu_hint))
+            if hinted_import:
+                delattr(lib, hint)
+                with mp.prepare_count_where(key, None, execution="gpu", import_mode="zero_copy",
+                                            immutable_owner=owner) as prepared:
+                    self.assertEqual((prepared.count_where(">=", 0), prepared.count_where("<", 0)), expected)
+                lib.ma_column_import_integer_nocopy.assert_called_once()
 
     def test_zero_copy_checks_validity_and_rejects_readonly_aliases(self):
         from metal_arrow import NativeError

@@ -33,7 +33,8 @@ public:
 private:
     Impl* impl_ = nullptr;
     friend BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t, Fill);
-    friend BufferPtr wrap_immutable(ma_context*, const void*, uint64_t, const void*, uint64_t, std::shared_ptr<void>);
+    friend BufferPtr wrap_immutable(ma_context*, const void*, uint64_t, const void*, uint64_t,
+                                    std::shared_ptr<void>, bool);
 };
 
 uint64_t padded_capacity(uint64_t logical, ma_context* context = nullptr);
@@ -49,7 +50,7 @@ bool is_scratch_slice(const ma_buffer*);
 // Only entire VM pages within the producer's witnessed immutable allocation
 // may be exposed to Metal. The logical view can start at an interior byte.
 BufferPtr wrap_immutable(ma_context*, const void* bytes, uint64_t length, const void* owner_base,
-                         uint64_t owner_size, std::shared_ptr<void> producer);
+                         uint64_t owner_size, std::shared_ptr<void> producer, bool prefetch);
 ReadView read(const ma_buffer*, ma_context* expected = nullptr);
 // Validates buffer handle and optional context membership without waiting on
 // an in-flight GPU producer or materializing deferred device fills.

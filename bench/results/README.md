@@ -76,10 +76,41 @@ On the M1 Ultra, H2O's 100M-row two-key sum took 18.64 ms with resident Metal
 inputs and 285.03 ms from a pandas frame through pandas output. Corresponding
 PyArrow times were 65.34 ms and 308.92 ms. [10M and 100M timings, controls and replay](h2o-two-key-m1-ultra-2026-11-06/README.md)
 
+The [ordinary Polars snapshot sweep](polars-poc/m4-max-2026-11-06-owned-snapshot.md)
+and [independent repeat](polars-poc/m4-max-2026-11-06-owned-snapshot-repeat.md)
+compare parallel and serial copies of integer keys, including import, GPU count and
+release against one Polars query. The [four-chunk IPC control](polars-poc/m4-max-2026-11-06-owned-snapshot-ipc.md)
+also times strict zero-copy. The [copy probe and build patches](polars-poc/m4-max-2026-11-06-owned-snapshot-copy.json.gz)
+record the choice of copy size and concurrency.
+
 The [R4 pandas qualification on the M4 Max](pandas-dropin/r4-m4-max-2026-11-06/README.md)
 covers pandas 3.0.5 and 3.1.1. Both versions passed the frozen 16M pipeline
 target and exceeded the latency limit on smaller controls. The report links
 the stock comparisons, single-route ablations and default-policy repeats.
+
+The [first-read sweep](polars-poc/m4-max-2026-11-06-first-read.md) and
+[independent repeat](polars-poc/m4-max-2026-11-06-first-read-repeat.md)
+measure fresh IPC allocations with the shorter VM check against the previous
+residency-enabled importer and a single Polars query. The
+[disjoint-address control](polars-poc/m4-max-2026-11-06-fresh-read-distinct.md)
+holds earlier inputs alive so their virtual ranges cannot recur.
+[Import and command timings](polars-poc/m4-max-2026-11-06-fresh-read-import-profile.md)
+separate page validation from the first GPU read.
+The [independent-input comparison](polars-poc/m4-max-2026-11-06-fresh-read-independent.md)
+also gives Polars first access to its own input and measures a parallel-copy
+Metal prototype.
+
+The [command submission comparison](polars-poc/m4-max-2026-11-06-submission-wait.md)
+alternates the old and optimized importers across four pairs of runs. Its
+two tables give end-to-end timings against one Polars query and the part of
+the host wait spent outside GPU execution. Controls cover
+[new IPC owners](polars-poc/m4-max-2026-11-06-submission-wait-fresh.md),
+[a longer first-use repeat](polars-poc/m4-max-2026-11-06-submission-wait-first-use-repeat.md) and
+[ordinary frames](polars-poc/m4-max-2026-11-06-submission-wait-ordinary.md).
+The separate command profiles compare first and repeated reads of each key
+using Metal's driver and GPU timestamps.
+[Before](polars-poc/m4-max-2026-11-06-command-timeline-before.json) and
+[after](polars-poc/m4-max-2026-11-06-command-timeline-after.json).
 
 The [2–8 predicate sweep](polars-poc/m4-max-2026-11-06-small-count.md)
 compares the optimized Metal kernel with one Polars query, including a fresh

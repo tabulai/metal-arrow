@@ -226,14 +226,20 @@ class Context:
                     self.lib.ma_context_release(handle)
 
     # -- PyArrow -> native ------------------------------------------------
-    def import_array(self, array, field, *, immutable_bounds=None):
+    def import_array(self, array, field, *, immutable_bounds=None, execution=None):
         """Import one pa.Array and return (column handle, copied bytes).
 
         For the strict integer import the Arrow owner must pin both immutable
         allocations. Bounds are (values base, size, validity base, size).
         """
         with self.borrow() as ctx_h:
-            if immutable_bounds is None and self.use_native("ma_column_import", "ma_column_get_info"):
+            hinted_import = None
+            if execution == f.GPU:
+                name = ("ma_column_import_for_execution" if immutable_bounds is None
+                        else "ma_column_import_integer_nocopy_for_execution")
+                hinted_import = getattr(self.lib, name, None)
+            if (immutable_bounds is None and hinted_import is None
+                    and self.use_native("ma_column_import", "ma_column_get_info")):
                 schema_cap = field.__arrow_c_schema__()
                 _, array_cap = array.__arrow_c_array__()
                 st, err, payload = self._native.import_column_capsules_with_copied(ctx_h, schema_cap, array_cap)
@@ -244,7 +250,11 @@ class Context:
             try:
                 array._export_to_c(c.addressof(exported))
                 field._export_to_c(c.addressof(schema))
-                if immutable_bounds is None:
+                if hinted_import is not None:
+                    args = (None,) if immutable_bounds is None else immutable_bounds
+                    self.check(hinted_import(ctx_h, c.byref(exported), c.byref(schema),
+                                             *args, execution, c.byref(handle)))
+                elif immutable_bounds is None:
                     self.check(self.lib.ma_column_import(ctx_h, c.byref(exported), c.byref(schema),
                                                          None, c.byref(handle)))
                 else:

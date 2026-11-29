@@ -13,7 +13,7 @@ void prepare_cached_metal(RawAllocation&) {
 void discard_cached_metal(RawAllocation&) {
     throw Error(MA_ENOTSUP, "Metal storage is disabled in this build");
 }
-RawAllocation wrap_metal_pages(const void*, uint64_t, std::shared_ptr<void>) {
+RawAllocation wrap_metal_pages(const void*, uint64_t, std::shared_ptr<void>, bool) {
     throw Error(MA_ENOTSUP, "Metal no-copy storage is disabled in this build");
 }
 bool metal_event_complete(void* event, uint64_t value) noexcept {

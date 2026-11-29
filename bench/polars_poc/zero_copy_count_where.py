@@ -3,6 +3,7 @@
     PYTHONPATH=python python -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --out .build/zero.json
 """
 import argparse
+from bisect import bisect_left
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,12 @@ import pyarrow.compute as pc
 import metal_arrow.polars as mp
 from metal_arrow._context import get_context
 from bench.polars_poc.predicate import make_frame
-from bench.polars_poc.prepared_count_where import GPU_COUNTS, OPERATORS, crossover, predicates
+from bench.polars_poc.prepared_count_where import GPU_COUNTS, OPERATORS, crossover, predicates, prepared_counts
 from bench.polars_poc.selection import ROOT, digest, provenance, size
 
 
 MAX_CHUNK_ROWS = 4 * (1 << 20)
+DISTINCT_IPC_LIMIT = 10 * (1 << 30)
 
 
 def read_ipc(owners, columns):
@@ -61,6 +63,22 @@ def key_page_ranges(key, owners):
                 chunk_spans.append((buf.address // page, (buf.address + buf.size - 1) // page))
         spans.append(tuple(chunk_spans))
     return spans
+
+
+def record_distinct_pages(previous, chunk_spans):
+    for spans in chunk_spans:
+        # Within an IPC chunk, the validity and values may share a boundary page.
+        merged = []
+        for first, last in sorted(spans):
+            if merged and first <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+            else:
+                merged.append((first, last))
+        for first, last in merged:
+            i = bisect_left(previous, (first, last))
+            if (i and previous[i - 1][1] >= first) or (i < len(previous) and previous[i][0] <= last):
+                raise RuntimeError("distinct-input fixture overlaps previously used IPC key pages")
+            previous.insert(i, (first, last))
 
 
 def stage_ordinary_chunk(array):
@@ -111,6 +129,11 @@ def measure(rows, counts, args):
     payload_bytes = sum(buf.size for array in arrow_key.chunks for buf in array.buffers() if buf is not None)
     if owners:
         key_page_ranges(arrow_key, owners)
+    held_owners = []
+    previous_pages = []
+    ipc_bytes = sum(map(len, owners))
+    if args.distinct_input and ipc_bytes * (1 + args.warmup + args.repeat) > DISTINCT_IPC_LIMIT:
+        raise ValueError("distinct-input template and fresh IPC files exceed the 10 GiB owner limit")
 
     specs = predicates(max(counts))
     expected = tuple(pc.sum(OPERATORS[op][1](arrow_key, val), min_count=0).as_py() for op, val in specs)
@@ -133,8 +156,7 @@ def measure(rows, counts, args):
             rng.shuffle(routes)
             if args.fresh_input:
                 # Copying an exact bytes with bytes(owner) can return owner.
-                # All three routes share this new, previously unregistered
-                # allocation, and it is dropped after this single comparison.
+                # All three routes share this new, previously unregistered allocation.
                 batch_owner = tuple(memoryview(blob).tobytes() for blob in owners)
                 if any(fresh is original for fresh, original in zip(batch_owner, owners)):
                     raise RuntimeError("fresh IPC owner unexpectedly aliases the template")
@@ -142,7 +164,11 @@ def measure(rows, counts, args):
                 batch_key = pa.chunked_array(batch_frame["i64"])
                 if [len(a) for a in batch_key.chunks] != expected_chunks:
                     raise RuntimeError("fresh IPC fixture changed the key chunk lengths")
-                registered_spans.update(key_page_ranges(batch_key, batch_owner))
+                spans = key_page_ranges(batch_key, batch_owner)
+                registered_spans.update(spans)
+                if args.distinct_input:
+                    record_distinct_pages(previous_pages, spans)
+                    held_owners.append(batch_owner)
                 fresh_owners += len(batch_owner)
                 del batch_key
             else:
@@ -165,7 +191,7 @@ def measure(rows, counts, args):
                         prepared = mp.prepare_count_where(source, "i64", execution="gpu", import_mode=mode)
                     with prepared:
                         ready = time.perf_counter_ns()
-                        result = prepared.count_where_many(subset)
+                        result = prepared_counts(prepared, subset, fused=args.fused)
                         counted = time.perf_counter_ns()
                     # On the staged route this also drops the temporary frozen input.
                     del source, witness
@@ -175,7 +201,8 @@ def measure(rows, counts, args):
                     raise RuntimeError(f"{name} disagrees with PyArrow for {rows} rows and {n} predicates")
                 sample = {"wall_ms": (end - start) / 1e6, **{k: after[k] - before[k] for k in
                           (*GPU_COUNTS, "gpu_time_ns", "host_wait_ns")}}
-                if any(sample[k] != int(name != "polars_query") for k in GPU_COUNTS):
+                commands = 0 if name == "polars_query" else (1 if args.fused else n)
+                if any(sample[k] != commands for k in GPU_COUNTS):
                     raise RuntimeError(f"{name} executed an unexpected number of GPU commands: {sample}")
                 if name != "polars_query":
                     copied, shared = prepared.copied_bytes, prepared.zero_copy_bytes
@@ -200,6 +227,8 @@ def measure(rows, counts, args):
              "batches": summaries}
     if args.fresh_input:
         group.update(fresh_ipc_owners=fresh_owners, distinct_key_virtual_page_ranges=len(registered_spans))
+    if args.distinct_input:
+        group.update(retained_fresh_ipc_bytes=ipc_bytes * len(held_owners), template_ipc_bytes=ipc_bytes)
     return group
 
 
@@ -208,10 +237,13 @@ def markdown(report):
     ordinary = report["ordinary"]
     subject = "Freeze + zero-copy" if ordinary else "Zero-copy Metal"
     control = "Automatic snapshot" if ordinary else "Snapshot Metal"
-    lines = [f"# Fused counts from {'an ordinary frame' if ordinary else 'immutable Arrow IPC bytes'} on {env['machine']}",
+    fused = report.get("fused", True)
+    title = "Fused" if fused else "Prepared"
+    dispatch = "one fused GPU dispatch" if fused else "one GPU dispatch per predicate"
+    lines = [f"# {title} counts from {'an ordinary frame' if ordinary else 'immutable Arrow IPC bytes'} on {env['machine']}",
              "", f"Median end-to-end milliseconds over {report['repeat']} shuffled repetitions after "
-             f"{report['warmup']} warmups. Each Metal measurement includes fresh preparation, one fused GPU "
-             "dispatch, scalar readback and release. Polars evaluates all sums in one query and returns the same tuple.",
+             f"{report['warmup']} warmups. Each Metal measurement includes fresh preparation, {dispatch}, "
+             "scalar readback and release. Polars evaluates all sums in one query and returns the same tuple.",
              "", f"| Rows | Predicates | {subject} | Its prepare portion | {control} | Single Polars query |",
              "|---:|---:|---:|---:|---:|---:|"]
     for group in report["results"]:
@@ -241,14 +273,18 @@ def markdown(report):
     for group in report["results"]:
         lines.append(f"| {group['rows']:,} | {group['key_chunks']} | {group['registered_chunks']} | {group['ipc_files']} |")
     if report.get("fresh_input"):
+        lifetime = ("The harness retains all IPC owners, including warmups, and checks that every new "
+                    "chunk's key pages are disjoint from all preceding chunks. "
+                    if report.get("distinct_input") else
+                    "The harness drops the fresh fixture after all three calls. "
+                    "The allocator may recycle virtual addresses after owners are released. ")
         lines += ["", "For each repetition and batch size, the harness copies each IPC file into a fresh "
                   "immutable bytes allocation and opens one new eager Polars frame over those files. This fixture "
                   "setup occurs outside every timer. All three routes then use that same view in shuffled order. "
                   "The strict route performs the only Metal registration of the original pages for that owner. "
                   "Its first registration, first GPU read, scalar readback and release are all inside the timer. "
-                  "The snapshot route copies the key into separate Metal storage. The harness drops the fresh "
-                  "fixture after all three calls. The process and GPU pipelines stay warm. The allocator may "
-                  "recycle virtual addresses after owners are released.", "",
+                  "The snapshot route copies the key into separate Metal storage. " + lifetime +
+                  "The process and GPU pipelines stay warm.", "",
                   "| Rows | Fresh IPC owners including warmups | Distinct key VM page ranges |",
                   "|---:|---:|---:|"]
         for group in report["results"]:
@@ -282,9 +318,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", default="1M,4M,16M")
     parser.add_argument("--predicates", default="1,2,3,4,5,6,7,8,9,10,11,12,16,32,64,256")
+    parser.add_argument("--fused", action="store_true", help="use the historical fused-count API when available")
     parser.add_argument("--ordinary", action="store_true", help="include staging an ordinary key into immutable storage")
     parser.add_argument("--fresh-input", action="store_true",
                         help="first Metal registration of a new IPC bytes allocation for each three-route comparison")
+    parser.add_argument("--distinct-input", action="store_true",
+                        help="retain fresh IPC owners and verify disjoint key pages across all repetitions; "
+                             "requires one row count and predicate count per invocation (10 GiB owner limit)")
     parser.add_argument("--hot-key", action="store_true", help="set about 95%% of valid keys to zero")
     parser.add_argument("--repeat", type=int, default=15)
     parser.add_argument("--warmup", type=int, default=2)
@@ -300,23 +340,39 @@ def main():
         parser.error("use 1–1024 predicates, positive repeat and warmup, and a nonnegative seed")
     if args.out and args.out.suffix != ".json":
         parser.error("--out must end in .json")
+    if args.distinct_input:
+        if len(sizes) != 1 or len(counts) != 1:
+            parser.error("--distinct-input requires exactly one row count and predicate count per invocation")
+        # These IPC files contain two 64-bit and two 32-bit columns, plus bitmaps and metadata.
+        if 24 * sizes[0] * (1 + args.warmup + args.repeat) > DISTINCT_IPC_LIMIT:
+            parser.error("distinct-input template and fresh IPC files exceed the 10 GiB owner limit")
+        args.fresh_input = True
     if args.fresh_input and args.ordinary:
         parser.error("--fresh-input requires an immutable IPC-backed input")
+    if args.fused and not hasattr(mp.PreparedCountWhere, "count_where_many"):
+        parser.error("--fused requires a revision that provides count_where_many")
     if not get_context().metal:
         parser.error("a Metal-enabled library and GPU are required")
     results = [measure(rows, counts, args) for rows in sizes]
-    env = provenance()
+    adapter_root = Path(mp.__file__).resolve().parents[2]
+    env = provenance(adapter_root)
+    env["adapter_root"] = str(adapter_root)
     for path in ("bench/polars_poc/zero_copy_count_where.py", "bench/polars_poc/prepared_count_where.py",
                  "bench/polars_poc/predicate.py", "python/metal_arrow/_context.py", "python/metal_arrow/_ffi.py",
                  "include/ma_arrow.h", "include/ma/detail/predicate_bins.hpp", "src/column/predicate.cpp",
                  "src/kernels/predicate.metal", "src/runtime/gpu_filter_count.cpp",
                  "src/runtime/storage.cpp", "src/runtime/metal_storage.cpp", "src/runtime/metal_compute.cpp"):
-        env["source_sha256"][path] = digest(ROOT / path)
+        source = (ROOT if path.startswith("bench/") else adapter_root) / path
+        # The predicate-bin header belongs to the historical fused route.
+        if source.is_file():
+            env["source_sha256"][path] = digest(source)
     report = {"repeat": args.repeat, "warmup": args.warmup, "seed": args.seed, "ordinary": args.ordinary,
-              "hot_key": args.hot_key, "gpu_breakdown": True, "predicates": predicates(max(counts)),
+              "hot_key": args.hot_key, "gpu_breakdown": True, "fused": args.fused, "predicates": predicates(max(counts)),
               "provenance": env, "results": results}
     if args.fresh_input:
         report["fresh_input"] = True
+    if args.distinct_input:
+        report["distinct_input"] = True
     print(markdown(report))
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
