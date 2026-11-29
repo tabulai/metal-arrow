@@ -17,6 +17,7 @@ if find_spec("polars"):
 
     from metal_arrow import NativeError, _ffi, polars as mp
     from metal_arrow._context import get_context
+    from test_engine import after_aggregation, assert_same_rows
 
 
 @unittest.skipUnless(find_spec("polars") and pl.__version__ == "1.44.2", "requires engine-qualified Polars")
@@ -253,6 +254,22 @@ class ParquetStarQualification(unittest.TestCase):
             actual = query.collect(engine=self.engine)
         kernel.assert_called_once()
         assert_frame_equal(actual, stock, check_exact=True)
+
+    def test_other_operations_after_the_aggregation_keep_parquet_queries_on_polars(self):
+        # Finishing these through Polars takes a second planning pass, which
+        # would list the files and read their metadata again.
+        aggregates = pl.len().alias("orders"), pl.col("amount").sum().alias("revenue")
+        for name, (finish, ordered) in after_aggregation().items():
+            with self.subTest(after=name):
+                grouped = (self.scan("fact").filter(pl.col("amount") > 0)
+                           .join(self.scan("dim"), on="customer_id", how="left")
+                           .group_by("region_id").agg(*aggregates))
+                query = finish(grouped)
+                with patch.object(mp, "fused_star_agg") as kernel:
+                    actual = query.collect(engine=self.engine)
+                kernel.assert_not_called()
+                self.assertEqual(self.engine.last_execution["backend"], "polars")
+                assert_same_rows(self, actual, query.collect(), ordered)
 
     @staticmethod
     def star(fact, dim, *, inclusive=False):

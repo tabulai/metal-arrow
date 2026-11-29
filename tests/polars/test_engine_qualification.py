@@ -14,14 +14,14 @@ if find_spec("polars"):
 
     from metal_arrow import polars as mp
     from metal_arrow._context import get_context
-    from test_engine import reference_kernel, star
+    from test_engine import after_aggregation, assert_same_rows, reference_kernel, revenue_by_region, star
 
 
 LOW = -(1 << 63)
 HIGH = (1 << 63) - 1
 
 
-def sparse_frames():
+def sparse_frames(*, unique_selected_keys=False):
     def chunked(name, values, cut):
         # Each chunk has a nonzero slice offset. Key and value chunks end at
         # different rows; nullable buffers need independent offsets as well.
@@ -29,16 +29,23 @@ def sparse_frames():
                  for part in (values[:cut], values[cut:])]
         return pl.concat(parts, rechunk=False)
 
+    fact_keys = [LOW, HIGH, 1 << 44, -778, None, 41, -999, LOW, HIGH, 1 << 44, -778, None]
+    dim_keys = [LOW, 41, None, HIGH, None, -778, 1 << 44]
+    dim_regions = [-203, None, 83, 5, 84, 5, -203]
+    if unique_selected_keys:
+        # Give each repeated selected key a distinct key for the same region.
+        fact_keys[9:11] = [(1 << 44) + 1, -777]
+        dim_keys.extend(fact_keys[9:11])
+        dim_regions.extend([-203, 5])
     fact = pl.DataFrame([
-        chunked("customer_id", [LOW, HIGH, 1 << 44, -778, None, 41, -999, LOW, HIGH,
-                                1 << 44, -778, None], 5),
+        chunked("customer_id", fact_keys, 5),
         chunked("amount", [HIGH, HIGH, 1, 2, 5, 3, LOW + 1, None, LOW, 2, -4, 0], 8),
         pl.Series("label", ["unused payload"] * 12),
     ])
     dim = pl.DataFrame([
-        chunked("customer_id", [LOW, 41, None, HIGH, None, -778, 1 << 44], 2),
-        chunked("region_id", [-203, None, 83, 5, 84, 5, -203], 5),
-        pl.Series("unused", [True] * 7),
+        chunked("customer_id", dim_keys, 2),
+        chunked("region_id", dim_regions, 5),
+        pl.Series("unused", [True] * len(dim_keys)),
     ])
     return fact, dim
 
@@ -218,6 +225,48 @@ class StarQualificationTests(unittest.TestCase):
 
         self._check_fixture(through_engine)
 
+    def _check_operations_after_the_aggregation(self, collect):
+        fact, dim = sparse_frames(unique_selected_keys=True)
+        # Both cutoffs give three regions with different revenues, two of them wrapped.
+        for threshold in (LOW, 0):
+            groups = expected_totals(fact, dim, threshold).select("region_id", orders="rows", revenue="revenue")
+            self.assertEqual(groups["revenue"].n_unique(), 3)
+            for name, (finish, ordered) in after_aggregation(cutoff=0).items():
+                with self.subTest(threshold=threshold, after=name):
+                    query = finish(revenue_by_region(fact, dim, threshold=threshold))
+                    # Apply the same operations to the independent oracle's three groups.
+                    expected = finish(groups.lazy()).collect()
+                    assert_same_rows(self, query.collect(), expected, ordered)
+                    assert_same_rows(self, collect(query), expected, ordered)
+
+    def test_cpu_stand_in_admits_operations_after_the_aggregation(self):
+        context = self._require_context()
+        with patch.object(mp, "fused_star_agg", side_effect=native_cpu_stages) as stages:
+            def through_engine(query):
+                previous = stages.call_count
+                before = context.counters()["gpu_dispatches"]
+                result = query.collect(engine=self.engine)
+                self.assertEqual(stages.call_count, previous + 1)
+                self.assertEqual(self.engine.last_execution["backend"], "metal", self.engine.last_execution)
+                self.assertEqual(context.counters()["gpu_dispatches"], before)
+                return result
+
+            self._check_operations_after_the_aggregation(through_engine)
+
+    def test_physical_dispatch_below_operations_after_the_aggregation(self):
+        context = self._require_context(metal=True)
+
+        def through_engine(query):
+            before = context.counters()["gpu_dispatches"]
+            with pl.Config():
+                pl.Config.set_engine_affinity(self.engine)
+                result = query.collect()
+            self.assertEqual(self.engine.last_execution["backend"], "metal", self.engine.last_execution)
+            self.assertGreater(context.counters()["gpu_dispatches"], before)
+            return result
+
+        self._check_operations_after_the_aggregation(through_engine)
+
     def test_duplicate_dimension_retains_multiplicity_and_validation_error(self):
         self._require_context()
         fact, dim = sparse_frames()
@@ -284,6 +333,72 @@ class StarQualificationTests(unittest.TestCase):
                             self.assertEqual(str(actual.exception), str(stock.exception))
                         stages.assert_called_once()
 
+    def test_seeded_cardinality_matrix_below_operations_after_the_aggregation(self):
+        self._require_context()
+        rng = Random(20261123)
+        # Random sums tie, so use only endings whose row order regions decide.
+        endings = after_aggregation(cutoff=0)
+        names = ["default null order", "no sort", "descending", "descending, nulls last", "two sort keys",
+                 "filter on the aggregate", "filter without a sort", "first regions",
+                 "first regions, default null order", "last regions", "middle regions", "select", "row index"]
+        routes = set()
+        for seed_case in range(104):
+            keys = rng.sample(range(-240, 241), rng.randrange(11)) + [LOW, HIGH, None, None]
+            if seed_case % 2:
+                keys.append(HIGH)
+            regions = rng.choices([LOW, -17, 0, None, 1, 77, HIGH], k=len(keys))
+            dim = pl.DataFrame({"customer_id": keys, "region_id": regions},
+                               schema={"customer_id": pl.Int64, "region_id": pl.Int64})
+            size = rng.randrange(65)
+            probes = rng.choices([*keys, 143221, None], k=size)
+            amounts = rng.choices([LOW, HIGH, None, 0, -2, 3, 17], k=size)
+            fact = pl.DataFrame({"customer_id": probes, "amount": amounts},
+                                schema={"customer_id": pl.Int64, "amount": pl.Int64})
+            threshold = (LOW, -1, 0, HIGH - 1)[seed_case % 4]
+            name = names[seed_case % len(names)]
+            finish, ordered = endings[name]
+            groups = expected_totals(fact, dim, threshold).select("region_id", orders="rows", revenue="revenue")
+            expected = finish(groups.lazy()).collect()
+            selected_keys = [key for key, amount in zip(probes, amounts)
+                             if key is not None and amount is not None and amount > threshold]
+            left_unique = len(set(selected_keys)) == len(selected_keys)
+            build_keys = [key for key in keys if key is not None]
+            right_unique = len(set(build_keys)) == len(build_keys)
+            for validate in ("m:m", "m:1", "1:m", "1:1"):
+                with self.subTest(case=seed_case, after=name, validation=validate):
+                    ran = []
+
+                    def observe(frame, ran=ran):
+                        ran.append(frame.height)
+                        return frame
+
+                    def query():
+                        return finish(revenue_by_region(fact, dim, threshold=threshold, validate=validate)
+                                      .map_batches(observe))
+
+                    valid = ((validate[0] == "m" or left_unique)
+                             and (validate[-1] == "m" or right_unique))
+                    with patch.object(mp, "fused_star_agg", side_effect=native_cpu_stages) as stages:
+                        if valid:
+                            assert_same_rows(self, query().collect(), expected, ordered)
+                            ran.clear()
+                            assert_same_rows(self, query().collect(engine=self.engine), expected, ordered)
+                            route = "metal" if left_unique and right_unique else "polars"
+                            self.assertEqual(self.engine.last_execution["backend"], route)
+                            self.assertEqual(ran, [groups.height])
+                            routes.add((route, validate))
+                        else:
+                            with self.assertRaises(pl.exceptions.ComputeError) as stock:
+                                query().collect()
+                            ran.clear()
+                            with self.assertRaises(pl.exceptions.ComputeError) as actual:
+                                query().collect(engine=self.engine)
+                            self.assertEqual(str(actual.exception), str(stock.exception))
+                            self.assertEqual(ran, [])
+                        self.assertEqual(stages.call_count, int(left_unique))
+        self.assertEqual(routes, {(route, validate) for route in ("metal", "polars")
+                                  for validate in ("m:m", "m:1", "1:m", "1:1")} - {("polars", "1:1")})
+
     def test_recollect_same_plan_after_mutating_source_keys_and_values(self):
         self._require_context()
         keys = np.array([1, 2, 1, 8], dtype=np.int64)
@@ -307,12 +422,11 @@ class StarQualificationTests(unittest.TestCase):
         assert_frame_equal(query.collect(engine=self.engine), expected, check_exact=True)
         assert_frame_equal(previous, first, check_exact=True)
 
-    def test_computed_or_filtered_aggregate_and_additional_sort_key_delegate(self):
+    def test_computed_or_filtered_aggregate_delegates(self):
         fact, dim = sparse_frames()
         amount = pl.col("amount")
         queries = [star(fact, dim, total=(amount // 2).sum()),
-                   star(fact, dim, total=amount.filter(pl.col("customer_id").is_not_null()).sum()),
-                   star(fact, dim).sort(["region_id", "revenue"], nulls_last=True)]
+                   star(fact, dim, total=amount.filter(pl.col("customer_id").is_not_null()).sum())]
         with patch.object(mp, "fused_star_agg", side_effect=AssertionError("unexpected native call")) as kernel:
             for query in queries:
                 with self.subTest(plan=query.explain()):
