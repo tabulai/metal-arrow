@@ -88,6 +88,14 @@ context) returns `MA_ENOTSUP` without consuming its roots. A stream fails at its
 first such chunk. For this generic entry point, external headroom must cover
 foreign source heaps whose capacity is unknown.
 
+`ma_column_import_for_execution` accepts the same options and ownership
+contract as `ma_column_import`. Preparing a Polars GPU count uses this hint
+to snapshot an integer key, including ineligible chunks in `auto` import
+mode. A plain integer values buffer of at least 8 MiB can be copied into
+the admitted Metal allocation in up to 12 ranges. At most one hinted copy
+uses parallel ranges at a time. It joins them before releasing the producer
+or returning the column. The bitmap follows the usual snapshot path.
+
 `ma_column_import_integer_nocopy` is a separate strict Metal entry point for
 plain integer keys. Its caller supplies the allocation bounds for values and
 validity and guarantees those bytes remain immutable and alive through the
@@ -99,14 +107,23 @@ writable aliases, so it cannot establish ownership by itself.
 Registration checks the whole page-rounded span and binds only the logical
 integer and bitmap ranges used by the kernels. Adjacent buffers that share a
 page within the same owner can share one Metal registration. Each span must
-fit inside its owner and one readable VM region. The adapter can snapshot an
-ineligible chunk in `auto` mode. [Apple's Metal buffer requirements](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28bytesnocopy%3Alength%3Aoptions%3Adeallocator%3A%29)
+fit inside its owner and one readable VM region. The short Mach region query
+returns the region's extent and protections without collecting page statistics.
+The adapter can snapshot an ineligible chunk in `auto` mode. [Apple's Metal buffer requirements](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28bytesnocopy%3Alength%3Aoptions%3Adeallocator%3A%29)
 
 Each Metal resource retains the Arrow producer through its deallocator.
 The context charges wrapped page capacity as borrowed storage, and these
 resources bypass the writable allocation cache. The prepared key reports
 logical bytes copied and shared. A large IPC bytes object backing a small
 key slice stays alive in its entirety while the resource needs it.
+
+For a prepared GPU count, the adapter uses
+`ma_column_import_integer_nocopy_for_execution` when the library provides it.
+It can request residency while the host prepares the remaining chunks.
+On macOS 15 or later with Apple GPU family 6 support, the hint applies to
+registered spans of at least 8 MiB. Up to four spans per process can hold
+such requests. Release joins any outstanding request and ends its residency.
+Every dispatch still declares its input resources to Metal. [Metal residency requests](https://developer.apple.com/documentation/metal/mtlresidencyset/requestresidency%28%29)
 
 Every exported array and schema has independent native release state. Repeated
 exports share immutable native payload buffers without duplicating their budget

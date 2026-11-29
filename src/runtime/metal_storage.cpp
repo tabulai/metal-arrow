@@ -2,6 +2,7 @@
 #define MTL_PRIVATE_IMPLEMENTATION
 #include "metal_device.hpp"
 #include "metal_cache_policy.hpp"
+#include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <semaphore>
 #include <utility>
 #include <unistd.h>
 
@@ -48,6 +50,54 @@ struct BufferOwner {
         if (::getpid() == metal_process && buffer) buffer->release();
         // The shared device owner survives the buffer release and any static
         // cache teardown; no Python object, callback or GIL is involved.
+    }
+};
+
+struct BorrowedPages : BufferOwner {
+    // Bound background requests and held residency sets across all contexts.
+    inline static std::counting_semaphore<4> slots{4};
+    MTL::ResidencySet* residency = nullptr;
+    dispatch_group_t request = nullptr;
+
+    void prefetch(uint64_t capacity) {
+        constexpr uint64_t minimum = 8u << 20;
+        if (capacity < minimum || !device->device->supportsFamily(MTL::GPUFamilyApple6) || !slots.try_acquire())
+            return;
+
+        auto* descriptor = MTL::ResidencySetDescriptor::alloc();
+        if (descriptor) descriptor = descriptor->init();
+        if (descriptor) {
+            descriptor->setInitialCapacity(1);
+            NS::Error* error = nullptr;
+            residency = device->device->newResidencySet(descriptor, &error);
+            descriptor->release();
+        }
+        if (residency) request = dispatch_group_create();
+        if (!request) {
+            if (residency) residency->release();
+            residency = nullptr;
+            slots.release();
+            return;
+        }
+        residency->addAllocation(buffer);
+        residency->commit();
+        auto* set = residency;
+        dispatch_group_async(request, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            // The owner joins the request before releasing the resource.
+            auto* pool = NS::AutoreleasePool::alloc();
+            if (pool) pool = pool->init();
+            set->requestResidency();
+            if (pool) pool->release();
+        });
+    }
+
+    ~BorrowedPages() {
+        if (::getpid() != metal_process || !request) return;
+        dispatch_group_wait(request, DISPATCH_TIME_FOREVER);
+        dispatch_release(request);
+        residency->endResidency();
+        residency->release();
+        slots.release();
     }
 };
 } // namespace
@@ -195,22 +245,24 @@ RawAllocation allocate_metal(uint64_t capacity) {
     return {owner, host, owner->buffer, owner->device->registry_id, capacity, nullptr, 0, nullptr};
 }
 
-RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer) {
+RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_ptr<void> producer, bool prefetch) {
     require_original_process();
     const auto first = reinterpret_cast<mach_vm_address_t>(base);
     mach_vm_address_t region = first;
     mach_vm_size_t size = 0;
     natural_t depth = UINT32_MAX;
-    vm_region_submap_info_data_64_t info{};
-    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    // Only the leaf region's bounds and protections are needed to wrap it.
+    vm_region_submap_short_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
     const auto status = mach_vm_region_recurse(mach_task_self(), &region, &size, &depth,
         reinterpret_cast<vm_region_recurse_info_t>(&info), &count);
-    if (status != KERN_SUCCESS || info.is_submap || !(info.protection & VM_PROT_READ) ||
+    if (status != KERN_SUCCESS || count != VM_REGION_SUBMAP_SHORT_INFO_COUNT_64 ||
+        info.is_submap || !(info.protection & VM_PROT_READ) ||
         region > first || first - region > size || capacity > size - (first - region))
         throw Error(MA_ENOTSUP, "no-copy pages must be in one readable VM region");
 
     AutoreleasePool pool;
-    auto owner = std::make_shared<BufferOwner>();
+    auto owner = std::make_shared<BorrowedPages>();
     owner->device = shared_device();
     if (capacity > owner->device->max_buffer_length)
         throw Error(MA_ENOTSUP, "no-copy span exceeds Metal maxBufferLength");
@@ -224,6 +276,9 @@ RawAllocation wrap_metal_pages(const void* base, uint64_t capacity, std::shared_
     if (!owner->buffer || owner->buffer->contents() != base || owner->buffer->length() != capacity ||
         owner->buffer->storageMode() != MTL::StorageModeShared || owner->buffer->allocatedSize() > capacity)
         throw Error(MA_ENOTSUP, "Metal could not wrap these immutable pages without copying");
+    if (prefetch) {
+        if (__builtin_available(macOS 15.0, *)) owner->prefetch(capacity);
+    }
     return {owner, owner->buffer->contents(), owner->buffer, owner->device->registry_id, capacity, nullptr, 0, nullptr};
 }
 } // namespace ma::detail

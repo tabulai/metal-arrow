@@ -637,7 +637,7 @@ def _witnessed_buffer(buffer, offset, length, owners):
     raise ma.NativeError(_ffi.ENOTSUP, "key buffer is outside the supplied immutable owners")
 
 
-def _import_prepared_key(context, key, mode, owner):
+def _import_prepared_key(context, key, mode, owner, execution):
     if mode not in ("snapshot", "auto", "zero_copy"):
         raise ValueError("import_mode must be 'snapshot', 'auto', or 'zero_copy'")
     owners = () if owner is None else (owner,)
@@ -650,8 +650,15 @@ def _import_prepared_key(context, key, mode, owner):
     supported = context.metal and hasattr(context.lib, "ma_column_import_integer_nocopy")
     if mode == "zero_copy" and not supported:
         raise ma.NativeError(_ffi.ENOTSUP, "zero-copy integer import requires a supported Metal library")
+
+    def snapshot(array, field):
+        return context.import_array(array, field, execution=execution)
+
     if mode == "snapshot" or not supported or not owners:
-        handle, copied = context.import_chunked(key)
+        if execution == _ffi.GPU and hasattr(context.lib, "ma_column_import_for_execution"):
+            handle, copied = context.import_chunked(key, import_array=snapshot)
+        else:
+            handle, copied = context.import_chunked(key)
         return handle, copied, 0
 
     # Polars and Arrow may expose a mutable NumPy allocation as a read-only
@@ -662,7 +669,7 @@ def _import_prepared_key(context, key, mode, owner):
     def import_chunk(array, field):
         nonlocal borrowed
         if not len(array):
-            return context.import_array(array, field)
+            return snapshot(array, field)
         width = array.type.bit_width // 8
         valid, values = array.buffers()
         try:
@@ -676,10 +683,11 @@ def _import_prepared_key(context, key, mode, owner):
             # The consumed Arrow root now owns the witnesses, including when a
             # producer supplied a foreign pointer without retaining its owner.
             alias = pa.Array.from_buffers(array.type, len(array), [bitmap, data], null_count=array.null_count)
-            handle, copied = context.import_array(alias, field, immutable_bounds=(*data_bounds, *bitmap_bounds))
+            handle, copied = context.import_array(alias, field, immutable_bounds=(*data_bounds, *bitmap_bounds),
+                                                  execution=execution)
         except ma.NativeError as error:
             if mode == "auto" and error.status == _ffi.ENOTSUP:
-                return context.import_array(array, field)
+                return snapshot(array, field)
             raise
         borrowed += len(array) * width + ((len(array) + 7) // 8 if array.null_count else 0)
         return handle, copied
@@ -712,7 +720,7 @@ class PreparedCountWhere:
             if context.handle is None:
                 raise RuntimeError("cannot prepare a count in a closed context")
             self._handle, self._copied_bytes, self._zero_copy_bytes = _import_prepared_key(
-                context, arrow_key, import_mode, immutable_owner)
+                context, arrow_key, import_mode, immutable_owner, self._route)
             try:
                 self._finalizer = finalize(self, _release_prepared_key, context, self._handle)
             except BaseException:

@@ -110,6 +110,9 @@ private:
     std::vector<RecordedUse> uses_;
     std::vector<BlitFill> explicit_fills_;
     std::vector<const ma_buffer*> explicit_buffers_;
+#ifdef MA_BENCH_COMMAND_TIMELINE
+    uint64_t end_encoding_ns_ = 0;
+#endif
     uint64_t dispatches_ = 0;
     bool committed_ = false;
 };

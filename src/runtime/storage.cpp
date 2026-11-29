@@ -926,7 +926,7 @@ bool is_scratch_slice(const ma_buffer* buffer) {
 }
 
 BufferPtr wrap_immutable(ma_context* context, const void* bytes, uint64_t length, const void* owner_base,
-                         uint64_t owner_size, std::shared_ptr<void> producer) {
+                         uint64_t owner_size, std::shared_ptr<void> producer, bool prefetch) {
     if (storage_kind(context) != MA_BUFFER_METAL || !bytes || !length || !owner_base || !producer)
         throw Error(MA_ENOTSUP, "no-copy import requires Metal and an immutable buffer owner");
     const auto page_size = sysconf(_SC_PAGESIZE);
@@ -946,7 +946,7 @@ BufferPtr wrap_immutable(ma_context* context, const void* bytes, uint64_t length
     allocation->state = context->state;
     allocation->producer = std::move(producer);
     allocation->capacity = capacity;
-    allocation->raw = wrap_metal_pages(reinterpret_cast<const void*>(base), capacity, allocation->producer);
+    allocation->raw = wrap_metal_pages(reinterpret_cast<const void*>(base), capacity, allocation->producer, prefetch);
     allocation->host = allocation->raw.host;
     allocation->metal = allocation->raw.metal;
     allocation->identity = {allocation.get(), export_retain, export_release};

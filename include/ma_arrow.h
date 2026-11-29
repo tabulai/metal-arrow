@@ -67,6 +67,10 @@ typedef struct ma_chunked_info {
  */
 ma_status ma_column_import(ma_context*, struct ArrowArray*, struct ArrowSchema*,
                            const ma_arrow_import_options*, ma_column** out);
+/* Same import contract. MA_EXECUTION_GPU allows a dedicated host copy policy
+ * for plain integer values destined for Metal storage. */
+ma_status ma_column_import_for_execution(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                         const ma_arrow_import_options*, ma_execution, ma_column** out);
 /* Strict Metal no-copy import for plain integer keys. The producer guarantees
  * both witnessed allocations are host-readable, immutable, and live through
  * release of the supplied ArrowArray. A read-only view of mutable storage
@@ -79,6 +83,12 @@ ma_status ma_column_import(ma_context*, struct ArrowArray*, struct ArrowSchema*,
 ma_status ma_column_import_integer_nocopy(ma_context*, struct ArrowArray*, struct ArrowSchema*,
                                         const void* values_base, uint64_t values_capacity,
                                         const void* validity_base, uint64_t validity_capacity, ma_column** out);
+/* Same ownership and validation rules. MA_EXECUTION_GPU also permits a
+ * best-effort residency request for the imported pages during preparation. */
+ma_status ma_column_import_integer_nocopy_for_execution(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                        const void* values_base, uint64_t values_capacity,
+                                        const void* validity_base, uint64_t validity_capacity,
+                                        ma_execution, ma_column** out);
 void ma_column_retain(ma_column*);
 void ma_column_release(ma_column*);
 ma_status ma_column_get_info(const ma_column*, ma_column_info* out);

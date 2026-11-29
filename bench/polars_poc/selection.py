@@ -34,9 +34,9 @@ from metal_arrow._ffi import library_path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def sh(*command):
+def sh(*command, cwd=ROOT):
     try:
-        return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -123,19 +123,20 @@ def measure(values, selector, op, repeat, warmup, seed):
             "gpu_operations_checked": operations, "gpu_dispatches_checked": dispatched}
 
 
-def provenance():
+def provenance(source_root=ROOT):
     lib = library_path().resolve()
+    sources = ("python/metal_arrow/polars.py", "src/column/column.cpp", "src/runtime/gpu_columns.cpp",
+               "src/kernels/columns.metal", "src/kernels/select.metal", "src/kernels/ma_kernels.h",
+               "CMakeLists.txt", "include/ma/detail/cpu.hpp")
+    hashes = {path: digest(source_root / path) for path in sources if (source_root / path).is_file()}
+    hashes["bench/polars_poc/selection.py"] = digest(__file__)
     return {"utc": datetime.now(timezone.utc).isoformat(), "machine": sh("sysctl", "-n", "machdep.cpu.brand_string"),
             "memory_bytes": int(sh("sysctl", "-n", "hw.memsize") or 0), "macos": platform.mac_ver()[0],
             "python": platform.python_version(), "polars": pl.__version__, "pyarrow": pa.__version__,
             "numpy": np.__version__, "polars_threads": pl.thread_pool_size(),
-            "git_head": sh("git", "rev-parse", "HEAD"), "git_dirty": bool(sh("git", "status", "--porcelain")),
-            "source_sha256": {str(path.relative_to(ROOT)): digest(path) for path in
-                              (ROOT / "python/metal_arrow/polars.py", ROOT / "src/column/column.cpp",
-                               ROOT / "src/runtime/gpu_columns.cpp", ROOT / "src/kernels/columns.metal",
-                               ROOT / "src/kernels/select.metal", ROOT / "src/kernels/ma_kernels.h",
-                               ROOT / "CMakeLists.txt", ROOT / "include/ma/detail/cpu.hpp", Path(__file__).resolve())
-                              if path.exists()},
+            "git_head": sh("git", "rev-parse", "HEAD", cwd=source_root),
+            "git_dirty": bool(sh("git", "status", "--porcelain", cwd=source_root)),
+            "source_sha256": hashes,
             "library": str(lib), "library_sha256": digest(lib), "metal_storage": get_context().metal}
 
 
