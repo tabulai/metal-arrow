@@ -50,7 +50,11 @@ print(engine.last_execution)
 MetalEngine can sum revenue by region, optionally counting orders with
 `pl.len()`. Both queries accept in-memory frames or a pair of local
 `pl.scan_parquet` inputs. They filter orders, left join a unique-key
-customer dimension, aggregate, and sort by region. On a 40-core M4 Max with
+customer dimension, aggregate, and sort by region. With in-memory frames
+and unique non-null fact keys after filtering, the query can continue after
+the aggregation with another sort order, a row limit, `with_columns` or a
+`filter` on the totals.
+Polars runs those steps on the Metal result. On a 40-core M4 Max with
 16,777,216 in-memory fact rows, the two revenue queries ran about as fast as stock
 Polars 1.44.2 on first use and about five times faster after one warm-up.
 Each speedup is the median of five paired comparisons against the same
@@ -95,8 +99,12 @@ At 524,288 rows, Metal won all 12 fresh-file repeat pairs per query across
 the two runs. [Parquet size sweep, crossover brackets and raw timings](bench/results/polars-engine/parquet-revenue-size-sweep.md)
 
 Polars handles other plans and machines without an available Metal device.
-The engine guide includes a runnable query and shows how to enable Metal for
-one collection. [Using MetalEngine](docs/polars-engine.md)
+It also runs `LazyFrame.profile()` and every query collected with
+`POLARS_PANIC_ON_ERR=1`. Each collection uses one plan. When the filtered
+fact keys repeat, Metal supports a bare aggregation, an unsorted limit
+pushed into the aggregation, or a direct ascending, nulls-last sort by
+region. Polars handles other endings with repeated keys so the original
+join can enforce `validate=`. [Using MetalEngine](docs/polars-engine.md)
 
 ## Build and test the native foundation
 

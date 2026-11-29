@@ -1,13 +1,14 @@
 """Opt-in execution of the fused star query through Polars' lazy Engine API."""
 
 from dataclasses import replace
+import os
 from threading import local
 
 import polars as pl
 
 from . import _ffi
 from ._context import NativeError
-from ._polars_join_validation import install_join_inputs, left_keys_are_unique
+from ._polars_join_validation import install_groups, install_join_inputs, left_keys_are_unique
 from ._polars_star_plan import UnsupportedPlan, match_star
 
 
@@ -16,7 +17,8 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
 
     Pass an instance to `lf.collect(engine=engine)` or set it once with
     `pl.Config.set_engine_affinity(engine)`. Only a qualified
-    filter/left join/grouped aggregation/sort is accelerated.
+    filter/left join/grouped aggregation is accelerated. Polars executes
+    the operations that follow the aggregation.
     """
 
     # Rust's "auto" preserves stock execution for unclaimed plans, sinks,
@@ -49,15 +51,24 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
             self._reports.last = {"backend": "polars", "reason": "Polars execution or observation requested"}
             return frame
 
-        plan = result = scan_error = None
-        reason = "Polars executed the query"
+        witness_result = scan_error = None
+        backend, reason = "polars", "Polars executed the query"
 
-        def route(traverser, _duration):
-            nonlocal plan, result, reason, scan_error
+        def route(traverser, duration_since_start):
+            nonlocal witness_result, scan_error, backend, reason
+            if duration_since_start is not None:
+                # Polars passes a duration only when it times every node for a
+                # profile. Leave that run alone: the readers installed below
+                # never report timings, and a profile should show what ran.
+                reason = "Polars is profiling the query"
+                return
             try:
                 plan = match_star(traverser, lf)
             except UnsupportedPlan as error:
                 reason = str(error)
+                return
+            if os.environ.get("POLARS_PANIC_ON_ERR") == "1":
+                reason = "POLARS_PANIC_ON_ERR=1 requests stock error handling"
                 return
 
             from_parquet = isinstance(plan.fact, pl.LazyFrame)
@@ -72,10 +83,18 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                     raise
                 plan = replace(plan, fact=fact, dimension=dimension)
 
+            unique_left = left_keys_are_unique(plan, fact_filtered=from_parquet)
+            if not unique_left and plan.finish == "polars":
+                # The visitor hides validate=. Only the original join can
+                # decide whether these duplicates are allowed, and running it
+                # on witness rows would give the later operators false inputs.
+                reason = "repeated fact keys require the original Polars join for this ending"
+                return
+
             from .polars import fused_star_agg
             try:
-                groups = fused_star_agg(plan.fact, plan.dimension, on=plan.on,
-                                        amount=plan.amount, region=plan.region, threshold=plan.threshold)
+                fused = fused_star_agg(plan.fact, plan.dimension, on=plan.on,
+                                       amount=plan.amount, region=plan.region, threshold=plan.threshold)
             except (NativeError, OSError) as error:
                 # Inputs are read-only and no plan nodes have been modified.
                 # Stock Polars still owns the full query, including validation.
@@ -89,30 +108,33 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                     install_join_inputs(traverser, plan, validation_only=False)
                 return
 
-            columns = [groups.get_column(plan.region)]
+            columns = [fused.get_column(plan.region)]
             for source, alias in plan.aggregate_outputs:
-                columns.append(groups.get_column(source).alias(alias))
-            result = pl.DataFrame(columns).sort(plan.region, nulls_last=True)
-            install_join_inputs(traverser, plan, validation_only=True)
+                columns.append(fused.get_column(source).alias(alias))
+            groups = pl.DataFrame(columns)
+            if plan.group_slice is not None:
+                # Polars does not define which groups a limit without a sort keeps.
+                groups = groups.slice(*plan.group_slice)
             reason = "fused star aggregation over Parquet" if from_parquet else "fused star aggregation"
+            backend = "metal"
+            if unique_left:
+                # The fused operation checked uniqueness on the right. With
+                # both sides unique, all four join validation modes accept.
+                install_groups(traverser, plan, groups)
+                if plan.finish == "polars":
+                    reason += "; Polars executed the steps after it"
+            else:
+                # Only the aggregation and possibly a simple sort will see
+                # the small validation witness, which has the actual cardinality.
+                # Its validation fails only if it would fail on the real keys.
+                install_join_inputs(traverser, plan, validation_only=True)
+                witness_result = groups.sort(plan.region, nulls_last=True) if plan.finish == "sort" else groups
 
         try:
-            stock = super().collect(lf, optimizations=optimizations, post_opt_callback=route)
+            result = super().collect(lf, optimizations=optimizations, post_opt_callback=route)
         except pl.exceptions.ComputeError as error:
             if scan_error is not None:
                 raise scan_error from None
-            # Polars 1.44.2 hides JoinValidation in its Python IR. The original
-            # join sees two equal left keys in the witness. If it requires a
-            # unique left side, check the real filtered keys before accepting.
-            if result is None or str(error) not in (
-                    "join keys did not fulfill 1:1 validation",
-                    "join keys did not fulfill 1:m validation"):
-                raise
-            if not left_keys_are_unique(plan):
-                raise
-
-        if result is not None:
-            self._reports.last = {"backend": "metal", "reason": reason}
-            return result
-        self._reports.last = {"backend": "polars", "reason": reason}
-        return stock
+            raise
+        self._reports.last = {"backend": backend, "reason": reason}
+        return result if witness_result is None else witness_result
