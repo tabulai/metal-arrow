@@ -11,10 +11,6 @@ from ._context import NativeError
 from ._polars_join_validation import install_groups, install_join_inputs, left_keys_are_unique
 from ._polars_star_plan import UnsupportedPlan, match_star
 
-# A join declared 1:1 or 1:m rejects the two equal left keys of the witness.
-_UNIQUE_LEFT_KEYS_REQUIRED = ("join keys did not fulfill 1:1 validation",
-                              "join keys did not fulfill 1:m validation")
-
 
 class MetalEngine(getattr(pl, "InMemoryEngine", object)):
     """Collect ordinary lazy queries with selective Metal execution on Polars 1.44.2.
@@ -55,11 +51,11 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
             self._reports.last = {"backend": "polars", "reason": "Polars execution or observation requested"}
             return frame
 
-        plan = groups = scan_error = None
-        reason = "Polars executed the query"
+        witness_result = scan_error = None
+        backend, reason = "polars", "Polars executed the query"
 
         def route(traverser, duration_since_start):
-            nonlocal plan, groups, reason, scan_error
+            nonlocal witness_result, scan_error, backend, reason
             if duration_since_start is not None:
                 # Polars passes a duration only when it times every node for a
                 # profile. Leave that run alone: the readers installed below
@@ -72,11 +68,7 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                 reason = str(error)
                 return
             if os.environ.get("POLARS_PANIC_ON_ERR") == "1":
-                # The join validation check below can end in a Polars error on
-                # purpose: 1:1 and 1:m reject the witness rows, and for endings
-                # that Polars finishes, the projection above the join fails.
-                # The IR hides validate=, so no ending can skip the check.
-                reason = "POLARS_PANIC_ON_ERR=1 would turn the join validation check into a panic"
+                reason = "POLARS_PANIC_ON_ERR=1 requests stock error handling"
                 return
 
             from_parquet = isinstance(plan.fact, pl.LazyFrame)
@@ -90,6 +82,14 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                     scan_error = error
                     raise
                 plan = replace(plan, fact=fact, dimension=dimension)
+
+            unique_left = left_keys_are_unique(plan, fact_filtered=from_parquet)
+            if not unique_left and plan.finish == "polars":
+                # The visitor hides validate=. Only the original join can
+                # decide whether these duplicates are allowed, and running it
+                # on witness rows would give the later operators false inputs.
+                reason = "repeated fact keys require the original Polars join for this ending"
+                return
 
             from .polars import fused_star_agg
             try:
@@ -115,59 +115,26 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
             if plan.group_slice is not None:
                 # Polars does not define which groups a limit without a sort keeps.
                 groups = groups.slice(*plan.group_slice)
-            # This collection now only validates the join, on witness rows. When
-            # Polars has more to do above the aggregation, it must stop at the
-            # join: those operations may run user code or reject a witness row.
-            install_join_inputs(traverser, plan, validation_only=True, stop_after_join=plan.finish == "polars")
             reason = "fused star aggregation over Parquet" if from_parquet else "fused star aggregation"
+            backend = "metal"
+            if unique_left:
+                # The fused operation checked uniqueness on the right. With
+                # both sides unique, all four join validation modes accept.
+                install_groups(traverser, plan, groups)
+                if plan.finish == "polars":
+                    reason += "; Polars executed the steps after it"
+            else:
+                # Only the aggregation and possibly a simple sort will see
+                # the small validation witness, which has the actual cardinality.
+                # Its validation fails only if it would fail on the real keys.
+                install_join_inputs(traverser, plan, validation_only=True)
+                witness_result = groups.sort(plan.region, nulls_last=True) if plan.finish == "sort" else groups
 
         try:
-            stock = super().collect(lf, optimizations=optimizations, post_opt_callback=route)
-        except pl.exceptions.ColumnNotFoundError:
-            # The join accepted the witness and its region column is missing.
-            if groups is None or plan.finish != "polars":
-                raise
+            result = super().collect(lf, optimizations=optimizations, post_opt_callback=route)
         except pl.exceptions.ComputeError as error:
             if scan_error is not None:
                 raise scan_error from None
-            # Polars 1.44.2 hides JoinValidation in its Python IR. The original
-            # join sees two equal left keys in the witness. If it requires a
-            # unique left side, check the real filtered keys before accepting.
-            if groups is None or not str(error).startswith(_UNIQUE_LEFT_KEYS_REQUIRED):
-                raise
-            if not left_keys_are_unique(plan):
-                raise
-        else:
-            if groups is None:
-                self._reports.last = {"backend": "polars", "reason": reason}
-                return stock
-
-        if plan.finish == "polars":
-            # Plan the same query again and let Polars run it from the groups up.
-            # Polars converts the query to a plan once more, so plan-time
-            # callbacks such as pipe_with_schema run again; the steps after the
-            # aggregation come from this second plan.
-            installed = False
-
-            def resume(traverser, _duration_since_start):
-                nonlocal installed
-                try:
-                    again = match_star(traverser)
-                except UnsupportedPlan:
-                    return
-                if again.signature == plan.signature:
-                    install_groups(traverser, again, groups)
-                    installed = True
-
-            result = super().collect(lf, optimizations=optimizations, post_opt_callback=resume)
-            if not installed:
-                # A plan-time callback returned another query. Polars ran that one in full.
-                self._reports.last = {"backend": "polars", "reason": "the second planning pass found another query"}
-                return result
-            reason += "; Polars executed the steps after it"
-        elif plan.finish == "sort":
-            result = groups.sort(plan.region, nulls_last=True)
-        else:
-            result = groups
-        self._reports.last = {"backend": "metal", "reason": reason}
-        return result
+            raise
+        self._reports.last = {"backend": backend, "reason": reason}
+        return result if witness_result is None else witness_result

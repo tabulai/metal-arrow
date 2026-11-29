@@ -61,8 +61,9 @@ assert result.rows() == [(7, 2, 18, 9.0), (None, 1, 5, 5.0)]
 assert engine.last_execution["backend"] == "metal"
 ```
 
-With in-memory frames, the query can end at the aggregation or continue
-with these steps in any combination:
+With in-memory frames and unique non-null fact keys after the filter, the
+query can end at the aggregation or continue with these steps in any
+combination:
 
 - `sort` by region or by an aggregate, in either direction and null order,
   also with `head`, `tail`, `slice` or `top_k`
@@ -157,9 +158,9 @@ together:
    Optionally include the row count (`pl.len()`) in either column order.
    In-memory inputs also support the original three-aggregate form with
    row count, non-null measure count, and measure sum in that order.
-4. Finish with any steps that take the aggregation as their only input.
-   Polars executes them on the Metal result. With Parquet inputs, the only
-   such step is a sort by region, ascending with nulls last.
+4. With unique non-null filtered fact keys, Polars can execute any later
+   steps that take the aggregation as their only input on the Metal result.
+   Parquet inputs support a direct sort by region, ascending with nulls last.
 
 An unmatched sale contributes to the null-region group. A null amount fails
 the filter. A left join with duplicate dimension keys goes through Polars so
@@ -168,26 +169,23 @@ different aggregates, also go through Polars. So do queries that join or
 concatenate the totals with another frame. If the machine has no usable
 Metal device the query can run through Polars.
 
-A join's `validate=` setting behaves as it does on stock Polars. The engine
-checks it by running the original join on a few stand-in rows. A query that
-fails validation raises the same error, before any later step runs.
+A join's `validate=` setting behaves as it does on stock Polars. When the
+non-null join keys are unique on both sides after filtering, all four
+validation settings accept the join. When fact keys repeat, the engine can
+still accelerate the bare aggregation, an unsorted limit pushed into the
+aggregation, or a direct ascending, nulls-last sort by region. The original
+join validates a few stand-in rows with the same key uniqueness in those
+cases. With any other ending and repeated fact keys, Polars executes the
+whole plan, including its original join validation.
 
-The engine plans a query once when it ends at the aggregation, at a
-`head`, `tail` or `slice` without a sort, or at
-`.sort("region_id", nulls_last=True)`. When Polars has other steps to
-execute after the aggregation, the engine plans the query twice: once for
-the validation check and once to run the later steps on the Metal result.
-Those steps execute once, on the real totals. Anything that Polars
-evaluates during planning runs in both passes, for example a function
-passed to `pipe_with_schema`, and the later steps come from the second
-plan. Such a function should return the same plan each time. If it must
-run only once, collect that query with `engine="in-memory"`.
+Each collection plans the query once, including any `pipe_with_schema`
+callbacks. Polars runs the operations after the aggregation on the real
+totals.
 
 Polars also executes the whole query in these cases:
 
-- `POLARS_PANIC_ON_ERR=1` is set when the query is collected. The
-  validation check can end in a Polars error that the engine catches, and
-  this debugging switch turns every Polars error into a panic.
+- `POLARS_PANIC_ON_ERR=1` is set when the query is collected. Polars
+  handles errors directly in this debugging mode.
 - `LazyFrame.profile()`. It runs Polars' own profiler and never calls the
   engine, so the timings describe stock execution.
 - The engine cannot inspect the plan. Polars does not expose every plan
@@ -202,8 +200,8 @@ cost more than a small query saves. On the M4 Max with 16M fact rows, the
 paired speedups over stock Polars were 1.02× on first use and 4.93× after
 one warm-up on the same frames for revenue alone. With order count included
 they were 1.03× and 5.02×. These benchmarks, and the others in this guide,
-timed queries that end with the nulls-last sort by region. Other endings add
-the second planning pass and the time Polars spends on the later steps.
+timed queries that end with the nulls-last sort by region. For other
+endings, include the time Polars spends on the later steps.
 [Timings and reproduction commands](../bench/results/polars-engine/README.md)
 
 For applications that load new data for each query, a separate M4 Max

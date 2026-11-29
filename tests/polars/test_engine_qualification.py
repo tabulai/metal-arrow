@@ -21,7 +21,7 @@ LOW = -(1 << 63)
 HIGH = (1 << 63) - 1
 
 
-def sparse_frames():
+def sparse_frames(*, unique_selected_keys=False):
     def chunked(name, values, cut):
         # Each chunk has a nonzero slice offset. Key and value chunks end at
         # different rows; nullable buffers need independent offsets as well.
@@ -29,16 +29,23 @@ def sparse_frames():
                  for part in (values[:cut], values[cut:])]
         return pl.concat(parts, rechunk=False)
 
+    fact_keys = [LOW, HIGH, 1 << 44, -778, None, 41, -999, LOW, HIGH, 1 << 44, -778, None]
+    dim_keys = [LOW, 41, None, HIGH, None, -778, 1 << 44]
+    dim_regions = [-203, None, 83, 5, 84, 5, -203]
+    if unique_selected_keys:
+        # Give each repeated selected key a distinct key for the same region.
+        fact_keys[9:11] = [(1 << 44) + 1, -777]
+        dim_keys.extend(fact_keys[9:11])
+        dim_regions.extend([-203, 5])
     fact = pl.DataFrame([
-        chunked("customer_id", [LOW, HIGH, 1 << 44, -778, None, 41, -999, LOW, HIGH,
-                                1 << 44, -778, None], 5),
+        chunked("customer_id", fact_keys, 5),
         chunked("amount", [HIGH, HIGH, 1, 2, 5, 3, LOW + 1, None, LOW, 2, -4, 0], 8),
         pl.Series("label", ["unused payload"] * 12),
     ])
     dim = pl.DataFrame([
-        chunked("customer_id", [LOW, 41, None, HIGH, None, -778, 1 << 44], 2),
-        chunked("region_id", [-203, None, 83, 5, 84, 5, -203], 5),
-        pl.Series("unused", [True] * 7),
+        chunked("customer_id", dim_keys, 2),
+        chunked("region_id", dim_regions, 5),
+        pl.Series("unused", [True] * len(dim_keys)),
     ])
     return fact, dim
 
@@ -219,7 +226,7 @@ class StarQualificationTests(unittest.TestCase):
         self._check_fixture(through_engine)
 
     def _check_operations_after_the_aggregation(self, collect):
-        fact, dim = sparse_frames()
+        fact, dim = sparse_frames(unique_selected_keys=True)
         # Both cutoffs give three regions with different revenues, two of them wrapped.
         for threshold in (LOW, 0):
             groups = expected_totals(fact, dim, threshold).select("region_id", orders="rows", revenue="revenue")
@@ -376,9 +383,8 @@ class StarQualificationTests(unittest.TestCase):
                             assert_same_rows(self, query().collect(), expected, ordered)
                             ran.clear()
                             assert_same_rows(self, query().collect(engine=self.engine), expected, ordered)
-                            route = "metal" if right_unique else "polars"
+                            route = "metal" if left_unique and right_unique else "polars"
                             self.assertEqual(self.engine.last_execution["backend"], route)
-                            # Neither route shows these operations a validation witness.
                             self.assertEqual(ran, [groups.height])
                             routes.add((route, validate))
                         else:
@@ -389,9 +395,9 @@ class StarQualificationTests(unittest.TestCase):
                                 query().collect(engine=self.engine)
                             self.assertEqual(str(actual.exception), str(stock.exception))
                             self.assertEqual(ran, [])
-                        stages.assert_called_once()
+                        self.assertEqual(stages.call_count, int(left_unique))
         self.assertEqual(routes, {(route, validate) for route in ("metal", "polars")
-                                  for validate in ("m:m", "m:1", "1:m", "1:1")} - {("polars", "m:1"), ("polars", "1:1")})
+                                  for validate in ("m:m", "m:1", "1:m", "1:1")} - {("polars", "1:1")})
 
     def test_recollect_same_plan_after_mutating_source_keys_and_values(self):
         self._require_context()

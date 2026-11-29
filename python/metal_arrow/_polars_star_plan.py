@@ -26,12 +26,6 @@ class StarPlan:
     # region ascending with nulls last, or hand them to the "polars" nodes above.
     finish: str
 
-    @property
-    def signature(self):
-        """Everything that must agree when the same query is planned a second time."""
-        return (self.on, self.amount, self.region, self.threshold, self.aggregate_outputs,
-                self.group_slice, self.finish)
-
 
 def match_star(traverser, lf=None):
     """Find the star aggregation without changing the plan or retaining its traverser.
@@ -167,8 +161,8 @@ def _match(traverser, group_node, group, above, lf):
             or region in ("rows", "valid", "revenue")):
         raise UnsupportedPlan("unsupported aggregate output schema")
 
-    # The original qualified query sorts the groups by region, ascending with
-    # nulls last, and does nothing else. The engine finishes it in one pass.
+    # A bare aggregation or a direct ascending, nulls-last sort can validate
+    # repeated keys on a witness without running user expressions on it.
     if not above:
         finish = "return"
     elif len(above) == 1 and _sorts_ascending_nulls_last(traverser, above[0], region):
@@ -205,9 +199,7 @@ def _match(traverser, group_node, group, above, lf):
         if len(aggregate_outputs) == 3 or selected.scan_type[0] != "parquet" or selected.predicate is None:
             raise UnsupportedPlan("unsupported file-backed star query")
         if finish != "sort" or group_slice is not None:
-            # Files are qualified for the sorted query only. Letting Polars finish
-            # another ending takes a second planning pass, which lists the files
-            # and reads their metadata again.
+            # Only the directly sorted ending is qualified for file-backed inputs.
             raise UnsupportedPlan("expected a directly sorted Parquet star query")
     elif not isinstance(selected, ir.Filter):
         raise UnsupportedPlan("expected a filtered fact input")

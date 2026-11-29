@@ -109,6 +109,7 @@ def reference_kernel(fact, dim, *, on, amount, region, threshold):
 # first error of the process, so these queries run in a fresh interpreter.
 ERROR_MODE_QUERIES = """
 import json
+import os
 import sys
 from unittest.mock import patch
 
@@ -137,19 +138,26 @@ def outcome(collect):
     return {"rows": frame.rows(), "kernel": kernel.call_count}
 
 
+# Initialize the error strategy before the valid collections.
+probe = outcome(lambda: revenue_by_region(repeated, dim, validate="1:1").collect())
+if sys.argv[1] == "cached-panic":
+    del os.environ["POLARS_PANIC_ON_ERR"]
+
+sources = [("unique", fact)]
+if sys.argv[1] != "panic":
+    sources.append(("repeated", repeated))
 cases = []
-# Repeated left keys fail 1:1 and 1:m validation. In panic mode that panics
-# on stock Polars as well, so only the final probe below uses them.
-for left, source in [("unique", fact)] + ([("repeated", repeated)] if sys.argv[1] == "backtrace" else []):
+for left, source in sources:
     for ending, finish in endings.items():
         for validate in ("m:m", "1:m", "1:1"):
+            if sys.argv[1] == "cached-panic" and left == "repeated" and validate != "m:m":
+                continue
             query = finish(revenue_by_region(source, dim, validate=validate))
             case = {"left": left, "ending": ending, "validate": validate,
                     "groups": revenue_by_region(source, dim).collect().rows(), "stock": outcome(query.collect)}
             case["engine"] = outcome(lambda: query.collect(engine=engine))
             case["execution"] = engine.last_execution
             cases.append(case)
-probe = outcome(lambda: revenue_by_region(repeated, dim, validate="1:1").collect())
 print(json.dumps({"cases": cases, "probe": probe}))
 """
 
@@ -398,7 +406,6 @@ class PolarsEngineTests(unittest.TestCase):
                 kernel.assert_called_once()
                 self.assertEqual(self.engine.last_execution["backend"], "metal")
                 assert_frame_equal(actual, groups, check_exact=True)
-                # The join validation pass stops before this function could see a witness row.
                 self.assertEqual(len(seen), 1)
                 assert_frame_equal(seen[0].sort("region_id"), groups, check_exact=True)
 
@@ -418,10 +425,24 @@ class PolarsEngineTests(unittest.TestCase):
                 with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
                     with self.assertRaises(pl.exceptions.ComputeError) as actual:
                         query.collect(engine=self.engine)
-                kernel.assert_called_once()
+                kernel.assert_not_called()
                 self.assertEqual(str(actual.exception), str(expected.exception))
                 self.assertIsNone(self.engine.last_execution)
                 self.assertEqual(ran, [])
+
+    def test_duplicate_after_the_fact_prefix_still_validates(self):
+        keys = [*range(5000), 4999]
+        fact = pl.DataFrame({"customer_id": keys, "amount": [1] * len(keys)})
+        for nulls_last in (True, False):
+            with self.subTest(nulls_last=nulls_last):
+                query = revenue_by_region(fact, self.dim, validate="1:1").sort("region_id", nulls_last=nulls_last)
+                with self.assertRaises(pl.exceptions.ComputeError) as stock:
+                    query.collect()
+                with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+                    with self.assertRaises(pl.exceptions.ComputeError) as actual:
+                        query.collect(engine=self.engine)
+                self.assertEqual(str(actual.exception), str(stock.exception))
+                self.assertEqual(kernel.call_count, int(nulls_last))
 
     def test_native_rejection_leaves_later_operations_to_one_polars_run(self):
         ran = []
@@ -448,7 +469,6 @@ class PolarsEngineTests(unittest.TestCase):
         def fail(frame):
             raise ValueError(f"cannot use {frame.height} regions")
 
-        # The validation witness forms a single group. Index 2 exists only in the real result.
         third = revenue_by_region(self.fact, self.dim).select(pl.col("revenue").sort().gather(2))
         with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
             assert_frame_equal(third.collect(engine=self.engine), third.collect(), check_exact=True)
@@ -467,7 +487,7 @@ class PolarsEngineTests(unittest.TestCase):
                 self.assertEqual(str(actual.exception), str(expected.exception))
                 self.assertIsNone(self.engine.last_execution)
 
-    def test_second_planning_pass_repeats_only_plan_time_callbacks(self):
+    def test_plan_time_and_execution_callbacks_each_run_once(self):
         planned, executed = [], []
 
         def record_schema(frame, schema):
@@ -485,32 +505,72 @@ class PolarsEngineTests(unittest.TestCase):
             actual = query.collect(engine=self.engine)
         kernel.assert_called_once()
         assert_frame_equal(actual, expected, check_exact=True)
-        # Polars plans this query once to validate the join and once to finish it.
-        # It executes the operations after the aggregation a single time.
-        self.assertEqual(planned, [expected.schema, expected.schema])
+        self.assertEqual(planned, [expected.schema])
         self.assertEqual(executed, [expected.height])
 
-    def test_query_that_plans_differently_the_second_time_runs_on_polars(self):
+    def test_each_collection_uses_its_own_plan_shape(self):
         calls = []
 
         def unstable(frame, schema):
             calls.append(schema)
             return frame if len(calls) == 1 else frame.filter(pl.col("customer_id") != 3)
 
-        def build():
-            return (self.fact.lazy().pipe_with_schema(unstable).filter(pl.col("amount") > 0)
-                    .join(self.dim.lazy(), on="customer_id", how="left").group_by("region_id")
-                    .agg(pl.len().alias("orders"), pl.col("amount").sum().alias("revenue")).sort("region_id"))
-
-        calls.append(None)  # Stock plans once; give it the query the second pass will see.
-        expected = build().collect()
-        calls.clear()
+        changed = self.fact.filter(pl.col("customer_id") != 3)
+        expected = [revenue_by_region(fact, self.dim).sort("region_id").collect()
+                    for fact in (self.fact, changed)]
+        query = revenue_by_region(self.fact.lazy().pipe_with_schema(unstable), self.dim).sort("region_id")
         with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
-            actual = build().collect(engine=self.engine)
+            assert_frame_equal(query.collect(engine=self.engine), expected[0], check_exact=True)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.engine.last_execution["backend"], "metal")
+            assert_frame_equal(query.collect(engine=self.engine), expected[1], check_exact=True)
         kernel.assert_called_once()
         self.assertEqual(len(calls), 2)
-        assert_frame_equal(actual, expected, check_exact=True)
         self.assertEqual(self.engine.last_execution["backend"], "polars")
+
+    def test_each_collection_uses_the_fact_rows_from_its_own_plan(self):
+        facts = self.fact, self.fact.with_columns(pl.col("amount") * 10)
+        plans = [revenue_by_region(fact, self.dim) for fact in facts]
+        planned = []
+
+        def choose_plan(_frame, _schema):
+            plan = plans[len(planned)]
+            planned.append(plan)
+            return plan
+
+        query = plans[0].pipe_with_schema(choose_plan).sort("region_id")
+        with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+            for count, plan in enumerate(plans, 1):
+                assert_frame_equal(query.collect(engine=self.engine), plan.sort("region_id").collect(),
+                                   check_exact=True)
+                self.assertEqual(len(planned), count)
+                self.assertEqual(self.engine.last_execution["backend"], "metal")
+        self.assertEqual(kernel.call_count, 2)
+
+    def test_each_collection_checks_the_join_validation_of_its_own_plan(self):
+        fact = pl.concat([self.fact, pl.DataFrame({"customer_id": [2], "amount": [9]})])
+        permissive = revenue_by_region(fact, self.dim, validate="m:m")
+        strict = revenue_by_region(fact, self.dim, validate="1:1")
+        planned = []
+
+        def choose_plan(_frame, _schema):
+            plan = (permissive, strict)[len(planned)]
+            planned.append(plan)
+            return plan
+
+        query = permissive.pipe_with_schema(choose_plan).sort("region_id")
+        with self.assertRaises(pl.exceptions.ComputeError) as stock:
+            strict.sort("region_id").collect()
+        with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+            actual = query.collect(engine=self.engine)
+            assert_frame_equal(actual, permissive.sort("region_id").collect(), check_exact=True)
+            self.assertEqual(len(planned), 1)
+            self.assertEqual(self.engine.last_execution["backend"], "polars")
+            with self.assertRaises(pl.exceptions.ComputeError) as error:
+                query.collect(engine=self.engine)
+        kernel.assert_not_called()
+        self.assertEqual(len(planned), 2)
+        self.assertEqual(str(error.exception), str(stock.exception))
 
     def test_sinks_and_aggregates_combined_with_other_frames_stay_on_polars(self):
         groups = revenue_by_region(self.fact, self.dim)
@@ -635,9 +695,6 @@ class PolarsEngineTests(unittest.TestCase):
         self.assertLessEqual(set(actual), set(map(tuple, case["groups"])))
 
     def test_panic_on_error_from_process_start_never_panics_a_claimed_query(self):
-        # Single-pass endings (the bare aggregation, a limit without a sort and
-        # the ascending sort) run the join validation check too. Their left
-        # keys are unique, so stock Polars succeeds for every validate= value.
         report = self._collect_in_error_mode("POLARS_PANIC_ON_ERR", "panic")
         self.assertEqual(report["probe"]["error"], "PanicException", "Polars did not run in panic mode")
         self.assertEqual(len(report["cases"]), 12)
@@ -650,6 +707,16 @@ class PolarsEngineTests(unittest.TestCase):
                 self.assertEqual(case["execution"]["backend"], "polars")
                 self.assertIn("POLARS_PANIC_ON_ERR", case["execution"]["reason"])
 
+    def test_unsetting_panic_on_error_after_the_first_error_keeps_valid_queries_safe(self):
+        report = self._collect_in_error_mode("POLARS_PANIC_ON_ERR", "cached-panic")
+        self.assertEqual(report["probe"]["error"], "PanicException", "Polars did not run in panic mode")
+        self.assertEqual(len(report["cases"]), 16)
+        for case in report["cases"]:
+            with self.subTest(left=case["left"], ending=case["ending"], validate=case["validate"]):
+                self.assertIn("rows", case["stock"], case["stock"])
+                self.assertIn("rows", case["engine"], case["engine"])
+                self._assert_same_groups(case, case["engine"]["rows"], case["stock"]["rows"])
+
     def test_backtraces_in_error_messages_keep_validated_queries_on_metal(self):
         report = self._collect_in_error_mode("POLARS_BACKTRACE_IN_ERR", "backtrace")
         self.assertTrue(report["probe"]["backtrace"], "Polars did not add backtraces")
@@ -657,7 +724,8 @@ class PolarsEngineTests(unittest.TestCase):
         for case in report["cases"]:
             with self.subTest(left=case["left"], ending=case["ending"], validate=case["validate"]):
                 stock, engine = case["stock"], case["engine"]
-                self.assertEqual(engine["kernel"], 1)
+                accelerates = case["left"] == "unique" or case["ending"] != "descending"
+                self.assertEqual(engine["kernel"], int(accelerates))
                 if case["left"] == "repeated" and case["validate"] != "m:m":
                     # Backtraces differ between the two runs; the error does not.
                     self.assertEqual(stock["error"], "ComputeError")
@@ -666,7 +734,7 @@ class PolarsEngineTests(unittest.TestCase):
                     continue
                 self.assertIn("rows", engine, engine)
                 self._assert_same_groups(case, engine["rows"], stock["rows"])
-                self.assertEqual(case["execution"]["backend"], "metal")
+                self.assertEqual(case["execution"]["backend"], "metal" if accelerates else "polars")
 
     def test_unexpected_errors_while_matching_fall_back_to_polars(self):
         from metal_arrow import _polars_star_plan as star_plan
@@ -701,10 +769,7 @@ class PolarsEngineTests(unittest.TestCase):
         assert_frame_equal(actual, query.collect(), check_exact=True)
         self.assertEqual(self.engine.last_execution["backend"], "metal")
 
-    def test_plan_time_callbacks_above_the_aggregation_follow_the_second_plan(self):
-        # Queries that Polars finishes are planned twice, and the steps after
-        # the aggregation come from the second plan. A callback that returns a
-        # different plan each time therefore gives the second plan's result.
+    def test_plan_time_callbacks_above_the_aggregation_follow_each_plan(self):
         def sampler():
             cutoffs, seen = iter([0, 1000]), []
 
@@ -721,12 +786,15 @@ class PolarsEngineTests(unittest.TestCase):
 
         keep_large, seen = sampler()
         with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
-            actual = groups.pipe_with_schema(keep_large).sort("region_id").collect(engine=self.engine)
-        kernel.assert_called_once()
-        self.assertEqual(self.engine.last_execution["backend"], "metal")
-        self.assertEqual(seen, [0, 1000])
-        assert_frame_equal(actual, groups.filter(pl.col("revenue") > 1000).sort("region_id").collect(),
-                           check_exact=True)
+            query = groups.pipe_with_schema(keep_large).sort("region_id")
+            assert_frame_equal(query.collect(engine=self.engine), stock, check_exact=True)
+            self.assertEqual(seen, [0])
+            self.assertEqual(self.engine.last_execution["backend"], "metal")
+            expected = groups.filter(pl.col("revenue") > 1000).sort("region_id").collect()
+            assert_frame_equal(query.collect(engine=self.engine), expected, check_exact=True)
+            self.assertEqual(seen, [0, 1000])
+            self.assertEqual(self.engine.last_execution["backend"], "metal")
+        self.assertEqual(kernel.call_count, 2)
 
         # A callback that leaves the aggregation as the end of the query plans once.
         calls = []
