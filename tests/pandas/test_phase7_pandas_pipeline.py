@@ -45,7 +45,9 @@ class Phase7PandasZeroHackAndPipelineTests(unittest.TestCase):
         mp.enable(min_rows=0, strict=True)
         st = mp.status()
         self.assertTrue(st["installed"])
-        self.assertEqual(set(st["operations"]), {"argsort", "filter", "lexsort", "take"})
+        # ADR 0011 adds the same two sorts for NumPy-backed columns.
+        self.assertEqual(set(st["operations"]),
+                         {"argsort", "filter", "lexsort", "take", "numpy_argsort", "numpy_lexsort"})
         self.assertNotIn("relational_hooks", st)
 
         # Private relational and BlockManager internals MUST remain 100% untouched.

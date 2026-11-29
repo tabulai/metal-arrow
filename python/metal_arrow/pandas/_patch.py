@@ -1,4 +1,7 @@
-"""Patches pandas' Arrow-backed arrays so supported row operations run natively.
+"""Patches pandas so supported row operations run natively.
+
+Selections run natively on Arrow-backed arrays. Sorting also runs natively on
+pandas' default NumPy-backed integer, float, Boolean and datetime-like columns.
 
 Patched entry points (pandas 2.2+ and 3.x):
 
@@ -9,12 +12,39 @@ Patched entry points (pandas 2.2+ and 3.x):
   boolean filtering.
 - ``ArrowExtensionArray.argsort``: Series and single-key DataFrame sorting.
 - ``pandas.core.sorting.lexsort_indexer`` (and the name bound in
-  ``pandas.core.frame``): multi-key DataFrame sorting.
+  ``pandas.core.frame``): multi-key DataFrame sorting, for Arrow-backed and
+  NumPy-backed keys.
+- ``pandas.core.sorting.nargsort`` (and the names pandas modules bound from
+  it): single-key sorting of NumPy-backed, masked and datetime-like values.
+  The native sort is stable, so rows with equal keys keep their original
+  order for every ``kind``.
+
+Accelerator mode (``install()``) adds hooks on private pandas internals, on
+tested pandas versions only (ADR 0012):
+
+- ``pandas.core.array_algos.take._take_nd_ndarray``: the gather behind
+  ``take``, ``iloc``, Boolean filtering, reindexing and the reordering after a
+  sort or merge, for NumPy-backed arrays. Large gathers run pandas' own kernel
+  on tiles of the block, one per thread.
+- ``pandas.core.reshape.merge.get_join_indexers``: the key matching of
+  ``merge`` on one integer or datetime column whose right values are unique,
+  through the native lookup. pandas does not call it for a left join on the
+  right frame's index, which ``DataFrame.join`` does by default, or for a join
+  of two indexes.
+- ``pandas.core.algorithms.factorize``: the group codes of a sorted
+  ``groupby``, for integer keys in a narrow range, by counting in several
+  threads instead of hashing and sorting.
 
 Every patch checks its preconditions and otherwise calls the saved original,
 so unsupported dtypes, options and small inputs keep PyArrow's exact behaviour.
+The originals stay saved after ``uninstall()``, so a patched function that
+code bound to a name while it was installed still runs pandas' original.
 """
+import itertools
+import os
+import sys
 import threading
+import time
 
 import numpy as np
 import pyarrow as pa
@@ -24,7 +54,8 @@ from .. import _ffi, _residency
 from .._context import NativeError, get_context
 from . import _routing as r
 
-_originals = {}
+_originals = {}  # name -> pandas' function, kept after uninstall() for names bound while installed
+_installed = set()  # names whose patch is in place
 _install_lock = threading.Lock()
 
 
@@ -80,11 +111,29 @@ def _gate(op, rows, pa_type, type_check):
     return None
 
 
+class _Declined(Exception):
+    """Raised inside a native route when pandas must run the call after all."""
+
+
+class _PoolClosed(_Declined):
+    """The thread pool takes no more work: the interpreter is shutting down."""
+
+    def __init__(self):
+        super().__init__("thread pool shut down")
+
+
 def _run(op, native, fallback):
-    """Run native(); on a native error fall back unless strict."""
+    """Run native(); on a native error fall back unless strict.
+
+    native() raises _Declined when it finds that pandas must run the call,
+    for example when the interpreter is shutting down and the thread pool
+    takes no more work. That falls back in strict mode as well."""
+    started = time.perf_counter()
     try:
         with r.bypass():
             result = native()
+    except _Declined as declined:
+        return _fallback(op, str(declined), fallback)
     except (NativeError, OSError) as error:
         if (isinstance(error, NativeError) and error.status == _ffi.EINVAL
                 and str(error).endswith(": Arrow null count disagrees with bitmap")):
@@ -95,15 +144,18 @@ def _run(op, native, fallback):
                 return _fallback(op, "changed Arrow validity bitmap", fallback)
         if r.config.strict:
             raise
-        r.record(op, "fallback", f"native error: {error}")
-        return fallback()
-    r.record(op, "native")
+        return _fallback(op, f"native error: {error}", fallback)
+    r.record(op, "native", seconds=time.perf_counter() - started)
     return result
 
 
 def _fallback(op, reason, original):
-    r.record(op, "fallback", reason)
-    return original()
+    """Run pandas' original, counted and timed as a call that stayed on pandas."""
+    started = time.perf_counter()
+    try:
+        return original()
+    finally:
+        r.record(op, "fallback", reason, seconds=time.perf_counter() - started)
 
 
 def _export(context, handle, pa_type):
@@ -240,11 +292,64 @@ def _mixed_zero_signs(column):
     return bool(signs.any()) and not bool(signs.all())
 
 
-def _arrow_key(k):
+def _numpy_sort_key(values, mask=None):
+    """A 1-D NumPy sort key as an Arrow array whose nulls are pandas' missing rows.
+
+    Returns (array, None), or (None, reason) when pandas must sort it. `mask`
+    marks the missing rows of a masked or datetime-like array, as pandas passes
+    it to nargsort. In a plain float array NaN is missing, as it is for pandas.
+    """
+    dtype = values.dtype
+    if values.ndim != 1 or not dtype.isnative:
+        return None, f"type {dtype}"
+    if dtype.kind in "mM":
+        if mask is None:
+            mask = np.isnat(values)
+        values = values.view("i8")
+    elif dtype.type in (np.float32, np.float64):
+        nan = np.isnan(values)
+        if mask is None:
+            mask = nan
+        elif nan.any() and not mask[nan].all():
+            # Beside a mask, NaN is a value that NumPy orders after the numbers.
+            return None, "float key with NaN beside a mask"
+    elif dtype.kind not in "iub":
+        return None, f"type {dtype}"
+    if mask is not None and not mask.any():
+        mask = None
+    return pa.chunked_array([pa.array(values, mask=mask)]), None
+
+
+def _key_values(k):
+    """What holds a lexsort key: (Arrow column, True), (NumPy array, False) or (None, reason)."""
     from pandas.core.arrays.arrow.array import ArrowExtensionArray
     from pandas.core.construction import extract_array
-    values = extract_array(k, extract_numpy=False)
-    return values._pa_array if isinstance(values, ArrowExtensionArray) else None
+    values = extract_array(k, extract_numpy=True)
+    if isinstance(values, ArrowExtensionArray):
+        return values._pa_array, True
+    if isinstance(values, np.ndarray):
+        return values, False
+    # DatetimeArray and TimedeltaArray keep their instants in _ndarray.
+    backing = getattr(values, "_ndarray", None)
+    if isinstance(backing, np.ndarray) and backing.dtype.kind in "mM":
+        return backing, False
+    return None, f"type {getattr(values, 'dtype', type(values).__name__)}"
+
+
+_KEY_SAMPLE = 1024
+
+
+def _many_distinct(values):
+    """True when nearly every value in a strided sample of a NumPy key is distinct.
+
+    pandas sorts several keys through per-key categories. That is fast while
+    every key has few distinct values, where it beats the native sort below a
+    few million rows, and many times slower once one key has tens of thousands.
+    1,000 distinct values among 1,024 sampled correspond to about 20,000 in the
+    whole key.
+    """
+    sample = values[::max(len(values) // _KEY_SAMPLE, 1)][:_KEY_SAMPLE]
+    return len(np.unique(sample)) * 128 >= len(sample) * 125
 
 
 def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_given=False):
@@ -252,23 +357,38 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
                                              codes_given=codes_given)
     if key is not None or codes_given or na_position not in ("first", "last") or not keys:
         return original()
-    columns = [_arrow_key(k) for k in keys]
-    if any(column is None for column in columns):
-        return _fallback("lexsort", "non-Arrow key", original)
-    rows = len(columns[0])
-    if any(len(column) != rows for column in columns):
-        return original()
-    for column in columns:
-        reason = _gate("lexsort", rows, column.type, _sortable)
-        if reason:
-            return _fallback("lexsort", reason, original)
-        # pandas orders keys through Categorical codes; keep NaN and the
-        # signed-zero pair (which makes pandas raise) on its path.
-        if pa.types.is_floating(column.type):
+    held = [_key_values(k) for k in keys]
+    from_arrow = [source is True for _, source in held]
+    op = "lexsort" if all(from_arrow) else "numpy_lexsort"
+    rows = next((len(values) for values, _ in held if values is not None), 0)
+    reason = r.fallback_reason(op, rows)
+    if reason:
+        return _fallback(op, reason, original)
+    # A zero threshold asks for every supported sort to run natively.
+    if op == "numpy_lexsort" and r.config.min_rows[op] > 0 and not any(
+            _many_distinct(values) for (values, _), arrow_backed in zip(held, from_arrow)
+            if values is not None and not arrow_backed):
+        return _fallback(op, "few distinct key values", original)
+    columns = []
+    for (values, source), arrow_backed in zip(held, from_arrow):
+        if values is None:
+            return _fallback(op, source, original)
+        if len(values) != rows:
+            return original()
+        column, reason = (values, None) if arrow_backed else _numpy_sort_key(values)
+        if column is None:
+            return _fallback(op, reason, original)
+        if not _sortable(column.type):
+            return _fallback(op, f"type {column.type}", original)
+        # pandas orders keys through Categorical codes. For Arrow-backed floats
+        # keep NaN and the signed-zero pair (which makes pandas raise) on its
+        # path. In a NumPy-backed key NaN is missing and the zeros are equal.
+        if arrow_backed and pa.types.is_floating(column.type):
             if pc.any(pc.is_nan(column)).as_py():
-                return _fallback("lexsort", "float key with NaN", original)
+                return _fallback(op, "float key with NaN", original)
             if _mixed_zero_signs(column):
-                return _fallback("lexsort", "float key with -0.0 and +0.0", original)
+                return _fallback(op, "float key with -0.0 and +0.0", original)
+        columns.append(column)
     if isinstance(orders, bool):
         ascending = [orders] * len(columns)
     elif orders is None:
@@ -283,8 +403,11 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
         with _borrow(context):
             handles = []
             try:
-                for column in columns:
-                    handles.append(_residency.acquire(context, column)[0])
+                for column, arrow_backed in zip(columns, from_arrow):
+                    # Only pandas' own Arrow arrays outlive the call, so only
+                    # they are worth keeping resident.
+                    handles.append((_residency.acquire(context, column) if arrow_backed
+                                    else context.import_chunked(column))[0])
                 table = context.table_create(handles, rows)
             finally:
                 for handle in handles:
@@ -296,14 +419,482 @@ def _lexsort_indexer(keys, orders=None, na_position="last", key=None, codes_give
                 context.release("table", table)
             return _positions(context, context.wrap_column(column))
 
-    return _run("lexsort", native, original)
+    return _run(op, native, original)
+
+
+_SORT_KINDS = (None, "quicksort", "mergesort", "heapsort", "stable")
+
+
+def _nargsort(items, kind="quicksort", ascending=True, na_position="last", key=None, mask=None):
+    original = lambda: _originals["nargsort"](items, kind=kind, ascending=ascending, na_position=na_position,
+                                              key=key, mask=mask)
+    from pandas.core.dtypes.generic import ABCMultiIndex, ABCRangeIndex
+    if isinstance(items, (ABCRangeIndex, ABCMultiIndex)):
+        return original()
+    values = items if isinstance(items, np.ndarray) else getattr(items, "_values", None)
+    # Extension arrays reach their own argsort, which comes back here with the
+    # NumPy values and a mask for masked and datetime-like arrays.
+    if (key is not None or not isinstance(values, np.ndarray) or values.ndim != 1 or len(values) == 0
+            or na_position not in ("first", "last") or kind not in _SORT_KINDS
+            or not isinstance(ascending, (bool, np.bool_))
+            or (mask is not None and (not isinstance(mask, np.ndarray) or mask.shape != values.shape
+                                      or mask.dtype != np.bool_))):
+        return original()
+    reason = r.fallback_reason("numpy_argsort", len(values))
+    if reason:
+        return _fallback("numpy_argsort", reason, original)
+    column, reason = _numpy_sort_key(values, mask)
+    if column is None:
+        return _fallback("numpy_argsort", reason, original)
+
+    def native():
+        context = get_context()
+        with _borrow(context):
+            handle = None
+            try:
+                handle, _ = context.import_chunked(column)
+                positions = context.chunked_sort_indices(handle, bool(ascending), na_position == "first",
+                                                         _execution(context))
+            finally:
+                context.release("chunked", handle)
+            return _positions(context, context.wrap_column(positions))
+
+    return _run("numpy_argsort", native, original)
+
+
+# -- accelerator mode: gathers on NumPy-backed arrays (ADR 0012) -------------------
+_TESTED_PANDAS = ("3.0.",)  # releases the private hooks below were verified against
+_GATHER_KERNELS = {1: "i1", 2: "i2", 4: "i4", 8: "i8"}
+# Least work, in gathered elements, worth a thread of its own. Waking a
+# thread and handing it a tile has a fixed cost, and the threads contend for
+# the pages of the new result. On the M1 Ultra, tiles of 65,536 elements made
+# 600,000-element gathers from wide frames slower than pandas' single call,
+# and tiles of 262,144 gained less on tall frames than 131,072 did.
+_GATHER_TASK = 1 << 17
+# Fewest positions in a tile of a block with several columns before the block
+# is split by columns as well: a thread walks its columns with its positions
+# in cache.
+_GATHER_SPAN = 1 << 12
+# A Fortran-ordered block gathers each position as one contiguous row of its
+# transpose, which pandas copies at memory speed when the row is wide. A
+# position counts as at most this many elements of work, so that short,
+# very wide blocks (64 rows of 10,000 columns) stay on pandas' single call.
+_ROW_WEIGHT = 1 << 10
+# A fill that changes the dtype runs pandas' one-dimensional kernel once per
+# column of a tile, and the threads take turns at the interpreter lock between
+# calls. Short calls made such fills up to four times slower than pandas'
+# single call on the M1 Ultra. A block of several columns therefore needs this
+# many positions, and its tiles span at least _FILL_SPAN of them.
+_FILL_ROWS = 1 << 15
+_FILL_SPAN = 1 << 16
+_gather_pool = None
+_take_kernel = None  # pandas' kernel lookup, pandas.core.array_algos.take._get_take_nd_function
+_kernels_1d = frozenset()  # (source dtype, result dtype) pairs pandas gathers with a 1-D kernel of its own
+
+
+def _gather_workers():
+    # Gathers are bound by memory, and efficiency cores slow them down.
+    return max(1, min(16, (os.cpu_count() or 1) * 3 // 4))
+
+
+def _pool():
+    global _gather_pool
+    if _gather_pool is None:
+        with _install_lock:
+            if _gather_pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+                _gather_pool = ThreadPoolExecutor(_gather_workers(), thread_name_prefix="metal-arrow-gather")
+    return _gather_pool
+
+
+def _forget_pool():
+    global _gather_pool
+    _gather_pool = None  # its threads do not exist in a forked child
+
+
+def _after_fork_in_child():
+    global _install_lock
+    _forget_pool()
+    # Another thread may have held the lock when the process forked.
+    _install_lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+# Fewest rows worth handing to another thread in the merge and group-key
+# passes. Below it the hand-off costs more than the thread saves.
+_THREAD_ROWS = 1 << 17
+
+
+def _split(count, least=1):
+    """`count` items as consecutive spans, one per thread, each at least `least` long."""
+    step = max(-(-count // _gather_workers()), least)
+    return [(start, min(start + step, count)) for start in range(0, count, step)]
+
+
+def _cut(total, parts):
+    """[0, total) as `parts` consecutive ranges of nearly equal length."""
+    return [(total * part // parts, total * (part + 1) // parts) for part in range(parts)]
+
+
+def _spread(work, items):
+    """[work(item) for item in items], shared by the calling thread and the pool's threads.
+
+    Every thread takes the next item until none is left, the calling thread
+    included, and the calling thread then waits only for items that another
+    thread has started. On a busy machine, where the pool's threads may start
+    late, it therefore does the work itself rather than wait for them. When
+    the pool takes no work at all, as during interpreter shutdown (atexit
+    handlers, threads still running after the main thread ended), it raises
+    _PoolClosed, so that the caller falls back to pandas.
+    """
+    items = list(items)
+    count = len(items)
+    if count <= 1:
+        return [work(item) for item in items]
+    results, errors = [None] * count, []
+    claims, finished = itertools.count(), itertools.count(1)  # next() is atomic under the GIL
+    done = threading.Event()
+
+    def drain():
+        for index in claims:
+            if index >= count:
+                return
+            try:
+                results[index] = work(items[index])
+            except Exception as error:  # raised in the calling thread below
+                errors.append(error)
+            finally:
+                if next(finished) == count:
+                    done.set()
+
+    helpers = 0
+    try:
+        pool = _pool()
+        for _ in range(min(count, _gather_workers()) - 1):
+            pool.submit(drain)
+            helpers += 1
+    except RuntimeError as error:
+        if not helpers:
+            raise _PoolClosed() from error
+    drain()
+    done.wait()
+    if errors:
+        raise errors[0]
+    return results
+
+
+def _gather_tiles(count, columns, transposed, span=None):
+    """How a gather of `count` positions from `columns` columns splits between threads.
+
+    Returns one ((first column, end column), (first position, end position))
+    tile per thread, or None when the gather is too small for two threads.
+    A block with several columns in C order is split into spans of positions
+    while they stay long, then into bands of columns as well. A wide, short
+    block is therefore split by columns, and each thread makes one call of
+    pandas' kernel whatever the block's width. One-dimensional arrays and
+    Fortran-ordered blocks are split into spans of positions. `span` is the
+    fewest positions a span of a block with several columns gets
+    (_GATHER_SPAN by default).
+    """
+    work = count * (min(columns, _ROW_WEIGHT) if transposed else columns)
+    tasks = min(_gather_workers(), work // _GATHER_TASK)
+    if transposed or columns == 1:
+        spans, bands = min(tasks, count), 1
+    else:
+        spans = max(min(tasks, count // (span or _GATHER_SPAN)), 1)
+        bands = max(min(columns, tasks // spans), 1)
+    if spans * bands < 2:
+        return None
+    return [(band, span) for band in _cut(columns, bands) for span in _cut(count, spans)]
+
+
+def _any_negative(indexer):
+    """True when the positions hold -1, which asks pandas to fill a missing row."""
+    if len(indexer) < 2 * _THREAD_ROWS:
+        return bool(indexer.min() < 0)
+    return min(_spread(lambda span: int(indexer[span[0]:span[1]].min()), _split(len(indexer), _THREAD_ROWS))) < 0
+
+
+def _take_nd_ndarray(arr, indexer, axis, fill_value, allow_fill):
+    """pandas' gather for NumPy arrays, run on tiles of the block in several threads.
+
+    Each thread runs pandas' own kernel once for its tile, a span of the
+    positions in a band of the block's columns, and the kernel writes straight
+    into the result. Without missing positions the kernel copies same-width
+    integers. With missing positions (-1) it fills them as pandas does: with
+    pandas' kernel for the source dtype when the fill keeps the dtype, and with
+    its one-dimensional kernel row by row when the fill changes it (NaN for
+    integers), because its two-dimensional kernels hold the interpreter lock
+    then. Gathers too small to split and fills that pandas runs another way
+    stay on pandas' single call.
+    """
+    original = _originals["numpy_take"]
+    config = r.config
+    if (indexer is None or "numpy_take" not in _installed or not r.routing()
+            or "numpy_take" not in config.operations
+            or type(arr) is not np.ndarray or arr.ndim not in (1, 2) or axis != arr.ndim - 1
+            or type(indexer) is not np.ndarray or indexer.dtype != np.intp or indexer.ndim != 1):
+        return original(arr, indexer, axis, fill_value, allow_fill)
+    count, columns = len(indexer), (arr.shape[0] if arr.ndim == 2 else 1)
+    dtype = arr.dtype
+    if (count * columns < config.min_rows["numpy_take"] or count == 0 or dtype.kind not in "biufcmM"
+            or dtype.itemsize not in _GATHER_KERNELS or not dtype.isnative):
+        return original(arr, indexer, axis, fill_value, allow_fill)
+    call = lambda: original(arr, indexer, axis, fill_value, allow_fill)
+    # pandas gathers a Fortran-ordered block through its transpose and returns the transpose.
+    transposed = columns > 1 and arr.flags.f_contiguous
+    # The fill is decided first: when pandas must run the call, deciding that
+    # costs less than splitting the work.
+    out_dtype, fill, missing = dtype, 0, False
+    if allow_fill:
+        try:
+            missing = _any_negative(indexer)
+        except _PoolClosed as closed:
+            return _fallback("numpy_take", str(closed), call)
+        if missing:
+            from pandas.core.dtypes.cast import maybe_promote
+            out_dtype, fill = maybe_promote(dtype, fill_value)
+            if out_dtype.hasobject:
+                return _fallback("numpy_take", "missing positions fill to object", call)
+            if out_dtype != dtype and (transposed or (columns > 1 and count < _FILL_ROWS)
+                                       or (dtype.name, out_dtype.name) not in _kernels_1d):
+                return _fallback("numpy_take", f"missing positions turn {dtype.name} into {out_dtype.name}", call)
+    promote = out_dtype != dtype
+    tiles = _gather_tiles(count, columns, transposed, _FILL_SPAN if promote else None)
+    if tiles is None:
+        return _fallback("numpy_take", "too small to split between threads", call)
+
+    def gather():
+        # Without missing positions the kernel copies same-width integers.
+        values = arr if missing else arr.view(_GATHER_KERNELS[dtype.itemsize])
+        if transposed:
+            out = np.empty((count, columns), dtype=out_dtype)
+            values = values.T
+        else:
+            out = np.empty((columns, count) if arr.ndim == 2 else count, dtype=out_dtype)
+        target = out.view(values.dtype) if out_dtype == dtype else out
+        one = _take_kernel(1, values.dtype, target.dtype)
+        two = _take_kernel(2, values.dtype, target.dtype, axis=0 if transposed else 1)
+
+        def work(tile):
+            (first, end), (start, stop) = tile
+            positions = indexer[start:stop]
+            if transposed:
+                two(values, positions, target[start:stop], fill)
+            elif arr.ndim == 1:
+                one(values, positions, target[start:stop], fill)
+            elif end - first == 1 or promote:
+                for row in range(first, end):
+                    one(values[row], positions, target[row, start:stop], fill)
+            else:
+                two(values[first:end], positions, target[first:end, start:stop], fill)
+
+        _spread(work, tiles)
+        return out.T if transposed else out
+
+    return _run("numpy_take", gather, call)
+
+
+# -- accelerator mode: merge key matching (ADR 0012) --------------------------------
+def _join_key(values):
+    """A merge key as int64 values, or None when pandas must match it."""
+    from pandas.core.construction import extract_array
+    values = extract_array(values, extract_numpy=True)
+    if type(values) is not np.ndarray:
+        # DatetimeArray and TimedeltaArray keep their instants in _ndarray.
+        values = getattr(values, "_ndarray", None)
+        if type(values) is not np.ndarray or values.dtype.kind not in "mM":
+            return None
+    dtype = values.dtype
+    if values.ndim != 1 or not dtype.isnative:
+        return None
+    if dtype.kind in "mM":
+        return values.view("i8")
+    if dtype.kind == "i" or (dtype.kind == "u" and dtype.itemsize < 8):
+        return values if dtype == np.int64 else values.astype(np.int64)
+    return None
+
+
+def _same_sorted_keys(left, right):
+    """True when both sides probably hold the same increasing keys.
+
+    pandas recognizes such keys and joins them without matching anything. A
+    strided sample decides here. When it is wrong pandas still joins the keys,
+    only more slowly than the native lookup would.
+    """
+    if len(left) != len(right):
+        return False
+    step = max(len(left) // _KEY_SAMPLE, 1)
+    ours, theirs = left[::step], right[::step]
+    return bool(left[-1] == right[-1] and np.array_equal(ours, theirs) and (ours[1:] > ours[:-1]).all())
+
+
+def _matched_rows(found):
+    """(left positions, right positions) of the rows whose key was found, or None when all were.
+
+    `found` holds, for every left row, its position on the right or -1.
+    """
+    spans = _split(len(found), _THREAD_ROWS)
+    if min(_spread(lambda span: int(found[span[0]:span[1]].min()), spans)) >= 0:
+        return None
+    kept = _spread(lambda span: np.flatnonzero(found[span[0]:span[1]] >= 0), spans)
+    firsts = [sum(len(piece) for piece in kept[:index]) for index in range(len(kept) + 1)]
+    left, right = np.empty(firsts[-1], dtype=np.intp), np.empty(firsts[-1], dtype=np.intp)
+
+    def fill(index):
+        (start, stop), piece = spans[index], kept[index]
+        np.add(piece, start, out=left[firsts[index]:firsts[index + 1]])
+        right[firsts[index]:firsts[index + 1]] = found[start:stop][piece]
+
+    _spread(fill, range(len(spans)))
+    return left, right
+
+
+def _get_join_indexers(left_keys, right_keys, sort=False, how="inner"):
+    """pandas' join positions for one integer or datetime key whose right values are unique.
+
+    The native lookup returns, for every left row in order, the position of its
+    key on the right or -1. That is pandas' left join, and its inner join once
+    the unmatched rows are dropped. Right keys that repeat go back to pandas.
+    """
+    original = lambda: _originals["numpy_join"](left_keys, right_keys, sort=sort, how=how)
+    config = r.config
+    if ("numpy_join" not in _installed or not r.routing() or "numpy_join" not in config.operations or sort
+            or how not in ("inner", "left") or len(left_keys) != 1 or len(right_keys) != 1 or r.active()):
+        return original()
+    left_rows, right_rows = len(left_keys[0]), len(right_keys[0])
+    if not left_rows or not right_rows or left_rows + right_rows < config.min_rows["numpy_join"]:
+        return original()
+    if getattr(left_keys[0], "dtype", None) != getattr(right_keys[0], "dtype", None):
+        # pandas converts keys of different types before it compares them.
+        return _fallback("numpy_join", "key types differ", original)
+    left, right = _join_key(left_keys[0]), _join_key(right_keys[0])
+    if left is None or right is None:
+        return _fallback("numpy_join", f"key type {getattr(left_keys[0], 'dtype', type(left_keys[0]).__name__)}",
+                         original)
+    if _same_sorted_keys(left, right):
+        return _fallback("numpy_join", "same sorted keys on both sides", original)
+
+    def match():
+        from pandas._libs.lib import is_range_indexer
+
+        from .. import _join
+        context = get_context()
+        try:
+            with _borrow(context):
+                found = _join._lookup(context, pa.chunked_array([pa.array(left)]),
+                                      pa.chunked_array([pa.array(right)]), _execution(context))
+        except NativeError as error:
+            if error.status == _ffi.ENOTSUP:
+                raise _Declined("right keys repeat") from None
+            raise
+        # For every left row its position on the right, or -1.
+        found = np.frombuffer(found.buffers()[1], dtype=np.intp, count=len(found), offset=found.offset * 8)
+        kept = _matched_rows(found) if how == "inner" else None
+        if kept is not None:
+            left_indexer, right_indexer = kept
+        else:
+            # pandas gets its own writable copy.
+            left_indexer, right_indexer = None, np.empty(left_rows, dtype=np.intp)
+
+            def copy(span):
+                right_indexer[span[0]:span[1]] = found[span[0]:span[1]]
+
+            _spread(copy, _split(left_rows, _THREAD_ROWS))
+        if is_range_indexer(right_indexer, right_rows):
+            right_indexer = None
+        return left_indexer, right_indexer
+
+    return _run("numpy_join", match, original)
+
+
+# -- accelerator mode: group keys (ADR 0012) -----------------------------------------
+# Rows a thread encodes at a time. The threads take turns at the interpreter
+# work around each block, so smaller blocks make them wait for one another.
+_KEY_BLOCK = 1 << 18
+_TABLE_PIECE = 1 << 18  # entries of the value table worth a thread of their own
+_INT32_MAX = np.iinfo(np.int32).max
+
+
+def _factorize(values, sort=False, use_na_sentinel=True, size_hint=None):
+    """pandas' sorted factorize for integer keys that lie in a narrow range.
+
+    A group-by turns each key into codes that index its sorted distinct values.
+    pandas hashes the key and then sorts what it found. When the values span no
+    more than twice the row count, a table with one entry per possible value
+    gives the same codes and distinct values without hashing or sorting: mark
+    the values that occur, number the marked entries in order, and look every
+    row's value up. Each pass runs in several threads.
+    """
+    original = _originals["numpy_factorize"]
+    config = r.config
+    if (not sort or type(values) is not np.ndarray or values.ndim != 1 or "numpy_factorize" not in _installed
+            or not r.routing() or "numpy_factorize" not in config.operations
+            or len(values) < max(config.min_rows["numpy_factorize"], 1)):
+        return original(values, sort=sort, use_na_sentinel=use_na_sentinel, size_hint=size_hint)
+    dtype = values.dtype
+    if not dtype.isnative or not (dtype.kind == "i" or (dtype.kind == "u" and dtype.itemsize < 8)):
+        return original(values, sort=sort, use_na_sentinel=use_na_sentinel, size_hint=size_hint)
+    call = lambda: original(values, sort=sort, use_na_sentinel=use_na_sentinel, size_hint=size_hint)
+    count = len(values)
+    spans = _split(count, _THREAD_ROWS)
+
+    def encode():
+        bounds = _spread(lambda span: (int(values[span[0]:span[1]].min()), int(values[span[0]:span[1]].max())),
+                         spans)
+        low, high = min(bound[0] for bound in bounds), max(bound[1] for bound in bounds)
+        extent = high - low + 1
+        if extent > 2 * count:
+            raise _Declined("key range too wide")
+        present = np.zeros(extent, dtype=np.bool_)
+        if low == 0 and dtype == np.intp:
+            entries = lambda start, stop: values[start:stop]
+        else:
+            entries = lambda start, stop: np.subtract(values[start:stop], low, dtype=np.intp)
+
+        def mark(span):
+            for start in range(span[0], span[1], _KEY_BLOCK):
+                at = entries(start, min(start + _KEY_BLOCK, span[1]))
+                # Reading first keeps the threads from contending for entries
+                # that are already marked. Two threads may still mark the same
+                # entry; both write True.
+                seen = present[at]
+                if not seen.all():
+                    present[at[~seen]] = True
+
+        _spread(mark, spans)
+        pieces = _split(extent, _TABLE_PIECE)
+        found = _spread(lambda piece: int(np.count_nonzero(present[piece[0]:piece[1]])), pieces)
+        firsts = [sum(found[:index]) for index in range(len(found) + 1)]
+        uniques = np.empty(firsts[-1], dtype=dtype)
+        # rank[value - low] is the code of a value that occurs.
+        rank = np.empty(extent, dtype=np.int32 if firsts[-1] <= _INT32_MAX else np.intp)
+
+        def number(index):
+            start, stop = pieces[index]
+            np.cumsum(present[start:stop], dtype=rank.dtype, out=rank[start:stop])
+            rank[start:stop] += firsts[index] - 1
+            uniques[firsts[index]:firsts[index + 1]] = np.flatnonzero(present[start:stop]) + (start + low)
+
+        _spread(number, range(len(pieces)))
+        codes = np.empty(count, dtype=np.intp)
+
+        def look_up(span):
+            for start in range(span[0], span[1], _KEY_BLOCK):
+                stop = min(start + _KEY_BLOCK, span[1])
+                codes[start:stop] = rank[entries(start, stop)]
+
+        _spread(look_up, spans)
+        return codes, uniques
+
+    return _run("numpy_factorize", encode, call)
 
 
 # -- installation ----------------------------------------------------------------
 def _signatures_compatible(array, sorting):
     """Verify the 4 kept entry points match expected pandas 2.2+/3.x signatures."""
-    import inspect
-
     signatures = (
         (array, "take", "pandas.core.arrays.arrow.array",
          "(self, indices, allow_fill=False, fill_value=None)"),
@@ -313,24 +904,35 @@ def _signatures_compatible(array, sorting):
         (sorting, "lexsort_indexer", "pandas.core.sorting",
          "(keys, orders=None, na_position='last', key=None, codes_given=False)"),
     )
-    for owner, name, module, expected in signatures:
-        original = getattr(owner, name, None)
-        if getattr(original, "__globals__", {}).get("__name__") != module:
-            return False
-        try:
-            signature = inspect.signature(original, follow_wrapped=False)
-            params = [p.replace(annotation=inspect.Parameter.empty) for p in signature.parameters.values()]
-        except (TypeError, ValueError):
-            return False
-        if str(inspect.Signature(params)) != expected:
-            return False
-    return True
+    return all(_signature_is(owner, name, module, expected) for owner, name, module, expected in signatures)
+
+
+def _signature_is(owner, name, module, expected):
+    import inspect
+
+    original = getattr(owner, name, None)
+    if getattr(original, "__globals__", {}).get("__name__") != module:
+        return False
+    try:
+        signature = inspect.signature(original, follow_wrapped=False)
+        params = [p.replace(annotation=inspect.Parameter.empty) for p in signature.parameters.values()]
+    except (TypeError, ValueError):
+        return False
+    return str(inspect.Signature(params)) == expected
+
+
+def _rebind(name, old, new):
+    """Point every loaded pandas module that imported `old` under `name` at `new`."""
+    for module_name, module in list(sys.modules.items()):
+        if (module is not None and (module_name == "pandas" or module_name.startswith("pandas."))
+                and getattr(module, name, None) is old):
+            setattr(module, name, new)
 
 
 def install():
     """Install the patches once; enable/disable only flips config.enabled."""
     with _install_lock:
-        if _originals:
+        if _installed:
             return
         import pandas.core.frame as frame
         import pandas.core.sorting as sorting
@@ -345,12 +947,62 @@ def install():
         sorting.lexsort_indexer = _lexsort_indexer
         if getattr(frame, "lexsort_indexer", None) is _originals["lexsort"]:
             frame.lexsort_indexer = _lexsort_indexer
+        _installed.update(("take", "getitem", "argsort", "lexsort"))
+        # pandas modules call nargsort through the names they imported.
+        if _signature_is(sorting, "nargsort", "pandas.core.sorting",
+                         "(items, kind='quicksort', ascending=True, na_position='last', key=None, mask=None)"):
+            _originals["nargsort"] = sorting.nargsort
+            _rebind("nargsort", sorting.nargsort, _nargsort)
+            _installed.add("nargsort")
+
+
+def install_accelerator():
+    """Install the hooks only accelerator mode uses, on a tested pandas version (ADR 0012)."""
+    global _take_kernel, _kernels_1d
+    with _install_lock:
+        if not _installed:
+            return
+        import pandas
+        if not pandas.__version__.startswith(_TESTED_PANDAS):
+            return
+        import pandas.core.array_algos.take as take
+        if ("numpy_take" not in _installed
+                and _signature_is(take, "_take_nd_ndarray", "pandas.core.array_algos.take",
+                                  "(arr, indexer, axis, fill_value, allow_fill)")
+                and _signature_is(take, "_get_take_nd_function", "pandas.core.array_algos.take",
+                                  "(ndim, arr_dtype, out_dtype, axis=0, mask_info=None)")):
+            _take_kernel = take._get_take_nd_function
+            _kernels_1d = frozenset(getattr(take, "_take_1d_dict", ()))
+            _originals["numpy_take"] = take._take_nd_ndarray
+            take._take_nd_ndarray = _take_nd_ndarray
+            _installed.add("numpy_take")
+        import pandas.core.reshape.merge as merge
+        if "numpy_join" not in _installed and _signature_is(merge, "get_join_indexers", "pandas.core.reshape.merge",
+                                                            "(left_keys, right_keys, sort=False, how='inner')"):
+            _originals["numpy_join"] = merge.get_join_indexers
+            _rebind("get_join_indexers", merge.get_join_indexers, _get_join_indexers)
+            _installed.add("numpy_join")
+        import pandas.core.algorithms as algorithms
+        if "numpy_factorize" not in _installed and _signature_is(
+                algorithms, "factorize", "pandas.core.algorithms",
+                "(values, sort=False, use_na_sentinel=True, size_hint=None)"):
+            _originals["numpy_factorize"] = algorithms.factorize
+            _rebind("factorize", algorithms.factorize, _factorize)
+            _installed.add("numpy_factorize")
+
+
+def accelerator_operations():
+    """The accelerator-mode operations whose hooks are in place."""
+    return [op for op in r.ACCELERATOR_OPERATIONS if op in _installed]
 
 
 def uninstall():
-    """Restore pandas' original methods (only call when no other thread is using pandas)."""
+    """Restore pandas' original methods (only call when no other thread is using pandas).
+
+    The originals stay saved, so a patched function that code bound to a name
+    while it was installed keeps running pandas' original."""
     with _install_lock:
-        if not _originals:
+        if not _installed:
             return
         import pandas.core.frame as frame
         import pandas.core.sorting as sorting
@@ -361,4 +1013,13 @@ def uninstall():
         sorting.lexsort_indexer = _originals["lexsort"]
         if getattr(frame, "lexsort_indexer", None) is _lexsort_indexer:
             frame.lexsort_indexer = _originals["lexsort"]
-        _originals.clear()
+        if "nargsort" in _installed:
+            _rebind("nargsort", _nargsort, _originals["nargsort"])
+        if "numpy_take" in _installed:
+            import pandas.core.array_algos.take as take
+            take._take_nd_ndarray = _originals["numpy_take"]
+        if "numpy_join" in _installed:
+            _rebind("get_join_indexers", _get_join_indexers, _originals["numpy_join"])
+        if "numpy_factorize" in _installed:
+            _rebind("factorize", _factorize, _originals["numpy_factorize"])
+        _installed.clear()

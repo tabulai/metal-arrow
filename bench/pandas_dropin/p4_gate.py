@@ -40,7 +40,9 @@ R4_SOURCE_KEYS = (*SOURCE_KEYS, 'pyproject_sha256')
 LEGACY = {'take', 'filter', 'argsort', 'lexsort'}
 OPS = set(ABLATIONS.values())
 PILOT_MIN_ROWS = {'frame_filter': 1 << 20, 'left_join': 1 << 18, 'group_sum': 1 << 18}
-LEGACY_MIN_ROWS = json.loads((ROOT / 'python/metal_arrow/pandas/thresholds.json').read_text())['Apple M4 Max']
+# The archived reports predate operations added to the thresholds file later.
+LEGACY_MIN_ROWS = {op: rows for op, rows in json.loads(
+    (ROOT / 'python/metal_arrow/pandas/thresholds.json').read_text())['Apple M4 Max'].items() if op in LEGACY}
 TARGETS = tuple(product(SPEC['timing']['hosts'], SPEC['timing']['pandas_versions']))
 LOCKS = {lock['pandas']: lock for lock in (SPEC['baseline']['reference'], SPEC['baseline']['additional_pandas_target'])}
 RUNNERS = {'pandas-p2': digest(ROOT / 'bench/pandas_dropin/p2.py'),

@@ -45,6 +45,10 @@
 //   ma_fixed_width_view        EINVAL  ENOTSUP  -        ENOTSUP   byte_width outside 1,2,4,8,16 ENOTSUP
 //                                                                  (take indices: EINVAL); a supported width
 //                                                                  the argument refuses EINVAL
+//   ma_host_view               EINVAL  ENOTSUP  -        ENOTSUP   byte_width, value_class ENOTSUP; a class
+//                                                                  the route refuses ENOTSUP
+//   ma_host_scan_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   overflow other than WRAP ENOTSUP
+//   ma_host_rank_options       EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   method ENOTSUP
 //   ma_coo_to_csr_options      EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   offset_width, position_width EINVAL
 //   ma_segment_reduce_options  EINVAL  ENOTSUP  ENOTSUP  ENOTSUP   op, value_type EINVAL (legacy enums);
 //                                                                  value_type of another width EINVAL;
@@ -726,6 +730,85 @@ void predicate_options(const Fixtures& f) {
     });
 }
 
+// Fused ingestion (ADR 0022). The count, select, filter and running-sum routes
+// have no GPU route; the rank route sorts on the GPU when that is forced.
+void host_routes(const Fixtures& f) {
+    static const int64_t payload[] = {10, 20, 30};
+    const ma_host_view key{sizeof(ma_host_view), MA_ARROW_ABI_VERSION, key_values, nullptr, 0, 3, sizeof(int32_t),
+                           MA_HOST_SIGNED, 0};
+    const ma_host_view values{sizeof(ma_host_view), MA_ARROW_ABI_VERSION, payload, nullptr, 0, 3, sizeof(int64_t),
+                              MA_HOST_SIGNED, 0};
+    const ma_predicate_options greater{sizeof(ma_predicate_options), MA_ARROW_ABI_VERSION, MA_COMPARE_GT, 0, 1, {0, 0}};
+    const auto count = [&](const ma_host_view* view, const ma_predicate_options* options, ma_execution mode) {
+        Out<uint64_t> matches;
+        const auto status = ma_host_count_where(f.ctx, view, options, mode, &matches.value);
+        if (status == MA_OK) CHECK(matches.value == 3);
+        else CHECK(matches.untouched());
+        return status;
+    };
+    {
+        using T = ma_host_view;
+        const Entry entry{"ma_host_count_where", f.ctx, true, false};
+        const auto call = [&](const T* view, ma_execution mode) { return count(view, &greater, mode); };
+        tag_probes(entry, key, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+        changed(entry, "view.reserved", MA_ENOTSUP, key, [](T& v) { v.reserved = 1; }, call);
+        changed(entry, "view.byte_width 3", MA_ENOTSUP, key, [](T& v) { v.byte_width = 3; }, call);
+        changed(entry, "view.value_class 3", MA_ENOTSUP, key, [](T& v) { v.value_class = 3; }, call);
+        changed(entry, "view.value_class FLOAT", MA_ENOTSUP, key, [](T& v) { v.value_class = MA_HOST_FLOAT; }, call);
+        changed(entry, "view.values NULL", MA_EINVAL, key, [](T& v) { v.values = nullptr; }, call);
+    }
+    predicate_option_probes({"ma_host_count_where", f.ctx, true, false},
+                            [&](const ma_predicate_options* options, ma_execution mode) {
+        return count(&key, options, mode);
+    });
+    predicate_option_probes({"ma_host_select_where", f.ctx, true, false},
+                            [&](const ma_predicate_options* options, ma_execution mode) {
+        return produce<ma_buffer*>([&](ma_buffer** out) {
+            return ma_host_select_where(f.ctx, &key, &values, &values, options, mode, out);
+        });
+    });
+    predicate_option_probes({"ma_host_filter_where", f.ctx, true, false},
+                            [&](const ma_predicate_options* options, ma_execution mode) {
+        Out<ma_buffer*> out;
+        Out<uint64_t> rows;
+        const auto status = ma_host_filter_where(f.ctx, &key, &values, 1, options, mode, &out.value, &rows.value);
+        if (status == MA_OK) {
+            CHECK(rows.value == 3);
+            release(out.value);
+        } else {
+            CHECK(out.untouched() && rows.untouched());
+        }
+        return status;
+    });
+    {
+        using T = ma_host_scan_options;
+        const Entry entry{"ma_host_cum_sum", f.ctx, true, false};
+        const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_OVERFLOW_WRAP, 0, {0, 0}};
+        const auto call = [&](const T* options, ma_execution mode) {
+            return produce<ma_buffer*>([&](ma_buffer** out) { return ma_host_cum_sum(f.ctx, &key, options, mode, out); });
+        };
+        tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+        changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+        changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+        changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+        changed(entry, "overflow CHECKED", MA_ENOTSUP, valid, [](T& v) { v.overflow = MA_OVERFLOW_CHECKED; }, call);
+        changed(entry, "overflow 2", MA_ENOTSUP, valid, [](T& v) { v.overflow = 2; }, call);
+    }
+    {
+        using T = ma_host_rank_options;
+        const Entry entry{"ma_host_rank", f.ctx, true, true};
+        const T valid{sizeof(T), MA_ARROW_ABI_VERSION, MA_RANK_MIN, 0, {0, 0}};
+        const auto call = [&](const T* options, ma_execution mode) {
+            return produce<ma_buffer*>([&](ma_buffer** out) { return ma_host_rank(f.ctx, &key, options, mode, out); });
+        };
+        tag_probes(entry, valid, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, call);
+        changed(entry, "flags", MA_ENOTSUP, valid, [](T& v) { v.flags = 1; }, call);
+        changed(entry, "reserved[0]", MA_ENOTSUP, valid, [](T& v) { v.reserved[0] = 1; }, call);
+        changed(entry, "reserved[1]", MA_ENOTSUP, valid, [](T& v) { v.reserved[1] = 1; }, call);
+        changed(entry, "method 5", MA_ENOTSUP, valid, [](T& v) { v.method = 5; }, call);
+    }
+}
+
 void project_options(const Fixtures& f) {
     const Entry entry{"ma_table_project", f.ctx, true, true};
     const ma_expr_node valid_node{sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_COLUMN, 0, 0, -1, 0, {0, 0}};
@@ -1043,6 +1126,7 @@ int main(int argc, char** argv) {
         import_options(fixtures);
         factorize_options(fixtures);
         predicate_options(fixtures);
+        host_routes(fixtures);
         project_options(fixtures);
         top_k_options(fixtures);
         group_aggregate_options(fixtures);

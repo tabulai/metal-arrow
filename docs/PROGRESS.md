@@ -1,5 +1,40 @@
 # Implementation progress
 
+## 2026-11-24 — Host routes for `cum_sum`, `where` and `rank`
+
+The Polars adapter's `count_where`, `filter_where` and plain `if_else`
+projections now compute straight from the Polars buffers on the CPU and AUTO
+routes, and `cum_sum` and `rank` are new adapter functions on the same footing
+([ADR 0022](adr/0022-fused-ingestion-host-routes.md)). A stage profile at
+16,777,216 rows had shown that copying columns into native storage took half
+or more of every such call, while the kernels already ran near memory
+bandwidth.
+
+Measured against the routes they replace, back to back at 16,777,216 rows on
+the M4 Max: `cum_sum` went from 5.72 ms to 1.60 ms, `count_where` from 1.95 ms
+to 0.62 ms, a one-column filter from 3.88 ms to 1.51 ms, a four-column filter
+from 8.20 ms to 4.10 ms and the select from 8.04 ms to 2.07 ms. `rank` had no
+native route. Against one composed from the raw GPU primitives, the average
+rank of distinct 64-bit keys went from 50.5 ms to 11.1 ms and that of keys
+with 1,000 distinct values from 24.1 ms to 4.64 ms. Polars takes about 240 ms
+for either.
+
+`rank` sorts on the host as well. Sorted on the GPU, which is how its first
+version worked and what `execution="gpu"` still does, the same call takes 15.6
+to 19.8 ms for 16,777,216 distinct keys and 26 to 31 ms once the GPU has gone
+idle. The host's sort splits the rows into 256 buckets that each fit a core's
+cache, sorts them on all cores, and writes each stretch of the result from one
+core. It takes 10.6 to 11.4 ms in either regime, and about 1 ms for 1,048,576
+keys back to back.
+
+**50 of the 55 measured cases reached the twofold target back to back, and 51
+after main-thread work.** Back to back the others are the filters at
+16,777,216 rows that keep half or nearly all of the rows, which gained 1.4 to
+1.9 times at the machine's memory bandwidth, and the ordinal rank of 1,048,576
+distinct keys at 1.8 times. After main-thread work they are `cum_sum` and
+`count_where` at 1,048,576 rows and below, and one of those filters.
+[Results for every size, method and regime](../bench/results/polars-poc/m4-max-2026-11-24-host-routes.md)
+
 ## 2026-11-06 — R4 qualification on the M4 Max
 
 The frozen 16M Arrow pipeline passed both speed gates on pandas 3.0.5 and

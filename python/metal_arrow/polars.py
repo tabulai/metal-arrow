@@ -5,6 +5,12 @@ and DataFrames. ``filter_count`` returns the number of rows kept by a Boolean
 mask for any eager Series or DataFrame. ``count_where`` counts matches directly
 from an integer column. Use ``prepare_count_where`` to reuse a key snapshot.
 
+``cum_sum`` and ``rank`` return the running sums and the ranks of an integer
+Series. They compute straight from the Series' buffers (ADR 0022), as do
+``count_where``, ``filter_where`` and a ``project`` of
+``if_else(column <cmp> integer, column, column)`` with ``execution="cpu"`` or
+``"auto"`` on single-chunk columns without nulls.
+
 Phase 6 adds zero-copy Arrow PyCapsule bridges (``from_polars``, ``to_polars``),
 relational table operators (``project``, ``with_columns``, ``filter_expr``,
 ``count_expr``, ``group_aggregate``, ``join``, ``sort_by``, ``top_k``), the
@@ -27,7 +33,7 @@ import polars as pl
 import pyarrow as pa
 
 import metal_arrow as ma
-from . import _ffi, relational
+from . import _ffi, _host, relational
 from ._context import get_context
 from ._polars_engine import MetalEngine
 
@@ -36,6 +42,7 @@ __all__ = [
     "PreparedCountWhere",
     "count_expr",
     "count_where",
+    "cum_sum",
     "filter",
     "filter_count",
     "filter_expr",
@@ -46,6 +53,7 @@ __all__ = [
     "join",
     "prepare_count_where",
     "project",
+    "rank",
     "register_plugin",
     "scan_metal",
     "sort_by",
@@ -75,7 +83,7 @@ _MISSING = object()
 def _borrow(context):
     """Borrow a live native context without serializing concurrent callers."""
     borrow = getattr(context, "borrow", None)
-    return borrow() if borrow is not None else nullcontext()
+    return borrow() if borrow is not None else nullcontext(context.handle)
 
 
 def _check_execution(execution):
@@ -326,6 +334,214 @@ def _predicate_options(dtype, op, value):
                                  c.c_uint64(scalar).value)
 
 
+def _host_route(execution):
+    """Whether a call may use a fused host route (ADR 0022): CPU and AUTO, on a library that has them."""
+    return execution in ("cpu", "auto") and _host.available(get_context())
+
+
+def _single_chunk(column):
+    """The only Arrow chunk of a Series, or None when it has several or none."""
+    chunked = pa.chunked_array(column)
+    return chunked.chunk(0) if chunked.num_chunks == 1 else None
+
+
+def _host_count_where(key, options):
+    """The count straight from the key's buffers, or None when a chunk is not eligible."""
+    context = get_context()
+    total, count = 0, c.c_uint64()
+    with _borrow(context) as context_handle:
+        for chunk in pa.chunked_array(key).chunks:
+            view = _host.view(chunk)
+            if view is None:
+                return None
+            context.check(context.lib.ma_host_count_where(context_handle, c.byref(view), c.byref(options),
+                                                          _ffi.CPU, c.byref(count)))
+            total += count.value
+    return total
+
+
+def _host_filter_where(columns, index, options):
+    """The filtered columns straight from their buffers, or None when a column is not eligible."""
+    arrays = [_single_chunk(column) for column in columns]
+    if any(array is None for array in arrays):
+        return None
+    key = _host.view(arrays[index])
+    views = [_host.view(array, validity=False) for array in arrays]
+    if key is not None and views[index] is None:
+        # Rows with a null key are dropped, so the key needs no validity as a payload.
+        views[index] = _ffi.HostView.from_buffer_copy(key)
+        views[index].validity, views[index].validity_bit_offset = None, 0
+    if key is None or any(view is None for view in views):
+        return None
+    context = get_context()
+    outputs, rows = (c.c_void_p * len(views))(), c.c_uint64()
+    with _borrow(context) as context_handle:
+        context.check(context.lib.ma_host_filter_where(context_handle, c.byref(key),
+                                                       (_ffi.HostView * len(views))(*views), len(views),
+                                                       c.byref(options), _ffi.CPU, outputs, c.byref(rows)))
+    handles, results = list(outputs), []
+    try:
+        for position, (column, array) in enumerate(zip(columns, arrays)):
+            handle, handles[position] = handles[position], None  # to_arrow owns it from here
+            result = _host.to_arrow(context, handle, array.type, rows.value)
+            results.append(pl.from_arrow(result).rename(column.name))
+    finally:
+        for handle in handles:
+            if handle:
+                context.lib.ma_buffer_release(handle)
+    return results
+
+
+_FLIPPED = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+
+def _column_name(node):
+    if isinstance(node, tuple) and len(node) == 2 and node[0] == "col" and isinstance(node[1], str):
+        return node[1]
+    return None
+
+
+def _integer_literal(node):
+    if isinstance(node, tuple) and len(node) == 2 and node[0] == "lit":
+        node = node[1]
+    return node if isinstance(node, Integral) and not isinstance(node, bool) else None
+
+
+def _host_select_plan(expr_map):
+    """(output, key, op, value, then, else) per expression when each is
+    ``if_else(column <cmp> integer, column, column)``; None otherwise."""
+    plan = []
+    for name, expr in expr_map.items():
+        ast = expr._ast if isinstance(expr, relational.Expr) else expr
+        if not (isinstance(ast, tuple) and len(ast) == 4 and ast[0] == "if_else"):
+            return None
+        condition = ast[1]
+        if not (isinstance(condition, tuple) and len(condition) == 3 and condition[0] in _COMPARISONS):
+            return None
+        op, left, right = condition
+        key, value = _column_name(left), _integer_literal(right)
+        if key is None or value is None:
+            key, value, op = _column_name(right), _integer_literal(left), _FLIPPED[op]
+        chosen, other = _column_name(ast[2]), _column_name(ast[3])
+        if None in (key, value, chosen, other):
+            return None
+        plan.append((name, key, op, value, chosen, other))
+    return plan
+
+
+def _host_project(df, plan):
+    """Evaluate a select plan straight from the frame's buffers, or None when a column is not eligible."""
+    context = get_context()
+    arrays, calls = {}, []
+    for name, key, op, value, chosen, other in plan:
+        for column in (key, chosen, other):
+            if column not in arrays:
+                arrays[column] = _single_chunk(df.get_column(column))
+        key_dtype = df.schema[key]
+        if (key_dtype not in _INTEGERS or df.schema[chosen] != df.schema[other]
+                or df.schema[chosen] not in _NUMERIC or None in (arrays[key], arrays[chosen], arrays[other])):
+            return None
+        # The projection DAG types integer literals as Int64 and requires an
+        # explicit cast to compare them with a UInt64 column.
+        if key_dtype == pl.UInt64:
+            return None
+        try:
+            options = _predicate_options(key_dtype, op, value)
+        except (TypeError, ValueError, OverflowError):
+            return None  # the expression route decides what an out-of-range literal means
+        views = [_host.view(arrays[column], validity=False) for column in (key, chosen, other)]
+        if any(view is None for view in views):
+            return None
+        calls.append((name, options, views, arrays[chosen]))
+    results = []
+    with _borrow(context) as context_handle:
+        for name, options, views, chosen in calls:
+            out = c.c_void_p()
+            context.check(context.lib.ma_host_select_where(context_handle, *(c.byref(view) for view in views),
+                                                           c.byref(options), _ffi.CPU, c.byref(out)))
+            results.append(pl.from_arrow(_host.to_arrow(context, out.value, chosen.type, len(chosen))).rename(name))
+    return pl.DataFrame(results)
+
+
+_CUM_SUM = frozenset((pl.Int32, pl.Int64, pl.UInt32, pl.UInt64))
+
+
+def cum_sum(values, *, execution=None):
+    """Running sums of an integer Series, like ``Series.cum_sum``.
+
+    Takes Int32, Int64, UInt32 and UInt64 without nulls and returns the same
+    dtype. Sums wrap on overflow, as they do in Polars. The sums are computed
+    on the host straight from the Series' buffer, so ``execution="gpu"`` is
+    not supported.
+    """
+    _check_execution(execution)
+    if not isinstance(values, pl.Series):
+        raise TypeError("values must be a Polars Series")
+    if values.dtype not in _CUM_SUM:
+        raise TypeError(f"unsupported dtype {values.dtype}; expected a 32 or 64 bit integer")
+    if values.null_count():
+        raise TypeError("cum_sum does not take nulls")
+    context = get_context()
+    if execution == "gpu" or not _host.available(context):
+        raise ma.NativeError(_ffi.ENOTSUP, "cum_sum runs on the host and needs a library with host routes")
+    array = _single_chunk(values)
+    if array is None:
+        array = pa.chunked_array(values.rechunk()).combine_chunks()
+    view = _host.view(array, validity=False)
+    if view is None:
+        raise ma.NativeError(_ffi.ENOTSUP, "cum_sum cannot read this column's buffers")
+    options = _ffi.HostScanOptions(c.sizeof(_ffi.HostScanOptions), _ffi.ARROW_ABI_VERSION, _ffi.OVERFLOW_WRAP)
+    out = c.c_void_p()
+    with _borrow(context) as context_handle:
+        context.check(context.lib.ma_host_cum_sum(context_handle, c.byref(view), c.byref(options), _ffi.CPU,
+                                                  c.byref(out)))
+    return pl.from_arrow(_host.to_arrow(context, out.value, array.type, len(array))).rename(values.name)
+
+
+_RANK_METHODS = {"average": _ffi.RANK_AVERAGE, "min": _ffi.RANK_MIN, "max": _ffi.RANK_MAX,
+                 "dense": _ffi.RANK_DENSE, "ordinal": _ffi.RANK_ORDINAL}
+_RANK_ROUTES = {None: _ffi.AUTO, "auto": _ffi.AUTO, "cpu": _ffi.CPU, "gpu": _ffi.GPU}
+
+
+def rank(values, method="average", *, execution=None):
+    """Ascending ranks of an integer Series, like ``Series.rank``.
+
+    ``method`` is ``"average"`` (a Float64 result), ``"min"``, ``"max"``,
+    ``"dense"`` or ``"ordinal"`` (index-typed results). Takes 8 to 64 bit
+    integers without nulls. Keys that span at most 65,536 values are counted
+    and other keys are sorted, both on the host's cores by default.
+    ``execution="gpu"`` sorts on the GPU whatever the keys, and the default
+    falls back to it for keys spread too unevenly for the host's sort.
+    ``execution="cpu"`` uses no GPU.
+    """
+    _check_execution(execution)
+    if not isinstance(values, pl.Series):
+        raise TypeError("values must be a Polars Series")
+    if method not in _RANK_METHODS:
+        raise ValueError("method must be one of average, min, max, dense, ordinal")
+    if values.dtype not in _INTEGERS:
+        raise TypeError(f"unsupported dtype {values.dtype}; expected an 8-64 bit integer")
+    if values.null_count():
+        raise TypeError("rank does not take nulls")
+    context = get_context()
+    if not hasattr(context.lib, "ma_host_rank"):
+        raise ma.NativeError(_ffi.ENOTSUP, "rank needs a library with host routes")
+    array = _single_chunk(values)
+    if array is None:
+        array = pa.chunked_array(values.rechunk()).combine_chunks()
+    view = _host.view(array, validity=False)
+    if view is None:
+        raise ma.NativeError(_ffi.ENOTSUP, "rank cannot read this column's buffers")
+    options = _ffi.HostRankOptions(c.sizeof(_ffi.HostRankOptions), _ffi.ARROW_ABI_VERSION, _RANK_METHODS[method])
+    out = c.c_void_p()
+    with _borrow(context) as context_handle:
+        context.check(context.lib.ma_host_rank(context_handle, c.byref(view), c.byref(options),
+                                               _RANK_ROUTES[execution], c.byref(out)))
+    kind = pa.float64() if method == "average" else pa.uint32()
+    result = pl.from_arrow(_host.to_arrow(context, out.value, kind, len(array))).rename(values.name)
+    return result if method == "average" else result.cast(pl.get_index_type())
+
+
 def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="region_id", threshold=0):
     """Filter Int64 amounts above a threshold, left-join a dimension and aggregate on Metal.
 
@@ -377,7 +593,9 @@ def filter_where(values, column, op, value, *, execution=None):
     options = _predicate_options(key.dtype, op, value)
     is_series = isinstance(values, pl.Series)
     index = 0 if is_series else values.get_column_index(key.name)
-    result = _table_select(columns, (index, options), "filter_where", execution)
+    result = _host_filter_where(columns, index, options) if _host_route(execution) else None
+    if result is None:
+        result = _table_select(columns, (index, options), "filter_where", execution)
     return result[0] if is_series else pl.DataFrame(result)
 
 
@@ -393,6 +611,10 @@ def count_where(values, column, op, value, *, execution=None):
     _check_input(values, execution)
     key = _predicate_key(values, column)
     options = _predicate_options(key.dtype, op, value)
+    if _host_route(execution):
+        total = _host_count_where(key, options)
+        if total is not None:
+            return total
     return _count_chunked(key, "count_where", execution, c.byref(options))
 
 
@@ -764,6 +986,11 @@ def project(df, expressions=None, *, overflow="checked", execution=None, **named
     for expr in expr_map.values():
         _collect_expr_columns(expr, ref_cols)
     _ensure_columns_exist(df.columns, ref_cols)
+    if ref_cols and _host_route(execution):
+        plan = _host_select_plan(expr_map)
+        result = _host_project(df, plan) if plan else None
+        if result is not None:
+            return result
 
     def _exec(mode):
         if ref_cols:
@@ -1310,6 +1537,12 @@ class _SeriesMetalNamespace:
         if value is _MISSING:
             return count_where(self._s, None, op_or_column, value_or_op, execution=execution)
         return count_where(self._s, op_or_column, value_or_op, value, execution=execution)
+
+    def cum_sum(self, *, execution=None):
+        return cum_sum(self._s, execution=execution)
+
+    def rank(self, method="average", *, execution=None):
+        return rank(self._s, method, execution=execution)
 
     def sort(self, descending=False, *, nulls_last=True, execution=None):
         return sort_by(self._s, descending=descending, nulls_last=nulls_last, execution=execution)
