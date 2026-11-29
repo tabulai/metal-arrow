@@ -242,7 +242,21 @@ def _finish(result, output):
 def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True,
                     overflow="checked", float_equivalence="numeric", max_cardinality=0,
                     execution=None, output="arrow"):
-    """Aggregate observed key tuples via ma_table_group_aggregate."""
+    """Aggregate observed key tuples via ma_table_group_aggregate.
+
+    ``by`` names one key column or a list of them (None aggregates the whole
+    table), and ``aggregates`` maps each output name to ``(column, op)`` or
+    ``(x, y, op)``. Unary ops are sum, mean, min, max, first, last, count (valid
+    values), size or count_all (every row; column ``"*"`` is allowed), var and
+    std (sample, ddof=1) and median (exact, averaging the middle pair); binary
+    ops are cov, corr and r2. Groups come in first-appearance order, or key
+    order with ``order="sorted"``. Rows with a null key are dropped unless
+    ``drop_null_keys=False``. Reductions skip nulls and NaNs: an all-missing sum
+    is zero, an all-missing mean or median is null, and std needs two values.
+    Integer sums widen to int64 and ``overflow="checked"`` raises on overflow.
+    Returns a PyArrow Table, a pandas DataFrame (``output="pandas"``) or a
+    resident Table (``output="metal"`` or ``"table"``).
+    """
     if output not in _OUTPUT_MODES:
         raise ValueError("output must be 'arrow', 'pandas', 'metal' or 'table'")
     if order not in ("first", "sorted"):
@@ -354,7 +368,17 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
 
 
 def group_corr_squared(table, by, x, y, *, result_name="r2", execution=None, output="arrow"):
-    """Return squared Pearson correlation by key, in first-appearance order."""
+    """Return squared Pearson correlation by key, in first-appearance order.
+
+    Keys are one or more int32 or string columns, string categoricals included;
+    ``x`` and ``y`` are int32 or float64. Rows with a missing key are dropped,
+    and a row counts only when both measures are present and neither is NaN. A
+    group with fewer than two counted rows, or with a constant finite measure,
+    gets null; an infinity in a counted row gives NaN. Returns a PyArrow Table,
+    a pandas DataFrame (``output="pandas"``) or a resident Table
+    (``output="metal"`` or ``"table"``). Lowers onto
+    ``ma_table_group_aggregate`` with the REGR_R2 aggregate.
+    """
     if output not in _OUTPUT_MODES:
         raise ValueError("output must be 'arrow', 'pandas', 'metal' or 'table'")
     keys = _group_keys(by)

@@ -922,7 +922,17 @@ def _pandas_top_two_inputs(frame, by, value, cardinality):
 
 
 def group_top_two(table, by, value, *, cardinality=None, execution=None, output="arrow"):
-    """Return up to two (key, value) rows per group, by ascending key and descending value."""
+    """Return up to two (key, value) rows per group, by ascending key and descending value.
+
+    The key is a nonnegative int32 group code and the value is float64. Null
+    keys, null values and NaNs are skipped; infinities take part and signed
+    zeros keep their bits. Earlier rows win ties, so a repeated maximum can fill
+    both places, and a group with one eligible row returns one row.
+    ``cardinality`` is an exclusive upper bound on the codes, up to 2**20; omit
+    it to scan for the largest key. A code outside the bound raises NativeError.
+    Inputs need fewer than 2**32 rows. Returns a PyArrow Table, or a pandas
+    DataFrame with ``output="pandas"``. Lowers onto ``ma_table_top_k``.
+    """
     if output not in ("arrow", "pandas"):
         raise ValueError("output must be 'arrow' or 'pandas'")
     projected = _pandas_top_two_inputs(table, by, value, cardinality)
@@ -1004,7 +1014,16 @@ def _try_fused_left_join(context, probe_handle, probe_len, build_handle, build_l
 
 
 def left_join_unique(left, right, on, *, execution=None):
-    """Left-join two equally named int64 keys while preserving left row order."""
+    """Left-join two equally named int64 keys while preserving left row order.
+
+    Takes PyArrow tables or Arrow table streams. Right keys must be unique,
+    including at most one null, which matches left nulls; every right key is
+    checked on each call, and a repeated one raises NativeError with
+    MA_ENOTSUP. Left columns keep their buffers. Right payloads are gathered,
+    with nulls for unmatched keys, and payload names must not overlap across the
+    two sides. Returns a PyArrow Table. Lowers onto ``ma_table_join`` and
+    ``ma_table_join_indexers``.
+    """
     left, right = _arrow_table_only(left), _arrow_table_only(right)
     probe, build = _int64_column(left, on), _int64_column(right, on)
     right_fields = [field for field in right.schema if field.name != on]
@@ -1151,7 +1170,19 @@ def _group_range_arrays(context, key_handle, max_handle, min_handle, rows, cardi
 
 def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_minus_min",
                         cardinality=None, execution=None, output="arrow"):
-    """Compute max(max_value) - min(min_value) for each observed non-null key."""
+    """Compute max(max_value) - min(min_value) for each observed non-null key.
+
+    Both measures are int32 and the int64 difference is exact. Each extremum
+    skips nulls on its own, and the result is null when either side of a group
+    has no value. Keys may be pandas categoricals, Arrow dictionary or string
+    columns, or nonnegative int32 codes; plain strings are dictionary-encoded on
+    each call. Results follow code order (dictionary order for categoricals,
+    first occurrence for strings) and keep their labels. Up to 2**20 group codes
+    and fewer than 2**32 rows are supported; for int32 codes, ``cardinality``
+    skips the scan for the largest key. Returns a PyArrow Table, or a pandas
+    DataFrame with ``output="pandas"``. Lowers onto ``ma_table_group_aggregate``
+    and ``ma_table_project``.
+    """
     if output not in ("arrow", "pandas"):
         raise ValueError("output must be 'arrow' or 'pandas'")
     if not isinstance(result_name, str) or result_name == by:
@@ -1353,7 +1384,18 @@ def _group_sum_categories(table, by, value, overflow, execution, output, direct)
 
 
 def group_sum(table, by, value, *, overflow="checked", execution=None, output="arrow"):
-    """Sum by an int64 key or one or two categorical keys, in first-observed order."""
+    """Sum by an int64 key or one or two categorical keys, in first-observed order.
+
+    An int64 key takes an int64 value. One or two categorical keys (pass two
+    names as a list or tuple), from Arrow dictionaries or pandas categoricals,
+    take an int32 value and need fewer than 2**32 rows. Rows with a null key are
+    dropped, null values are skipped, and a group whose values are all null sums
+    to zero. Sums are exact int64: the default ``overflow="checked"`` raises
+    NativeError on a final sum outside int64, and ``"wrap"`` returns the
+    two's-complement result. Only observed groups are returned, with their
+    original labels. Returns a PyArrow Table, or a pandas DataFrame with
+    ``output="pandas"``. Lowers onto ``ma_table_group_aggregate``.
+    """
     if output not in ("arrow", "pandas"):
         raise ValueError("output must be 'arrow' or 'pandas'")
     if overflow not in ("checked", "wrap"):

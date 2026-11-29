@@ -456,7 +456,20 @@ def _arrow_join(left, right, payloads, names, left_rows, positions):
 
 def join_unique(left, right, on, *, how="inner", suffixes=("_x", "_y"),
                 execution=None, output="arrow"):
-    """Join on one integer or string key with unique right keys."""
+    """Join on one integer or string key with unique right keys.
+
+    Accepts pandas frames, PyArrow tables or Arrow table streams, with
+    ``how="inner"`` or ``"left"``. Keys are int32 or int64 (the sides may mix
+    them) or strings and string categoricals, which may use different
+    dictionaries on each side; other key types raise TypeError. A null key
+    matches the right side's null key. Repeated right keys, including repeated
+    nulls, raise NativeError with MA_ENOTSUP. The result follows left row order,
+    keeps the key once and suffixes overlapping payload names; a left join fills
+    unmatched right payloads with missing values. Each call takes fresh key
+    snapshots. Returns a PyArrow Table, or a pandas DataFrame with a new
+    RangeIndex for ``output="pandas"``. Lowers onto ``ma_table_join_indexers``,
+    ``ma_table_join`` and ``ma_table_join_writable``.
+    """
     if how not in ("inner", "left"):
         raise ValueError("how must be 'inner' or 'left'")
     if output not in ("arrow", "pandas"):

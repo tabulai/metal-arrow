@@ -1,5 +1,24 @@
 # Implementation progress
 
+## 2026-11-28 — What f578b4e changed in the entries below
+
+f578b4e (2026-11-09) has no entry of its own. It changed three things that
+earlier entries describe as current:
+
+- It replaced the specialized C entry points that the H2O and pandas pilot work
+  added with eight ABI v1 table operators.
+  [ADR 0023](adr/0023-abi-v1-relational-consolidation.md) lists the removed
+  functions, structs and macros with their replacements.
+- `MA_EXECUTION_AUTO` no longer always selects the CPU. It switches to the GPU
+  at fixed row thresholds; see [AUTO routing](s1/gpu-execution.md#auto-routing).
+- It retired the R3/R4 pandas pilot routes, their `MA_PANDAS_R4_PILOT` opt-in
+  and the `BaseBlockManager.take` memo, as
+  [ADR 0010](adr/0010-pandas-zero-hack-rescope.md) decided.
+
+The H2O results in these entries and in the README were measured before
+f578b4e. `bench/h2o_suite_pandas.py` now runs the ten group-by queries on the
+current public API, so they can be re-measured.
+
 ## 2026-11-06 — R4 qualification on the M4 Max
 
 The frozen 16M Arrow pipeline passed both speed gates on pandas 3.0.5 and
@@ -12,7 +31,8 @@ trials matched their expected results and met the frozen memory budgets.
 42 on 3.0.5 and 41 on 3.1.1 exceeded the 10% limit. Idle grouped sum at
 262,144 rows took about 14–15 ms with the candidate versus 9 ms with stock.
 The three new routes require an explicit pilot opt-in on the exact M4
-dependency locks. The public package range stays on pandas 3.0.x. Both
+dependency locks (ADR 0010 later retired the routes and the opt-in). The public
+package range stays on pandas 3.0.x. Both
 M1 Ultra cells were withheld. [R4 evidence, ablations and release decision](../bench/results/pandas-dropin/r4-m4-max-2026-11-06/README.md)
 
 ## 2026-11-06 — Unchanged pandas P2 pipeline on M4 Max (R3)
@@ -677,7 +697,7 @@ unexpected passes, with zero failures or errors.
 Commit 9254250, merged as PR #2, makes the checkout an installable Python
 package and adds `metal_arrow.pandas`, which routes unchanged pandas code on
 Arrow-backed dtypes through the native core
-([README](../README.md#transparent-pandas-acceleration-experimental)). Importing
+([README](../README.md#transparent-pandas-acceleration-metal_arrowpandasenable)). Importing
 the module changes nothing; `enable()` installs the patches.
 
 - **Package.** `pip install .` builds a wheel through scikit-build-core that
@@ -692,8 +712,8 @@ the module changes nothing; `enable()` installs the patches.
   offers `take`, `filter` and `sort_indices` on PyArrow arrays.
 - **Patches.** `enable()` patches `ArrowExtensionArray.take`, `__getitem__` with
   a NumPy Boolean mask, `argsort` and `pandas.core.sorting.lexsort_indexer`. It
-  also scopes a memo around `BaseBlockManager.take`, so a frame's columns import
-  one indexer once. Each patch checks the operation, row count, type and options
+  also scoped a memo around `BaseBlockManager.take`, so a frame's columns
+  imported one indexer once; ADR 0010 later removed that memo. Each patch checks the operation, row count, type and options
   and otherwise calls the saved original. Multi-key sorts with a NaN float key, a
   string key or a `Categorical` key keep pandas' path. Native errors fall back
   unless `MA_PANDAS_STRICT=1`. On Metal storage the drop-in forces GPU execution
