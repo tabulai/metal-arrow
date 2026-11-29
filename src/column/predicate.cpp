@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -502,9 +503,11 @@ extern "C" ma_status ma_host_filter_where(ma_context* context, const ma_host_vie
         if (!out_columns || !out_rows) throw Error(MA_EINVAL, "host filter_where output pointer is null");
         host::check_execution(execution);
         const HostView view = host::checked_view(key);
-        if (!num_columns || num_columns > 4096) throw Error(MA_EINVAL, "host filter_where takes 1 to 4096 columns");
-        if (!columns) throw Error(MA_EINVAL, "host filter_where columns are missing");
+        if (!columns || !num_columns) throw Error(MA_EINVAL, "host filter_where requires at least one column");
         std::vector<HostView> payload;
+        if (num_columns > std::numeric_limits<size_t>::max() / sizeof(ma_host_view) ||
+            num_columns > payload.max_size())
+            throw Error(MA_EOVERFLOW, "host filter_where column array size overflow");
         payload.reserve(static_cast<size_t>(num_columns));
         for (uint64_t index = 0; index < num_columns; ++index) {
             payload.push_back(host::checked_view(columns + index));

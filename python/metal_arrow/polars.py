@@ -83,7 +83,7 @@ _MISSING = object()
 def _borrow(context):
     """Borrow a live native context without serializing concurrent callers."""
     borrow = getattr(context, "borrow", None)
-    return borrow() if borrow is not None else nullcontext()
+    return borrow() if borrow is not None else nullcontext(context.handle)
 
 
 def _check_execution(execution):
@@ -349,12 +349,12 @@ def _host_count_where(key, options):
     """The count straight from the key's buffers, or None when a chunk is not eligible."""
     context = get_context()
     total, count = 0, c.c_uint64()
-    with _borrow(context):
+    with _borrow(context) as context_handle:
         for chunk in pa.chunked_array(key).chunks:
             view = _host.view(chunk)
             if view is None:
                 return None
-            context.check(context.lib.ma_host_count_where(context.handle, c.byref(view), c.byref(options),
+            context.check(context.lib.ma_host_count_where(context_handle, c.byref(view), c.byref(options),
                                                           _ffi.CPU, c.byref(count)))
             total += count.value
     return total
@@ -375,8 +375,8 @@ def _host_filter_where(columns, index, options):
         return None
     context = get_context()
     outputs, rows = (c.c_void_p * len(views))(), c.c_uint64()
-    with _borrow(context):
-        context.check(context.lib.ma_host_filter_where(context.handle, c.byref(key),
+    with _borrow(context) as context_handle:
+        context.check(context.lib.ma_host_filter_where(context_handle, c.byref(key),
                                                        (_ffi.HostView * len(views))(*views), len(views),
                                                        c.byref(options), _ffi.CPU, outputs, c.byref(rows)))
     handles, results = list(outputs), []
@@ -441,6 +441,10 @@ def _host_project(df, plan):
         if (key_dtype not in _INTEGERS or df.schema[chosen] != df.schema[other]
                 or df.schema[chosen] not in _NUMERIC or None in (arrays[key], arrays[chosen], arrays[other])):
             return None
+        # The projection DAG types integer literals as Int64 and requires an
+        # explicit cast to compare them with a UInt64 column.
+        if key_dtype == pl.UInt64:
+            return None
         try:
             options = _predicate_options(key_dtype, op, value)
         except (TypeError, ValueError, OverflowError):
@@ -450,10 +454,10 @@ def _host_project(df, plan):
             return None
         calls.append((name, options, views, arrays[chosen]))
     results = []
-    with _borrow(context):
+    with _borrow(context) as context_handle:
         for name, options, views, chosen in calls:
             out = c.c_void_p()
-            context.check(context.lib.ma_host_select_where(context.handle, *(c.byref(view) for view in views),
+            context.check(context.lib.ma_host_select_where(context_handle, *(c.byref(view) for view in views),
                                                            c.byref(options), _ffi.CPU, c.byref(out)))
             results.append(pl.from_arrow(_host.to_arrow(context, out.value, chosen.type, len(chosen))).rename(name))
     return pl.DataFrame(results)
@@ -488,8 +492,8 @@ def cum_sum(values, *, execution=None):
         raise ma.NativeError(_ffi.ENOTSUP, "cum_sum cannot read this column's buffers")
     options = _ffi.HostScanOptions(c.sizeof(_ffi.HostScanOptions), _ffi.ARROW_ABI_VERSION, _ffi.OVERFLOW_WRAP)
     out = c.c_void_p()
-    with _borrow(context):
-        context.check(context.lib.ma_host_cum_sum(context.handle, c.byref(view), c.byref(options), _ffi.CPU,
+    with _borrow(context) as context_handle:
+        context.check(context.lib.ma_host_cum_sum(context_handle, c.byref(view), c.byref(options), _ffi.CPU,
                                                   c.byref(out)))
     return pl.from_arrow(_host.to_arrow(context, out.value, array.type, len(array))).rename(values.name)
 
@@ -530,8 +534,8 @@ def rank(values, method="average", *, execution=None):
         raise ma.NativeError(_ffi.ENOTSUP, "rank cannot read this column's buffers")
     options = _ffi.HostRankOptions(c.sizeof(_ffi.HostRankOptions), _ffi.ARROW_ABI_VERSION, _RANK_METHODS[method])
     out = c.c_void_p()
-    with _borrow(context):
-        context.check(context.lib.ma_host_rank(context.handle, c.byref(view), c.byref(options),
+    with _borrow(context) as context_handle:
+        context.check(context.lib.ma_host_rank(context_handle, c.byref(view), c.byref(options),
                                                _RANK_ROUTES[execution], c.byref(out)))
     kind = pa.float64() if method == "average" else pa.uint32()
     result = pl.from_arrow(_host.to_arrow(context, out.value, kind, len(array))).rename(values.name)

@@ -2,6 +2,7 @@
 
     PYTHONPATH=python python3 -B -m unittest discover -s tests/polars -v
 """
+from contextlib import contextmanager
 import gc
 import importlib.util
 import unittest
@@ -16,7 +17,7 @@ if importlib.util.find_spec("polars") is not None:
     import metal_arrow as ma
     import metal_arrow.polars as mp
     from metal_arrow import _ffi, _host
-    from metal_arrow._context import get_context
+    from metal_arrow._context import Context, get_context
 
 INTEGERS = ("Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64")
 METHODS = ("average", "min", "max", "dense", "ordinal")
@@ -81,6 +82,11 @@ class HostRouteTest(unittest.TestCase):
                                check_exact=True)
             self.assertGreater(imports.call_count, 0)
 
+    def test_filter_preserves_all_columns_of_a_wide_frame(self):
+        frame = pl.DataFrame({f"c{index}": [index, index + 1, index + 2] for index in range(4097)})
+        expected = frame.filter(pl.col("c0") > 0)
+        assert_frame_equal(mp.filter_where(frame, "c0", ">", 0, execution="cpu"), expected, check_exact=True)
+
     def test_several_chunks(self):
         key = pl.concat([pl.Series("k", np.arange(5000)), pl.Series("k", np.arange(5000))], rechunk=False)
         self.assertEqual(key.n_chunks(), 2)
@@ -130,6 +136,16 @@ class HostRouteTest(unittest.TestCase):
         assert_frame_equal(mixed, frame.select(
             pl.when(pl.col("k") >= 37).then(pl.col("a")).otherwise(pl.col("b")).alias("out"),
             (pl.col("a") + pl.col("b")).alias("total")), check_exact=True)
+
+    def test_select_keeps_the_projection_unsigned_key_type_rules(self):
+        frame = pl.DataFrame({"k": pl.Series([0, 2**63, 2**64 - 1], dtype=pl.UInt64),
+                              "a": [1, 2, 3], "b": [4, 5, 6]})
+        message = "mixed signed and uint64 operands require an explicit cast"
+        for key_limit in (1, 2**63):
+            expr = ma.if_else(ma.col("k") >= key_limit, ma.col("a"), ma.col("b"))
+            for route in ("cpu", "auto"):
+                with self.subTest(key_limit=key_limit, route=route), self.assertRaisesRegex(ma.NativeError, message):
+                    mp.project(frame, out=expr, execution=route)
 
     def test_cum_sum_matches_polars(self):
         for dtype in ("Int32", "Int64", "UInt32", "UInt64"):
@@ -215,6 +231,40 @@ class HostRouteTest(unittest.TestCase):
             mp.rank(pl.Series([1, 2]), "random")
         with self.assertRaises(TypeError):
             mp.rank([1, 2, 3])
+
+    def test_host_operations_complete_on_a_retained_context_after_close(self):
+        frame = pl.DataFrame({"k": [1, 3, 2], "a": [4, 5, 6], "b": [7, 8, 9]})
+        values = frame["k"]
+        conditional = ma.if_else(ma.col("k") > 1, ma.col("a"), ma.col("b"))
+        cases = {
+            "count": (lambda: mp.count_where(frame, "k", ">", 1, execution="cpu"), 2),
+            "filter": (lambda: mp.filter_where(frame, "k", ">", 1, execution="cpu"), frame.slice(1)),
+            "project": (lambda: mp.project(frame, out=conditional, execution="cpu"),
+                        pl.DataFrame({"out": [7, 5, 6]})),
+            "cum_sum": (lambda: mp.cum_sum(values), values.cum_sum()),
+            "rank": (lambda: mp.rank(values), values.rank()),
+        }
+        for name, (call, expected) in cases.items():
+            with self.subTest(operation=name):
+                context = Context(lib=self.context.lib, storage=_ffi.CPU_STORAGE)
+                self.addCleanup(context.close)
+                borrow = context.borrow
+
+                @contextmanager
+                def close_after_borrow():
+                    with borrow() as handle:
+                        context.close()
+                        yield handle
+
+                with patch.object(mp, "get_context", return_value=context), \
+                        patch.object(context, "borrow", side_effect=close_after_borrow):
+                    actual = call()
+                if isinstance(expected, pl.DataFrame):
+                    assert_frame_equal(actual, expected, check_exact=True)
+                elif isinstance(expected, pl.Series):
+                    assert_series_equal(actual, expected, check_exact=True)
+                else:
+                    self.assertEqual(actual, expected)
 
     def test_results_outlive_their_inputs(self):
         series = pl.Series("v", self.rng.integers(0, 1 << 40, 300_000))

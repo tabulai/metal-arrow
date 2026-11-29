@@ -23,7 +23,7 @@
 // a gather puts them in row order.
 #include "host_view.hpp"
 #include "ma/detail/options.hpp"
-#include "ma/detail/storage.hpp"
+#include "ma/detail/sort.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory_resource>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -85,6 +86,43 @@ BufferPtr owned(ma_context* context, uint64_t bytes) {
     return allocate_reserved(context, charge, bytes, Fill::unfilled);
 }
 
+// The tie lists grow with the number of collisions. Keep each vector allocation
+// charged while it lives, including both allocations during a vector's growth.
+class TieScratch final : public std::pmr::memory_resource {
+public:
+    explicit TieScratch(ma_context* context) : context_(context) {}
+
+private:
+    static size_t header_size(size_t alignment) noexcept {
+        return (sizeof(Reservation) + alignment - 1) & ~(alignment - 1);
+    }
+
+    void* do_allocate(size_t bytes, size_t alignment) override {
+        alignment = std::max(alignment, alignof(Reservation));
+        const size_t header = header_size(alignment);
+        if (bytes > std::numeric_limits<size_t>::max() - header)
+            throw Error(MA_EOVERFLOW, "rank scratch size overflow");
+        auto charge = reserve(context_, header + bytes);
+        auto* storage = static_cast<uint8_t*>(std::pmr::new_delete_resource()->allocate(header + bytes, alignment));
+        std::construct_at(reinterpret_cast<Reservation*>(storage), std::move(charge));
+        return storage + header;
+    }
+
+    void do_deallocate(void* pointer, size_t bytes, size_t alignment) override {
+        alignment = std::max(alignment, alignof(Reservation));
+        const size_t header = header_size(alignment);
+        auto* storage = static_cast<uint8_t*>(pointer) - header;
+        auto* reservation = reinterpret_cast<Reservation*>(storage);
+        auto charge = std::move(*reservation);
+        std::destroy_at(reservation);
+        std::pmr::new_delete_resource()->deallocate(storage, header + bytes, alignment);
+    }
+
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+
+    ma_context* context_;
+};
+
 // ---- Counting: keys spanning at most narrow_bins values ----
 template<class T>
 BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint64_t bins, uint32_t method) {
@@ -92,9 +130,7 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
     host::Bounds bounds;
     const unsigned pieces = host::split(rows, piece_rows, 1, bounds);
     // One table of counts per piece, charged while the call runs.
-    auto charge = reserve(context, cpu::multiply(cpu::multiply(pieces, bins, "rank scratch size overflow"),
-                                                 sizeof(uint32_t), "rank scratch size overflow"));
-    std::vector<uint32_t> counts(static_cast<size_t>(pieces * bins));
+    Scratch<uint32_t> counts(context, pieces * bins);
     // The extent was read in an earlier pass. A caller that broke the contract by
     // writing to the keys meanwhile must get an error, not a write outside a table.
     std::atomic<bool> moved{false};
@@ -113,7 +149,7 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
     });
     check_unmoved();
     // before[v]: how many keys are smaller than value v.
-    std::vector<uint32_t> before(static_cast<size_t>(bins)), total(static_cast<size_t>(bins));
+    Scratch<uint32_t> before(context, bins), total(context, bins);
     for (unsigned piece = 0; piece < pieces; ++piece)
         for (uint64_t bin = 0; bin < bins; ++bin) total[bin] += counts[piece * bins + bin];
     uint32_t running = 0;
@@ -126,12 +162,11 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
     uint8_t* out = mutable_data(result.get());
     if (method == MA_RANK_ORDINAL) {
         // Each piece's table becomes the rank of its next row with that value.
-        std::vector<uint32_t> next(before);
         for (unsigned piece = 0; piece < pieces; ++piece)
             for (uint64_t bin = 0; bin < bins; ++bin) {
                 const uint32_t here = counts[piece * bins + bin];
-                counts[piece * bins + bin] = next[bin];
-                next[bin] += here;
+                counts[piece * bins + bin] = before[bin];
+                before[bin] += here;
             }
         parallel::run_lanes(pieces, [&](unsigned piece) {
             uint32_t* table = counts.data() + piece * bins;
@@ -142,7 +177,7 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
         return result;
     }
     if (floating) {
-        std::vector<double> rank(static_cast<size_t>(bins));
+        Scratch<double> rank(context, bins);
         for (uint64_t bin = 0; bin < bins; ++bin)
             rank[bin] = static_cast<double>(before[bin]) + (static_cast<double>(total[bin]) + 1.0) / 2.0;
         parallel::run_lanes(pieces, [&](unsigned piece) {
@@ -152,15 +187,14 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
         check_unmoved();
         return result;
     }
-    std::vector<uint32_t> rank(static_cast<size_t>(bins));
     uint32_t dense = 0;
     for (uint64_t bin = 0; bin < bins; ++bin) {
         dense += total[bin] != 0;
-        rank[bin] = method == MA_RANK_MIN ? before[bin] + 1 : method == MA_RANK_MAX ? before[bin] + total[bin] : dense;
+        before[bin] = method == MA_RANK_MIN ? before[bin] + 1 : method == MA_RANK_MAX ? before[bin] + total[bin] : dense;
     }
     parallel::run_lanes(pieces, [&](unsigned piece) {
         for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; ++row)
-            store<uint32_t>(out, row, rank[bin_of(row)]);
+            store<uint32_t>(out, row, before[bin_of(row)]);
     });
     check_unmoved();
     return result;
@@ -262,8 +296,7 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
 
     // counts[piece][bucket], then where each piece's share of each bucket starts.
     const uint64_t cells = pieces * buckets;
-    auto charge = reserve(context, cells * 2 * sizeof(uint32_t));
-    std::vector<uint32_t> counts(static_cast<size_t>(cells)), starts(static_cast<size_t>(cells));
+    Scratch<uint32_t> counts(context, cells), starts(context, cells);
     each_piece([&](uint64_t piece, uint64_t begin, uint64_t end) {
         // Four tables in turn: a count then seldom has to wait for the one before it.
         uint32_t part[4][buckets] = {};
@@ -697,8 +730,9 @@ BufferPtr from_prefixes(ma_context* context, const host::View& keys, T low, cons
     struct Moved {
         uint32_t row, place;
     };
-    std::vector<Moved> moved; // rows whose place differs from the one the prefix sort gave them
-    std::vector<uint64_t> splits(static_cast<size_t>((entries + 63) / 64));
+    TieScratch scratch(context);
+    std::pmr::vector<Moved> moved(&scratch); // rows whose place differs from the one the prefix sort gave them
+    Scratch<uint64_t> splits(context, (entries + 63) / 64);
     std::mutex gather_moved;
     std::atomic<uint64_t> tied{0};
     std::atomic<bool> duplicates{false}, abandoned{false};
@@ -724,7 +758,7 @@ BufferPtr from_prefixes(ma_context* context, const host::View& keys, T low, cons
         return place;
     };
     // Orders the places [first, stop), all of one prefix, by whole offset and row.
-    auto settle = [&](uint64_t first, uint64_t stop, std::vector<Moved>& out) {
+    auto settle = [&](uint64_t first, uint64_t stop, std::pmr::vector<Moved>& out) {
         struct Entry {
             uint64_t offset;
             uint32_t row;
@@ -767,7 +801,7 @@ BufferPtr from_prefixes(ma_context* context, const host::View& keys, T low, cons
             }
             // The keys of tied rows lie anywhere in the caller's column. Asking for all of a
             // piece's at once lets those reads overlap instead of each waiting for the last.
-            std::vector<std::pair<uint64_t, uint64_t>> runs;
+            std::pmr::vector<std::pair<uint64_t, uint64_t>> runs(&scratch);
             while ((place = next_tie(place, end)) < end) {
                 const uint64_t first = place - 1;
                 while (place < end && tie(place)) ++place;
@@ -778,7 +812,7 @@ BufferPtr from_prefixes(ma_context* context, const host::View& keys, T low, cons
                 runs.emplace_back(first, place);
             }
             if (runs.empty() || abandoned.load(std::memory_order_relaxed)) return;
-            std::vector<Moved> local;
+            std::pmr::vector<Moved> local(&scratch);
             for (const auto& [first, stop] : runs) settle(first, stop, local);
             if (local.empty()) return;
             std::lock_guard lock(gather_moved);
@@ -826,12 +860,13 @@ BufferPtr rank_sorted(ma_context* context, const host::View& keys, T low, uint64
         // A few prefixes tell whether sorting by prefixes is worth trying.
         const uint32_t shift = bits - 32;
         const uint64_t stride = std::max<uint64_t>(1, rows / sample_rows);
-        std::vector<uint32_t> sample;
-        sample.reserve(static_cast<size_t>(rows / stride + 1));
-        for (uint64_t row = 0; row < rows; row += stride)
-            sample.push_back(static_cast<uint32_t>(offset_of(load<T>(keys.values, row), low) >> shift));
-        std::sort(sample.begin(), sample.end());
-        whole = std::adjacent_find(sample.begin(), sample.end()) != sample.end();
+        const uint64_t sample_count = (rows - 1) / stride + 1;
+        Scratch<uint32_t> sample(context, sample_count);
+        for (uint64_t index = 0; index < sample_count; ++index)
+            sample[index] = static_cast<uint32_t>(offset_of(load<T>(keys.values, index * stride), low) >> shift);
+        uint32_t* const end = sample.data() + sample_count;
+        std::sort(sample.data(), end);
+        whole = std::adjacent_find(sample.data(), end) != end;
     }
     if (!whole && bucketed) {
         BufferPtr result;

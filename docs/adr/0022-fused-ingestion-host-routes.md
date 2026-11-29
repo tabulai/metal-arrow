@@ -55,7 +55,7 @@ agreement not to write to it meanwhile.
    `cum_sum` reads its input twice and writes a fixed-size output. `rank`
    reads its keys up to four times. It checks every table index against the
    extent it measured and every bucket's fill against the count it took, and
-   returns `MA_EINVAL` when a key moved.
+   returns `MA_EINVAL` if a key leaves that extent or would overfill a bucket.
 4. **Five routes**, declared in `include/ma_arrow.h`:
    - `ma_host_count_where`: the count of `ma_chunked_count_where`, for the
      eight integer types, with an optional validity bitmap.
@@ -98,7 +98,8 @@ agreement not to write to it meanwhile.
    type without nulls (a nullable key is fine for the count and the filter).
    Anything else takes the snapshot route as before. `execution="gpu"` keeps
    the snapshot and the GPU kernels. `project` takes the host route when every
-   expression is `if_else(column <cmp> integer, column, column)`.
+   expression is `if_else(column <cmp> integer, column, column)` and its
+   signed integer literal can be compared with the key by the projection DAG.
    `cum_sum` and `rank` are new adapter functions and `s.ma` methods.
 
 ## Consequences

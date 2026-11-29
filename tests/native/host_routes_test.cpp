@@ -30,13 +30,13 @@ namespace {
 uint32_t storage_kind = MA_BUFFER_CPU;
 std::mt19937_64 rng(20261124);
 
-ma_context* make_context() {
+ma_context* make_context(uint64_t limit = uint64_t{8} << 30, uint32_t kind = storage_kind) {
     ma_context_options options{};
     options.struct_size = sizeof(options);
     options.abi_version = MA_RUNTIME_ABI_VERSION;
-    options.storage_kind = storage_kind;
+    options.storage_kind = kind;
     options.flags = std::getenv("MA_TEST_POISON_UNWRITTEN") ? MA_CONTEXT_POISON_UNWRITTEN : 0;
-    options.memory_limit_bytes = uint64_t{8} << 30;
+    options.memory_limit_bytes = limit;
     ma_context* context = nullptr;
     CHECK(ma_context_create(&options, &context) == MA_OK);
     return context;
@@ -169,6 +169,22 @@ template<class K> void predicates(ma_context* context) {
             CHECK(take<uint8_t>(out, rows) == narrow);
         }
     }
+}
+
+void wide_filter(ma_context* context) {
+    const std::vector<int8_t> values = {0, 3};
+    const auto key = view_of(values);
+    const auto options = predicate<int8_t>(MA_COMPARE_GT, 0);
+    std::vector<ma_host_view> columns(4097, key);
+    std::vector<ma_buffer*> outputs(columns.size(), nullptr);
+    uint64_t rows = 77;
+    CHECK(ma_host_filter_where(context, &key, columns.data(), std::numeric_limits<uint64_t>::max(),
+                               &options, MA_EXECUTION_CPU, outputs.data(), &rows) == MA_EOVERFLOW);
+    CHECK(rows == 77 && std::all_of(outputs.begin(), outputs.end(), [](auto* out) { return out == nullptr; }));
+    CHECK(ma_host_filter_where(context, &key, columns.data(), columns.size(), &options, MA_EXECUTION_CPU,
+                               outputs.data(), &rows) == MA_OK);
+    CHECK(rows == 1);
+    for (auto* out : outputs) CHECK(take<int8_t>(out, rows) == std::vector<int8_t>{3});
 }
 
 template<class T> void running_sums(ma_context* context) {
@@ -347,6 +363,26 @@ void bucketed_ranks(ma_context* context) {
     }
 }
 
+void rank_scratch_budget() {
+    // The first counting table fits, but the remaining tables exceed this budget.
+    ma_context* context = make_context(512 * 1024, MA_BUFFER_CPU);
+    const std::vector<int32_t> wide = {0, 65535};
+    const auto wide_view = view_of(wide);
+    const ma_host_rank_options options{sizeof(ma_host_rank_options), MA_ARROW_ABI_VERSION, MA_RANK_AVERAGE, 0, {0, 0}};
+    ma_buffer* output = nullptr;
+    CHECK(ma_host_rank(context, &wide_view, &options, MA_EXECUTION_CPU, &output) == MA_EOOM);
+    CHECK(output == nullptr && owned_bytes(context) == 0);
+
+    // The failed call returned its reservation and a small-range rank can still run.
+    const std::vector<int32_t> narrow = {1, 0, 1};
+    const auto narrow_view = view_of(narrow);
+    const std::vector<double> expected = {2.5, 1.0, 2.5};
+    CHECK(ma_host_rank(context, &narrow_view, &options, MA_EXECUTION_CPU, &output) == MA_OK);
+    CHECK(take<double>(output, narrow.size()) == expected);
+    CHECK(owned_bytes(context) == 0);
+    ma_context_release(context);
+}
+
 void rejections(ma_context* context) {
     const std::vector<int64_t> key = {3, 1, 2}, other = {7, 8, 9};
     const std::vector<double> floats = {1.5, 2.5, 3.5};
@@ -473,6 +509,7 @@ int main(int argc, char** argv) {
     predicates<uint32_t>(context);
     predicates<int64_t>(context);
     predicates<uint64_t>(context);
+    wide_filter(context);
     running_sums<int32_t>(context);
     running_sums<uint32_t>(context);
     running_sums<int64_t>(context);
@@ -487,6 +524,7 @@ int main(int argc, char** argv) {
     ranks<uint64_t>(context);
     bucketed_ranks(context);
     prefix_ties(context);
+    rank_scratch_budget();
     rejections(context);
     CHECK(owned_bytes(context) == before); // every output and scratch buffer was released
     ma_context_release(context);

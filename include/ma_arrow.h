@@ -263,8 +263,9 @@ ma_status ma_chunked_count_where(ma_context*, const ma_chunked_column* key,
  * cached. Outputs are owned buffers of the context, published on success.
  * values holds length * byte_width bytes (widths 1, 2, 4 and 8; floats 4 and
  * 8). validity, when not NULL, is an LSB-first bitmap whose bit
- * validity_bit_offset belongs to row zero. These routes run on the host:
- * MA_EXECUTION_GPU returns MA_ENOTSUP, CPU and AUTO run them. */
+ * validity_bit_offset belongs to row zero. The count, select, filter, and
+ * running sum run on the host under CPU and AUTO and return MA_ENOTSUP under
+ * GPU. See ma_host_rank for rank's execution modes. */
 typedef enum ma_host_class { MA_HOST_SIGNED = 0, MA_HOST_UNSIGNED = 1, MA_HOST_FLOAT = 2 } ma_host_class;
 typedef struct ma_host_view {
     uint32_t struct_size;
@@ -294,7 +295,7 @@ ma_status ma_host_select_where(ma_context*, const ma_host_view* key, const ma_ho
  * unchanged on failure. Columns may not carry validity (MA_ENOTSUP); the key
  * may. The comparison reads the key once. Columns are read once as payload,
  * so a key that is also listed as a column is read twice. Scratch is one bit
- * per row. */
+ * per row, rounded up to whole 64-bit words. At least one column is required. */
 ma_status ma_host_filter_where(ma_context*, const ma_host_view* key, const ma_host_view* columns,
                                uint64_t num_columns, const ma_predicate_options*, ma_execution,
                                ma_buffer** out_columns, uint64_t* out_rows);

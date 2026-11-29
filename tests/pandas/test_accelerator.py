@@ -3,6 +3,7 @@ ways to switch the mode on, and the report of which calls ran where.
 
     PYTHONPATH=python python3 -B -m unittest discover -s tests/pandas -v
 """
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import os
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from threading import Barrier
 import unittest
 from importlib.util import find_spec
 from unittest import mock
@@ -92,6 +94,26 @@ class NumpySortTest(unittest.TestCase):
                         self.assert_same(df.sort_values(column, kind=kind, ascending=ascending,
                                                         na_position=na_position), expected)
                     self.assertEqual(self.native_calls("numpy_argsort"), before + 4)
+
+    def test_concurrent_numpy_sorts_keep_their_own_gpu_scratch(self):
+        if not get_context().metal:
+            self.skipTest("requires Metal storage")
+        workers, calls = 8, 60
+        start = Barrier(workers)
+
+        def sort_rows(worker):
+            start.wait()
+            for call in range(calls):
+                rng = np.random.default_rng(worker * 100_003 + call)
+                keys = rng.integers(-500, 500, int(rng.integers(32, 4000)))
+                frame = pd.DataFrame({"key": keys})
+                actual = frame.sort_values("key", kind="stable").index.to_numpy()
+                np.testing.assert_array_equal(actual, np.argsort(keys, kind="stable"))
+
+        with mock.patch.object(_patch.r.config, "execution", _patch._ffi.GPU):
+            with ThreadPoolExecutor(workers) as pool:
+                list(pool.map(sort_rows, range(workers)))
+        self.assertEqual(self.native_calls("numpy_argsort"), workers * calls)
 
     def test_multi_key_equals_pandas(self):
         df = default_frame()

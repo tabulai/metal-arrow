@@ -85,6 +85,8 @@ struct PreparedGpuBatch {
     std::vector<BlitFill> fills;
     std::vector<std::shared_ptr<void>> touched;
     std::vector<std::shared_ptr<void>> claimed;
+    // Scratch arena slabs the batch reads only through GPU addresses.
+    std::vector<std::shared_ptr<void>> slabs;
 };
 PreparedGpuBatch prepare_gpu_batch(ma_context*, const std::vector<const ma_buffer*>& bound_buffers,
                                    const std::vector<void*>& indirect_metal_buffers);

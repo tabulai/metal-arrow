@@ -489,13 +489,16 @@ With `execution="cpu"` or `"auto"`, `count_where`, `filter_where` and a
 `project` of `if_else(column <cmp> integer, column, column)` compute straight
 from the Polars buffers instead of snapshotting them first
 ([ADR 0022](docs/adr/0022-fused-ingestion-host-routes.md)). They apply when
-every column involved is a single chunk of a fixed-width type without nulls;
-the count and the filter also take a nullable key. Other inputs use the
-snapshot route as before, and `execution="gpu"` always does.
+every column involved is a single chunk of a fixed-width type without nulls.
+The count also supports multiple chunks, and the count and filter take a
+nullable key. Other inputs and explicit GPU requests use the snapshot route.
 
 ```python
 import metal_arrow as ma
+import polars as pl
+from metal_arrow import polars as mapl
 
+frame = pl.DataFrame({"a": [1, 2, 4, 2], "b": [10, 20, 40, 20], "c": [0, 0, 0, 0]})
 rows = mapl.count_where(frame, "a", ">", 1, execution="auto")
 kept = mapl.filter_where(frame, "a", ">", 1, execution="auto")
 picked = mapl.project(frame, out=ma.if_else(ma.col("a") > 1, ma.col("b"), ma.col("c")), execution="auto")
@@ -507,8 +510,9 @@ ranks = mapl.rank(frame["a"], "dense")      # average, min, max, dense or ordina
 own dtype, wrapping on overflow as Polars does. `rank` returns what
 `Series.rank` returns for an integer Series without nulls, ascending. It counts
 keys that span at most 65,536 values and sorts other keys in buckets that fit
-a core's cache, both on the CPU; `execution="gpu"` sorts on the GPU instead.
-Both are also `s.ma` methods.
+a core's cache, both on the CPU. The default rank can use the GPU for
+unevenly distributed keys, and `execution="gpu"` requests the GPU sort
+directly. Both functions are also `s.ma` methods.
 
 On the M4 Max at 16,777,216 rows, back to back, with the route each one
 replaces:
@@ -528,7 +532,8 @@ GPU primitives. Of the 55 cases measured, 50 run at least twice as fast back to
 back and 51 after main-thread work. Back to back the others are the filters at
 this size that keep half or nearly all of the rows (1.4 to 1.9 times, at the
 machine's memory bandwidth) and the ordinal rank of 1,048,576 distinct keys
-(1.8 times).
+(1.8 times). At roughly 1 million rows after main-thread work, Polars was
+faster for `count_where` and the one-column filter in this run.
 [Every size, method and the idle-GPU regime](bench/results/polars-poc/m4-max-2026-11-24-host-routes.md)
 
 ```sh
