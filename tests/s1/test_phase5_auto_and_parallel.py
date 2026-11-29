@@ -1,4 +1,8 @@
-"""Phase 5 verification tests: multi-core GCD/NEON CPU engine parity and calibrated MA_EXECUTION_AUTO policy."""
+"""Phase 5 verification tests: multi-core GCD/NEON CPU engine parity and the MA_EXECUTION_AUTO policy.
+
+The AUTO policy uses fixed row thresholds, not per-chip calibration; see
+docs/s1/gpu-execution.md, "AUTO routing".
+"""
 
 import contextlib
 import ctypes as c
@@ -1394,7 +1398,7 @@ class ParallelCpuEngineParityTests(unittest.TestCase):
 
 
 class CalibratedAutoPolicyTests(unittest.TestCase):
-    """Verification of calibrated MA_EXECUTION_AUTO routing, async GPU continuation, and transparent CPU fallbacks."""
+    """Verification of fixed-threshold MA_EXECUTION_AUTO routing, async GPU continuation, and transparent CPU fallbacks."""
 
     def test_cpu_storage_context_auto_uses_zero_gpu_ops_at_300k(self):
         # Runs in BOTH .build/s1 and .build/s1-cpu: MA_BUFFER_CPU must never attempt GPU execution under AUTO.

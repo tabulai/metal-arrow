@@ -1,6 +1,9 @@
 # ADR 0003: forced, synchronous GPU routes checked against native CPU
 
-Status: accepted for the seventh S1 increment, 2026-10-21.
+Status: accepted for the seventh S1 increment, 2026-10-21. Partly superseded:
+since f578b4e (2026-11-09), AUTO no longer stays on the CPU. It uses fixed,
+uncalibrated row thresholds and falls back to the CPU after a GPU `MA_ENOTSUP`
+or `MA_EOOM`; see [AUTO routing](../s1/gpu-execution.md#auto-routing).
 
 ## Context
 

@@ -292,6 +292,21 @@ class NativeGPUTests(unittest.TestCase):
         self.assertEqual(self.lib.ma_context_memory_info(self.context, c.byref(memory)), 0)
         self.assertEqual((memory.cached, memory.total), (0, memory.owned))
 
+    def test_auto_sort_switches_to_gpu_at_documented_threshold(self):
+        # docs/s1/gpu-execution.md, "AUTO routing": a raw key/value sort with one-byte keys
+        # runs on the CPU below 262,144 rows and on the GPU from 262,144 rows.
+        self.require_gpu()
+        for rows, gpu_operations in ((262_143, 0), (262_144, 1)):
+            with self.subTest(rows=rows):
+                expected = np.arange(rows, dtype=np.uint64) * 7 % 4
+                keys = self.view(expected.tobytes(), 8, rows)
+                before = self.counters()
+                status, result = self.sort(keys, None, 2, AUTO)
+                self.assertEqual(status, 0)
+                self.assertEqual(self.counters().gpu_operations - before.gpu_operations, gpu_operations)
+                np.testing.assert_array_equal(np.frombuffer(result[0], np.uint64), np.sort(expected, kind="stable"))
+                self.release_outputs(0)
+
     def test_auto_stays_on_cpu(self):
         self.require_gpu()
         before = self.counters()

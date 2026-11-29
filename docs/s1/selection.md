@@ -72,9 +72,11 @@ All arguments, index ranges and introduced nulls are checked before any output
 allocation, including every chunk of a chunked take. A 32-bit offset total
 above `INT32_MAX` returns `MA_EOVERFLOW` before allocation; the large variants
 allow up to `INT64_MAX`. Dictionary conflicts are found while planning their
-output chunk. All inputs must belong to the operation context. CPU and AUTO run
+output chunk. All inputs must belong to the operation context. CPU runs
 natively. GPU runs the [GPU column routes](gpu-columns.md) for the layouts they
-cover and returns `MA_ENOTSUP` otherwise. Calls on inherited handles after `fork`
+cover and returns `MA_ENOTSUP` otherwise. AUTO takes the GPU route above a fixed
+row threshold and reruns on the CPU when that route refuses
+([AUTO routing](gpu-execution.md#auto-routing)). Calls on inherited handles after `fork`
 return `MA_ESTATE`.
 
 Selected rows are named in one of two forms:

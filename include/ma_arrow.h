@@ -138,11 +138,14 @@ ma_status ma_chunked_import_stream(ma_context*, struct ArrowArrayStream*,
  * Row-selection scratch is charged to context while the call runs; each output
  * array tree is then reserved atomically. Introducing a null into a root field
  * without ARROW_FLAG_NULLABLE returns MA_EINVAL; existing source nulls propagate.
- * CPU and AUTO select the native CPU path. GPU runs Metal kernels for null,
- * Boolean, fixed-width and struct trees (dictionary codes included) with results
- * equal to the CPU path, accounting and retained dictionaries included; it
- * returns MA_ENOTSUP for other layouts, non-Metal storage, 2^32 or more rows and
- * unaligned offsets. Index and selection data are checked on the GPU.
+ * CPU selects the native CPU path. AUTO takes the GPU route from a fixed,
+ * per-operation row threshold on Metal-storage contexts and reruns on the CPU
+ * after a GPU MA_ENOTSUP or MA_EOOM (docs/s1/gpu-execution.md, "AUTO routing").
+ * GPU runs Metal kernels for null, Boolean, fixed-width and struct trees
+ * (dictionary codes included) with results equal to the CPU path, accounting
+ * and retained dictionaries included; it returns MA_ENOTSUP for other layouts,
+ * non-Metal storage, 2^32 or more rows and unaligned offsets. Index and
+ * selection data are checked on the GPU.
  */
 /* Values for null_selection; passed as uint32_t so any caller value is defined. */
 typedef enum ma_null_selection {
@@ -279,10 +282,13 @@ ma_status ma_writable_buffer_data(const ma_writable_buffer*, void** data, uint64
  * float32/64, decimal and temporal keys (not intervals) use a stable LSD radix
  * sort of byte-normalized records; variable-width and fixed binary keys use a
  * stable merge sort. Float16, nested, union and extension-typed keys return
- * MA_ENOTSUP. Scratch is charged to context while the call runs. CPU and AUTO
- * run natively. GPU sorts numeric, temporal, decimal, Boolean, dictionary and
- * null keys with Metal kernels and CPU-equal results; string and binary keys,
- * fixed-size included, return MA_ENOTSUP there. order takes ma_sort_order
+ * MA_ENOTSUP. Scratch is charged to context while the call runs. CPU runs
+ * natively. AUTO sorts on the GPU from 262,144 rows (131,072 for two or more
+ * keys in context-owned Metal storage), keeps string and binary keys on the
+ * CPU and reruns on the CPU after a GPU MA_ENOTSUP or MA_EOOM. GPU sorts
+ * numeric, temporal, decimal, Boolean, dictionary and null keys with Metal
+ * kernels and CPU-equal results; string and binary keys, fixed-size included,
+ * return MA_ENOTSUP there. order takes ma_sort_order
  * (ma_runtime.h) and null_placement the enum below. */
 typedef enum ma_null_placement { MA_NULLS_AT_END = 0, MA_NULLS_AT_START = 1 } ma_null_placement;
 ma_status ma_column_sort_indices(ma_context*, const ma_column*, uint32_t order,

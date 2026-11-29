@@ -5,7 +5,8 @@ runtime joins the native core, and the four raw primitives in
 [`ma_runtime.h`](../../include/ma_runtime.h) gain forced-GPU routes: fixed-width
 take, checked uint64 exclusive scan, stable key/value radix sort and permutation
 inversion. Each route is checked against the native CPU route, which remains
-the oracle. AUTO still selects the CPU. Column, chunk and table operations
+the oracle. AUTO stayed on the CPU in this increment; it now chooses by row
+count ([AUTO routing](#auto-routing)). Column, chunk and table operations
 remained CPU-only in this increment; the [GPU column routes](gpu-columns.md)
 came later. The decision record is [ADR 0003](../adr/0003-synchronous-gpu-routes.md).
 
@@ -82,6 +83,54 @@ first pass writes source positions directly.
 the first out-of-range row. When both errors occur, a recheck of only the rows
 before that first out-of-range entry decides whether a repeat comes first. This
 matches the message of the CPU's sequential scan.
+
+## AUTO routing
+
+This increment kept `MA_EXECUTION_AUTO` on the CPU. Since f578b4e (2026-11-09),
+AUTO chooses a route for each call in `ma::detail::policy::resolve_execution`
+([`src/runtime/policy.cpp`](../../src/runtime/policy.cpp)). The choice is
+deterministic: the same inputs and context state always pick the same route.
+
+- CPU-only builds and contexts with CPU storage always run on the CPU.
+- On a Metal-storage context, AUTO uses the CPU when the call has no rows or
+  2^32 or more rows, or when the context's memory budget has less
+  headroom than the operation's GPU scratch estimate, and never less than
+  512 KiB.
+- When an input is still being written by an asynchronous GPU operation, AUTO
+  uses the GPU from 32,768 rows, so chained work stays on the device.
+- Otherwise AUTO uses the GPU at or above a fixed row threshold for the
+  operation's family:
+
+| Family | Operations | GPU from |
+|---|---|---|
+| Sort | sort indices, key/value and position sorts, `top_k` | 262,144 rows; 131,072 when an input is context-owned Metal storage and the sort has two or more keys (for raw key/value and position sorts: keys wider than one byte) |
+| Join, factorization | `ma_table_join*`, factorize and encode | 262,144 rows |
+| Grouped aggregation | `ma_table_group_aggregate` and its wrappers | 262,144 rows |
+| Segment and graph construction | segment reductions, COO symmetrization, COO to CSR | 524,288 rows |
+| Projection | `ma_table_project` | 524,288 rows; 262,144 when computed nodes plus outputs number six or more |
+| Selection | take, filter, `filter_where`, `filter_expr`, combine, gather | 524,288 rows; 262,144 with four or more columns (columns plus computed nodes for `filter_expr`) and at least 4 MiB of input |
+| Scan | counts, histograms, prefix sums, `count_expr` | 1,048,576 rows; 524,288 with six or more computed nodes |
+
+Two operations add a rule of their own. Under AUTO, `sort_indices` keeps string
+and binary keys on the CPU, and an ungrouped `top_k` with `k` up to 256 stays on
+the CPU below 1,048,576 rows unless its input is still in flight.
+
+When AUTO has chosen the GPU and the GPU route refuses the input with
+`MA_ENOTSUP` (for example a layout it does not cover) or runs out of GPU-only
+scratch with `MA_EOOM`, the call reruns on the CPU route
+(`policy::should_fallback_to_cpu`). The CPU route repeats its own validation and
+output budget checks. Forced GPU never falls back. Both routes return the same
+results, statuses and messages, so AUTO changes where the work runs and how long
+it takes, not what it returns.
+
+The thresholds are compile-time constants and are the same on every Apple GPU.
+[`include/ma/detail/policy.hpp`](../../include/ma/detail/policy.hpp) calls this a
+"calibrated" cost model, but no per-chip measurement sets the thresholds and
+there is no chip table. The measured, versioned routing constants that
+[ADR 0003](../adr/0003-synchronous-gpu-routes.md) asked for do not exist yet.
+
+In Python, `execution="auto"` selects AUTO. The default `execution=None` is not
+AUTO: it forces the GPU on a Metal context and the CPU otherwise.
 
 ## Accounting
 
@@ -207,14 +256,15 @@ optimization before any routing threshold is set.
 These are single-host, single-run measurements against single-threaded native
 CPU routes, NumPy 2.5.2 and PyArrow 20.0.0. Polars, the plan's binding CPU
 baseline, was not installed and is not measured, and there is no M1 Ultra run.
-They are routing inputs: AUTO stays on the CPU, and no release or application
-speedup is claimed.
+They were routing inputs while AUTO stayed on the CPU, and no release or
+application speedup is claimed.
 
 ## Limits and next steps
 
-- AUTO needs versioned routing constants. They require a measured Polars
-  baseline, the M1 Ultra reference host and decisions on parallel CPU routes.
-  Until then forced GPU is opt-in.
+- AUTO's row thresholds are fixed constants, not measurements
+  ([AUTO routing](#auto-routing)). Versioned, measured routing constants still
+  need a measured Polars baseline, the M1 Ultra reference host and decisions on
+  parallel CPU routes.
 - Allocation reuse, which the host time above called for, is now the
   [buffer cache](buffer-cache.md).
 - Column, chunk and table selection, sorting and inversion now have

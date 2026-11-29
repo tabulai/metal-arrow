@@ -20,7 +20,8 @@ per-route scratch statements are in [`ma_runtime.h`](../../include/ma_runtime.h)
 | `ma_cpu_segment_boundaries` | keys of width 1–16 | run starts plus the key count |
 | `ma_cpu_segment_reduce` | offsets, typed values with optional validity, options | one result per segment, with nulls |
 
-The raw-primitive contract applies unchanged: CPU and AUTO run natively; GPU is
+The raw-primitive contract applies unchanged: CPU runs natively, AUTO picks a
+route by row count ([AUTO routing](gpu-execution.md#auto-routing)); GPU is
 forced and never falls back; both routes give identical results, statuses and
 messages; validation precedes any output; inputs belong to the context; scratch
 is charged while a call runs. `ma_sort_order` moved from `ma_arrow.h` to
@@ -221,7 +222,7 @@ Where the time goes at 64M edges:
   the pattern the [buffer cache](buffer-cache.md) measurements showed.
 
 These are local M4 Max measurements of one composition; there is no M1 Ultra
-run, and AUTO still selects the CPU.
+run. They were taken while AUTO still selected the CPU.
 
 ## Limits and next steps
 

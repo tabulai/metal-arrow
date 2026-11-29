@@ -35,9 +35,11 @@ void inspect_table(const TableView& view, Workload& workload) noexcept;
 // true when the operation should execute on the Metal GPU.
 // - MA_EXECUTION_GPU: always returns true (never falls back).
 // - MA_EXECUTION_CPU: always returns false.
-// - MA_EXECUTION_AUTO: applies the calibrated Apple Silicon cost model using
+// - MA_EXECUTION_AUTO: applies fixed per-operation row thresholds using
 //   storage kind, 32-bit GPU row limit, available memory budget headroom,
 //   in-flight async GPU producer residency, and operator intensity/size.
+//   The thresholds are compile-time constants shared by every chip; no
+//   per-chip measurement calibrates them (docs/s1/gpu-execution.md).
 bool resolve_execution(ma_context* context, ma_execution execution, const Workload& workload);
 
 // Under MA_EXECUTION_AUTO, any GPU-capability refusal (MA_ENOTSUP) or GPU-only

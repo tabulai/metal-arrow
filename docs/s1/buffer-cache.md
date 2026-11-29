@@ -215,7 +215,8 @@ PyArrow's 1M-row take (0.82 ms) is now level with the GPU route (0.87 ms),
 rather than ahead of it.
 
 These are single-host runs against single-threaded native CPU routes. Polars
-is not measured. AUTO still selects the CPU.
+is not measured. They were taken while AUTO still selected the CPU; see
+[AUTO routing](gpu-execution.md#auto-routing) for its current rule.
 
 ## Limits and next steps
 

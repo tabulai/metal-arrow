@@ -28,8 +28,10 @@ union and run-end trees for selection; string and binary keys, fixed-size
 binaries included, for sorting and standalone factorization). It does the same
 for a context without Metal storage, for 2^32 or more rows, and for value
 offsets that are not element-aligned. Index and selection data are checked on
-the GPU, so on CPU storage an invalid index meets `MA_ENOTSUP` first. AUTO still
-selects the CPU. Dictionary encode/decode stay CPU-only. The decision record is
+the GPU, so on CPU storage an invalid index meets `MA_ENOTSUP` first. AUTO uses
+these routes above fixed row thresholds and reruns on the CPU after a GPU
+`MA_ENOTSUP` or `MA_EOOM` ([AUTO routing](gpu-execution.md#auto-routing)).
+Dictionary encode/decode stay CPU-only. The decision record is
 [ADR 0005](../adr/0005-chunk-tables-and-host-planned-outputs.md).
 
 ## Chunk tables
@@ -353,13 +355,14 @@ pipeline creation.
 These are single-host, single-run measurements on the M4 Max against
 single-threaded native CPU routes and PyArrow 20.0.0. Polars, the
 plan's binding CPU baseline, is not measured, and there is no M1 Ultra run.
-They are routing inputs: AUTO stays on the CPU, and no release or application
-speedup is claimed.
+They were routing inputs while AUTO stayed on the CPU, and no release or
+application speedup is claimed.
 
 ## Limits and next steps
 
-- AUTO still needs measured routing constants, Polars baselines and the M1
-  Ultra reference host.
+- AUTO's row thresholds are fixed constants, not measurements
+  ([AUTO routing](gpu-execution.md#auto-routing)). Measured routing constants
+  still need Polars baselines and the M1 Ultra reference host.
 - Fixed-size list, union and run-end layouts have no GPU gather. Strings and
   binaries cannot be GPU sort or standalone factorization keys. Dictionary
   encode/decode remain CPU-only.

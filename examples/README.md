@@ -85,8 +85,10 @@ The [15 tests](../tests/s1/test_pandas_gpu_examples.py) cover:
 - Named and duplicate indices, numeric MultiIndex, nullable/Arrow dtypes,
   categorical categories/order, timestamp timezones, NaN and signed-zero bits.
 - Stable ties, mixed sort directions and both null placements.
-- Input snapshots, outputs surviving native teardown, CPU/AUTO doing no GPU
-  work, and explicit rejection on CPU storage or unsupported string payloads.
+- Input snapshots, outputs surviving native teardown, CPU and AUTO doing no GPU
+  work on these small inputs (AUTO switches to the GPU only above fixed row
+  thresholds, see [AUTO routing](../docs/s1/gpu-execution.md#auto-routing)), and
+  explicit rejection on CPU storage or unsupported string payloads.
 
 The bridge materializes index labels with `preserve_index=True`: selecting rows
 must also select those labels. A metadata-only RangeIndex would describe the

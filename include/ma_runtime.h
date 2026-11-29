@@ -148,6 +148,8 @@ ma_status ma_buffer_export(const ma_buffer*, ma_buffer_view* out);
  * deterministic cost model over row count, byte volume, operator intensity,
  * in-flight GPU residency and budget headroom, falling back transparently to
  * CPU whenever an input requires a CPU-only capability or tight scratch budget.
+ * Its row thresholds are fixed constants, the same on every chip, not per-chip
+ * calibrations (docs/s1/gpu-execution.md, "AUTO routing").
  * GPU forces the Metal route and never falls back: it needs a Metal-storage
  * context, element-aligned value offsets and fewer than 2^32 rows, otherwise
  * MA_ENOTSUP (always in CPU-only builds). All routes return identical results,

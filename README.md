@@ -20,8 +20,9 @@ the CPU), whose composition reproduces metal-graph's `Graph::build` byte for
 byte.
 Schemas, nested layouts, dictionaries and metadata survive owned snapshot
 imports, independently retained exports, native selection and table streams.
-GPU routes for strings, lists and factorization, measured AUTO routing and
-production consumer adapters are still to come.
+GPU routes for strings and lists, chip-calibrated AUTO routing and production
+consumer adapters are still to come. AUTO currently switches to the GPU at fixed
+per-operation row thresholds ([AUTO routing](docs/s1/gpu-execution.md#auto-routing)).
 
 **S0 is complete for two reference environments**: feasibility contracts,
 native interchange experiments and incumbent application baselines. The
@@ -134,9 +135,14 @@ python3 tests/mutation/run.py --suite tests/mutation/x0.json
 `include/ma_runtime.h` provides synchronous immutable storage, explicit import
 copy policies, memory counters and checked operations. Forced GPU execution of
 the raw primitives runs Metal kernels on Metal-storage contexts, matches the
-native CPU route exactly and fails with an unsupported status anywhere else; AUTO
-selects the CPU until measured routing constants exist. See the
-[GPU execution contract](docs/s1/gpu-execution.md); ctest also runs the GPU tests
+native CPU route exactly and fails with an unsupported status anywhere else. On a
+Metal-storage context AUTO takes the GPU route once an operation reaches a fixed
+row threshold (131,072 to 1,048,576 rows, or 32,768 for inputs a GPU operation is
+still writing), skips it when budget headroom is short, and reruns on the CPU
+when the GPU route returns `MA_ENOTSUP` or `MA_EOOM`. The thresholds in
+`src/runtime/policy.cpp` are the same on every chip; they are not calibrated
+per chip. See the [GPU execution contract](docs/s1/gpu-execution.md) and its
+[AUTO routing](docs/s1/gpu-execution.md#auto-routing) section; ctest also runs the GPU tests
 under Metal API and shader validation. Metal-storage contexts cache released
 buffers for reuse by later allocations of the same capacity; cached bytes stay
 charged until reused, evicted or trimmed. The automatic cache limit starts at a
@@ -192,7 +198,8 @@ python3 -B -m examples.pandas_gpu --rows 1000000 --repeat 5 --backend arrow
 python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
 ```
 
-These use the experimental C ABI from this checkout. AUTO continues to select CPU.
+These use the experimental C ABI from this checkout. With AUTO, the same calls
+would use the GPU only above fixed row thresholds ([AUTO routing](docs/s1/gpu-execution.md#auto-routing)).
 
 ### Explicit relational operations
 
@@ -469,8 +476,11 @@ prepared key can keep the entire IPC bytes object alive until close. The
 counters above report logical key bytes.
 
 By default the adapter requests Metal when available and CPU otherwise;
-`execution="cpu"`, `"gpu"`, or `"auto"` explicitly selects a native route
-(`"auto"` currently selects CPU). A requested GPU route does not silently fall
+`execution="cpu"`, `"gpu"`, or `"auto"` explicitly selects a native route.
+`"auto"` uses the GPU above fixed row thresholds (for example 524,288 rows for a
+one-column `take` or `filter_where` and 1,048,576 for `count_where`) and falls
+back to the CPU when the GPU route refuses an input
+([AUTO routing](docs/s1/gpu-execution.md#auto-routing)). A requested GPU route does not silently fall
 back. One-shot operations snapshot the foreign buffers they read because
 Polars can share mutable NumPy memory. Polars handles scalar mask broadcasts
 for materializing filters.
@@ -805,7 +815,8 @@ Each column case uses 20 measured calls after three native warmups and one
 PyArrow warmup. Inputs are already imported and output creation is timed;
 import/export is excluded, and the GPU context reuses cached buffers. The
 reports retain every sample, p95, equality checks and provenance. The M1 run was
-on a working desktop with background activity. AUTO still selects the CPU.
+on a working desktop with background activity. These runs forced the GPU route;
+AUTO picks a route by fixed row thresholds instead ([AUTO routing](docs/s1/gpu-execution.md#auto-routing)).
 
 **Conversion costs matter.** In the one-million-row pandas examples, complete
 GPU round trips accelerated sorting by **2.13–2.51× on M1 Ultra** and
