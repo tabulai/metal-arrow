@@ -1,12 +1,17 @@
 """Exercise the lazy engine through Polars' public collection entry points."""
 
+from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import warnings
 
 if find_spec("polars"):
     import polars as pl
@@ -98,6 +103,55 @@ def reference_kernel(fact, dim, *, on, amount, region, threshold):
             .group_by(region, maintain_order=True)
             .agg(pl.len().alias("rows"), pl.col(amount).count().alias("valid"),
                  pl.col(amount).sum().alias("revenue")))
+
+
+# Polars reads POLARS_PANIC_ON_ERR and POLARS_BACKTRACE_IN_ERR once, at the
+# first error of the process, so these queries run in a fresh interpreter.
+ERROR_MODE_QUERIES = """
+import json
+import sys
+from unittest.mock import patch
+
+import polars as pl
+from metal_arrow import polars as mp
+from test_engine import frames, reference_kernel, revenue_by_region
+
+fact, dim = frames()
+repeated = pl.concat([fact, pl.DataFrame({"customer_id": [2], "amount": [9]})])
+endings = {
+    "aggregation": lambda query: query,
+    "limit": lambda query: query.head(2),
+    "sort": lambda query: query.sort("region_id", nulls_last=True),
+    "descending": lambda query: query.sort("region_id", descending=True),
+}
+engine = mp.MetalEngine()
+
+
+def outcome(collect):
+    with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+        try:
+            frame = collect()
+        except BaseException as error:  # pyo3's PanicException is not an Exception
+            return {"error": type(error).__name__, "message": str(error).split("\\n")[0],
+                    "backtrace": "Rust backtrace" in str(error), "kernel": kernel.call_count}
+    return {"rows": frame.rows(), "kernel": kernel.call_count}
+
+
+cases = []
+# Repeated left keys fail 1:1 and 1:m validation. In panic mode that panics
+# on stock Polars as well, so only the final probe below uses them.
+for left, source in [("unique", fact)] + ([("repeated", repeated)] if sys.argv[1] == "backtrace" else []):
+    for ending, finish in endings.items():
+        for validate in ("m:m", "1:m", "1:1"):
+            query = finish(revenue_by_region(source, dim, validate=validate))
+            case = {"left": left, "ending": ending, "validate": validate,
+                    "groups": revenue_by_region(source, dim).collect().rows(), "stock": outcome(query.collect)}
+            case["engine"] = outcome(lambda: query.collect(engine=engine))
+            case["execution"] = engine.last_execution
+            cases.append(case)
+probe = outcome(lambda: revenue_by_region(repeated, dim, validate="1:1").collect())
+print(json.dumps({"cases": cases, "probe": probe}))
+"""
 
 
 @unittest.skipUnless(find_spec("polars") and pl.__version__ == "1.44.2", "requires engine-qualified Polars")
@@ -537,18 +591,211 @@ class PolarsEngineTests(unittest.TestCase):
                 self.assertEqual(self.engine.last_execution["backend"], "polars")
                 self.assertTrue(self.engine.last_execution["reason"])
 
-    def test_panic_on_error_mode_keeps_later_operations_on_polars(self):
-        # Polars chooses its error behavior at the first error of the process.
+    def test_panic_on_error_mode_keeps_every_claimed_query_on_polars(self):
+        # Polars chooses its error behavior at the first error of the process,
+        # so this only checks the engine's decision; see the next test.
         with self.assertRaises(pl.exceptions.ColumnNotFoundError):
             self.fact.select("missing")
-        query = revenue_by_region(self.fact, self.dim).sort("region_id")
+        groups = revenue_by_region(self.fact, self.dim, validate="1:1")
+        endings = {
+            "aggregation": (groups, False),
+            "sort": (groups.sort("region_id", nulls_last=True), True),
+            "descending": (groups.sort("region_id", descending=True), True),
+        }
+        for name, (query, ordered) in endings.items():
+            with self.subTest(ending=name):
+                expected = query.collect()
+                with patch.dict(os.environ, {"POLARS_PANIC_ON_ERR": "1"}), \
+                        patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+                    actual = query.collect(engine=self.engine)
+                kernel.assert_not_called()
+                assert_same_rows(self, actual, expected, ordered)
+                self.assertEqual(self.engine.last_execution["backend"], "polars")
+                self.assertIn("POLARS_PANIC_ON_ERR", self.engine.last_execution["reason"])
+
+    def _collect_in_error_mode(self, variable, mode):
+        package = Path(mp.__file__).resolve().parents[1]
+        tests = Path(__file__).resolve().parent
+        env = {name: value for name, value in os.environ.items()
+               if name not in ("POLARS_PANIC_ON_ERR", "POLARS_BACKTRACE_IN_ERR")}
+        env[variable] = "1"
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(package), str(tests), env.get("PYTHONPATH")]))
+        result = subprocess.run([sys.executable, "-B", "-c", ERROR_MODE_QUERIES, mode],
+                                env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def _assert_same_groups(self, case, actual, expected):
+        actual = [tuple(row) for row in actual]
+        if case["ending"] != "limit":
+            self.assertEqual(sorted(actual, key=repr), sorted(map(tuple, expected), key=repr))
+            return
+        # Polars does not define which groups a limit without a sort keeps.
+        self.assertEqual(len(actual), 2)
+        self.assertLessEqual(set(actual), set(map(tuple, case["groups"])))
+
+    def test_panic_on_error_from_process_start_never_panics_a_claimed_query(self):
+        # Single-pass endings (the bare aggregation, a limit without a sort and
+        # the ascending sort) run the join validation check too. Their left
+        # keys are unique, so stock Polars succeeds for every validate= value.
+        report = self._collect_in_error_mode("POLARS_PANIC_ON_ERR", "panic")
+        self.assertEqual(report["probe"]["error"], "PanicException", "Polars did not run in panic mode")
+        self.assertEqual(len(report["cases"]), 12)
+        for case in report["cases"]:
+            with self.subTest(ending=case["ending"], validate=case["validate"]):
+                self.assertIn("rows", case["stock"], case["stock"])
+                self.assertIn("rows", case["engine"], case["engine"])
+                self._assert_same_groups(case, case["engine"]["rows"], case["stock"]["rows"])
+                self.assertEqual(case["engine"]["kernel"], 0)
+                self.assertEqual(case["execution"]["backend"], "polars")
+                self.assertIn("POLARS_PANIC_ON_ERR", case["execution"]["reason"])
+
+    def test_backtraces_in_error_messages_keep_validated_queries_on_metal(self):
+        report = self._collect_in_error_mode("POLARS_BACKTRACE_IN_ERR", "backtrace")
+        self.assertTrue(report["probe"]["backtrace"], "Polars did not add backtraces")
+        self.assertEqual(len(report["cases"]), 24)
+        for case in report["cases"]:
+            with self.subTest(left=case["left"], ending=case["ending"], validate=case["validate"]):
+                stock, engine = case["stock"], case["engine"]
+                self.assertEqual(engine["kernel"], 1)
+                if case["left"] == "repeated" and case["validate"] != "m:m":
+                    # Backtraces differ between the two runs; the error does not.
+                    self.assertEqual(stock["error"], "ComputeError")
+                    self.assertEqual((engine["error"], engine["message"]), (stock["error"], stock["message"]))
+                    self.assertIsNone(case["execution"])
+                    continue
+                self.assertIn("rows", engine, engine)
+                self._assert_same_groups(case, engine["rows"], stock["rows"])
+                self.assertEqual(case["execution"]["backend"], "metal")
+
+    def test_unexpected_errors_while_matching_fall_back_to_polars(self):
+        from metal_arrow import _polars_star_plan as star_plan
+
+        query = revenue_by_region(self.fact, self.dim).sort("region_id", nulls_last=True)
         expected = query.collect()
-        with patch.dict(os.environ, {"POLARS_PANIC_ON_ERR": "1"}), patch.object(mp, "fused_star_agg") as kernel:
+        with patch.object(star_plan, "_sorts_ascending_nulls_last", side_effect=AttributeError("unexpected view")), \
+                patch.object(mp, "fused_star_agg") as kernel:
             actual = query.collect(engine=self.engine)
         kernel.assert_not_called()
         assert_frame_equal(actual, expected, check_exact=True)
         self.assertEqual(self.engine.last_execution["backend"], "polars")
-        self.assertIn("POLARS_PANIC_ON_ERR", self.engine.last_execution["reason"])
+        self.assertIn("AttributeError: unexpected view", self.engine.last_execution["reason"])
+
+        # The failure belongs to the second group_by. The star aggregation below it still qualifies.
+        match, matched = star_plan._match, []
+
+        def fail_first(*args):
+            matched.append(args[1])
+            if len(matched) == 1:
+                raise IndexError("unexpected view")
+            return match(*args)
+
+        query = (revenue_by_region(self.fact, self.dim).group_by((pl.col("orders") % 2).alias("odd"))
+                 .agg(pl.col("revenue").max()).sort("odd"))
+        with patch.object(star_plan, "_match", side_effect=fail_first), \
+                patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+            actual = query.collect(engine=self.engine)
+        kernel.assert_called_once()
+        # The error came from the first aggregation visited, not the one that ran on Metal.
+        self.assertNotEqual(matched[0], matched[1])
+        assert_frame_equal(actual, query.collect(), check_exact=True)
+        self.assertEqual(self.engine.last_execution["backend"], "metal")
+
+    def test_plan_time_callbacks_above_the_aggregation_follow_the_second_plan(self):
+        # Queries that Polars finishes are planned twice, and the steps after
+        # the aggregation come from the second plan. A callback that returns a
+        # different plan each time therefore gives the second plan's result.
+        def sampler():
+            cutoffs, seen = iter([0, 1000]), []
+
+            def keep_large(frame, schema):
+                seen.append(next(cutoffs))
+                return frame.filter(pl.col("revenue") > seen[-1])
+
+            return keep_large, seen
+
+        groups = revenue_by_region(self.fact, self.dim)
+        keep_large, seen = sampler()
+        stock = groups.pipe_with_schema(keep_large).sort("region_id").collect()
+        self.assertEqual((seen, stock.height), ([0], 3))
+
+        keep_large, seen = sampler()
+        with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+            actual = groups.pipe_with_schema(keep_large).sort("region_id").collect(engine=self.engine)
+        kernel.assert_called_once()
+        self.assertEqual(self.engine.last_execution["backend"], "metal")
+        self.assertEqual(seen, [0, 1000])
+        assert_frame_equal(actual, groups.filter(pl.col("revenue") > 1000).sort("region_id").collect(),
+                           check_exact=True)
+
+        # A callback that leaves the aggregation as the end of the query plans once.
+        calls = []
+
+        def unchanged(frame, schema):
+            calls.append(schema)
+            return frame
+
+        with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+            actual = groups.pipe_with_schema(unchanged).collect(engine=self.engine)
+        kernel.assert_called_once()
+        self.assertEqual(len(calls), 1)
+        assert_same_rows(self, actual, groups.collect(), ordered=False)
+
+    def test_threads_share_one_engine_for_queries_polars_finishes(self):
+        endings = after_aggregation()
+        names = ["no sort", "descending", "sort by the aggregate", "with_columns", "row index",
+                 "second aggregation", "summary"]
+
+        def collect(index):
+            finish, ordered = endings[names[index % len(names)]]
+            # Each query has its own totals, so results that cross threads cannot match.
+            fact = self.fact.with_columns(pl.col("amount") * (index + 1))
+            query = finish(revenue_by_region(fact, self.dim))
+            expected = query.collect()
+            actual = query.collect(engine=self.engine)
+            return names[index % len(names)], ordered, actual, expected, self.engine.last_execution
+
+        # The reference kernel keeps the native library out of this check of the engine's own state.
+        with patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel, \
+                ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(collect, range(112)))
+        self.assertEqual(kernel.call_count, len(results))
+        for name, ordered, actual, expected, report in results:
+            with self.subTest(after=name):
+                self.assertEqual(report["backend"], "metal", report)
+                assert_same_rows(self, actual, expected, ordered)
+
+    def test_profiling_runs_the_query_on_polars(self):
+        query = revenue_by_region(self.fact, self.dim).sort("revenue")
+        expected = query.collect()
+        with warnings.catch_warnings(), patch.object(mp, "fused_star_agg") as kernel:
+            warnings.simplefilter("ignore", DeprecationWarning)  # LazyFrame.profile since Polars 1.43
+            profiles = [query.profile(engine=self.engine)]
+            with pl.Config():
+                pl.Config.set_engine_affinity(self.engine)
+                profiles.append(query.profile())
+        kernel.assert_not_called()
+        # LazyFrame.profile does not call an engine's collect().
+        self.assertIsNone(self.engine.last_execution)
+        for frame, timings in profiles:
+            assert_frame_equal(frame, expected, check_exact=True)
+            self.assertEqual(timings.columns, ["node", "start", "end"])
+
+    def test_timed_run_leaves_the_plan_to_polars(self):
+        def profile(_engine, lf, *, optimizations, background=False, post_opt_callback=None):
+            # Hand the engine's plan callback a run that Polars times, as profile() does.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                frame, _ = lf.profile(optimizations=optimizations, post_opt_callback=post_opt_callback)
+            return frame
+
+        query = revenue_by_region(self.fact, self.dim).sort("region_id", nulls_last=True)
+        with patch.object(pl.InMemoryEngine, "collect", profile), \
+                patch.object(mp, "fused_star_agg", side_effect=reference_kernel) as kernel:
+            actual = query.collect(engine=self.engine)
+        kernel.assert_not_called()
+        assert_frame_equal(actual, query.collect(), check_exact=True)
+        self.assertEqual(self.engine.last_execution, {"backend": "polars", "reason": "Polars is profiling the query"})
 
 
 @unittest.skipUnless(find_spec("polars") and pl.__version__ == "1.3.0", "requires oldest supported eager Polars")

@@ -98,7 +98,11 @@ At 524,288 rows, Metal won all 12 fresh-file repeat pairs per query across
 the two runs. [Parquet size sweep, crossover brackets and raw timings](bench/results/polars-engine/parquet-revenue-size-sweep.md)
 
 Polars handles other plans and machines without an available Metal device.
-The engine guide includes a runnable query and shows how to enable Metal for
+It also runs `LazyFrame.profile()` and every query collected with
+`POLARS_PANIC_ON_ERR=1`. When Polars finishes steps after the aggregation,
+the engine plans the query twice, so plan-time callbacks such as
+`pipe_with_schema` run twice. The engine guide lists the accepted endings
+and fallbacks, includes a runnable query and shows how to enable Metal for
 one collection. [Using MetalEngine](docs/polars-engine.md)
 
 ## Build and test the native foundation

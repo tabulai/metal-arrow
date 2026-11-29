@@ -172,14 +172,28 @@ A join's `validate=` setting behaves as it does on stock Polars. The engine
 checks it by running the original join on a few stand-in rows. A query that
 fails validation raises the same error, before any later step runs.
 
-When Polars has steps to execute after the aggregation, the engine plans
-the query twice: once for that validation check and once to run the later
-steps on the Metal result. Those steps execute once, on the real totals. A
-function passed to `pipe_with_schema` runs during planning, so it runs
-twice. A query that ends at the aggregation, or with
-`.sort("region_id", nulls_last=True)`, needs a single pass. The validation
-check ends in a Polars error that the engine catches. With
-`POLARS_PANIC_ON_ERR=1`, Polars executes the queries that need two passes.
+The engine plans a query once when it ends at the aggregation, at a
+`head`, `tail` or `slice` without a sort, or at
+`.sort("region_id", nulls_last=True)`. When Polars has other steps to
+execute after the aggregation, the engine plans the query twice: once for
+the validation check and once to run the later steps on the Metal result.
+Those steps execute once, on the real totals. Anything that Polars
+evaluates during planning runs in both passes, for example a function
+passed to `pipe_with_schema`, and the later steps come from the second
+plan. Such a function should return the same plan each time. If it must
+run only once, collect that query with `engine="in-memory"`.
+
+Polars also executes the whole query in these cases:
+
+- `POLARS_PANIC_ON_ERR=1` is set when the query is collected. The
+  validation check can end in a Polars error that the engine catches, and
+  this debugging switch turns every Polars error into a panic.
+- `LazyFrame.profile()`. It runs Polars' own profiler and never calls the
+  engine, so the timings describe stock execution.
+- The engine cannot inspect the plan. Polars does not expose every plan
+  node and expression to Python. An unexposed part, or an error while the
+  engine matches the plan, sends the query to Polars instead of failing it,
+  and `last_execution["reason"]` names the cause.
 
 The fused operation imports the projected input columns. To time the calling
 application, include input preparation, `collect()`, and any output conversion

@@ -58,16 +58,25 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
         plan = groups = scan_error = None
         reason = "Polars executed the query"
 
-        def route(traverser, _duration):
+        def route(traverser, duration_since_start):
             nonlocal plan, groups, reason, scan_error
+            if duration_since_start is not None:
+                # Polars passes a duration only when it times every node for a
+                # profile. Leave that run alone: the readers installed below
+                # never report timings, and a profile should show what ran.
+                reason = "Polars is profiling the query"
+                return
             try:
                 plan = match_star(traverser, lf)
             except UnsupportedPlan as error:
                 reason = str(error)
                 return
-            if plan.finish == "polars" and os.environ.get("POLARS_PANIC_ON_ERR") == "1":
-                # The validation pass below ends in a Polars error by design.
-                reason = "POLARS_PANIC_ON_ERR=1 would turn the join validation pass into a panic"
+            if os.environ.get("POLARS_PANIC_ON_ERR") == "1":
+                # The join validation check below can end in a Polars error on
+                # purpose: 1:1 and 1:m reject the witness rows, and for endings
+                # that Polars finishes, the projection above the join fails.
+                # The IR hides validate=, so no ending can skip the check.
+                reason = "POLARS_PANIC_ON_ERR=1 would turn the join validation check into a panic"
                 return
 
             from_parquet = isinstance(plan.fact, pl.LazyFrame)
@@ -135,9 +144,12 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
 
         if plan.finish == "polars":
             # Plan the same query again and let Polars run it from the groups up.
+            # Polars converts the query to a plan once more, so plan-time
+            # callbacks such as pipe_with_schema run again; the steps after the
+            # aggregation come from this second plan.
             installed = False
 
-            def resume(traverser, _duration):
+            def resume(traverser, _duration_since_start):
                 nonlocal installed
                 try:
                     again = match_star(traverser)

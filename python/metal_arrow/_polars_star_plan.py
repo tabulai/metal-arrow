@@ -80,10 +80,15 @@ def _find(traverser, root, lf):
                 return _match(traverser, index, current, above, lf)
             except UnsupportedPlan as error:
                 rejected = rejected or error
-            except NotImplementedError as error:
-                # Polars does not expose every IR node/expression to Python.
+            except Exception as error:
+                # Polars does not expose every IR node and expression to Python
+                # (NotImplementedError). A view that differs from what the
+                # matcher expects can fail in other ways. Either way Polars
+                # executes the query, so the error must not reach the user.
                 if rejected is None:
-                    rejected = UnsupportedPlan("Polars cannot expose this plan")
+                    rejected = UnsupportedPlan(
+                        "Polars cannot expose this plan" if isinstance(error, NotImplementedError)
+                        else f"cannot inspect the aggregation ({type(error).__name__}: {error})")
                     rejected.__cause__ = error
         above.append(current)
         index = inputs[0]

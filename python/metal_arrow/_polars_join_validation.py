@@ -1,4 +1,10 @@
-"""Preserve the join validation policy that Polars 1.44.2 omits from its Python IR."""
+"""Preserve the join validation policy that Polars 1.44.2 omits from its Python IR.
+
+The readers installed here never report timings. Polars asks a Python scan for
+them only in a profiled run, and MetalEngine leaves such a run unchanged:
+`LazyFrame.profile` does not call an engine's `collect`, and the engine's plan
+callback declines whenever Polars passes it a profiling duration.
+"""
 
 import polars as pl
 
@@ -26,11 +32,10 @@ def install_join_inputs(traverser, plan, *, validation_only, stop_after_join=Fal
                 if stop_after_join and index == plan.dimension_input_node:
                     rows = rows.drop(plan.region)
 
-            def read_rows(columns, predicate, n_rows, should_time, *, rows=rows):
+            def read_rows(columns, predicate, n_rows, _should_time, *, rows=rows):
                 if predicate is not None or n_rows is not None:
                     raise ValueError("unexpected predicate or slice in a materialized join input")
-                frame = rows if columns is None else rows.select(columns)
-                return (frame, []) if should_time else frame
+                return rows if columns is None else rows.select(columns)
 
             traverser.set_udf(read_rows)
     finally:
@@ -43,13 +48,12 @@ def install_groups(traverser, plan, groups):
     try:
         traverser.set_node(plan.group_node)
 
-        def read_groups(columns, predicate, n_rows, should_time):
+        def read_groups(columns, predicate, n_rows, _should_time):
             # Polars optimized the plan before this replacement, so it cannot
             # push a projection, predicate or row limit into the new leaf.
             if predicate is not None or n_rows is not None:
                 raise ValueError("unexpected predicate or slice in a materialized aggregation")
-            frame = groups if columns is None else groups.select(columns)
-            return (frame, []) if should_time else frame
+            return groups if columns is None else groups.select(columns)
 
         traverser.set_udf(read_groups)
     finally:
