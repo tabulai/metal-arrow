@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.feather as feather
 
-from bench.h2o_group_sum_replay import loaded_library
+from bench.h2o_group_sum_replay import loaded_library, require_symbols
 from bench.h2o_q7_from_pandas import matched_file
 from bench.h2o_q7_import_paired import load_baseline, python_identity, ROOT
 from bench.h2o_suite_pandas import CAT, columns, public_call
@@ -36,6 +36,7 @@ def main():
         library = matched_file(override or Path(first[prefix + "_library"]), digest)
         sources[arm] = python_identity(checkout)["python_sha256"]
         os.environ["MA_LIBRARY"] = str(library)
+        require_symbols(module.get_context().lib, ["ma_chunked_group_sum_i64"])
         if loaded_library(module.get_context().lib.ma_chunked_group_sum_i64) != library:
             raise ValueError(f"Unexpected {arm} library")
         libraries[arm] = digest

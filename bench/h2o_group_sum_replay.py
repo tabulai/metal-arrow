@@ -1,4 +1,11 @@
-"""Run H2O Q1 and Q2 with main's ma_chunked_group_sum_i64 on resident inputs.
+"""Run H2O Q1 and Q2 as grouped sums over resident int64 inputs (ABI v1).
+
+The inputs match the archived ma_chunked_group_sum_i64 replay: int64 category
+codes for id1 and id2 plus int64 v1, imported once into a resident ma.Table.
+Each timed call runs ma.group_aggregate on that table, which lowers onto
+ma_table_group_aggregate. Q2 groups both code columns natively; the removed
+entry point needed a packed int64 key built on every call, so
+timed_snapshot_bytes_per_call is now zero for both queries.
 
 Invoke as python -m bench.h2o_group_sum_replay with the built checkout's
 python directory in PYTHONPATH. Pass the matching dylib with --library.
@@ -12,7 +19,9 @@ from pathlib import Path
 import platform
 import statistics
 import subprocess
+import sys
 
+import metal_arrow as ma
 from metal_arrow import _ffi as f
 from metal_arrow._context import Context
 import numpy as np
@@ -28,13 +37,56 @@ class DlInfo(c.Structure):
                 ("dli_sname", c.c_char_p), ("dli_saddr", c.c_void_p)]
 
 
+# Native entry points that f578b4e removed, with the ABI v1 call that replaces each.
+# See docs/adr/0023-abi-v1-relational-consolidation.md.
+REMOVED_IN_ABI_V1 = {
+    "ma_chunked_group_sum_i64": "ma.group_sum / ma_table_group_aggregate",
+    "ma_chunked_group_sum_codes_i32": "ma.group_sum / ma_table_group_aggregate",
+    "ma_chunked_group_sum_codes2_i32": "ma.group_sum / ma_table_group_aggregate",
+    "ma_chunked_group_top2_positions_f64": "ma.group_top_two / ma_table_top_k",
+    "ma_chunked_group_max_minus_min_i32": "ma.group_max_minus_min / ma_table_group_aggregate",
+    "ma_group_reduce_i32x2_f64": "ma.group_aggregate / ma_table_group_aggregate",
+    "ma_group_layout_codes2": "ma.group_aggregate / ma_table_group_aggregate",
+    "ma_cpu_segment_median_stddev": "ma.group_aggregate median/std / ma_table_group_aggregate",
+    "ma_group_corr_squared_i32": "ma.group_corr_squared / ma_table_group_aggregate",
+    "ma_cpu_segment_corr_squared_i32": "ma.group_corr_squared / ma_table_group_aggregate",
+    "ma_chunked_left_lookup_i32": "ma.join / ma_table_join_indexers",
+    "ma_chunked_left_lookup_i64": "ma.left_join_unique / ma_table_join_indexers",
+    "ma_chunked_left_gather_i64": "ma.left_join_unique / ma_table_join",
+    "ma_chunked_inner_gather_i32": "ma.join_unique / ma_table_join",
+    "ma_chunked_inner_gather_i32_writable": "ma.join_unique / ma_table_join_writable",
+    "ma_chunked_count_where_many": "none (see PreparedCountWhere.count_where)",
+}
+LAST_COMMIT_WITH_REMOVED_ABI = "5035ed0"
+
+
+def require_symbols(lib, symbols, harness=None):
+    """Exit with a clear message when a harness needs an entry point that ABI v1 removed.
+
+    A symbol must be exported by the loaded library and declared by the loaded
+    Python bindings; current bindings no longer declare the removed entry points.
+    """
+    missing = [name for name in symbols if not hasattr(lib, name) or not getattr(lib, name).argtypes]
+    if missing:
+        if harness is None:
+            spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+            harness = spec.name if spec else Path(sys.argv[0]).name
+        detail = "; ".join(f"{name} (ABI v1: {REMOVED_IN_ABI_V1.get(name, 'no replacement recorded')})"
+                           for name in missing)
+        raise SystemExit(
+            f"{harness} needs native entry points that the loaded library or Python bindings do not provide: "
+            f"{detail}. f578b4e removed them. Replay this experiment from a checkout of "
+            f"{LAST_COMMIT_WITH_REMOVED_ABI} or earlier, with that checkout's Python package and library. "
+            "To measure current code, run python -m bench.h2o_suite_pandas.")
+
+
 def loaded_library(function):
     """Resolve the actual image exporting this C function in the running process."""
     info = DlInfo()
     dladdr = c.CDLL(None).dladdr
     dladdr.argtypes, dladdr.restype = [c.c_void_p, c.POINTER(DlInfo)], c.c_int
     if not dladdr(c.cast(function, c.c_void_p), c.byref(info)):
-        raise RuntimeError("dladdr could not resolve the grouped-sum symbol")
+        raise RuntimeError("dladdr could not resolve the native symbol")
     return Path(info.dli_fname.decode()).resolve(strict=True)
 
 
@@ -45,11 +97,9 @@ def memory(context):
 
 
 class GroupSum:
-    def __init__(self, table, context, resources, mode):
-        self.context, self.mode = context, mode
-        self.handles, self.dictionaries, self.codes = {}, {}, {}
-        self.snapshot_bytes = 0
-        self.packed_snapshot_bytes = 0
+    def __init__(self, table, context, resources, execution):
+        self.context, self.execution = context, execution
+        self.dictionaries, arrays = {}, {}
         for name in ("id1", "id2", "v1"):
             chunks = table[name]
             if chunks.null_count:
@@ -59,49 +109,22 @@ class GroupSum:
                 categories = col.dictionary_encode()
                 self.dictionaries[name] = categories.dictionary
                 col = categories.indices
-            # The grouped-sum ABI accepts only plain int64, including the keys.
-            handle, copied = context.import_chunked(pa.chunked_array([col.cast(pa.int64())]))
-            resources.callback(context.release, "chunked", handle)
-            self.snapshot_bytes += copied
-            self.handles[name] = handle
-            if name != "v1":
-                # An immutable zero-copy host view of the SAME native input. Only the
-                # one-column codes are resident. The combined Q2 key is rebuilt below.
-                self.codes[name] = context.export_chunked(handle).chunk(0).to_numpy(zero_copy_only=True)
-
-    def group(self, key_handle):
-        opts = f.GroupSumOptions(c.sizeof(f.GroupSumOptions), f.ARROW_ABI_VERSION, f.OVERFLOW_CHECKED, 0)
-        keys, sums = c.c_void_p(), c.c_void_p()
-        self.context.check(self.context.lib.ma_chunked_group_sum_i64(
-            self.context.handle, key_handle, self.handles["v1"], c.byref(opts), self.mode,
-            c.byref(keys), c.byref(sums)))
-        try:
-            return self.context.export_column(keys.value), self.context.export_column(sums.value)
-        finally:
-            self.context.release("column", keys.value)
-            self.context.release("column", sums.value)
+            # Same int64 operands as the archived ma_chunked_group_sum_i64 replay.
+            arrays[name] = col.cast(pa.int64())
+        source = pa.table(arrays)
+        self.snapshot_bytes = source.nbytes
+        # One import into the selected context; every timed call reads the resident copy.
+        self.resident = ma.table(source, context=context)
+        resources.callback(self.resident._finalizer)  # release before the context closes
+        self.packed_snapshot_bytes = 0
 
     def run(self, query):
-        if query == "q1":
-            keys, sums = self.group(self.handles["id1"])
-            return pa.table({"id1": pa.DictionaryArray.from_arrays(keys, self.dictionaries["id1"]), "v1": sums})
-
-        # The dictionary cardinalities bound both input codes. Compute in signed
-        # int64 only after checking the largest possible packed value in Python.
-        stride = max(1, len(self.dictionaries["id2"]))
-        if len(self.dictionaries["id1"]) * stride - 1 > np.iinfo(np.int64).max:
-            raise OverflowError("composite category codes exceed the int64 grouped-sum key")
-        packed = np.multiply(self.codes["id1"], stride)
-        np.add(packed, self.codes["id2"], out=packed)
-        handle, self.packed_snapshot_bytes = self.context.import_chunked(pa.chunked_array([pa.array(packed)]))
-        del packed
-        try:
-            keys, sums = self.group(handle)
-        finally:
-            self.context.release("chunked", handle)
-        first, second = np.divmod(keys.to_numpy(zero_copy_only=True), stride)
-        return pa.table({"id1": pa.DictionaryArray.from_arrays(first, self.dictionaries["id1"]),
-                         "id2": pa.DictionaryArray.from_arrays(second, self.dictionaries["id2"]), "v1": sums})
+        by = "id1" if query == "q1" else ["id1", "id2"]
+        result = ma.group_aggregate(self.resident, by, {"v1": ("v1", "sum")}, execution=self.execution)
+        keys = [by] if query == "q1" else by
+        arrays = [pa.DictionaryArray.from_arrays(result[name].combine_chunks(), self.dictionaries[name])
+                  for name in keys]
+        return pa.table([*arrays, result["v1"]], names=[*keys, "v1"])
 
 
 def main():
@@ -119,14 +142,14 @@ def main():
     table = feather.read_table(args.input, columns=["id1", "id2", "v1"], memory_map=True)
     library = args.library.resolve(strict=True)
     lib = f.load(library)
-    image = loaded_library(lib.ma_chunked_group_sum_i64)
+    image = loaded_library(lib.ma_table_group_aggregate)
     if library != image:
-        raise RuntimeError(f"requested {library}, but grouped-sum symbol is in {image}")
+        raise RuntimeError(f"requested {library}, but ma_table_group_aggregate is in {image}")
     ffi_path = Path(f.__file__).resolve()
     record = {
-        "engine": f"metal-group-sum-i64-{args.execution}", "dataset": args.input.name, "input_rows": len(table),
+        "engine": f"metal-group-aggregate-i64-{args.execution}", "dataset": args.input.name, "input_rows": len(table),
         "python": platform.python_version(), "packages": {"pyarrow": pa.__version__, "numpy": np.__version__},
-        "symbol": "ma_chunked_group_sum_i64", "library": str(image), "library_sha256": sha256(image),
+        "symbol": "ma_table_group_aggregate", "library": str(image), "library_sha256": sha256(image),
         "python_bindings": str(ffi_path),
         "bindings_checkout_commit": subprocess.check_output(
             ["git", "-C", str(ffi_path.parent), "rev-parse", "HEAD"], text=True).strip(),
@@ -137,13 +160,13 @@ def main():
     with ExitStack() as resources:
         context = Context(lib=lib, storage=f.METAL_STORAGE if gpu else f.CPU_STORAGE, memory_limit=96 << 30)
         resources.callback(context.close)
-        record["adapter_setup_ms"], adapter = timed(lambda: GroupSum(table, context, resources, f.GPU if gpu else f.CPU))
+        record["adapter_setup_ms"], adapter = timed(lambda: GroupSum(table, context, resources, args.execution))
         record["resident_snapshot_bytes"] = adapter.snapshot_bytes
         record["context_memory_after_setup"] = memory(context)
         for query in args.queries:
             row, result = measure(lambda: adapter.run(query), args.repeat, context.counters if gpu else None)
-            if gpu and any(counters["gpu_operations"] != 1 for counters in row["metal_counters_per_sample"]):
-                raise RuntimeError("expected exactly one native GPU grouped sum per sample")
+            if gpu and any(counters["gpu_operations"] < 1 for counters in row["metal_counters_per_sample"]):
+                raise RuntimeError("expected native GPU work in every grouped-sum sample")
             reference = args.scratch / f"{args.input.stem}-{query}-polars.feather"
             row["validation"] = verify(result, query, reference, False)
             row["median_ms"] = statistics.median(row["samples_ms"])

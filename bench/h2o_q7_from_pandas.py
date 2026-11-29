@@ -20,7 +20,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.feather as feather
 
-from bench.h2o_group_sum_replay import loaded_library
+from bench.h2o_group_sum_replay import loaded_library, require_symbols
 from bench.h2o_input import sha256
 from bench.h2o_q2_paired import orders
 from bench.h2o_q7_paired import COLS, DIFF, FUSED
@@ -123,6 +123,7 @@ def main():
             len(frame["id3"].cat.categories) != len(expected) or any(frame[c].dtype != "int32" for c in ("v1", "v2"))):
         raise ValueError("Unexpected pandas input types, row count or categorical domain")
     ctx_ms, ctx = timed(ma.get_context)
+    require_symbols(ctx.lib, [FUSED])
     if not ctx.metal or loaded_library(getattr(ctx.lib, FUSED)) != library:
         raise RuntimeError("Public Q7 must use the pinned Metal GPU library")
 

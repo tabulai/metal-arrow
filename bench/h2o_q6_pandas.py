@@ -3,6 +3,9 @@
 Run each pinned tier in its own process. One balanced cycle measures every
 permutation of Metal Arrow, DuckDB and PyArrow after one warm-up per arm.
 Every result is checked against the complete independently grouped Polars table.
+The Metal arm calls the public ma.group_aggregate, which lowers onto the ABI v1
+entry point ma_table_group_aggregate. For all ten queries with stock pandas and
+Polars arms as well, use bench.h2o_suite_pandas.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +16,6 @@ import os
 from pathlib import Path
 import platform
 from statistics import median
-from unittest.mock import patch
 
 import duckdb
 import metal_arrow as ma
@@ -21,9 +23,9 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.feather as feather
 
+from bench.h2o_arrow_adapters import THREADS, q6_arrow_query as arrow_query, quantile_workers
 from bench.h2o_group_sum_replay import loaded_library, memory
 from bench.h2o_input import sha256
 from bench.h2o_q2_paired import orders
@@ -31,15 +33,11 @@ from bench.h2o_q7_import_paired import ROOT, python_identity
 from bench.h2o_run import timed
 
 
-THREADS = 20
-QUANTILE = pc.get_function("quantile")
-LINEAR_MEDIAN = pc.QuantileOptions(q=.5, interpolation="linear")
 KEYS = ["id4", "id5"]
 INPUT = [*KEYS, "v3"]
 OUTPUT = [*KEYS, "v3_median", "v3_std"]
 SPEC = {"v3_median": ("v3", "median"), "v3_std": ("v3", "std")}
-SYMBOL = "ma_cpu_segment_median_stddev"
-LAYOUT = "ma_group_layout_codes2"
+SYMBOL = "ma_table_group_aggregate"
 SQL = """SELECT id4, id5, median(v3) AS v3_median, stddev_samp(v3) AS v3_std
 FROM h2o_q6 GROUP BY id4, id5"""
 PRIOR = ROOT / "bench/results/h2o-merged-m1-ultra-2026-11-06"
@@ -49,50 +47,6 @@ def polars_reference(source):
     return (pl.from_arrow(source).group_by(KEYS)
             .agg(pl.col("v3").median().alias("v3_median"), pl.col("v3").std(ddof=1).alias("v3_std"))
             .sort(KEYS).to_arrow())
-
-
-def quantile_workers(mean_group_size):
-    # Short lists spend most of their time crossing the Python/Arrow API.
-    # Longer lists amortize that cost and benefit from parallel nth-element.
-    if mean_group_size < 512:
-        return 1
-    return 2 if mean_group_size < 4096 else 8
-
-
-def arrow_medians(lists, workers):
-    # No grouped exact median in PyArrow 23. Its native quantile kernel uses
-    # the contiguous per-group Arrow values directly. Batching the calls
-    # avoids launching one Python task for every group.
-    medians = np.empty(len(lists), dtype=np.float64)
-
-    def reduce_range(task):
-        base, values, offsets, start, end = task
-        for group in range(start, end):
-            lo, hi = int(offsets[group]), int(offsets[group + 1])
-            q = QUANTILE.call([values.slice(lo, hi - lo)], options=LINEAR_MEDIAN)
-            medians[base + group] = q[0].as_py()
-
-    tasks = []
-    base = 0
-    for chunk in lists.chunks:
-        offsets = chunk.offsets.to_numpy()
-        batch = max(1, (len(chunk) + THREADS * 2 - 1) // (THREADS * 2))
-        for start in range(0, len(chunk), batch):
-            tasks.append((base, chunk.values, offsets, start, min(start + batch, len(chunk))))
-        base += len(chunk)
-    if workers is None:
-        for task in tasks:
-            reduce_range(task)
-    else:
-        list(workers.map(reduce_range, tasks))
-    return pa.array(medians, from_pandas=True)
-
-
-def arrow_query(frame, workers):
-    source = pa.Table.from_pandas(frame, preserve_index=False)
-    grouped = source.group_by(KEYS).aggregate([("v3", "list"), ("v3", "stddev", pc.VarianceOptions(ddof=1))])
-    return pa.table([grouped["id4"], grouped["id5"], arrow_medians(grouped["v3_list"], workers),
-                     grouped["v3_stddev"]], names=OUTPUT).to_pandas()
 
 
 def validate(answer, expected):
@@ -182,10 +136,9 @@ def main():
     pa.set_cpu_count(THREADS)
     setup = {}
     setup["metal_context_ms"], ctx = timed(ma.get_context)
-    for symbol in (SYMBOL, LAYOUT):
-        fn = getattr(ctx.lib, symbol)
-        if not ctx.metal or not fn.argtypes or loaded_library(fn) != library:
-            raise ValueError(f"Q6 requires a Metal context with {symbol} bound in the selected native library")
+    fn = getattr(ctx.lib, SYMBOL)
+    if not ctx.metal or not fn.argtypes or loaded_library(fn) != library:
+        raise ValueError(f"Q6 requires a Metal context with {SYMBOL} bound in the selected native library")
     setup["read_feather_ms"], source = timed(lambda: feather.read_table(path, columns=INPUT, memory_map=True))
     if source.schema.types != [pa.int32(), pa.int32(), pa.float64()] or len(source) != prior["input_rows"]:
         raise ValueError("Unexpected canonical fixture dimensions or types")
@@ -205,11 +158,11 @@ def main():
               "polars_reference": oracle_path.name, "reference_sha256": sha256(oracle_path), "polars": pl.__version__,
               "polars_oracle_threads": pl.thread_pool_size(), **versions, "platform": platform.platform(),
               "python_source": python_identity(ROOT), "harness_sha256": sha256(Path(__file__)), "library": str(library),
-              "library_sha256": sha256(library), "build": build_info(library), "native_segment_symbol": SYMBOL,
-              "native_layout_symbol": LAYOUT, "memory_limit_setting": os.getenv("MA_MEMORY_LIMIT"),
+              "library_sha256": sha256(library), "build": build_info(library), "native_symbol": SYMBOL,
+              "memory_limit_setting": os.getenv("MA_MEMORY_LIMIT"),
               "pyarrow_threads": pa.cpu_count(), "arrow_quantile_workers": nworkers, "duckdb_threads": THREADS,
               "seed": args.seed, "cycles": args.cycles, "setup": setup, "duckdb_sql": SQL,
-              "timing": {"metal": "Public group_aggregate with GPU grouping, native CPU median/std finisher and pandas output",
+              "timing": {"metal": "Public group_aggregate (ABI v1 ma_table_group_aggregate) on GPU with pandas output",
                          "duckdb": "Registered PANDAS_SCAN, median/stddev_samp and .df()",
                          "pyarrow": "Table.from_pandas, grouped list/stddev(ddof=1), parallel per-list exact linear quantile and to_pandas()"},
               "warmups": {}, "rounds": []}
@@ -229,11 +182,8 @@ def main():
                      "duckdb": lambda: con.execute(SQL).df(), "pyarrow": lambda: arrow_query(frame, workers if nworkers > 1 else None)}
             save()
             for name, call in calls.items():
-                if name == "metal":
-                    with patch("metal_arrow._aggregate._group_order", side_effect=AssertionError("unexpected fallback")):
-                        report["warmups"][name] = sample(name, call, ctx, expected, len(frame))
-                else:
-                    report["warmups"][name] = sample(name, call, ctx, expected, len(frame))
+                # sample() requires GPU work and fresh snapshots of all three inputs on the Metal arm.
+                report["warmups"][name] = sample(name, call, ctx, expected, len(frame))
                 print(f"warm-up {name}: {report['warmups'][name]['ms']:.2f} ms", flush=True)
                 save()
             for order in orders(args.cycles, args.seed, calls):
@@ -245,7 +195,7 @@ def main():
                         warm = report["warmups"][name]["counters"]
                         if any(data[name]["counters"][k] != warm[k] for k in ("gpu_operations", "gpu_dispatches",
                                                                                "gpu_command_buffers")):
-                            raise AssertionError("GPU work differed from the verified dense-layout warm-up")
+                            raise AssertionError("GPU work differed from the verified warm-up")
                     save()
                 print("  ".join(f"{name} {data[name]['ms']:.2f} ms" for name in order), flush=True)
         report["median_ms"] = {name: median(r["arms"][name]["ms"] for r in report["rounds"]) for name in calls}

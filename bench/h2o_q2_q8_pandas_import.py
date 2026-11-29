@@ -19,7 +19,7 @@ import pyarrow as pa
 import pyarrow.feather as feather
 
 from bench.h2o_arrow_top_two import grouped_top_two
-from bench.h2o_group_sum_replay import loaded_library
+from bench.h2o_group_sum_replay import loaded_library, require_symbols
 from bench.h2o_input import sha256
 from bench.h2o_peers import _arrow_top_two
 from bench.h2o_q2_pandas import queries as q2_pandas_queries
@@ -150,6 +150,7 @@ def main():
     setup = {}
     for arm, pkg in packages.items():
         setup[arm + "_context_ms"], ctx = timed(pkg.get_context)
+        require_symbols(ctx.lib, [SYMBOL[query]])
         if not ctx.metal or loaded_library(getattr(ctx.lib, SYMBOL[query])) != library:
             raise ValueError(f"{arm} did not load the pinned GPU library")
     if ma.get_context().handle == before.get_context().handle:

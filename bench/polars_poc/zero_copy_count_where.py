@@ -291,6 +291,10 @@ def main():
     parser.add_argument("--seed", type=int, default=20261106)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    # Every measured batch calls the fused count_where_many.
+    if not hasattr(mp.PreparedCountWhere, "count_where_many"):
+        parser.exit(2, f"{parser.prog}: " + ("PreparedCountWhere.count_where_many is not available in this metal_arrow build; "
+                     "f578b4e removed it. Run this benchmark from a checkout of 5035ed0 or earlier.") + "\n")
     try:
         sizes = [size(n) for n in args.rows.split(",")]
         counts = sorted({int(n) for n in args.predicates.split(",")})

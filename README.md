@@ -492,7 +492,6 @@ PYTHONPATH=python python3 -B -m bench.polars_poc.predicate --rows 16M --density 
 PYTHONPATH=python python3 -B -m bench.polars_poc.filter_count --rows 1M,4M,16M --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.count_where --rows 1M,4M,16M --density 0.5 --repeat 15
 PYTHONPATH=python python3 -B -m bench.polars_poc.prepared_count_where --rows 1M,4M,16M --predicates 1,2,3,4,5,6,7,8,10,12,16,24,32,48,64 --repeat 15
-PYTHONPATH=python python3 -B -m bench.polars_poc.zero_copy_count_where --rows 1M,4M,16M --repeat 15
 ```
 
 For separate scalar calls on the same 16.8M-row key, the initial snapshot took about
@@ -660,9 +659,38 @@ Correctness evidence: pandas' own suites for Arrow and string extension arrays,
 unpatched pandas across 31,853 cases, alongside multi-version verification across
 pandas 2.x and pandas 3.x.
 
+## H2O benchmarks measured before f578b4e
+
+The H2O group-by and join tables below were measured on commits from November 7
+and 8, 2026 (`af42894`, `c865a2b`, `b63bddb`, `7021e1f` and `2b93117`). On
+November 9, f578b4e replaced the specialized group-by and join entry points those
+runs called with the ABI v1 operators
+([ADR 0023](docs/adr/0023-abi-v1-relational-consolidation.md)). The tables have
+not been re-measured since, and a November 28 review measured several of these
+group-by queries two to eight times slower on current main. Treat them as a
+record of those commits, not of current performance.
+
+`bench.h2o_suite_pandas` runs all ten group-by queries on the current public API
+(`ma.group_sum`, `ma.group_aggregate`, `ma.group_max_minus_min`,
+`ma.group_top_two` and `ma.group_corr_squared`) next to stock pandas, Polars,
+DuckDB and PyArrow, and checks every output against stock pandas:
+
+```sh
+PYTHONPATH=python python3 -B -m bench.h2o_suite_pandas --rows 1000000 --cycles 1 --out .build/h2o-suite-1m.json
+```
+
+`--rows` generates synthetic rows with the H2O generator's schema and value
+ranges. To re-measure the tables, pass `--input` with the canonical no-NA G1
+Feather file written by `bench.h2o_input`, run one query per process
+(`--queries q1`) and keep at least the default two cycles. The suite needs
+pandas and PyArrow, and skips the Polars or DuckDB arm when that package is not
+installed. `bench.h2o_q6_pandas` and `bench.h2o_q9_pandas` also run on current
+code. The H2O join harnesses still call the removed join entry points, so the
+join table cannot be re-measured yet.
+
 ## H2O group-by benchmarks on M4 Max
 
-The November 8, 2026 run measured merged main `2b93117` with a fresh M4 native build. Times are median end-to-end wall-clock **milliseconds**, from prepared pandas inputs to fully materialized pandas results. Bold marks every engine tied for the fastest median at each size.
+**Measured before f578b4e; not re-measured on current code (see [above](#h2o-benchmarks-measured-before-f578b4e)).** The November 8, 2026 run measured merged main `2b93117` with a fresh M4 native build. Times are median end-to-end wall-clock **milliseconds**, from prepared pandas inputs to fully materialized pandas results. Bold marks every engine tied for the fastest median at each size.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -695,7 +723,7 @@ This was a shared, unisolated machine. The M1 and M4 tables are separate measure
 
 ## H2O group-by benchmarks on M1 Ultra
 
-The November 8, 2026 rerun measured merged main `7021e1f` on an M1 Ultra with 20 CPU cores, 64 GPU cores and 128 GiB memory. Metal Arrow had the lowest median in **20/20 cases** and was the sole fastest of the three reported engines in **144/144 timed rounds**. Timings are median wall-clock **milliseconds**, starting with prepared pandas inputs and ending with fully materialized pandas results; bold marks every engine tied for the fastest median at each size.
+**Measured before f578b4e; not re-measured on current code (see [above](#h2o-benchmarks-measured-before-f578b4e)).** The November 8, 2026 rerun measured merged main `7021e1f` on an M1 Ultra with 20 CPU cores, 64 GPU cores and 128 GiB memory. Metal Arrow had the lowest median in **20/20 cases** and was the sole fastest of the three reported engines in **144/144 timed rounds**. Timings are median wall-clock **milliseconds**, starting with prepared pandas inputs and ending with fully materialized pandas results; bold marks every engine tied for the fastest median at each size.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -730,7 +758,7 @@ The machine was shared and unisolated. All samples and ranges remain in the repo
 
 ### Earlier Q4 optimization comparison
 
-An earlier November 8, 2026 paired comparison measured Q4 (mean of v1, v2 and v3 by id4) with previous-main `c865a2b` and optimized `b63bddb`, alongside DuckDB and PyArrow. These figures belong to that separate optimization experiment and are not pooled with the merged `7021e1f` all-query rerun above. The table reports median end-to-end milliseconds over **16 balanced rounds per size**; both Metal arms use the public pandas API and independent contexts.
+**Measured before f578b4e; not re-measured on current code (see [above](#h2o-benchmarks-measured-before-f578b4e)).** An earlier November 8, 2026 paired comparison measured Q4 (mean of v1, v2 and v3 by id4) with previous-main `c865a2b` and optimized `b63bddb`, alongside DuckDB and PyArrow. These figures belong to that separate optimization experiment and are not pooled with the merged `7021e1f` all-query rerun above. The table reports median end-to-end milliseconds over **16 balanced rounds per size**; both Metal arms use the public pandas API and independent contexts.
 
 | Rows | Previous Metal Arrow | Optimized Metal Arrow | DuckDB | PyArrow |
 |---|---:|---:|---:|---:|
@@ -750,7 +778,9 @@ All **136 outputs**, including separately retained warmups, passed full Polars-o
 
 ## H2O join benchmarks on M1 Ultra
 
-The November 7, 2026 fresh rerun measured merged version `af42894` against DuckDB and PyArrow at 10M and 100M rows. Metal Arrow had the lowest median in **10/10 cases** and was the sole fastest engine in **60/60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; each join returns all 9–13 result columns.
+**Measured before f578b4e. The join harnesses have not been ported to the ABI v1 join
+entry points, so this table cannot be re-measured on current code yet (see
+[above](#h2o-benchmarks-measured-before-f578b4e)).** The November 7, 2026 fresh rerun measured merged version `af42894` against DuckDB and PyArrow at 10M and 100M rows. Metal Arrow had the lowest median in **10/10 cases** and was the sole fastest engine in **60/60 timed rounds**. Times are median wall-clock **milliseconds**, starting with the same prepared pandas frames and ending with complete pandas results. Bold marks the fastest engine at each size; each join returns all 9–13 result columns.
 
 | Query | Operation | 10M Metal Arrow | 10M DuckDB | 10M PyArrow | 100M Metal Arrow | 100M DuckDB | 100M PyArrow |
 |---|---|---:|---:|---:|---:|---:|---:|

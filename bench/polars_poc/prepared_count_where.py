@@ -226,6 +226,9 @@ def main():
         parser.error(str(error))
     if counts[0] < 1 or counts[-1] > 2_000_000 or min(args.repeat, args.warmup) < 1 or args.seed < 0:
         parser.error("use 1–2,000,000 predicates, positive repeat and warmup counts, and a nonnegative seed")
+    if args.fused and not hasattr(mp.PreparedCountWhere, "count_where_many"):
+        parser.error("PreparedCountWhere.count_where_many is not available in this metal_arrow build; "
+                     "f578b4e removed it. Run this benchmark from a checkout of 5035ed0 or earlier.")
     if args.fused and counts[-1] > 1024:
         parser.error("fused count supports up to 1024 predicates")
     if args.hot_key and not args.fused:

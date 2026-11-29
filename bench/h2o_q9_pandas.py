@@ -1,4 +1,9 @@
-"""H2O Q9: squared Pearson correlation by two keys, from pandas to pandas."""
+"""H2O Q9: squared Pearson correlation by two keys, from pandas to pandas.
+
+The Metal arm calls the public ma.group_corr_squared, which lowers onto the
+ABI v1 entry point ma_table_group_aggregate (aggregate REGR_R2). For all ten
+queries with stock pandas and Polars arms as well, use bench.h2o_suite_pandas.
+"""
 import argparse
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -8,7 +13,6 @@ import os
 from pathlib import Path
 import platform
 from statistics import median
-from unittest.mock import patch
 
 import duckdb
 import metal_arrow as ma
@@ -16,10 +20,10 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pyarrow as pa
-import pyarrow.acero as ac
 import pyarrow.compute as pc
 import pyarrow.feather as feather
 
+from bench.h2o_arrow_adapters import MOMENTS, q9_arrow_query as arrow_query
 from bench.h2o_group_sum_replay import loaded_library, memory
 from bench.h2o_input import sha256
 from bench.h2o_q2_paired import orders
@@ -31,12 +35,11 @@ from bench.h2o_run import timed
 KEYS = ["id2", "id4"]
 INPUT = [*KEYS, "v1", "v2"]
 OUTPUT = [*KEYS, "r2"]
-SYMBOL = "ma_group_corr_squared_i32"
+SYMBOL = "ma_table_group_aggregate"
 SQL = "SELECT id2, id4, power(corr(v1, v2), 2) AS r2 FROM h2o_q9 GROUP BY id2, id4"
 # Apply the absolute tolerance to |r| so a small nonzero R² cannot pass
 # merely because it is below a blanket tolerance such as 1e-11 on R².
 CORR_RTOL, CORR_ATOL = 1e-11, 2e-14
-MOMENTS = ["x", "y", "xx", "xy", "yy"]
 
 
 def bounds(source):
@@ -67,36 +70,6 @@ def polars_reference(source):
     exact = np.fromiter((rational_r2(row) for row in grouped.select("n", *MOMENTS).iter_rows()),
                         dtype=np.float64, count=len(grouped))
     return grouped.select(OUTPUT).to_arrow(), exact
-
-
-def finish_arrow(g):
-    # The full fixture bound checked at startup guarantees that both products
-    # and each centered difference fit int64. Cast only after subtraction to
-    # preserve even an extremely small integer covariance numerator.
-    n, sx, sy, sxx, sxy, syy = (pc.field(k) for k in ("n", *MOMENTS))
-    cov = (n*sxy - sx*sy).cast(pa.float64())
-    vx = (n*sxx - sx*sx).cast(pa.float64())
-    vy = (n*syy - sy*sy).cast(pa.float64())
-    # Acero arithmetic expressions normally use checked floating division.
-    # A singleton or constant group has undefined correlation.
-    denom = vx * vy
-    safe = pc.if_else(denom > 0, denom, pc.scalar(pa.scalar(None, pa.float64())))
-    proj = ac.ProjectNodeOptions([pc.field(k) for k in KEYS] + [(cov*cov) / safe], OUTPUT)
-    return ac.Declaration("project", proj, inputs=[g]).to_table(use_threads=True).to_pandas()
-
-
-def arrow_query(frame):
-    t = pa.Table.from_pandas(frame, preserve_index=False)
-    t = pa.Table.from_batches(t.to_batches(max_chunksize=32768), schema=t.schema)
-    x, y = pc.field("v1"), pc.field("v2")
-    # Values are 1..5 and 1..15 in the generator; the validated int32
-    # products feed widening int64 hash sums. All products stream in batches.
-    products = [pc.multiply(x, x), pc.multiply(x, y), pc.multiply(y, y)]
-    projection = ac.ProjectNodeOptions([pc.field(k) for k in KEYS] + [x, y, *products], KEYS + MOMENTS)
-    aggregates = [([], "hash_count_all", None, "n"), *[(k, "hash_sum", None, k) for k in MOMENTS]]
-    grouped = ac.Declaration.from_sequence([ac.Declaration("table_source", ac.TableSourceNodeOptions(t)),
-              ac.Declaration("project", projection), ac.Declaration("aggregate", ac.AggregateNodeOptions(aggregates, keys=KEYS))])
-    return finish_arrow(grouped)
 
 
 def compare_values(actual, ref):
@@ -137,9 +110,12 @@ def sample(name, call, ctx, expected, exact, rows):
         stats = {k: v - imports[k] for k, v in ma._residency.stats.items()}
         if counters["gpu_operations"] <= 0 or counters["gpu_dispatches"] <= 0:
             raise AssertionError(f"Metal arm performed no GPU work: {counters}")
-        if stats["unregistered_imports"] != 4 or stats["imported_bytes"] != 13 * rows:
-            raise AssertionError(f"Expected four fresh snapshots, 13 bytes per input row: {stats}")
-        sample_data.update(counters=counters, residency=stats, native_peak_bytes=memory(ctx)["peak_bytes"])
+        # Four fresh column snapshots of 13 bytes per row. ABI v1 also snapshots the id2 category
+        # labels on every call, so the imported total exceeds 13 bytes per row by their size.
+        if stats["unregistered_imports"] != 4 or stats["imported_bytes"] < 13 * rows:
+            raise AssertionError(f"Expected four fresh snapshots, at least 13 bytes per input row: {stats}")
+        sample_data.update(counters=counters, residency=stats, label_snapshot_bytes=stats["imported_bytes"] - 13 * rows,
+                           native_peak_bytes=memory(ctx)["peak_bytes"])
     sample_data["validation"] = validate(result, expected, exact)
     return sample_data
 
@@ -179,7 +155,7 @@ def main():
     setup["metal_context_ms"], ctx = timed(ma.get_context)
     fn = getattr(ctx.lib, SYMBOL)
     if not ctx.metal or not fn.argtypes or loaded_library(fn) != library:
-        raise RuntimeError(f"Expected the current Metal binary to provide the bound {SYMBOL}")
+        raise RuntimeError(f"Expected the selected Metal binary to provide the bound {SYMBOL}")
     setup["read_feather_ms"], source = timed(lambda: feather.read_table(path, columns=INPUT, memory_map=True))
     if source.schema.types != [pa.string(), pa.int32(), pa.int32(), pa.int32()] or len(source) != prior["input_rows"]:
         raise ValueError("Unexpected Q9 input types or row count")
@@ -232,11 +208,8 @@ def main():
                  "duckdb": lambda: con.execute(SQL).df(), "pyarrow": lambda: arrow_query(frame)}
         save()
         for name, call in calls.items():
-            if name == "metal":
-                with patch("metal_arrow._correlation._segmented_correlation", side_effect=AssertionError("unexpected fallback")):
-                    report["warmups"][name] = sample(name, call, ctx, expected, exact, len(frame))
-            else:
-                report["warmups"][name] = sample(name, call, ctx, expected, exact, len(frame))
+            # sample() requires GPU work and four fresh input snapshots on the Metal arm.
+            report["warmups"][name] = sample(name, call, ctx, expected, exact, len(frame))
             print(f"warm-up {name}: {report['warmups'][name]['ms']:.2f} ms", flush=True)
             save()
         for order in orders(args.cycles, args.seed, calls):

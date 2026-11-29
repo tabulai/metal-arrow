@@ -21,7 +21,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.feather as feather
 
-from bench.h2o_group_sum_replay import GroupSum, loaded_library, memory
+from bench.h2o_group_sum_replay import GroupSum, loaded_library, memory, require_symbols
 from bench.h2o_input import sha256
 from bench.h2o_peers import prepare_peer
 from bench.h2o_run import timed, verify
@@ -76,6 +76,7 @@ class DirectGroupSum:
 def open_context(path, symbol, resources):
     path = path.resolve(strict=True)
     lib = f.load(path)
+    require_symbols(lib, [symbol])
     function = getattr(lib, symbol)
     if not function.argtypes:
         raise RuntimeError(f"The selected Python bindings lack a signature for {symbol}")

@@ -1,4 +1,8 @@
-"""Time H2O Q2 from one prepared pandas categorical DataFrame through pandas output."""
+"""Time H2O Q2 from one prepared pandas categorical DataFrame through pandas output.
+
+The Metal arm calls the public ma.group_sum, which lowers onto the ABI v1 entry
+point ma_table_group_aggregate.
+"""
 import argparse
 import gc
 import json
@@ -54,8 +58,8 @@ def main():
     if not hasattr(pd.DataFrame, "__arrow_c_stream__"):
         parser.error("This pandas version cannot supply the Arrow stream required by public group_sum")
     context_ms, ctx = timed(ma.get_context)
-    if not ctx.metal or loaded_library(ctx.lib.ma_chunked_group_sum_codes2_i32) != library:
-        raise RuntimeError("Public group_sum must use the selected two-key Metal build")
+    if not ctx.metal or loaded_library(ctx.lib.ma_table_group_aggregate) != library:
+        raise RuntimeError("Public group_sum must use ma_table_group_aggregate from the selected Metal build")
     load_ms, table = timed(lambda: feather.read_table(args.input, columns=list(COLUMNS), memory_map=True))
     setup_ms, frame = timed(lambda: table.to_pandas(categories=KEYS))
     del table

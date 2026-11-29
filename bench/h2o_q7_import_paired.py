@@ -25,7 +25,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.feather as feather
 
-from bench.h2o_group_sum_replay import loaded_library
+from bench.h2o_group_sum_replay import loaded_library, require_symbols
 from bench.h2o_input import sha256
 from bench.h2o_q7_from_pandas import SQL, matched_file, queries
 from bench.h2o_q7_paired import COLS, DIFF, FUSED
@@ -167,6 +167,7 @@ def main():
     for arm, pkg in packages.items():
         os.environ["MA_LIBRARY"] = str(libraries[arm])
         ms, ctx = timed(pkg.get_context)
+        require_symbols(ctx.lib, [FUSED])
         if not ctx.metal or loaded_library(getattr(ctx.lib, FUSED)) != libraries[arm]:
             raise RuntimeError(f"{arm} did not load the pinned GPU image")
         setup[arm + "_context_ms"] = ms

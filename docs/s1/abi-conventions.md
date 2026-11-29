@@ -4,6 +4,10 @@ Every C entry point added from stage X0 on follows these rules: predicates and
 filter options, group reductions, joins, slices, arithmetic and the rest of the
 relational-operations plan. Existing entry points keep their behaviour. Where it
 differs from these rules they are listed under [legacy structs](#legacy-structs).
+One exception: f578b4e removed 16 specialized entry points, 2 structs and 5
+limit macros without an ABI version bump.
+[ADR 0023](../adr/0023-abi-v1-relational-consolidation.md) lists them with their
+ABI v1 replacements.
 Kernel-side rules are in [kernel conventions](kernel-conventions.md), and the
 lane that may change each header is in [ownership](ownership.md).
 
