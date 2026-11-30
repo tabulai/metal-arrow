@@ -613,14 +613,20 @@ layers:
    public `df.ma` / `s.ma` `pandas.api.extensions` accessors), keeping all
    intermediate tables and columns in shared Metal/CPU memory until terminal
    materialization.
-2. **Accelerator mode for unchanged pandas code**, switched on with
-   `%load_ext metal_arrow.pandas`, `python -m metal_arrow.pandas script.py` or
-   `metal_arrow.pandas.install()`. On pandas' default NumPy-backed columns it
-   sorts on the GPU, gathers rows on several threads, matches merge keys
-   through the native lookup and finds the groups of a group-by without
-   hashing. The gather, merge and group-key hooks reach into private pandas
-   internals. `pd.ArrowDtype` columns sort and select through metal-arrow as
-   well.
+2. **Accelerator mode for unchanged pandas code**. In Python, run both lines.
+
+   ```python
+   import metal_arrow.pandas as mp
+   mp.install()
+   ```
+
+   You can also use `%load_ext metal_arrow.pandas` in IPython or
+   `python -m metal_arrow.pandas script.py` from the command line.
+   On pandas' default NumPy-backed columns it sorts on the GPU, gathers rows
+   on several threads, matches merge keys through the native lookup and finds
+   the groups of a group-by without hashing. The gather, merge and group-key
+   hooks reach into private pandas internals. `pd.ArrowDtype` columns sort and
+   select through metal-arrow as well.
    `metal_arrow.pandas.enable()` is the narrower mode: five
    signature-verified entry points and no patch of private relational or
    `BlockManager` internals, as long as `install()` has not run in the process
