@@ -4,10 +4,10 @@ Metal Arrow runs selected operations on Apple Silicon GPUs using Metal. It accep
 
 ## Install
 
-The first development wheel targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. It was tested on CPython 3.11, 3.12 and 3.13. The wheel includes the native library and compiled Metal kernels.
+Metal Arrow 0.1.0 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. It was tested on CPython 3.11, 3.12 and 3.13. The wheel includes the native library and compiled Metal kernels.
 
 ```sh
-python -m pip install --pre metal-arrow
+python -m pip install metal-arrow
 ```
 
 The distribution name is `metal-arrow` and the Python import name is `metal_arrow`. NumPy, PyArrow and pandas are installed as dependencies.
@@ -27,4 +27,4 @@ print(result.to_pydict())  # {'x': [1, 2, 3]}
 
 For pandas, call `import metal_arrow.pandas as mp` and then `mp.install()` before running ordinary dataframe code. Eligible operations run through the accelerator. Other operations follow the normal pandas path.
 
-For Polars, install `python -m pip install --pre 'metal-arrow[polars-engine]'`. This extra selects Polars 1.44.2. Use `from metal_arrow.polars import MetalEngine` and pass `engine=MetalEngine()` to a lazy query's `collect()` method. Supported queries include filtering orders, joining customers, and summing revenue by region.
+For Polars, install `python -m pip install 'metal-arrow[polars-engine]'`. This extra selects Polars 1.44.2. Use `from metal_arrow.polars import MetalEngine` and pass `engine=MetalEngine()` to a lazy query's `collect()` method. Supported queries include filtering orders, joining customers, and summing revenue by region.
