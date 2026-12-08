@@ -1,8 +1,10 @@
 #include "gpu_scan_u32.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -342,29 +344,47 @@ bool msd_predict_dtop(uint64_t count, uint32_t key_width, uint32_t total_digits)
                            : (total_digits == 4u && count <= (32ull << 20));
 }
 
-bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, const uint32_t* hist_dtop) noexcept {
-    if (!hist_dtop || !msd_predict_dtop(count, key_width, static_cast<uint32_t>(active_digits))) return false;
-    uint32_t non_empty = 0;
-    uint32_t max_cnt = 0;
-    for (uint32_t b = 0; b < MA_RADIX_BUCKETS; ++b) {
-        const uint32_t c = hist_dtop[b];
-        if (c != 0u) {
-            ++non_empty;
-            if (c > max_cnt) max_cnt = c;
+bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, const uint32_t* hist_dtop,
+                  const uint32_t* hist_d2) noexcept {
+    if (!hist_dtop || !hist_d2 || !msd_predict_dtop(count, key_width, static_cast<uint32_t>(active_digits)))
+        return false;
+    auto hist_stats = [](const uint32_t* h) noexcept {
+        uint32_t non_empty = 0;
+        uint32_t max_cnt = 0;
+        double sum_sq = 0.0;
+        for (uint32_t b = 0; b < MA_RADIX_BUCKETS; ++b) {
+            const uint32_t c = h[b];
+            if (c != 0u) {
+                ++non_empty;
+                if (c > max_cnt) max_cnt = c;
+                const double dc = static_cast<double>(c);
+                sum_sq += dc * dc;
+            }
         }
-    }
-    return non_empty >= 32u && max_cnt <= count / 4u;
+        return std::tuple{non_empty, max_cnt, sum_sq};
+    };
+    const auto [ne1, max1, sq1] = hist_stats(hist_dtop);
+    const auto [ne2, max2, sq2] = hist_stats(hist_d2);
+    if (ne1 < 32u || max1 > count / 4u) return false;
+    if (ne2 < 32u || max2 > count / 4u) return false;
+    // Estimate expected weighted L2 sub-bucket size count / (N_eff(d_top) * N_eff(d2))
+    // under marginal independence; reject when it exceeds Pass 2b's 16,384-row work_mid cap
+    // (e.g. packed low-cardinality multi-key slices that would spill into CB3 work_huge).
+    const double dcount = static_cast<double>(count);
+    const double est_weighted_l2 = (sq1 / dcount) * (sq2 / dcount) / dcount;
+    constexpr double kMsdMidCap = 16384.0;
+    return est_weighted_l2 <= kMsdMidCap;
 }
 
 bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
                           uint32_t value_width, const std::vector<uint32_t>& passes, const uint32_t* hist_dtop,
-                          Binding source_keys, Binding source_values, const ma_buffer* target_keys,
-                          const ma_buffer* target_values, const ma_buffer* key_buf_a, const ma_buffer* key_buf_b,
-                          const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing, Binding offsets,
-                          Binding sums, Binding scan_flags, bool write_final_keys, bool widen_final_u64,
-                          bool has_tile_dtop, bool commit_cb3_async,
+                          const uint32_t* hist_d2, Binding source_keys, Binding source_values,
+                          const ma_buffer* target_keys, const ma_buffer* target_values, const ma_buffer* key_buf_a,
+                          const ma_buffer* key_buf_b, const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing,
+                          Binding offsets, Binding sums, Binding scan_flags, bool write_final_keys,
+                          bool widen_final_u64, bool has_tile_dtop, bool commit_cb3_async,
                           const std::vector<const ma_buffer*>& async_outputs) {
-    if (!msd_admitted(params.count, key_width, passes.size(), hist_dtop)) return false;
+    if (!msd_admitted(params.count, key_width, passes.size(), hist_dtop, hist_d2)) return false;
     if (widen_final_u64 && (value_width != sizeof(uint32_t) || write_final_keys)) return false;
     if (!key_buf_a || !pos_buf_a || !target_values || (write_final_keys && !target_keys)) return false;
 
@@ -575,54 +595,93 @@ bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtPar
     batch.commit_and_wait();
     const uint32_t huge_cnt = word(ind_args, context, MA_MSD_IND_HUGE);
     if (huge_cnt == 0u) return true;
-    if (huge_cnt > max_huge) throw Error(MA_EBACKEND, "internal MSD huge-bucket ring overflow");
 
-    // CB3: adversarial prefix skew fallback using sub-range LSD with out_offset = base.
+    // CB3: adversarial prefix skew fallback.
+    // When many buckets spill to work_huge (e.g. correlated (d_top, d2) bypassing marginal
+    // histograms), avoid launching O(huge_cnt * remaining_passes) tiny per-bucket LSD loops:
+    // (kb, pb) holds all l2_small/l2_tiles rows untouched by Pass 2b/Pass 3, so copying the
+    // <= 256 small L1 buckets (init_256 + init_1k) from (ka, pa) into (kb, pb) in one dispatch
+    // lets a single full-array LSD over `passes` complete in <= 5 * D + 1 dispatches.
+    constexpr uint32_t kMaxHugePerBucketTasks = 16u;
+    const bool can_full_lsd = (kb_ptr != key_buf_a) && (pb_ptr != pos_buf_a) &&
+                              (kb_ptr != target_keys) && (pb_ptr != target_values) &&
+                              (key_buf_a != target_keys) && (pos_buf_a != target_values);
+    const bool use_full_lsd = (huge_cnt > kMaxHugePerBucketTasks) && can_full_lsd;
+    if (!use_full_lsd && huge_cnt > max_huge) throw Error(MA_EBACKEND, "internal MSD huge-bucket ring overflow");
+
     sub_bits.reset();
     owned_l2_counts.reset();
     meta_buf.reset();
     tiles_buf.reset();
     small_buf.reset();
-    work_copy.reset();
     work_256.reset();
     work_1k.reset();
     work_mid.reset();
-    std::vector<MAMsdTask> huge_tasks(huge_cnt);
-    std::memcpy(huge_tasks.data(), read(work_huge.get(), context).data, uint64_t{huge_cnt} * sizeof(MAMsdTask));
-    work_huge.reset();
     ind_args.reset();
 
-    const std::vector<uint32_t> pre_passes(passes.begin(), passes.end() - 3);
-    const std::vector<uint32_t> last_pass{passes[passes.size() - 3]};
-    const bool pre_odd = (pre_passes.size() % 2u) == 1u;
     Batch cb3(context);
-    for (const auto& task : huge_tasks) {
-        if (task.count == 0u) continue;
-        const bool src_is_b = (task.flags & MA_MSD_TASK_SRC_B) != 0u;
-        const ma_buffer* src_k = src_is_b ? kb_ptr : key_buf_a;
-        const ma_buffer* src_p = src_is_b ? pb_ptr : pos_buf_a;
-        const ma_buffer* oth_k = src_is_b ? key_buf_a : kb_ptr;
-        const ma_buffer* oth_p = src_is_b ? pos_buf_a : pb_ptr;
-        const uint32_t sub_tiles = static_cast<uint32_t>(groups(task.count, MA_RADIX_TILE));
-        MARadixExtParams sp{task.count, task.base, task.base, params.flip_mask, sub_tiles, 0u,
-                            params.key_bits, params.digits, MA_RADIX_FLAG_WRITE_KEYS, task.base};
-        const ma_buffer* mid_tgt_k = pre_odd ? oth_k : src_k;
-        const ma_buffer* mid_tgt_p = pre_odd ? oth_p : src_p;
-        const ma_buffer* mid_scr_k = pre_odd ? src_k : oth_k;
-        const ma_buffer* mid_scr_p = pre_odd ? src_p : oth_p;
-        if (!pre_passes.empty()) {
-            encode_radix_passes_u32(cb3, context, sp, key_width, value_width, pre_passes,
-                                    {bind_new(src_k, context), bind_new(src_p, context), mid_tgt_k, mid_tgt_p,
-                                     mid_scr_k, mid_scr_p, offsets, sums, scan_flags, true, false, false});
+    if (use_full_lsd) {
+        work_huge.reset();
+        std::vector<MAMsdTask> init_tasks;
+        init_tasks.reserve(init_256.size() + init_1k.size());
+        init_tasks.insert(init_tasks.end(), init_256.begin(), init_256.end());
+        init_tasks.insert(init_tasks.end(), init_1k.begin(), init_1k.end());
+        if (!init_tasks.empty()) {
+            std::memcpy(mutable_data(work_copy.get()), init_tasks.data(), init_tasks.size() * sizeof(MAMsdTask));
+            MAMsdParams cp = mp;
+            cp.flags = MA_MSD_FLAG_WRITE_KEYS;
+            cp.max_copy = static_cast<uint32_t>(init_tasks.size());
+            const std::string cpy_name = kernel("ma_msd_copy_const_k", key_width) + kernel("_v", value_width);
+            cb3.dispatch(cpy_name.c_str(), cp, {wc, ka, pa, ka, pa, kb, pb}, init_tasks.size());
         } else {
-            mid_tgt_k = src_k;
-            mid_tgt_p = src_p;
+            work_copy.reset();
         }
-        sp.flags = write_final_keys ? MA_RADIX_FLAG_WRITE_KEYS : 0u;
-        encode_radix_passes_u32(cb3, context, sp, key_width, value_width, last_pass,
-                                {bind_new(mid_tgt_k, context), bind_new(mid_tgt_p, context), target_keys,
-                                 target_values, nullptr, nullptr, offsets, sums, scan_flags, write_final_keys,
-                                 widen_final_u64, false});
+        const bool odd_passes = (passes.size() % 2u) == 1u;
+        const ma_buffer* lsd_tgt_k = write_final_keys ? target_keys : (odd_passes ? key_buf_a : kb_ptr);
+        const ma_buffer* lsd_scr_k = write_final_keys ? key_buf_a : (odd_passes ? kb_ptr : key_buf_a);
+        const MARadixExtParams fp{count, 0u, 0u, params.flip_mask, params.tiles, 0u,
+                                  params.key_bits, params.digits,
+                                  write_final_keys ? MA_RADIX_FLAG_WRITE_KEYS : 0u, 0u};
+        encode_radix_passes_u32(cb3, context, fp, key_width, value_width, passes,
+                                {kb, pb, lsd_tgt_k, target_values, lsd_scr_k, pos_buf_a, offsets, sums, scan_flags,
+                                 write_final_keys, widen_final_u64, false});
+    } else {
+        work_copy.reset();
+        std::vector<MAMsdTask> huge_tasks(huge_cnt);
+        std::memcpy(huge_tasks.data(), read(work_huge.get(), context).data, uint64_t{huge_cnt} * sizeof(MAMsdTask));
+        work_huge.reset();
+
+        const std::vector<uint32_t> pre_passes(passes.begin(), passes.end() - 3);
+        const std::vector<uint32_t> last_pass{passes[passes.size() - 3]};
+        const bool pre_odd = (pre_passes.size() % 2u) == 1u;
+        for (const auto& task : huge_tasks) {
+            if (task.count == 0u) continue;
+            const bool src_is_b = (task.flags & MA_MSD_TASK_SRC_B) != 0u;
+            const ma_buffer* src_k = src_is_b ? kb_ptr : key_buf_a;
+            const ma_buffer* src_p = src_is_b ? pb_ptr : pos_buf_a;
+            const ma_buffer* oth_k = src_is_b ? key_buf_a : kb_ptr;
+            const ma_buffer* oth_p = src_is_b ? pos_buf_a : pb_ptr;
+            const uint32_t sub_tiles = static_cast<uint32_t>(groups(task.count, MA_RADIX_TILE));
+            MARadixExtParams sp{task.count, task.base, task.base, params.flip_mask, sub_tiles, 0u,
+                                params.key_bits, params.digits, MA_RADIX_FLAG_WRITE_KEYS, task.base};
+            const ma_buffer* mid_tgt_k = pre_odd ? oth_k : src_k;
+            const ma_buffer* mid_tgt_p = pre_odd ? oth_p : src_p;
+            const ma_buffer* mid_scr_k = pre_odd ? src_k : oth_k;
+            const ma_buffer* mid_scr_p = pre_odd ? src_p : oth_p;
+            if (!pre_passes.empty()) {
+                encode_radix_passes_u32(cb3, context, sp, key_width, value_width, pre_passes,
+                                        {bind_new(src_k, context), bind_new(src_p, context), mid_tgt_k, mid_tgt_p,
+                                         mid_scr_k, mid_scr_p, offsets, sums, scan_flags, true, false, false});
+            } else {
+                mid_tgt_k = src_k;
+                mid_tgt_p = src_p;
+            }
+            sp.flags = write_final_keys ? MA_RADIX_FLAG_WRITE_KEYS : 0u;
+            encode_radix_passes_u32(cb3, context, sp, key_width, value_width, last_pass,
+                                    {bind_new(mid_tgt_k, context), bind_new(mid_tgt_p, context), target_keys,
+                                     target_values, nullptr, nullptr, offsets, sums, scan_flags, write_final_keys,
+                                     widen_final_u64, false});
+        }
     }
     if (commit_cb3_async) cb3.commit_async(async_outputs);
     else cb3.commit_and_wait();
@@ -669,10 +728,17 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, "sort key has bits above key_bits");
     const auto passes = radix_pass_digits(histogram, context, count, digits);
     std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
+    std::array<uint32_t, MA_RADIX_BUCKETS> hist_d2{};
     if (!passes.empty()) {
+        const uint8_t* hdata = read(histogram.get(), context).data;
         std::memcpy(hist_dtop.data(),
-                    read(histogram.get(), context).data + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                    hdata + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
                     hist_dtop.size() * sizeof(uint32_t));
+        if (passes.size() >= 2u) {
+            std::memcpy(hist_d2.data(),
+                        hdata + uint64_t{passes[passes.size() - 2u]} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                        hist_d2.size() * sizeof(uint32_t));
+        }
     }
     histogram.reset();
 
@@ -711,10 +777,10 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
         } else {
             used_msd = try_run_msd_sort_u32(
                 batch, context, ext_params, static_cast<uint32_t>(key_width), static_cast<uint32_t>(value_width),
-                passes, hist_dtop.data(), input_keys, input_values, sorted_keys.get(), sorted_values.get(),
-                key_scratch.get(), nullptr, value_scratch.get(), nullptr, bind_new(offsets, context),
-                bind_new(offset_sums, context), bind_new(flags, context), true, false, false, true,
-                {sorted_keys.get(), sorted_values.get()});
+                passes, hist_dtop.data(), passes.size() >= 2u ? hist_d2.data() : nullptr, input_keys, input_values,
+                sorted_keys.get(), sorted_values.get(), key_scratch.get(), nullptr, value_scratch.get(), nullptr,
+                bind_new(offsets, context), bind_new(offset_sums, context), bind_new(flags, context), true, false,
+                false, true, {sorted_keys.get(), sorted_values.get()});
             if (!used_msd) {
                 encode_radix_passes_u32(
                     batch, context, ext_params, static_cast<uint32_t>(key_width), static_cast<uint32_t>(value_width),
@@ -761,10 +827,17 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EBACKEND, "internal sort key exceeds its bits");
     const auto passes = radix_pass_digits(histogram, context, count, digits);
     std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
+    std::array<uint32_t, MA_RADIX_BUCKETS> hist_d2{};
     if (!passes.empty()) {
+        const uint8_t* hdata = read(histogram.get(), context).data;
         std::memcpy(hist_dtop.data(),
-                    read(histogram.get(), context).data + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                    hdata + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
                     hist_dtop.size() * sizeof(uint32_t));
+        if (passes.size() >= 2u) {
+            std::memcpy(hist_d2.data(),
+                        hdata + uint64_t{passes[passes.size() - 2u]} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                        hist_d2.size() * sizeof(uint32_t));
+        }
     }
     histogram.reset();
     if (passes.empty()) return; // every digit shared: the order stands
@@ -791,8 +864,9 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
         const Binding src_k = bind_new(source, context);
         const Binding src_v = positions ? bind_new(positions, context) : scan_flags;
         const bool used_msd = try_run_msd_sort_u32(
-            batch, context, ext_params, key_width, internal_val_width, passes, hist_dtop.data(), src_k, src_v, nullptr,
-            sorted.get(), final_keys.get(), key_scratch.get(), value_scratch.get(), nullptr, bind_new(offsets, context),
+            batch, context, ext_params, key_width, internal_val_width, passes, hist_dtop.data(),
+            passes.size() >= 2u ? hist_d2.data() : nullptr, src_k, src_v, nullptr, sorted.get(), final_keys.get(),
+            key_scratch.get(), value_scratch.get(), nullptr, bind_new(offsets, context),
             bind_new(offset_sums, context), scan_flags, false, from_iota, false, true, {sorted.get()});
         if (!used_msd) {
             encode_radix_passes_u32(

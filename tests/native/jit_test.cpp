@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -470,15 +471,48 @@ void test_auto_thresholds(ma_context* ctx) {
     auto* cb = import_fixed(ctx, "f", "b", b);
     auto* tbl = make_table(ctx, {ca, cb}, static_cast<int64_t>(N));
 
-    // Single-op a + b (bin_f32_v4) MUST NOT trigger JIT.
-    std::vector<ma_expr_node> bin_nodes = {
+    // Single-op fast-bin expressions MUST NOT trigger JIT under MA_JIT=auto OR MA_JIT=1.
+    std::vector<ma_expr_node> bin_add = {
         make_node(MA_EXPR_COLUMN, 0),
         make_node(MA_EXPR_COLUMN, 1),
         make_node(MA_EXPR_ADD, 0, 1),
     };
-    auto* rb = run_project(ctx, tbl, bin_nodes, {2}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
-    ma_table_release(rb);
-    CHECK(jit_stats().compiles_enqueued == 0);
+    std::vector<ma_expr_node> bin_div = {
+        make_node(MA_EXPR_COLUMN, 0),
+        make_node(MA_EXPR_COLUMN, 1),
+        make_node(MA_EXPR_DIV, 0, 1),
+    };
+    std::vector<ma_expr_node> bin_smul = {
+        make_node(MA_EXPR_COLUMN, 0),
+        make_node(MA_EXPR_SCALAR_FLOAT64, -1, -1, std::bit_cast<uint64_t>(1.5)),
+        make_node(MA_EXPR_CAST_FLOAT32, 1),
+        make_node(MA_EXPR_MUL, 0, 2),
+    };
+    for (const char* mode_str : {"auto", "1"}) {
+        EnvGuard mg("MA_JIT", mode_str);
+        auto* r_add = run_project(ctx, tbl, bin_add, {2}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+        auto* r_div = run_project(ctx, tbl, bin_div, {2}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+        auto* r_sm = run_project(ctx, tbl, bin_smul, {3}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+        ma_table_release(r_add);
+        ma_table_release(r_div);
+        ma_table_release(r_sm);
+        CHECK(jit_stats().compiles_enqueued == 0);
+    }
+    {
+        std::vector<int64_t> ia(1024, 7), ib(1024, 11);
+        auto* cia = import_fixed(ctx, "l", "ia", ia);
+        auto* cib = import_fixed(ctx, "l", "ib", ib);
+        auto* itbl = make_table(ctx, {cia, cib}, 1024);
+        EnvGuard mg("MA_JIT", "1");
+        auto* riw = run_project(ctx, itbl, bin_add, {2}, {"z"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        auto* ric = run_project(ctx, itbl, bin_add, {2}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+        ma_table_release(riw);
+        ma_table_release(ric);
+        ma_table_release(itbl);
+        ma_chunked_release(cia);
+        ma_chunked_release(cib);
+        CHECK(jit_stats().compiles_enqueued == 0);
+    }
 
     // 2-inst unary -a (< 3 insts) MUST NOT trigger JIT.
     std::vector<ma_expr_node> u_nodes = {
@@ -489,20 +523,38 @@ void test_auto_thresholds(ma_context* ctx) {
     ma_table_release(ru);
     CHECK(jit_stats().compiles_enqueued == 0);
 
-    // Multi-op non-bin_* at 4,194,304 rows DOES trigger async JIT under MA_JIT=auto.
-    std::vector<ma_expr_node> m_nodes = {
+    // Bandwidth-bound short pure-f32 DAG matching S3-f32 (2 ops <= 2 inputs + 1 output = 3 streams)
+    // stays on S3-f32 under MA_JIT=auto (avoids unnecessary async XPC compile).
+    std::vector<ma_expr_node> bw_nodes = {
         make_node(MA_EXPR_COLUMN, 0),
         make_node(MA_EXPR_COLUMN, 1),
         make_node(MA_EXPR_MUL, 0, 1),
         make_node(MA_EXPR_SUB, 2, 0),
     };
-    auto* rm1 = run_project(ctx, tbl, m_nodes, {3}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+    auto* rbw = run_project(ctx, tbl, bw_nodes, {3}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+    ma_table_release(rbw);
+    CHECK(jit_stats().compiles_enqueued == 0);
+
+    // Compute-bound multi-op pure-f32 DAG (6 ops > 2 inputs + 1 output = 3 streams) at 4,194,304 rows
+    // DOES trigger async JIT under MA_JIT=auto and hits on Call #2.
+    std::vector<ma_expr_node> m_nodes = {
+        make_node(MA_EXPR_COLUMN, 0),
+        make_node(MA_EXPR_COLUMN, 1),
+        make_node(MA_EXPR_MUL, 0, 1),
+        make_node(MA_EXPR_SUB, 2, 0),
+        make_node(MA_EXPR_ADD, 3, 1),
+        make_node(MA_EXPR_MUL, 4, 0),
+        make_node(MA_EXPR_SUB, 5, 1),
+        make_node(MA_EXPR_ADD, 6, 0),
+    };
+    auto* rm1 = run_project(ctx, tbl, m_nodes, {7}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
     jit_wait_idle_for_test();
     CHECK(jit_stats().compiles_enqueued == 1 && jit_stats().compiles_succeeded == 1);
-    auto* rm2 = run_project(ctx, tbl, m_nodes, {3}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
+    auto* rm2 = run_project(ctx, tbl, m_nodes, {7}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_GPU);
     CHECK(jit_stats().cache_hits == 1);
+    const float exp_v = ((((1.25f * 2.5f - 1.25f) + 2.5f) * 1.25f) - 2.5f) + 1.25f;
     const auto g = export_col<float>(rm2, 0);
-    CHECK(g[0] == 1.25f * 2.5f - 1.25f && g[N - 1] == 1.25f * 2.5f - 1.25f);
+    CHECK(g[0] == exp_v && g[N - 1] == exp_v);
 
     ma_table_release(rm1); ma_table_release(rm2);
     ma_table_release(tbl);
@@ -963,13 +1015,35 @@ void test_multistage_wrap_null_narrow_ints_and_cache_caps(ma_context* ctx) {
             return d;
         };
 
-        // Burst enqueue without waiting to trigger drop-on-full (pending_count capped at kJitMaxPending = 8).
+        // Burst enqueue uncached shaders without waiting to reliably trigger drop-on-full
+        // (pending_count capped at kJitMaxPending = 8) even when macOS MTLCompilerService
+        // already cached the fixed 9-bit LRU descriptors from a prior test invocation.
+        const uint64_t burst_nonce =
+            (static_cast<uint64_t>(::getpid()) << 24) ^
+            static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        auto make_uncached_desc = [&](uint32_t idx) {
+            std::vector<JitInputMeta> in_m = {{MA_PTYPE_F32, false, true}};
+            std::vector<JitOutputMeta> out_m = {{1u, MA_PTYPE_F32, 0u, false, false, true}};
+            std::vector<JitFoldedInst> insts;
+            insts.push_back({0u, MA_POP_COLUMN, 0u, 0u, 0u, 0u, MA_PTYPE_F32, 0u, 0u, 0u, true});
+            insts.push_back({0u, MA_POP_ADD, 1u, 0u, 0u, 0u, MA_PTYPE_F32, MA_PTYPE_F32, MA_PTYPE_F32, 0u, true});
+            const uint64_t sig = burst_nonce ^ (uint64_t{idx} * 0x9e3779b97f4a7c15ull);
+            for (uint32_t bit = 0; bit < 32u; ++bit) {
+                const uint32_t sel = static_cast<uint32_t>((sig >> (bit * 2u)) & 3u);
+                const uint32_t op = (sel == 0u) ? MA_POP_ADD : (sel == 1u) ? MA_POP_SUB : MA_POP_MUL;
+                insts.push_back({0u, op, 1u, 1u, 0u, 0u, MA_PTYPE_F32, MA_PTYPE_F32, MA_PTYPE_F32, 0u, true});
+            }
+            JitStageDesc d{};
+            CHECK(jit_describe_stage(0u, false, false, in_m, out_m, insts, d));
+            return d;
+        };
         for (uint32_t i = 0; i < 40u; ++i) {
-            (void)jit_lookup_or_enqueue(make_distinct_desc(i), true);
+            (void)jit_lookup_or_enqueue(make_uncached_desc(i), true);
         }
         const JitStats burst = jit_stats();
         CHECK(burst.dropped_pending > 0);
         jit_wait_idle_for_test();
+        jit_reset_for_test();
 
         // Populate 262 distinct entries draining between batches to exercise LRU eviction (> 256).
         for (uint32_t i = 0; i < 262u; ++i) {

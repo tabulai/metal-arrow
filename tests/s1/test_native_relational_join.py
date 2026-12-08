@@ -10,7 +10,7 @@ import pyarrow as pa
 from decimal import Decimal
 import struct
 
-from test_native_arrow import ArrowSchema, release
+from test_native_arrow import ArrowSchema
 from test_native_gpu import ExecutionInfo
 from test_native_selection import AUTO, CPU, EINVAL, ENOTSUP, EOOM, GPU
 from test_native_table import JoinIndexersResult, JoinOptions, NativeTableCase
@@ -497,7 +497,6 @@ class NativeGeneralGpuJoinTests(NativeTableCase):
     def test_gpu_single_non_integer_keys_float_nan_zero_bool_temporal_and_mixed_widths(self):
         # Distinct IEEE-754 NaN payloads, -0.0, +0.0, infinities, subnormals, and Arrow NULL.
         nan1_f32 = struct.unpack("<f", struct.pack("<I", 0x7FC00001))[0]
-        nan2_f32 = struct.unpack("<f", struct.pack("<I", 0xFFC00123))[0]
         sub_f32 = struct.unpack("<f", struct.pack("<I", 0x00000005))[0]
         nan1_f64 = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0]
         nan2_f64 = struct.unpack("<d", struct.pack("<Q", 0xFFF8000000000abc))[0]

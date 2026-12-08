@@ -655,6 +655,30 @@ bool is_pure_f32_folded_insts(const std::vector<FoldedInst>& insts) noexcept {
     return true;
 }
 
+bool f32_jit_beats_s3_v4(const std::vector<FoldedInst>& insts, uint32_t num_inputs,
+                         uint32_t num_outputs) noexcept {
+    // Under MA_JIT=auto, skip async XPC shader compiles when precompiled S3-f32 float4
+    // bytecode already saturates DRAM bandwidth (weighted compute ops <= I/O streams).
+    // Compute-bound chains (e.g. >=6 ops on 4in+1out, or DIV-heavy DAGs) win >=1.20x with X1.
+    uint64_t weighted_ops = 0;
+    for (const auto& fi : insts) {
+        switch (fi.op) {
+        case MA_POP_NEG:
+        case MA_POP_ADD:
+        case MA_POP_SUB:
+        case MA_POP_MUL:
+            weighted_ops += 1u;
+            break;
+        case MA_POP_DIV:
+            weighted_ops += 3u;
+            break;
+        default:
+            break;
+        }
+    }
+    return weighted_ops > uint64_t{num_inputs} + uint64_t{num_outputs};
+}
+
 std::vector<JitFoldedInst> to_jit_folded(const std::vector<FoldedInst>& insts) {
     std::vector<JitFoldedInst> out;
     out.reserve(insts.size());
@@ -850,13 +874,20 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
     const bool all_single_final = stages.size() == 1 &&
                                   std::all_of(stages[0].outputs.begin(), stages[0].outputs.end(),
                                               [](const ProjectOutputSpec& o) { return !o.is_temp; });
+    const bool cand_single_f32_v4 = !is_single_fast && all_single_final &&
+                                    match_fused_f32_v4_stage(context, rows, stages[0], folded_stages[0], slots,
+                                                             single_f32_v4);
+    const bool allow_single_jit_f32 =
+        !cand_single_f32_v4 || jit_mode() == JitMode::On ||
+        f32_jit_beats_s3_v4(folded_stages[0], single_f32_v4.params.num_inputs, single_f32_v4.params.num_outputs);
     JitStageDesc single_jit_f32_desc{};
     MAJitParams single_jit_f32_params{};
     std::vector<const ma_buffer*> single_jit_f32_inbufs;
     RetainedJitPso single_jit_f32_pso;
     bool is_single_jit_f32 = false;
     bool single_jit_f32_enqueued = false;
-    if (!is_single_fast && all_single_final && jit_eligible_threshold(rows, folded_stages[0].size())) {
+    if (!is_single_fast && all_single_final && allow_single_jit_f32 &&
+        jit_eligible_threshold(rows, folded_stages[0].size())) {
         if (prepare_jit_stage_desc(context, rows, overflow_mode, stages[0], folded_stages[0], slots,
                                    /*has_status_null_cnt=*/false, /*assume_outputs_nonnull=*/true,
                                    /*probe_only=*/false, single_jit_f32_desc, &single_jit_f32_params,
@@ -867,9 +898,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             is_single_jit_f32 = static_cast<bool>(single_jit_f32_pso);
         }
     }
-    const bool is_single_f32_v4 = !is_single_fast && !is_single_jit_f32 && all_single_final &&
-                                  match_fused_f32_v4_stage(context, rows, stages[0], folded_stages[0], slots,
-                                                           single_f32_v4);
+    const bool is_single_f32_v4 = cand_single_f32_v4 && !is_single_jit_f32;
     if (is_single_fast) {
         auto& sb = slots[stages[0].outputs[0].slot];
         sb.can_be_null = false;
@@ -1056,16 +1085,17 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         p.num_regs = compute_num_regs(st.insts, &st.outputs);
 
         FastBinStage fb{};
-        if (!st.outputs.empty() && !slots[st.outputs[0].slot].can_be_null &&
+        if (!st.outputs.empty() && (st.outputs[0].is_temp || !slots[st.outputs[0].slot].can_be_null) &&
             match_fast_bin_stage(context, rows, overflow_mode, st, folded_stages[s], slots, fb)) {
             const auto& out = st.outputs[0];
             auto& sb = slots[out.slot];
-            if (out.is_temp) {
+            if (out.is_temp && !sb.values) {
                 sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
                 write_resources.push_back(resource(sb.values.get(), context));
                 stage_temp_binds[s].push_back(sb.values.get());
             }
             if (device_view(sb.values.get(), context).offset % 16 == 0) {
+                if (out.is_temp) sb.can_be_null = false;
                 fb.out_buf = sb.values.get();
                 stage_fast[s] = fb;
                 continue;
@@ -1194,7 +1224,6 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                 auto& sb = slots[out.slot];
                 if (out.is_temp && !sb.values) {
                     sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
-                    sb.can_be_null = false;
                     write_resources.push_back(resource(sb.values.get(), context));
                     stage_temp_binds[s].push_back(sb.values.get());
                 }
@@ -1205,6 +1234,9 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                 f32s.params.outputs[k] = address(sb.values.get(), context);
             }
             if (aligned_ok) {
+                for (const auto& out : st.outputs) {
+                    if (out.is_temp) slots[out.slot].can_be_null = false;
+                }
                 for (const ma_buffer* b : f32s.input_bufs) read_resources.push_back(resource(b, context));
                 stage_f32_v4[s] = std::move(f32s);
                 continue;

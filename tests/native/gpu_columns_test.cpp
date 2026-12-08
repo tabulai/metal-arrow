@@ -5,6 +5,7 @@
 // message. Contexts poison unwritten output; ctest also runs this under the
 // Metal API and shader validators.
 #include "arrow_test_support.hpp"
+#include "ma/detail/gpu.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1797,6 +1798,71 @@ void s1a_fixed_nocopy_and_s4b_edges() {
             return ma_column_invert_permutation(ctx, col, run, out);
         }) == MA_OK);
         ma_column_release(col);
+
+        // Sliced nullable Arrow column containing an actual null inside the slice.
+        std::vector<int32_t> nvals{99, 99, 2, -999, 0, 99};
+        std::vector<uint8_t> nvbits{0b11110111u}; // bit 3 (logical row 1) is null
+        Fixture nsliced("i", 3, {nvbits.data(), nvals.data()}, 1);
+        nsliced.array.offset = 2; // logical [2, null, 0] -> inverse [2, null, 0]
+        auto* ncol = import(ctx, nsliced);
+        CHECK(both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+            return ma_column_invert_permutation(ctx, ncol, run, out);
+        }) == MA_OK);
+        ma_column_release(ncol);
+
+        // Unnormalized null_count (-1) across >1 GPU tile exercises !exact_nulls_known
+        // per-tile null summation (tile 0 + tile 1) in gpu::invert_permutation.
+        {
+            constexpr int64_t n = 300;
+            std::vector<int32_t> pvals(static_cast<size_t>(n));
+            for (int64_t i = 0; i < n; ++i) pvals[static_cast<size_t>(i)] = static_cast<int32_t>(n - 1 - i);
+            std::vector<uint8_t> pbits(static_cast<size_t>((n + 7) / 8), 0xffu);
+            auto clear_bit = [&](int64_t r) {
+                pbits[static_cast<size_t>(r >> 3)] &= static_cast<uint8_t>(~(1u << (r & 7)));
+                pvals[static_cast<size_t>(r)] = -777; // ignored null payload
+            };
+            clear_bit(1);   // tile 0 null -> target 298 unwritten
+            clear_bit(7);   // tile 0 null -> target 292 unwritten
+            clear_bit(270); // tile 1 null -> target 29 unwritten
+            Fixture pfx("i", n, {pbits.data(), pvals.data()}, 3);
+            auto* pcol = import(ctx, pfx);
+            auto copy = std::make_shared<ma::detail::ArrayData>(*ma::detail::column_data(pcol, ctx));
+            copy->null_count = -1; // force !exact_nulls_known fallback
+            const std::shared_ptr<const ma::detail::ArrayData> chunks[1] = {copy};
+            const int64_t offs[2] = {0, n};
+            const ma::detail::Rows rows{chunks, offs, 1};
+            auto inv = ma::detail::gpu::invert_permutation(ctx, rows, *copy->schema);
+            CHECK(inv.nulls == 3u);
+            CHECK(inv.validity != nullptr && inv.values != nullptr);
+            const uint8_t* vdata = ma::detail::read(inv.validity.get(), ctx).data;
+            const auto* odata = reinterpret_cast<const int32_t*>(ma::detail::read(inv.values.get(), ctx).data);
+            for (int64_t t = 0; t < n; ++t) {
+                const bool expect_null = (t == n - 1 - 1 || t == n - 1 - 7 || t == n - 1 - 270);
+                const bool got_valid = ((vdata[static_cast<size_t>(t >> 3)] >> (t & 7)) & 1u) != 0u;
+                CHECK(got_valid == !expect_null);
+                CHECK(odata[t] == (expect_null ? 0 : static_cast<int32_t>(n - 1 - t)));
+            }
+            ma_column_release(pcol);
+
+            // Also verify !exact_nulls_known re-check clears seen bitmap on negative-before-repeat.
+            std::vector<int32_t> bad_vals{0, -1, 2, 2, 1};
+            std::vector<uint8_t> bad_bits{0b00011111u};
+            Fixture bfx("i", 5, {bad_bits.data(), bad_vals.data()}, 0);
+            auto* bcol = import(ctx, bfx);
+            auto bcopy = std::make_shared<ma::detail::ArrayData>(*ma::detail::column_data(bcol, ctx));
+            bcopy->null_count = -1;
+            const std::shared_ptr<const ma::detail::ArrayData> bchunks[1] = {bcopy};
+            const int64_t boffs[2] = {0, 5};
+            const ma::detail::Rows brows{bchunks, boffs, 1};
+            bool threw_neg = false;
+            try {
+                (void)ma::detail::gpu::invert_permutation(ctx, brows, *bcopy->schema);
+            } catch (const ma::detail::Error& e) {
+                threw_neg = (e.status == MA_EINVAL && std::string_view(e.what()).find("negative") != std::string_view::npos);
+            }
+            CHECK(threw_neg);
+            ma_column_release(bcol);
+        }
 
         std::vector<int32_t> rep_before_neg{0, 1, 1, -2, 2};
         Fixture rf("i", 5, {nullptr, rep_before_neg.data()}, 0);

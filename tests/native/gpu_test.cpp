@@ -435,7 +435,8 @@ void take_routes() {
     });
     CHECK(empty_rows.status == MA_OK && empty_rows.length == 0 && empty_rows.outputs[0].empty());
 
-    // Out-of-range indices fail at any position, before outputs exist.
+    // Out-of-range indices fail at any position, before outputs exist (both non-null
+    // ma_take_check_gather and nullable ma_take_check paths).
     for (const int64_t bad : {int64_t{-1}, int64_t{64}, INT64_MIN, INT64_MAX}) {
         std::vector<int64_t> indices(3000, 7);
         indices[2999 - static_cast<size_t>(rng() % 3000)] = bad;
@@ -444,6 +445,10 @@ void take_routes() {
             return take(ctx.handle, view(&number_buffer, 64, 8, 24), view(&bad_buffer, 3000, 8), mode);
         });
         CHECK(outcome.status == MA_EINVAL);
+        const auto nullable_outcome = differential(ctx.handle, [&](ma_execution mode) {
+            return take(ctx.handle, valid_view, view(&bad_buffer, 3000, 8), mode);
+        });
+        CHECK(nullable_outcome.status == MA_EINVAL);
     }
 
     // The GPU addresses whole elements only; the CPU reads any byte offset.

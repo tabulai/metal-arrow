@@ -2082,14 +2082,15 @@ Encoded encode_packed_into(ma_context* context, Batch& batch, std::vector<MTL::B
 } // namespace
 
 bool msd_predict_dtop(uint64_t count, uint32_t key_width, uint32_t total_digits) noexcept;
-bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, const uint32_t* hist_dtop) noexcept;
+bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, const uint32_t* hist_dtop,
+                  const uint32_t* hist_d2) noexcept;
 bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
                           uint32_t value_width, const std::vector<uint32_t>& passes, const uint32_t* hist_dtop,
-                          Binding source_keys, Binding source_values, const ma_buffer* target_keys,
-                          const ma_buffer* target_values, const ma_buffer* key_buf_a, const ma_buffer* key_buf_b,
-                          const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing, Binding offsets,
-                          Binding sums, Binding scan_flags, bool write_final_keys, bool widen_final_u64,
-                          bool has_tile_dtop, bool commit_cb3_async,
+                          const uint32_t* hist_d2, Binding source_keys, Binding source_values,
+                          const ma_buffer* target_keys, const ma_buffer* target_values, const ma_buffer* key_buf_a,
+                          const ma_buffer* key_buf_b, const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing,
+                          Binding offsets, Binding sums, Binding scan_flags, bool write_final_keys,
+                          bool widen_final_u64, bool has_tile_dtop, bool commit_cb3_async,
                           const std::vector<const ma_buffer*>& async_outputs);
 
 namespace {
@@ -2144,11 +2145,13 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             BufferPtr histogram;
             BufferPtr present;
             bool is_class_key = false;
+            bool prefer_msd_dpred = true;
             bool has_dpred = false;
             uint32_t d_pred = 0;
             uint32_t digits = 0;
             std::vector<uint32_t> passes;
             std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
+            std::array<uint32_t, MA_RADIX_BUCKETS> hist_d2{};
         };
         const uint64_t tiles = groups(count, MA_RADIX_TILE);
         const MAScanParams scan = radix_offset_scan(tiles);
@@ -2192,7 +2195,8 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 const uint32_t digits = (slice.bits + 7) / 8;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
                 plans.push_back(
-                    {std::move(slice), nullptr, 0, 0, BufferPtr{}, BufferPtr{}, false, false, 0, digits, {}, {}});
+                    {std::move(slice), nullptr, 0, 0, BufferPtr{}, BufferPtr{}, false, false, false, 0, digits, {}, {},
+                     {}});
                 i += pack_count;
                 continue;
             }
@@ -2208,9 +2212,11 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                                  BufferPtr{},
                                  BufferPtr{},
                                  false,
+                                 true,
                                  false,
                                  0,
                                  digits,
+                                 {},
                                  {},
                                  {}});
                 ++i;
@@ -2223,6 +2229,9 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 const uint32_t digits = (slice.bits + 7) / 8;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
                 const bool is_ck = encoded.class_key && (idx + 1 == encoded.slices.size());
+                // Real-world floats cluster in a few exponent buckets in their top byte,
+                // so predict digit 0 (LSD) to avoid an extra ma_radix_tile pass when MSD declines.
+                const bool prefer_dtop = (active_keys[i]->spec.transform != Transform::Float);
                 plans.push_back({std::move(slice),
                                  nullptr,
                                  0,
@@ -2230,9 +2239,11 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                                  BufferPtr{},
                                  is_ck ? std::move(encoded.present) : BufferPtr{},
                                  is_ck,
+                                 prefer_dtop,
                                  false,
                                  0,
                                  digits,
+                                 {},
                                  {},
                                  {}});
                 if (!is_ck && idx + 1 == encoded.slices.size() && encoded.present)
@@ -2247,7 +2258,9 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             auto& plan = plans[idx];
             const bool emit_dpred = (idx == 0);
             const uint32_t d_pred =
-                (emit_dpred && msd_predict_dtop(count, plan.slice.width, plan.digits)) ? (plan.digits - 1u) : 0u;
+                (emit_dpred && plan.prefer_msd_dpred && msd_predict_dtop(count, plan.slice.width, plan.digits))
+                    ? (plan.digits - 1u)
+                    : 0u;
             plan.has_dpred = emit_dpred;
             plan.d_pred = d_pred;
             plan.histogram = scratch(context, plan.digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
@@ -2296,10 +2309,16 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             plan.present.reset();
             plan.passes = radix_pass_digits(plan.histogram, context, count, plan.digits);
             if (!plan.passes.empty()) {
+                const uint8_t* hdata = read(plan.histogram.get(), context).data;
                 std::memcpy(plan.hist_dtop.data(),
-                            read(plan.histogram.get(), context).data +
-                                uint64_t{plan.passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                            hdata + uint64_t{plan.passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
                             plan.hist_dtop.size() * sizeof(uint32_t));
+                if (plan.passes.size() >= 2u) {
+                    std::memcpy(plan.hist_d2.data(),
+                                hdata + uint64_t{plan.passes[plan.passes.size() - 2u]} * MA_RADIX_BUCKETS *
+                                            sizeof(uint32_t),
+                                plan.hist_d2.size() * sizeof(uint32_t));
+                }
             }
             plan.histogram.reset();
             if (!plan.passes.empty()) active.push_back(std::move(plan));
@@ -2393,7 +2412,8 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                                                m == 0 ? MA_RADIX_FLAG_IOTA_VALUES : 0u, 0u};
                 const Binding src_vals = m == 0 ? flag_bind : bind_new(cur_pos, context);
                 bool used_msd = false;
-                if (msd_admitted(count, item.slice.width, pass_count, item.hist_dtop.data())) {
+                const uint32_t* h_d2 = pass_count >= 2u ? item.hist_d2.data() : nullptr;
+                if (msd_admitted(count, item.slice.width, pass_count, item.hist_dtop.data(), h_d2)) {
                     bool have_pos_extra = (msd_pos_extra != nullptr);
                     if (!have_pos_extra) {
                         try {
@@ -2412,8 +2432,8 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                         const bool has_dtop = (m == 0 && item.has_dpred && item.passes.back() == item.d_pred);
                         used_msd = try_run_msd_sort_u32(
                             ensure_batch(), context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
-                            item.hist_dtop.data(), source_keys, src_vals, nullptr, target_pos, msd_key_a, msd_key_b,
-                            msd_pos_a, msd_pos_b, offsets_bind, sums_bind, flag_bind, false,
+                            item.hist_dtop.data(), h_d2, source_keys, src_vals, nullptr, target_pos, msd_key_a,
+                            msd_key_b, msd_pos_a, msd_pos_b, offsets_bind, sums_bind, flag_bind, false,
                             is_last_slice && widen_u64, has_dtop, is_last_slice, {pos_out.get()});
                         if (used_msd) {
                             batch2.reset();

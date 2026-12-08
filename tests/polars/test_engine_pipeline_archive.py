@@ -71,10 +71,17 @@ def _probe_metal_archive_hits(archive_path: Path, metallib_path: Path, kernel_na
     send_obj_err = fn(c.c_void_p, c.c_void_p, c.POINTER(c.c_void_p))
     send_pso = fn(c.c_void_p, c.c_void_p, c.c_uint64, c.c_void_p, c.POINTER(c.c_void_p))
 
-    sel = lambda name: objc.sel_registerName(name.encode())
-    cls = lambda name: objc.objc_getClass(name.encode())
-    ns_str = lambda text: send_cstr(cls("NSString"), sel("stringWithUTF8String:"), text.encode("utf-8"))
-    ns_file_url = lambda p: send_url(cls("NSURL"), sel("fileURLWithPath:isDirectory:"), ns_str(str(p)), False)
+    def sel(name):
+        return objc.sel_registerName(name.encode())
+
+    def cls(name):
+        return objc.objc_getClass(name.encode())
+
+    def ns_str(text):
+        return send_cstr(cls("NSString"), sel("stringWithUTF8String:"), text.encode("utf-8"))
+
+    def ns_file_url(p):
+        return send_url(cls("NSURL"), sel("fileURLWithPath:isDirectory:"), ns_str(str(p)), False)
 
     pool = objc.objc_autoreleasePoolPush()
     owned: list[int] = []

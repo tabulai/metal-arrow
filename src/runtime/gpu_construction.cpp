@@ -68,11 +68,11 @@ void encode_scan_u32(Batch& batch, ma_context* context, const ScanU32& scan, Bin
 // == 8), and omits final_keys writes.
 bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
                           uint32_t value_width, const std::vector<uint32_t>& passes, const uint32_t* hist_dtop,
-                          Binding source_keys, Binding source_values, const ma_buffer* target_keys,
-                          const ma_buffer* target_values, const ma_buffer* key_buf_a, const ma_buffer* key_buf_b,
-                          const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing, Binding offsets,
-                          Binding sums, Binding scan_flags, bool write_final_keys, bool widen_final_u64,
-                          bool has_tile_dtop, bool commit_cb3_async,
+                          const uint32_t* hist_d2, Binding source_keys, Binding source_values,
+                          const ma_buffer* target_keys, const ma_buffer* target_values, const ma_buffer* key_buf_a,
+                          const ma_buffer* key_buf_b, const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing,
+                          Binding offsets, Binding sums, Binding scan_flags, bool write_final_keys,
+                          bool widen_final_u64, bool has_tile_dtop, bool commit_cb3_async,
                           const std::vector<const ma_buffer*>& async_outputs);
 
 BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, uint32_t key_width, uint32_t key_bits,
@@ -93,10 +93,17 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, "sort key has bits above key_bits");
     const auto passes = radix_pass_digits(histogram, context, count, digits);
     std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
+    std::array<uint32_t, MA_RADIX_BUCKETS> hist_d2{};
     if (!passes.empty()) {
+        const uint8_t* hdata = read(histogram.get(), context).data;
         std::memcpy(hist_dtop.data(),
-                    read(histogram.get(), context).data + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                    hdata + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
                     hist_dtop.size() * sizeof(uint32_t));
+        if (passes.size() >= 2u) {
+            std::memcpy(hist_d2.data(),
+                        hdata + uint64_t{passes[passes.size() - 2u]} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                        hist_d2.size() * sizeof(uint32_t));
+        }
     }
     histogram.reset();
     const uint64_t key_bytes = multiply(count, key_width, "sort scratch size overflow");
@@ -127,10 +134,10 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
         Batch batch(context);
         const Binding scan_flags = bind_new(flags, context);
         const bool used_msd = try_run_msd_sort_u32(
-            batch, context, ext_params, key_width, sizeof(uint32_t), passes, hist_dtop.data(), keys, scan_flags,
-            nullptr, result.get(), final_keys.get(), key_scratch.get(), position_scratch.get(), nullptr,
-            bind_new(offsets, context), bind_new(offset_sums, context), scan_flags, false, position_width == 8, false,
-            true, {result.get()});
+            batch, context, ext_params, key_width, sizeof(uint32_t), passes, hist_dtop.data(),
+            passes.size() >= 2u ? hist_d2.data() : nullptr, keys, scan_flags, nullptr, result.get(), final_keys.get(),
+            key_scratch.get(), position_scratch.get(), nullptr, bind_new(offsets, context),
+            bind_new(offset_sums, context), scan_flags, false, position_width == 8, false, true, {result.get()});
         if (!used_msd) {
             encode_radix_passes_u32(
                 batch, context, ext_params, key_width, sizeof(uint32_t), passes,

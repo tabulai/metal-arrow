@@ -6,8 +6,8 @@
     {
       "id": "take-check-upper-bound",
       "file": "src/kernels/take.metal",
-      "find": "ulong(index) >= p.source_rows",
-      "replace": "ulong(index) > p.source_rows",
+      "find": "if (index < 0 || ulong(index) >= p.source_rows) range_err = true;",
+      "replace": "if (index < 0 || ulong(index) > p.source_rows) range_err = true;",
       "tests": ["^gpu_primitives$"],
       "python": ["python3 -B -m unittest discover -s tests/s1 -p test_native_gpu.py"],
       "note": "Raw take range check off by one: an index equal to the source length passes ma_take_check and is gathered past the end instead of failing with MA_EINVAL."
@@ -47,8 +47,8 @@
     {
       "id": "invert-repeat-flag",
       "file": "src/kernels/permute.metal",
-      "find": "atomic_fetch_or_explicit(flags, MA_GPU_ERROR_REPEAT, memory_order_relaxed);",
-      "replace": "atomic_fetch_or_explicit(flags, 0u, memory_order_relaxed);",
+      "find": "    if (atomic_fetch_or_explicit(&seen[target >> 5], bit, memory_order_relaxed) & bit) {\n        atomic_fetch_or_explicit(flags, MA_GPU_ERROR_REPEAT, memory_order_relaxed);\n    } else {",
+      "replace": "    if (atomic_fetch_or_explicit(&seen[target >> 5], bit, memory_order_relaxed) & bit) {\n        atomic_fetch_or_explicit(flags, 0u, memory_order_relaxed);\n    } else {",
       "tests": ["^gpu_primitives$"],
       "note": "Permutation inversion never reports a repeated target: duplicates scatter over each other and leave unwritten output rows."
     },
@@ -87,8 +87,8 @@
     {
       "id": "invert-precedence-recheck",
       "file": "src/runtime/gpu_primitives.cpp",
-      "find": "repeat = (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;",
-      "replace": "repeat = (run_check(count).first & MA_GPU_ERROR_REPEAT) != 0;",
+      "find": "repeat = first_out_of_range > 0 && (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;",
+      "replace": "repeat = first_out_of_range > 0 && (run_check(count).first & MA_GPU_ERROR_REPEAT) != 0;",
       "tests": ["^gpu_primitives$"],
       "note": "Inversion precedence rechecks every row instead of the rows before the first out-of-range entry, so a repeat after that entry is reported first."
     },

@@ -1029,14 +1029,45 @@ FilterProjectSinkResult expr_filter_project(ma_context* context, uint64_t rows, 
     const uint64_t cb2_grid = groups(num_words * 32u, MA_GPU_THREADS);
     const Binding mask_bind = mask_validity ? bind_new(mask_validity, context) : bind_new(selected_words, context);
 
+    // Avoid allocating/updating output validity bitmaps when no runtime null can arise
+    // (no emitted-null mask validity, no input chunk validity bitmap, no integer DIV).
+    bool body_runtime_nonnull = !mask_validity;
+    if (body_runtime_nonnull) {
+        for (const auto& inp : plan.body_inputs) {
+            if (!inp.column || inp.column->schema->layout.kind == LayoutKind::Null ||
+                inp.ptype == MA_PTYPE_VALIDITY_ONLY) {
+                body_runtime_nonnull = false;
+                break;
+            }
+            for (const auto& arr : *inp.column->chunks) {
+                if (arr && arr->length > 0 && !arr->buffers.empty() && arr->buffers[0] && arr->null_count != 0) {
+                    body_runtime_nonnull = false;
+                    break;
+                }
+            }
+            if (!body_runtime_nonnull) break;
+        }
+    }
+    if (body_runtime_nonnull) {
+        for (const auto& inst : plan.body_insts) {
+            const uint32_t op = inst.op_regs & 0xffu;
+            const uint32_t out_t = inst.types & 0xffu;
+            if (op == MA_POP_DIV && !ptype_is_float(out_t)) {
+                body_runtime_nonnull = false;
+                break;
+            }
+        }
+    }
+
     const uint64_t bmp_bytes = cpu::bitmap_bytes(selected);
     uint64_t reserved_cap = 0;
     uint32_t num_nullable = 0;
     std::vector<uint32_t> status_slot_for(plan.body_outputs.size(), 0);
     for (size_t k = 0; k < plan.body_outputs.size(); ++k) {
         const auto& o = plan.body_outputs[k];
-        const bool out_nullable = o.can_be_null || (emit_nulls && plan.pred.can_be_null &&
-                                                    ((plan.strict_mask >> k) & 1u) != 0u);
+        const bool out_nullable =
+            !body_runtime_nonnull &&
+            (o.can_be_null || (emit_nulls && plan.pred.can_be_null && ((plan.strict_mask >> k) & 1u) != 0u));
         reserved_cap = cpu::add(reserved_cap, padded_capacity(ptype_value_bytes(o.out_type, selected), context),
                                 "filter_project output capacity overflow");
         if (out_nullable) {
@@ -1449,9 +1480,85 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
     bool ran_skip_pred = false;
     uint32_t status_out[5]{};
 
+    // For pure filter + groupby(col).agg(col) (no post-filter compute ops), the fused
+    // dense path wins strongly (~1.8x) on small dense keys (<= 256), whereas on high
+    // cardinality (> dense_cap) unfused filter + specialized group_aggregate beats
+    // generic bytecode hash_multi. Speculate dense with fast-abort (no HLL scan) and
+    // return std::nullopt on retry so the caller runs the unfused GPU pipeline.
+    bool body_is_pure_cols = true;
+    for (size_t i = plan.has_pred ? plan.pred_num_insts : 0u; i < plan.insts.size(); ++i) {
+        if ((plan.insts[i].op_regs & 0xffu) != MA_POP_COLUMN) {
+            body_is_pure_cols = false;
+            break;
+        }
+    }
+    const bool pure_filter_gb = plan.has_pred && body_is_pure_cols;
+    const bool try_dense =
+        layout.dense_cap > 0u &&
+        ((plan.max_cardinality >= 1u && plan.max_cardinality <= layout.dense_cap) ||
+         (plan.max_cardinality == 0u && layout.local_slot_words <= 8u));
+    if (pure_filter_gb && !try_dense) return std::nullopt;
+    const uint32_t dslots_cand =
+        (try_dense && plan.max_cardinality >= 1u && plan.max_cardinality <= layout.dense_cap)
+            ? static_cast<uint32_t>(plan.max_cardinality)
+            : std::min<uint32_t>(layout.dense_cap, 256u);
+    if (pure_filter_gb && try_dense && plan.max_cardinality == 0u && rows >= 4096u) {
+        // Non-blocking 64-row strided peek on the key column (only when already host-ready)
+        // skips the doomed speculative dense CB on high-cardinality keys (e.g. g1k/g10k/g100k).
+        uint32_t key_inp_idx = UINT32_MAX;
+        for (size_t i = 0; i < plan.key_num_insts && i < plan.insts.size(); ++i) {
+            const uint32_t op = plan.insts[i].op_regs & 0xffu;
+            const uint32_t dst = (plan.insts[i].op_regs >> 8) & 0x3fu;
+            if (dst == plan.key_reg) {
+                key_inp_idx = (op == MA_POP_COLUMN) ? static_cast<uint32_t>(plan.insts[i].imm) : UINT32_MAX;
+            }
+        }
+        if (key_inp_idx < plan.inputs.size() && plan.inputs[key_inp_idx].column) {
+            const ChunkedView& kc = *plan.inputs[key_inp_idx].column;
+            for (const auto& arr : *kc.chunks) {
+                if (!arr || arr->length == 0) continue;
+                if (arr->length >= 64 && arr->buffers.size() > 1 && arr->buffers[1] &&
+                    !buffer_residency(arr->buffers[1].get()).async_in_flight) {
+                    const ma_buffer* vb = (!arr->buffers.empty() && arr->buffers[0]) ? arr->buffers[0].get() : nullptr;
+                    if (!vb || !buffer_residency(vb).async_in_flight) {
+                        const uint8_t* vbytes = read(arr->buffers[1].get(), context).data;
+                        const uint8_t* mbytes = vb ? read(vb, context).data : nullptr;
+                        const uint64_t len = static_cast<uint64_t>(arr->length);
+                        const uint64_t step = len / 64u;
+                        uint32_t valid_n = 0u;
+                        uint32_t outside_n = 0u;
+                        for (uint64_t s = 0; s < 64u; ++s) {
+                            const uint64_t r = s * step;
+                            if (mbytes && (((mbytes[r >> 3] >> (r & 7u)) & 1u) == 0u)) continue;
+                            uint64_t kv = 0;
+                            switch (plan.key_ptype) {
+                            case MA_PTYPE_I8: { int8_t x; std::memcpy(&x, vbytes + r, 1); kv = static_cast<uint64_t>(int64_t{x}); break; }
+                            case MA_PTYPE_I16: { int16_t x; std::memcpy(&x, vbytes + r * 2, 2); kv = static_cast<uint64_t>(int64_t{x}); break; }
+                            case MA_PTYPE_I32: { int32_t x; std::memcpy(&x, vbytes + r * 4, 4); kv = static_cast<uint64_t>(int64_t{x}); break; }
+                            case MA_PTYPE_I64: { int64_t x; std::memcpy(&x, vbytes + r * 8, 8); kv = static_cast<uint64_t>(x); break; }
+                            case MA_PTYPE_U8: { uint8_t x; std::memcpy(&x, vbytes + r, 1); kv = x; break; }
+                            case MA_PTYPE_U16: { uint16_t x; std::memcpy(&x, vbytes + r * 2, 2); kv = x; break; }
+                            case MA_PTYPE_U32: { uint32_t x; std::memcpy(&x, vbytes + r * 4, 4); kv = x; break; }
+                            case MA_PTYPE_U64: { uint64_t x; std::memcpy(&x, vbytes + r * 8, 8); kv = x; break; }
+                            default: valid_n = 0u; s = 64u; continue;
+                            }
+                            ++valid_n;
+                            if (kv >= dslots_cand) ++outside_n;
+                        }
+                        if (valid_n >= 16u && outside_n * 2u >= valid_n) return std::nullopt;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
     try {
         auto all_chunks = upload_sink_chunks(context, chunk_vec);
-        auto hll = scratch(context, MA_EXPR_HLL_REGS * sizeof(uint32_t), Fill::device_zero);
+        BufferPtr hll;
+        if (!pure_filter_gb) {
+            hll = scratch(context, MA_EXPR_HLL_REGS * sizeof(uint32_t), Fill::device_zero);
+        }
         auto retry = scratch(context, sizeof(uint32_t), Fill::device_zero);
         auto status_buf = scratch(context, 5u * sizeof(uint32_t), Fill::device_zero);
         const Binding chunks_bind = bind_new(all_chunks, context);
@@ -1460,17 +1567,13 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
         bool have_hll = false;
         BufferPtr selected_words;
 
-        const bool try_dense =
-            layout.dense_cap > 0u &&
-            ((plan.max_cardinality >= 1u && plan.max_cardinality <= layout.dense_cap) ||
-             (plan.max_cardinality == 0u && layout.local_slot_words <= 8u));
         if (try_dense) {
             const uint32_t dslots = (plan.max_cardinality >= 1u && plan.max_cardinality <= layout.dense_cap)
                                         ? static_cast<uint32_t>(plan.max_cardinality)
                                         : std::min<uint32_t>(layout.dense_cap, 256u);
             auto dtable = scratch(context, (uint64_t(dslots) + 1u) * slot_bytes, Fill::device_zero);
             p.slots = dslots;
-            p.flags = base_flags | MA_GRP_FLAG_RECORD_HLL_ON_RETRY;
+            p.flags = base_flags | (pure_filter_gb ? 0u : MA_GRP_FLAG_RECORD_HLL_ON_RETRY);
             const char* dk = pick_variant_5(num_regs, track_err,
                                             "ma_expr_group_dense_r4", "ma_expr_group_dense_r4_err",
                                             "ma_expr_group_dense_r8", "ma_expr_group_dense_r8_err",
@@ -1478,9 +1581,11 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
             {
                 Batch b(context);
                 if (!read_resources.empty()) b.use(read_resources, MTL::ResourceUsageRead);
+                const Binding retry_bind = bind_new(retry, context);
+                const Binding hll_bind = hll ? bind_new(hll, context) : retry_bind;
                 b.dispatch(dk, p,
-                           {chunks_bind, bind_new(dtable, context), bind_new(retry, context),
-                            bind_new(hll, context), bind_new(status_buf, context)},
+                           {chunks_bind, bind_new(dtable, context), retry_bind,
+                            hll_bind, bind_new(status_buf, context)},
                            groups(rows, MA_EXPR_GROUP_TILE));
                 b.commit_and_wait();
             }
@@ -1490,6 +1595,7 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
                 std::memcpy(status_out, read(status_buf.get(), context).data, sizeof(status_out));
                 dense_succeeded = true;
             } else {
+                if (pure_filter_gb) return std::nullopt;
                 have_hll = true;
             }
         }
@@ -1550,16 +1656,12 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
                 if (target > kMaxSlots || (target + 1u) * slot_bytes > max_bytes) break;
                 final_slots = static_cast<uint32_t>(target);
                 table = scratch(context, (uint64_t(final_slots) + 1u) * slot_bytes, Fill::device_zero);
-                {
-                    Batch zb(context);
-                    zb.fill(retry.get(), 0, sizeof(uint32_t), 0);
-                    zb.fill(status_buf.get(), 0, 5u * sizeof(uint32_t), 0);
-                    zb.commit_and_wait();
-                }
                 p.slots = final_slots;
                 p.probe_limit = std::min<uint32_t>(final_slots, 4096u);
                 {
                     Batch b(context);
+                    b.fill(retry.get(), 0, sizeof(uint32_t), 0);
+                    b.fill(status_buf.get(), 0, 5u * sizeof(uint32_t), 0);
                     if (!read_resources.empty()) b.use(read_resources, MTL::ResourceUsageRead);
                     b.dispatch(mk, p,
                                {chunks_bind, wbind, bind_new(table, context),

@@ -1,5 +1,5 @@
 // Wave 3C S3: 4 Precompiled Bytecode Fused Sinks (34 kernels total).
-//   1. ma_expr_filter_project_scatter  (5 variants,    32 B static TG)
+//   1. ma_expr_filter_project_scatter  (5 variants,   288 B static TG)
 //   2. ma_expr_global_agg              (5 variants,   128 B static TG, 32-bit SIMD only)
 //   3. ma_expr_group_{hll_sketch,dense,hash_multi} (3+5+5 = 13 variants, <= 8,228 B static TG)
 //   4. ma_star_expr_{build_dense,dense,sparse}     (1+5+5 = 11 variants, <= 8,228 B static TG)
@@ -141,21 +141,22 @@ static inline void ma_sink_accum_err(ushort err_tok, uint row, thread uint& loca
 }
 
 // =============================================================================
-// Sink (a): ma_expr_filter_project_scatter (5 kernels, 32 B static TG)
+// Sink (a): ma_expr_filter_project_scatter (5 kernels, 288 B static TG)
 // =============================================================================
-// One 32-lane SIMD group owns one 32-row input word w. All 32 lanes stay alive
-// across simd_or / simd_max / threadgroup_barrier.
+// Each 256-thread threadgroup owns 8 consecutive 32-row input words (256 rows),
+// compacts surviving local offsets into `tg_off[256]`, then evaluates the SSA
+// bytecode only on contiguous active SIMD groups (`tid < tg_total`) with
+// coalesced writes. All 256 lanes stay alive across threadgroup barriers.
 
-static inline void ma_fp_scatter_bitmap(device uchar* dst_bytes, uint out_base, uint sel_in_word,
-                                        bool bit_val, uint local_rank, bool keep, ushort lane, uint mask) {
-    const uint packed = simd_or((keep && bit_val) ? (1u << local_rank) : 0u);
-    if (lane == 0u && mask != 0u && packed != 0u) {
+static inline void ma_fp_scatter_bitmap_contig(device uchar* dst_bytes, uint grp_out_base, uint grp_cnt,
+                                               uint packed, ushort lane) {
+    if (lane == 0u && grp_cnt != 0u && packed != 0u) {
         device atomic_uint* dst = (device atomic_uint*)dst_bytes;
-        const ulong dst_word = ulong(out_base) >> 5;
-        const uint shift = out_base & 31u;
+        const ulong dst_word = ulong(grp_out_base) >> 5;
+        const uint shift = grp_out_base & 31u;
         const uint low = packed << shift;
         if (low != 0u) atomic_fetch_or_explicit(dst + dst_word, low, memory_order_relaxed);
-        if (shift != 0u && sel_in_word > (32u - shift)) {
+        if (shift != 0u && grp_cnt > (32u - shift)) {
             const uint high = packed >> (32u - shift);
             if (high != 0u) atomic_fetch_or_explicit(dst + dst_word + 1ul, high, memory_order_relaxed);
         }
@@ -170,18 +171,41 @@ static inline void ma_expr_filter_project_scatter_impl(constant MAExprFilterProj
                                                        device const uchar* mask_validity,
                                                        device atomic_uint* status_words,
                                                        threadgroup uint* partials,
-                                                       uint gid,
+                                                       threadgroup uchar* tg_off,
+                                                       uint tgid,
                                                        uint tid,
                                                        ushort lane,
                                                        ushort group) {
-    const uint w = gid >> 5;
+    const uint w0 = tgid * MA_GPU_SIMD_GROUPS;
+    const uint w = w0 + uint(group);
     const uint mask = (w < p.num_words) ? words[w] : 0u;
-    const ulong row = ulong(w) * 32ul + ulong(lane);
     const bool keep = ((mask >> lane) & 1u) != 0u;
     const uint sel_in_word = popcount(mask);
     const uint local_rank = popcount(mask & ((1u << lane) - 1u));
-    const uint out_base = (mask != 0u) ? pos[w] : 0u;
-    const ulong out_row = ulong(out_base) + ulong(local_rank);
+
+    if (lane == 0u) partials[group] = sel_in_word;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint grp_excl = 0u;
+    uint tg_total = 0u;
+    for (uint g = 0u; g < MA_GPU_SIMD_GROUPS; ++g) {
+        const uint c = partials[g];
+        if (g < uint(group)) grp_excl += c;
+        tg_total += c;
+    }
+    if (tg_total == 0u) return;
+
+    if (keep) tg_off[grp_excl + local_rank] = uchar(uint(group) * MA_GPU_SIMD_WIDTH + uint(lane));
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint lin = uint(group) * MA_GPU_SIMD_WIDTH + uint(lane);
+    const bool active = lin < tg_total;
+    const ulong row = active ? (ulong(w0) * 32ul + ulong(tg_off[lin])) : 0ul;
+    const uint tg_out_base = (w0 < p.num_words) ? pos[w0] : 0u;
+    const ulong out_row = ulong(tg_out_base) + ulong(lin);
+    const uint grp_start = uint(group) * MA_GPU_SIMD_WIDTH;
+    const uint grp_out_base = tg_out_base + grp_start;
+    const uint grp_cnt = (tg_total > grp_start) ? min(uint(MA_GPU_SIMD_WIDTH), tg_total - grp_start) : 0u;
 
     const bool emit_nulls = (p.flags & MA_FP_FLAG_EMIT_NULLS) != 0u;
     const bool has_mval = (p.flags & MA_FP_FLAG_HAS_MASK_VALIDITY) != 0u;
@@ -190,14 +214,14 @@ static inline void ma_expr_filter_project_scatter_impl(constant MAExprFilterProj
     const uint strict_mask = p.flags >> 16;
     const bool checked = p.overflow_mode == 0u;
 
-    const bool pred_valid = !emit_nulls || !has_mval || !keep || ma_bit(mask_validity, row);
-    const bool emitted_null = keep && !pred_valid;
+    const bool pred_valid = !emit_nulls || !has_mval || !active || ma_bit(mask_validity, row);
+    const bool emitted_null = active && !pred_valid;
 
     RegFile rf;
     rf.valid = 0u;
     ushort row_err = 0xffffu;
 
-    if (mask != 0u && keep) {
+    if (active) {
         if (!emitted_null) {
             rf.init(p.num_regs);
             ma_eval_ssa_range<RegFile, TrackErr, false, false>(row, 0ul, false, false, 0u, p.num_insts, checked,
@@ -226,32 +250,22 @@ static inline void ma_expr_filter_project_scatter_impl(constant MAExprFilterProj
         for (uint k = 0u; k < p.num_outputs; ++k) {
             const MAProjectOutputDesc out = p.outputs[k];
             const bool force_null = emitted_null && (((strict_mask >> k) & 1u) != 0u || !eval_nonstrict);
-            const bool valid = keep && !force_null && (((rf.valid >> out.src_reg) & 1u) != 0u);
+            const bool valid = active && !force_null && (((rf.valid >> out.src_reg) & 1u) != 0u);
             const ulong bits = valid ? rf.get_b(out.src_reg) : 0ul;
 
             if (out.out_type == MA_PTYPE_BOOL) {
-                ma_fp_scatter_bitmap(out.values, out_base, sel_in_word, valid && (bits != 0ul),
-                                     local_rank, keep, lane, mask);
-            } else if (keep) {
+                const uint packed = uint(ulong(simd_ballot(valid && (bits != 0ul))));
+                ma_fp_scatter_bitmap_contig(out.values, grp_out_base, grp_cnt, packed, lane);
+            } else if (active) {
                 ma_proj_write_scalar(out.values, out_row, out.out_type, bits);
             }
 
             if (out.validity != nullptr) {
-                const uint v_packed = simd_or((keep && valid) ? (1u << local_rank) : 0u);
+                const uint v_packed = uint(ulong(simd_ballot(valid)));
                 uint simd_nulls = 0u;
-                if (lane == 0u && mask != 0u) {
-                    if (v_packed != 0u) {
-                        device atomic_uint* vdst = (device atomic_uint*)out.validity;
-                        const ulong dst_word = ulong(out_base) >> 5;
-                        const uint shift = out_base & 31u;
-                        const uint low = v_packed << shift;
-                        if (low != 0u) atomic_fetch_or_explicit(vdst + dst_word, low, memory_order_relaxed);
-                        if (shift != 0u && sel_in_word > (32u - shift)) {
-                            const uint high = v_packed >> (32u - shift);
-                            if (high != 0u) atomic_fetch_or_explicit(vdst + dst_word + 1ul, high, memory_order_relaxed);
-                        }
-                    }
-                    simd_nulls = sel_in_word - popcount(v_packed);
+                if (lane == 0u && grp_cnt != 0u) {
+                    ma_fp_scatter_bitmap_contig(out.validity, grp_out_base, grp_cnt, v_packed, lane);
+                    simd_nulls = grp_cnt - popcount(v_packed);
                 }
                 if (count_nulls && out.status_slot >= 5u) {
                     if (lane == 0u) partials[group] = simd_nulls;
@@ -270,9 +284,9 @@ static inline void ma_expr_filter_project_scatter_impl(constant MAExprFilterProj
     }
 
     if (TrackErr && (p.has_status & MA_PROJECT_STATUS_ERRORS) != 0u) {
-        const uint inv_row = keep ? ~uint(row) : 0u;
-        const uint ld = (keep && row_err != 0xffffu && (row_err & 1u) == 0u) ? inv_row : 0u;
-        const uint lo = (keep && row_err != 0xffffu && (row_err & 1u) != 0u) ? inv_row : 0u;
+        const uint inv_row = active ? ~uint(row) : 0u;
+        const uint ld = (active && row_err != 0xffffu && (row_err & 1u) == 0u) ? inv_row : 0u;
+        const uint lo = (active && row_err != 0xffffu && (row_err & 1u) != 0u) ? inv_row : 0u;
         ma_sink_flush_err_pair(ld, lo, &status_words[3], &status_words[4], lane);
     }
 }
@@ -285,13 +299,15 @@ kernel void NAME(constant MAExprFilterProjectParams& p [[buffer(0)]],           
                  device const uint* pos [[buffer(3)]],                                              \
                  device const uchar* mask_validity [[buffer(4)]],                                   \
                  device atomic_uint* status_words [[buffer(5)]],                                    \
-                 uint gid [[thread_position_in_grid]],                                              \
+                 uint tgid [[threadgroup_position_in_grid]],                                        \
                  uint tid [[thread_index_in_threadgroup]],                                          \
                  ushort lane [[thread_index_in_simdgroup]],                                         \
                  ushort group [[simdgroup_index_in_threadgroup]]) {                                 \
     threadgroup uint partials[MA_GPU_SIMD_GROUPS];                                                  \
+    threadgroup uchar tg_off[MA_GPU_THREADS];                                                       \
     ma_expr_filter_project_scatter_impl<RF, ERR>(p, all_chunks, words, pos, mask_validity,          \
-                                                 status_words, partials, gid, tid, lane, group);    \
+                                                 status_words, partials, tg_off, tgid, tid, lane,   \
+                                                 group);                                            \
 }
 
 MA_DEF_FP_SCATTER(ma_expr_filter_project_scatter_r4,     MARegFile4<false>, false)
@@ -794,9 +810,6 @@ static inline void ma_expr_group_dense_impl(constant MAExprGroupAggParams& p,
     const ulong begin = ulong(tile) * MA_EXPR_GROUP_TILE;
     const ulong end = min(begin + MA_EXPR_GROUP_TILE, ulong(p.rows));
 
-    for (uint i = tid; i < total_local_words; i += MA_GPU_THREADS) {
-        atomic_store_explicit(&local[i], 0u, memory_order_relaxed);
-    }
     if (tid == 0u) {
         atomic_store_explicit(tg_outside, atomic_load_explicit(retry, memory_order_relaxed) != 0u ? 1u : 0u,
                               memory_order_relaxed);
@@ -805,6 +818,10 @@ static inline void ma_expr_group_dense_impl(constant MAExprGroupAggParams& p,
 
     if (atomic_load_explicit(tg_outside, memory_order_relaxed) != 0u) {
         if (!record_hll) return;
+        for (uint i = tid; i < MA_EXPR_HLL_REGS; i += MA_GPU_THREADS) {
+            atomic_store_explicit(&local[i], 0u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
         RegFile rf;
         for (ulong row = begin + tid; row < end; row += MA_GPU_THREADS) {
             rf.init(p.num_regs);
@@ -820,11 +837,29 @@ static inline void ma_expr_group_dense_impl(constant MAExprGroupAggParams& p,
                                                                    checked, all_chunks, p.inputs, p.insts, rf);
             }
             if ((!TrackErr || rf.get_e(p.key_reg) == 0xffffu) && ((rf.valid >> p.key_reg) & 1u) != 0u) {
-                ma_sink_hll_record(hll, rf.get_b(p.key_reg));
+                const ulong h = ma_sink_mix64(rf.get_b(p.key_reg));
+                const uint reg = uint(h & (MA_EXPR_HLL_REGS - 1u));
+                const ulong rem = h >> 10;
+                const uint rho = (rem == 0ul) ? 55u : (uint(clz(rem)) - 9u);
+                if (rho > atomic_load_explicit(&local[reg], memory_order_relaxed)) {
+                    atomic_fetch_max_explicit(&local[reg], rho, memory_order_relaxed);
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = tid; i < MA_EXPR_HLL_REGS; i += MA_GPU_THREADS) {
+            const uint rho = atomic_load_explicit(&local[i], memory_order_relaxed);
+            if (rho > atomic_load_explicit(&hll[i], memory_order_relaxed)) {
+                atomic_fetch_max_explicit(&hll[i], rho, memory_order_relaxed);
             }
         }
         return;
     }
+
+    for (uint i = tid; i < total_local_words; i += MA_GPU_THREADS) {
+        atomic_store_explicit(&local[i], 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     bool outside = false;
     uint local_pred_div0 = 0u, local_pred_ovf = 0u;
@@ -883,7 +918,11 @@ static inline void ma_expr_group_dense_impl(constant MAExprGroupAggParams& p,
         const ulong key = rf.get_b(p.key_reg);
         if (key >= ulong(p.slots)) {
             outside = true;
-            if (record_hll) ma_sink_hll_record(hll, key);
+            if (!record_hll) {
+                atomic_store_explicit(retry, 1u, memory_order_relaxed);
+                break;
+            }
+            ma_sink_hll_record(hll, key);
             continue;
         }
         ma_group_update_slot<threadgroup atomic_uint*, RegFile, EvalRegFile>(

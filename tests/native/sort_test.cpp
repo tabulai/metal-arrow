@@ -681,6 +681,86 @@ static void msd_gpu_sort_suite() {
         }
         CHECK(observed_lsd_fallback);
     }
+
+    // 8. Low-entropy d2 (packed multi-key style: 100 uniform d_top buckets, 2 d2 values)
+    //    must be rejected by msd_admitted and stay on clean 2-CB LSD without CB3 explosion.
+    auto* ctx2 = context(2ull << 30);
+    {
+        const size_t n = 300000;
+        std::vector<uint64_t> packed(n);
+        for (size_t i = 0; i < n; ++i) {
+            const uint64_t id5 = (i % 100ull) + 1ull;        // byte 4: 100 values
+            const uint64_t id6 = (rng() % 100000ull) + 1ull; // bytes 0..2: byte 2 has only {0, 1}
+            packed[i] = (id5 << 32) | id6;
+        }
+        Fixture fx("L", static_cast<int64_t>(n), {nullptr, packed.data()});
+        ma_column* col = import(ctx2, fx);
+        const auto b0 = exec_info(ctx2);
+        check_gpu_matches_cpu_column(ctx2, col, 0u, 0u, 2u, "low_entropy_d2");
+        const auto a0 = exec_info(ctx2);
+        // 4 active digits on LSD = 1 hist + 4*5 = 21 dispatches (never ~2,000!).
+        CHECK(a0.gpu_dispatches - b0.gpu_dispatches <= 30u);
+        ma_column_release(col);
+    }
+
+    // 9. Correlated (d_top, d2) skew bypassing marginal histograms (32 buckets of ~18,750 rows
+    //    where d2 == d_top -> huge_cnt == 32 > 16) plus small init_256 (100) and init_1k (500)
+    //    buckets: exercises CB3 full-array LSD fallback with bounded dispatches and stability.
+    {
+        const size_t n = 600600;
+        std::vector<uint64_t> corr(n);
+        size_t pos = 0;
+        for (size_t i = 0; i < 100; ++i) {
+            const uint64_t tail = (i % 7 == 0) ? 0xabcdu : (rng() & 0x0000ffffffffffffull);
+            corr[pos++] = (32ull << 56) | (32ull << 48) | tail; // init_256
+        }
+        for (size_t i = 0; i < 500; ++i) {
+            const uint64_t tail = (i % 11 == 0) ? 0x1234u : (rng() & 0x0000ffffffffffffull);
+            corr[pos++] = (33ull << 56) | (33ull << 48) | tail; // init_1k
+        }
+        for (; pos < n; ++pos) {
+            const uint64_t b = pos & 31ull; // 32 buckets x 18,750 rows > 16,384 -> 32 work_huge tasks
+            const uint64_t tail = (pos % 19 == 0) ? 0x5555u : (rng() & 0x0000ffffffffffffull);
+            corr[pos] = (b << 56) | (b << 48) | tail;
+        }
+        Fixture fx("L", static_cast<int64_t>(n), {nullptr, corr.data()});
+        ma_column* col = import(ctx2, fx);
+        for (uint32_t desc : {0u, 1u}) {
+            const auto b0 = exec_info(ctx2);
+            check_gpu_matches_cpu_column(ctx2, col, desc, 0u, 3u, "corr_huge_full_lsd");
+            const auto a0 = exec_info(ctx2);
+            // Must stay bounded (~12 MSD + 1 init copy + 40 LSD <= 64), NOT 32 * 30 = 960!
+            CHECK(a0.gpu_dispatches - b0.gpu_dispatches <= 64u);
+        }
+        ma_column_release(col);
+
+        // Also test sort_pairs (write_final_keys=true, value_width=8) on the same correlated skew.
+        ma_buffer* kbuf = nullptr;
+        CHECK(ma_buffer_copy_from_host(ctx2, corr.data(), corr.size() * sizeof(uint64_t), &kbuf) == MA_OK);
+        const ma_fixed_width_view kview{sizeof(ma_fixed_width_view), MA_RUNTIME_ABI_VERSION, kbuf, nullptr, 0, 0,
+                                        static_cast<uint64_t>(n), sizeof(uint64_t), 0};
+        ma_sort_pairs_result gres{};
+        const auto pb0 = exec_info(ctx2);
+        CHECK(ma_cpu_sort_pairs(ctx2, &kview, nullptr, 64, MA_EXECUTION_GPU, &gres) == MA_OK);
+        const auto pa0 = exec_info(ctx2);
+        CHECK(pa0.gpu_command_buffers - pb0.gpu_command_buffers == 3u);
+        CHECK(pa0.gpu_dispatches - pb0.gpu_dispatches <= 64u);
+        ma_sort_pairs_result cres{};
+        CHECK(ma_cpu_sort_pairs(ctx2, &kview, nullptr, 64, MA_EXECUTION_CPU, &cres) == MA_OK);
+        const void *ck = nullptr, *gk = nullptr, *cv = nullptr, *gv = nullptr;
+        uint64_t cks = 0, gks = 0, cvs = 0, gvs = 0;
+        CHECK(ma_buffer_data(cres.keys, &ck, &cks) == MA_OK && ma_buffer_data(gres.keys, &gk, &gks) == MA_OK);
+        CHECK(cks == gks && std::memcmp(ck, gk, cks) == 0);
+        CHECK(ma_buffer_data(cres.values, &cv, &cvs) == MA_OK && ma_buffer_data(gres.values, &gv, &gvs) == MA_OK);
+        CHECK(cvs == gvs && std::memcmp(cv, gv, cvs) == 0);
+        ma_buffer_release(gres.keys);
+        ma_buffer_release(gres.values);
+        ma_buffer_release(cres.keys);
+        ma_buffer_release(cres.values);
+        ma_buffer_release(kbuf);
+    }
+    CHECK(memory(ctx2).owned_bytes == 0 && memory(ctx2).reserved_bytes == 0);
+    ma_context_release(ctx2);
 }
 
 int main(int argc, char** argv) {
