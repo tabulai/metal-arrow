@@ -288,6 +288,7 @@ void Batch::dispatch(MTL::ComputePipelineState* state, const void* params, size_
         throw Error(MA_EBACKEND, "GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB");
     if (!threadgroups) return;
     if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
+    retained_pipelines_.reserve(retained_pipelines_.size() + 1);
     state->retain();
     retained_pipelines_.push_back(state);
     const size_t param_offset = param_storage_.size();

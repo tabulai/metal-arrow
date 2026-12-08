@@ -301,6 +301,111 @@ class DatasetS3SinkDispatchTests(unittest.TestCase):
         )
         self.assertEqual(got.to_pydict(), exp.to_pydict())
 
+    def test_filter_where_validation_parity_vs_cpu(self):
+        # Float64 filter_where must raise TypeError just like CPU Table.filter_where.
+        tf = ma.table(pa.table({"x": pa.array([1.0, 2.0, 3.0], type=pa.float64()), "y": [1, 2, 3]}))
+        df = ma.table(pa.table({"y": [1, 2, 3], "r": [10, 10, 20]}))
+        for val in (1, 1.5, float("nan"), float("inf")):
+            with self.subTest(kind="f64", val=val):
+                with self.assertRaises(TypeError):
+                    ma.dataset(tf).filter_where("x", ">", val).project({"z": ma.col("y") + 1}).collect(execution="gpu")
+                with self.assertRaises(TypeError):
+                    ma.dataset(tf).filter_where("x", ">", val).groupby().agg({"s": ("y", "sum")}).collect(execution="gpu")
+                with self.assertRaises(TypeError):
+                    (
+                        ma.dataset(tf)
+                        .filter_where("x", ">", val)
+                        .join(df, "y")
+                        .groupby("r")
+                        .agg({"s": ("y", "sum")})
+                        .collect(execution="gpu")
+                    )
+
+        # Out-of-range narrow integer literals must raise OverflowError just like CPU Table.filter_where.
+        for ptype, bad_val in ((pa.int8(), 200), (pa.int16(), 40_000), (pa.int32(), 1 << 33)):
+            ti = ma.table(pa.table({"x": pa.array([0, 1, 2], type=ptype), "y": [1, 2, 3]}))
+            with self.subTest(kind=str(ptype), val=bad_val):
+                with self.assertRaises(OverflowError):
+                    ma.dataset(ti).filter_where("x", ">", bad_val).project({"z": ma.col("y") + 1}).collect(execution="gpu")
+                with self.assertRaises(OverflowError):
+                    ma.dataset(ti).filter_where("x", ">", bad_val).groupby().agg({"s": ("y", "sum")}).collect(execution="gpu")
+
+    def test_unreferenced_projected_column_validation_parity(self):
+        t = ma.table(pa.table({"k": [1, 2], "v": [10, 20], "s": ["a", "b"]}))
+        d = ma.table(pa.table({"k": [1, 2], "r": [100, 200]}))
+        for label, build in (
+            ("proj_agg_missing", lambda: ma.dataset(t).project({"k": ma.col("k"), "v": ma.col("v"), "dead": ma.col("nope")}).groupby("k").agg({"sv": ("v", "sum")})),
+            ("flt_proj_agg_missing", lambda: ma.dataset(t).filter(ma.col("v") > 0).project({"k": ma.col("k"), "v": ma.col("v"), "dead": ma.col("nope")}).groupby("k").agg({"sv": ("v", "sum")})),
+            ("star_proj_missing", lambda: ma.dataset(t).join(d, "k").project({"r": ma.col("r"), "v": ma.col("v"), "dead": ma.col("nope")}).groupby("r").agg({"sv": ("v", "sum")})),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(KeyError):
+                    build().collect(execution="cpu")
+                with self.assertRaises(KeyError):
+                    build().collect(execution="gpu")
+
+        for label, build in (
+            ("proj_agg_bad_type", lambda: ma.dataset(t).project({"k": ma.col("k"), "v": ma.col("v"), "dead": ma.col("s") == 1}).groupby("k").agg({"sv": ("v", "sum")})),
+            ("proj_agg_wrap_bad_type", lambda: ma.dataset(t).project({"k": ma.col("k"), "v": ma.col("v"), "dead": ma.col("s") + 1}, overflow="wrap").groupby("k").agg({"sv": ("v", "sum")})),
+            ("star_proj_bad_type", lambda: ma.dataset(t).join(d, "k").project({"r": ma.col("r"), "v": ma.col("v"), "dead": ma.col("s") == 1}).groupby("r").agg({"sv": ("v", "sum")})),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(ma.NativeError) as ce:
+                    build().collect(execution="cpu")
+                with self.assertRaises(ma.NativeError) as ge:
+                    build().collect(execution="gpu")
+                self.assertEqual(ge.exception.status, ce.exception.status)
+
+    def test_fast_bin_nonzero_buffer_offset_regression(self):
+        # Single-stage ma_project_bin_{f32_v4,i32_v4,i64_v2} on 16B-aligned non-zero-offset slices.
+        for label, ptype, step, vals_a, vals_b in (
+            ("f32", pa.float32(), 4, [float(i * 3 + 1) for i in range(24)], [float(i * 5 + 2) for i in range(24)]),
+            ("i32", pa.int32(), 4, [i * 3 + 1 for i in range(24)], [i * 5 + 2 for i in range(24)]),
+            ("i64", pa.int64(), 2, [i * 3 + 1 for i in range(24)], [i * 5 + 2 for i in range(24)]),
+        ):
+            schema = pa.schema([pa.field("a", ptype, nullable=False), pa.field("b", ptype, nullable=False)])
+            base = ma.table(pa.table({"a": pa.array(vals_a, type=ptype), "b": pa.array(vals_b, type=ptype)}, schema=schema))
+            sliced = base.slice(step, 16)
+            mul_rhs = (
+                ma.col("a") * ma.lit(3.0).cast_float32()
+                if label == "f32"
+                else ma.col("a") * (ma.lit(3).cast_int32() if label == "i32" else 3)
+            )
+            for op_name, expr in (
+                ("add", ma.col("a") + ma.col("b")),
+                ("sub", ma.col("a") - ma.col("b")),
+                ("mul_rhs", mul_rhs),
+            ):
+                for ovf in ("checked", "wrap"):
+                    with self.subTest(kind=label, op=op_name, ovf=ovf):
+                        got = sliced.project({"z": expr}, overflow=ovf, execution="gpu").to_arrow().to_pydict()
+                        exp = sliced.project({"z": expr}, overflow=ovf, execution="cpu").to_arrow().to_pydict()
+                        self.assertEqual(got, exp)
+
+        # Multi-stage stage_fast[s] reading/writing sub-allocated non-zero-offset scratch slices.
+        f32_schema = pa.schema([pa.field("a", pa.float32(), nullable=False)])
+        tf = ma.table(pa.table({"a": pa.array([1.0, 2.0, 3.0, 4.0], type=pa.float32())}, schema=f32_schema))
+        for k in (16, 17, 25):
+            e = ma.col("a")
+            for i in range(1, k + 1):
+                e = e + ma.col("a") * ma.lit(float(i)).cast_float32()
+            with self.subTest(stage_fast="f32", k=k):
+                got = tf.project({"z": e}, execution="gpu").to_arrow().to_pydict()
+                exp = tf.project({"z": e}, execution="cpu").to_arrow().to_pydict()
+                self.assertEqual(got, exp)
+
+        i64_schema = pa.schema([pa.field("a", pa.int64(), nullable=False)])
+        ti = ma.table(pa.table({"a": pa.array([1, 2, 3, 4], type=pa.int64())}, schema=i64_schema))
+        for k in (22, 25):
+            e_add = ma.col("a")
+            for i in range(1, k + 1):
+                e_add = e_add + ma.col("a") * i
+            for name, expr in (("add_1000", e_add + ma.col("a") * 1000), ("sub_1000", e_add - ma.col("a") * 1000)):
+                with self.subTest(stage_fast="i64", k=k, op=name):
+                    got = ti.project({"z": expr}, execution="gpu").to_arrow().to_pydict()
+                    exp = ti.project({"z": expr}, execution="cpu").to_arrow().to_pydict()
+                    self.assertEqual(got, exp)
+
 
 if __name__ == "__main__":
     unittest.main()

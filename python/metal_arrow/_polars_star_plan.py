@@ -275,6 +275,7 @@ class _DagBuilder:
         self._col_map = col_map
         self.nodes = []
         self._col_cache = {}
+        self.has_col = False
 
     def _add(self, op, lhs=-1, rhs=-1, scalar_bits=0):
         if len(self.nodes) >= _MAX_EXPR_NODES:
@@ -291,6 +292,7 @@ class _DagBuilder:
             entry = self._col_map.get(ve.name)
             if entry is None:
                 raise UnsupportedPlan(f"unmapped column {ve.name!r}")
+            self.has_col = True
             cidx, dt = entry
             nidx = self._col_cache.get(cidx)
             if nidx is None:
@@ -348,6 +350,10 @@ class _DagBuilder:
             if op in cmp_map:
                 if lt != rt:
                     raise UnsupportedPlan("mismatched comparison operand dtypes")
+                # Polars float comparisons use total ordering (NaN == NaN, NaN > +inf),
+                # whereas ma_expr_node uses IEEE-754 ordering.
+                if lt in _FLOAT_DTYPES:
+                    raise UnsupportedPlan("floating-point comparison NaN ordering differs from Polars")
                 # Mixed signed SCALAR_INT64 vs UInt64 is rejected by promote_numeric in C++.
                 if lt == pl.UInt64 and (l_lit_u or r_lit_u):
                     raise UnsupportedPlan("UInt64 literal comparison requires unsigned literal op")
@@ -432,7 +438,11 @@ class _DagBuilder:
             fi, ft, fp = self.translate(ve.falsy, build_pl=build_pl)
             if ct != pl.Boolean or tt != ft or tt in (pl.UInt32, pl.UInt64):
                 raise UnsupportedPlan("unsupported ternary dtypes")
-            return (self._add(_ffi.EXPR_IF_ELSE, ci, ti, fi), tt,
+            # Polars when(cond).then(t).otherwise(f) routes NULL cond to `f`, whereas
+            # MA_EXPR_IF_ELSE propagates NULL cond to NULL; coalesce NULL cond to False.
+            false_idx = self._add(_ffi.EXPR_SCALAR_BOOL, -1, -1, 0)
+            ci_nonnull = self._add(_ffi.EXPR_COALESCE, ci, false_idx, 0)
+            return (self._add(_ffi.EXPR_IF_ELSE, ci_nonnull, ti, fi), tt,
                     (pl.when(cp).then(tp).otherwise(fp) if build_pl else None))
 
         raise UnsupportedPlan(f"unsupported expression node {type(ve).__name__}")
@@ -596,7 +606,10 @@ def _match_expr(traverser, group_node, group, above):
             translated_aggs.append((_ffi.AGG_COUNT_ALL, -1, agg.output_name, index_type))
             expected_types.append(index_type)
         elif isinstance(ve, expr.Agg) and len(ve.arguments) == 1:
+            builder.has_col = False
             arg_idx, arg_dt, _ = builder.translate(ve.arguments[0], build_pl=False)
+            if not builder.has_col:
+                raise UnsupportedPlan("column-free literal aggregation evaluates as scalar in Polars")
             if ve.name == "sum" and ve.options is None:
                 if arg_dt not in _INT_KEY_DTYPES:
                     raise UnsupportedPlan("sum supports Int32/Int64/UInt32/UInt64 only")

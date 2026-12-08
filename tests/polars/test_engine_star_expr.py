@@ -142,6 +142,57 @@ class PolarsStarExprEngineTests(unittest.TestCase):
             with self.subTest(plan=q.explain()):
                 self._assert_matches(q, expect_metal=False, ordered=False)
 
+    def test_ternary_null_cond_float_nan_cmp_and_literal_agg_parity(self):
+        fact = pl.DataFrame({
+            "id": pl.Series([1, 2, 3, 4], dtype=pl.Int64),
+            "cond": pl.Series([True, False, None, None], dtype=pl.Boolean),
+            "x": pl.Series([10, 20, 30, 40], dtype=pl.Int64),
+            "y": pl.Series([1, 2, None, 4], dtype=pl.Int64),
+            "f": pl.Series([float("nan"), 1.0, -0.0, float("inf")], dtype=pl.Float64),
+            "f32": pl.Series([float("nan"), 1.0, 0.0, 2.0], dtype=pl.Float32),
+        })
+        dim = pl.DataFrame({
+            "id": pl.Series([1, 2, 3, 4], dtype=pl.Int64),
+            "region": pl.Series([10, 10, 20, 20], dtype=pl.Int64),
+        })
+        # Ternary NULL predicate must route to `otherwise` branch (Polars semantics) on Metal.
+        for label, q in (
+            ("when_agg_sum", fact.lazy().join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.when(pl.col("y") > 0).then(pl.col("x")).otherwise(pl.lit(999)).sum().alias("s"))
+             .sort("region", nulls_last=True)),
+            ("when_agg_count", fact.lazy().join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.when(pl.col("y") > 0).then(pl.col("x")).otherwise(pl.lit(999)).count().alias("c"))
+             .sort("region", nulls_last=True)),
+            ("when_pred_bool", fact.lazy().filter(pl.when(pl.col("cond")).then(False).otherwise(True))
+             .join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.col("x").sum().alias("s"))
+             .sort("region", nulls_last=True)),
+            ("when_pred_cmp", fact.lazy().filter(pl.when(pl.col("y") > 0).then(False).otherwise(True))
+             .join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.col("x").sum().alias("s"))
+             .sort("region", nulls_last=True)),
+        ):
+            with self.subTest(case=label):
+                self._assert_matches(q, expect_metal=True, ordered=True)
+
+        # Float NaN total-order comparisons and column-free literal aggregations must delegate to Polars.
+        for label, q in (
+            ("nan_eq", fact.lazy().filter(pl.col("f") == pl.col("f")).join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.col("x").sum().alias("s")).sort("region", nulls_last=True)),
+            ("nan_ne", fact.lazy().filter(pl.col("f") != pl.col("f")).join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.col("x").sum().alias("s")).sort("region", nulls_last=True)),
+            ("nan_gt", fact.lazy().filter(pl.col("f") > 0.0).join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.col("x").sum().alias("s")).sort("region", nulls_last=True)),
+            ("f32_nan_gt", fact.lazy().filter(pl.col("f32") > 2.0).join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.col("x").sum().alias("s")).sort("region", nulls_last=True)),
+            ("lit_sum", fact.lazy().join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.lit(1, dtype=pl.Int32).sum().alias("s")).sort("region", nulls_last=True)),
+            ("lit_count", fact.lazy().join(dim.lazy(), on="id", how="inner")
+             .group_by("region").agg(pl.lit(1).count().alias("c")).sort("region", nulls_last=True)),
+        ):
+            with self.subTest(case=label):
+                self._assert_matches(q, expect_metal=False, ordered=True)
+
 
 if __name__ == "__main__":
     unittest.main()

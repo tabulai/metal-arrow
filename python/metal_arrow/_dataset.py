@@ -664,10 +664,9 @@ def _filter_op_pred_expr(op, schema: pa.Schema):
         ft = schema.field(col_name).type
         if pa.types.is_signed_integer(ft) and isinstance(val, Integral) and not isinstance(val, bool):
             iv = int(val)
-            if -(1 << 63) <= iv <= (1 << 63) - 1:
+            half = 1 << (ft.bit_width - 1)
+            if -half <= iv <= half - 1:
                 return (cmp_op, ("col", col_name), ("lit", iv)), "drop", "checked", ex
-        elif pa.types.is_float64(ft) and isinstance(val, (Integral, Real)) and not isinstance(val, bool):
-            return (cmp_op, ("col", col_name), ("lit", float(val))), "drop", "checked", ex
     return None
 
 
@@ -802,8 +801,9 @@ def _try_execute_filter_aggregate(tbl: Table, flt_op, proj_op, grp_op, resolve_e
         return None
     name_to_idx = {nm: idx for idx, nm in enumerate(cur_names)}
 
+    used = set()
     if mapping is not None:
-        if any(nm not in mapping for nm in checked_only):
+        if any(not isinstance(nm, str) for nm in mapping) or any(nm not in mapping for nm in checked_only):
             return None
         used = set(keys)
         for _, _, col_x, col_y in specs:
@@ -842,6 +842,12 @@ def _try_execute_filter_aggregate(tbl: Table, flt_op, proj_op, grp_op, resolve_e
                 abi_version=f.ARROW_ABI_VERSION,
                 op=op_code, flags=0, column=cx, aux_column=cy,
             ))
+        # Compile unreferenced projected columns so validate_dag checks column existence and types
+        # (propagate_needed leaves them unexecuted).
+        if mapping is not None:
+            for nm, expr in mapping.items():
+                if nm not in used:
+                    _compile_expr(expr, lambda col_nm: name_to_idx[col_nm], nodes, memo)
         e_opts = _project_options(expr_ovf)
     except (KeyError, TypeError, ValueError):
         return None
@@ -975,8 +981,9 @@ def _try_execute_star_expr(tbl: Table, flt_op, join_op, proj_op, grp_op,
         joined_slot[out_nm] = n_fact + idx
 
     region_out_name = keys[0]
+    used = set()
     if mapping is not None:
-        if region_out_name not in mapping:
+        if any(not isinstance(nm, str) for nm in mapping) or region_out_name not in mapping:
             return None
         reg_ast = _to_ast(mapping[region_out_name])
         if reg_ast is None or len(reg_ast) != 2 or reg_ast[0] != "col":
@@ -1024,6 +1031,12 @@ def _try_execute_star_expr(tbl: Table, flt_op, join_op, proj_op, grp_op,
                 abi_version=f.ARROW_ABI_VERSION,
                 op=op_code, flags=0, column=cx, aux_column=cy,
             ))
+        # Compile unreferenced projected columns so validate_dag checks column existence and types
+        # (propagate_needed leaves them unexecuted).
+        if mapping is not None:
+            for nm, expr in mapping.items():
+                if nm not in used:
+                    _compile_expr(expr, lambda col_nm: joined_slot[col_nm], nodes, memo)
         e_opts = _project_options(expr_ovf)
     except (KeyError, TypeError, ValueError):
         return None
@@ -1056,8 +1069,7 @@ def _try_execute_star_expr(tbl: Table, flt_op, join_op, proj_op, grp_op,
             if err.status == f.ENOTSUP:
                 if uniqueness == "build_unique" and ("unique" in str(err) or "duplicate" in str(err)):
                     raise
-                if uniqueness == "any":
-                    return None
+                return None
             raise
     return Table._from_handle(ctx, out_h.value)
 

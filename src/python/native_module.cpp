@@ -4328,9 +4328,9 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
                              "", static_cast<Py_ssize_t>(0));
     }
     return Py_BuildValue("(iIy#y#)", static_cast<int>(MA_OK), eff_card,
-                         reinterpret_cast<const char*>(out_sums.data()),
+                         out_sums.empty() ? "" : reinterpret_cast<const char*>(out_sums.data()),
                          static_cast<Py_ssize_t>(out_sums.size() * sizeof(double)),
-                         reinterpret_cast<const char*>(out_counts.data()),
+                         out_counts.empty() ? "" : reinterpret_cast<const char*>(out_counts.data()),
                          static_cast<Py_ssize_t>(out_counts.size() * sizeof(uint32_t)));
 }
 
@@ -4561,9 +4561,9 @@ PyObject* py_host_group_sum_codes_i32(PyObject*, PyObject* args) {
                              "", static_cast<Py_ssize_t>(0), "", static_cast<Py_ssize_t>(0));
     }
     return Py_BuildValue("(iy#y#)", static_cast<int>(MA_OK),
-                         reinterpret_cast<const char*>(out_codes_bytes.data()),
+                         out_codes_bytes.empty() ? "" : reinterpret_cast<const char*>(out_codes_bytes.data()),
                          static_cast<Py_ssize_t>(out_codes_bytes.size()),
-                         reinterpret_cast<const char*>(out_sums.data()),
+                         out_sums.empty() ? "" : reinterpret_cast<const char*>(out_sums.data()),
                          static_cast<Py_ssize_t>(out_sums.size() * sizeof(int64_t)));
 }
 

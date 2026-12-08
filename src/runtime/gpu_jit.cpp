@@ -1239,15 +1239,26 @@ RetainedJitPso jit_lookup_or_enqueue(const JitStageDesc& desc, bool enqueue_if_m
         ++state->stats.compiles_enqueued;
     }
 
+    struct PendingGuard {
+        std::shared_ptr<JitState> state;
+        JitHash key;
+        uint64_t gen;
+        bool active = true;
+        void disarm() noexcept { active = false; }
+        ~PendingGuard() {
+            if (!active || !state) return;
+            std::lock_guard<std::mutex> lock(state->mutex);
+            auto it = state->index.find(key);
+            if (it != state->index.end() && it->second->generation == gen) {
+                it->second->status = EntryStatus::Failed;
+            }
+            if (state->stats.pending_count > 0) --state->stats.pending_count;
+            ++state->stats.compiles_failed;
+        }
+    } pending_guard{state, desc.key, gen, true};
+
     std::string source;
     if (!jit_emit_source(desc, source)) {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        auto it = state->index.find(desc.key);
-        if (it != state->index.end() && it->second->generation == gen) {
-            it->second->status = EntryStatus::Failed;
-        }
-        if (state->stats.pending_count > 0) --state->stats.pending_count;
-        ++state->stats.compiles_failed;
         return {};
     }
 
@@ -1257,13 +1268,6 @@ RetainedJitPso jit_lookup_or_enqueue(const JitStageDesc& desc, bool enqueue_if_m
     auto ns_src = NS::TransferPtr(NS::String::alloc()->init(source.c_str(), NS::UTF8StringEncoding));
     auto opts = NS::TransferPtr(MTL::CompileOptions::alloc()->init());
     if (!ns_src || !opts) {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        auto it = state->index.find(desc.key);
-        if (it != state->index.end() && it->second->generation == gen) {
-            it->second->status = EntryStatus::Failed;
-        }
-        if (state->stats.pending_count > 0) --state->stats.pending_count;
-        ++state->stats.compiles_failed;
         return {};
     }
     opts->setLanguageVersion(MTL::LanguageVersion3_1);
@@ -1272,6 +1276,7 @@ RetainedJitPso jit_lookup_or_enqueue(const JitStageDesc& desc, bool enqueue_if_m
 
     const JitHash key = desc.key;
     dispatch_group_enter(state->group);
+    pending_guard.disarm();
     device->newLibrary(
         ns_src.get(),
         opts.get(),

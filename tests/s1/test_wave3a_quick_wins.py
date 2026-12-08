@@ -495,6 +495,32 @@ class S1cParallelMaterializeAndU32SortTests(unittest.TestCase):
             ma.group_aggregate(uniq_tbl, ["k1", "k2"], {"s": ("v", "sum")}, order="first", execution="cpu").to_pydict(),
         )
 
+    def test_s1d_all_null_categorical_group_sum(self):
+        import pandas as pd
+        from metal_arrow import relational as rel
+
+        for label, labels in (("card0", pa.array([], type=pa.string())), ("card3", pa.array(["a", "b", "c"]))):
+            pt = pa.table({
+                "k": pa.DictionaryArray.from_arrays(pa.array([None, None, None], type=pa.int8()), labels),
+                "v": pa.array([10, 20, 30], type=pa.int32()),
+            })
+            with self.subTest(kind="arrow", case=label):
+                exp = rel.group_sum(pt, "k", "v", execution="cpu")
+                got = rel.group_sum(pt, "k", "v", execution="auto")
+                self.assertEqual(got.num_rows, 0)
+                self.assertTrue(got.equals(exp))
+
+        for label, cats in (("card0", pd.Index([], dtype=object)), ("card3", ["a", "b", "c"])):
+            df = pd.DataFrame({
+                "k": pd.Categorical.from_codes(np.array([-1, -1], dtype=np.int8), categories=cats),
+                "v": np.array([10, 20], dtype=np.int32),
+            })
+            for out in ("arrow", "pandas"):
+                with self.subTest(kind="pandas", case=label, out=out):
+                    exp = rel.group_sum(df, "k", "v", execution="cpu", output=out)
+                    got = rel.group_sum(df, "k", "v", execution="auto", output=out)
+                    self.assertTrue(got.equals(exp))
+
 
 if __name__ == "__main__":
     unittest.main()

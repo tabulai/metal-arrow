@@ -2357,13 +2357,18 @@ extern "C" ma_status ma_table_project(ma_context* context, const ma_table* table
                 }
             }
         }
-        if (execution == MA_EXECUTION_AUTO && !finals.empty() &&
+        const bool f64_math = (execution == MA_EXECUTION_AUTO) && has_f64_math(plans);
+        if (execution == MA_EXECUTION_AUTO && !finals.empty() && !f64_math &&
             workload.saw_f32_input && !workload.saw_non_f32_input && workload.complexity >= 4) {
-            workload.has_fast_f32_gpu_path =
-                gpu::project_has_fast_f32_path(context, rows, opts.overflow_mode, stages);
+            policy::Workload probe = workload;
+            probe.has_fast_f32_gpu_path = true;
+            if (policy::resolve_execution(context, execution, probe)) {
+                workload.has_fast_f32_gpu_path =
+                    gpu::project_has_fast_f32_path(context, rows, opts.overflow_mode, stages);
+            }
         }
         bool on_gpu = policy::resolve_execution(context, execution, workload);
-        if (execution == MA_EXECUTION_AUTO && (finals.empty() || has_f64_math(plans))) on_gpu = false;
+        if (execution == MA_EXECUTION_AUTO && (finals.empty() || f64_math)) on_gpu = false;
 
         auto assemble_projected_table = [&](std::vector<std::shared_ptr<const ArrayData>>&& computed_arrays) {
             std::vector<std::unique_ptr<OneChunk>> one_chunks(num_unique_finals);

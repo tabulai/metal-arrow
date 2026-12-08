@@ -770,6 +770,221 @@ void test_ternary_coalesce_kleene_casts_and_auto_promotion(ma_context* ctx) {
     std::printf("  [PASS] test_ternary_coalesce_kleene_casts_and_auto_promotion\n");
 }
 
+void test_multistage_wrap_null_narrow_ints_and_cache_caps(ma_context* ctx) {
+    EnvGuard eg("MA_JIT", "1");
+    jit_reset_for_test();
+
+    // 1. Regression: 2-stage wrap-mode expression with ONLY non-null 16B-aligned f32 inputs
+    // where stage 0 synthesizes NULLs via integer DIV by zero (cast_int64 / cast_int64 -> f32).
+    // Call #2 (X1 JIT) must preserve the temp slot validity bitmap identically to CPU and Call #1.
+    {
+        std::vector<float> fa = {10.0f, 20.0f, 30.0f, 40.0f, 50.0f, 60.0f, 70.0f, 80.0f};
+        std::vector<float> fb = {2.0f, 0.0f, 5.0f, 0.0f, 10.0f, 0.0f, 7.0f, 0.0f};
+        auto* ca = import_fixed(ctx, "f", "a", fa);
+        auto* cb = import_fixed(ctx, "f", "b", fb);
+        auto* tbl = make_table(ctx, {ca, cb}, static_cast<int64_t>(fa.size()));
+        std::vector<ma_expr_node> nodes = {
+            make_node(MA_EXPR_COLUMN, 0),
+            make_node(MA_EXPR_COLUMN, 1),
+            make_node(MA_EXPR_CAST_INT64, 0),
+            make_node(MA_EXPR_CAST_INT64, 1),
+            make_node(MA_EXPR_DIV, 2, 3),
+            make_node(MA_EXPR_CAST_FLOAT32, 4),
+        };
+        int64_t acc = 5;
+        for (int i = 1; i <= 50; ++i) {
+            const auto s64 = static_cast<int64_t>(nodes.size());
+            nodes.push_back(make_node(MA_EXPR_SCALAR_FLOAT64, -1, -1, std::bit_cast<uint64_t>(double(i))));
+            const auto s32 = static_cast<int64_t>(nodes.size());
+            nodes.push_back(make_node(MA_EXPR_CAST_FLOAT32, s64));
+            const auto mul = static_cast<int64_t>(nodes.size());
+            nodes.push_back(make_node(MA_EXPR_MUL, 0, s32));
+            const auto add = static_cast<int64_t>(nodes.size());
+            nodes.push_back(make_node(MA_EXPR_ADD, acc, mul));
+            acc = add;
+        }
+        const auto isn = static_cast<int64_t>(nodes.size());
+        nodes.push_back(make_node(MA_EXPR_IS_NULL, acc));
+
+        auto* rc = run_project(ctx, tbl, nodes, {acc, isn}, {"out", "isn"}, MA_OVERFLOW_WRAP, MA_EXECUTION_CPU);
+        auto* r1 = run_project(ctx, tbl, nodes, {acc, isn}, {"out", "isn"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        jit_wait_idle_for_test();
+        const uint64_t h0 = jit_stats().cache_hits;
+        auto* r2 = run_project(ctx, tbl, nodes, {acc, isn}, {"out", "isn"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        CHECK(jit_stats().cache_hits > h0);
+
+        std::vector<uint8_t> vc, v1, v2;
+        const auto oc = export_col<uint32_t>(rc, 0, &vc);
+        const auto o1 = export_col<uint32_t>(r1, 0, &v1);
+        const auto o2 = export_col<uint32_t>(r2, 0, &v2);
+        CHECK(vc == v1 && vc == v2);
+        for (size_t i = 0; i < fa.size(); ++i) {
+            CHECK(vc[i] == ((i & 1u) == 0u ? 1u : 0u));
+            if (vc[i]) CHECK(o1[i] == oc[i] && o2[i] == oc[i]);
+        }
+        ma_table_release(rc); ma_table_release(r1); ma_table_release(r2);
+        ma_table_release(tbl); ma_chunked_release(ca); ma_chunked_release(cb);
+    }
+
+    // 2. AUTO policy must not enqueue async XPC compiles for tiny rows or f64-math expressions.
+    {
+        jit_reset_for_test();
+        std::vector<float> fa(16, 1.5f), fb(16, 2.5f);
+        auto* ca = import_fixed(ctx, "f", "a", fa);
+        auto* cb = import_fixed(ctx, "f", "b", fb);
+        auto* tbl = make_table(ctx, {ca, cb}, 16);
+        std::vector<ma_expr_node> nodes = {
+            make_node(MA_EXPR_COLUMN, 0),
+            make_node(MA_EXPR_COLUMN, 1),
+            make_node(MA_EXPR_ADD, 0, 1),
+            make_node(MA_EXPR_MUL, 2, 0),
+            make_node(MA_EXPR_SUB, 3, 1),
+        };
+        auto* rt = run_project(ctx, tbl, nodes, {4}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_AUTO);
+        CHECK(jit_stats().compiles_enqueued == 0);
+        ma_table_release(rt);
+        ma_table_release(tbl); ma_chunked_release(ca); ma_chunked_release(cb);
+
+        constexpr size_t BN = 300'000;
+        std::vector<float> ba(BN, 1.5f);
+        auto* cba = import_fixed(ctx, "f", "a", ba);
+        auto* btbl = make_table(ctx, {cba}, static_cast<int64_t>(BN));
+        std::vector<ma_expr_node> f64_nodes = {
+            make_node(MA_EXPR_COLUMN, 0),
+            make_node(MA_EXPR_SCALAR_FLOAT64, -1, -1, std::bit_cast<uint64_t>(2.0)),
+            make_node(MA_EXPR_MUL, 0, 1),
+            make_node(MA_EXPR_ADD, 2, 1),
+            make_node(MA_EXPR_SUB, 3, 1),
+        };
+        auto* rf = run_project(ctx, btbl, f64_nodes, {4}, {"z"}, MA_OVERFLOW_CHECKED, MA_EXECUTION_AUTO);
+        CHECK(jit_stats().compiles_enqueued == 0);
+        ma_table_release(rf);
+        ma_table_release(btbl); ma_chunked_release(cba);
+    }
+
+    // 3. Narrow signed/unsigned integer INT_MIN / -1 (checked & wrap) and u64 > INT64_MAX hit JIT.
+    {
+        jit_reset_for_test();
+        std::vector<int8_t> i8a = {-128, -10, 0, 127};
+        std::vector<int8_t> i8b = {-1, 3, 1, 1};
+        auto* c8a = import_fixed(ctx, "c", "a", i8a);
+        auto* c8b = import_fixed(ctx, "c", "b", i8b);
+        auto* t8 = make_table(ctx, {c8a, c8b}, 4);
+        std::vector<ma_expr_node> dnodes = {
+            make_node(MA_EXPR_COLUMN, 0),
+            make_node(MA_EXPR_COLUMN, 1),
+            make_node(MA_EXPR_DIV, 0, 1),
+            make_node(MA_EXPR_ADD, 2, 1),
+        };
+        auto* w1 = run_project(ctx, t8, dnodes, {3}, {"z"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        jit_wait_idle_for_test();
+        const uint64_t h0 = jit_stats().cache_hits;
+        auto* w2 = run_project(ctx, t8, dnodes, {3}, {"z"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        auto* wc = run_project(ctx, t8, dnodes, {3}, {"z"}, MA_OVERFLOW_WRAP, MA_EXECUTION_CPU);
+        CHECK(jit_stats().cache_hits == h0 + 1);
+        CHECK(export_col<int8_t>(w1, 0) == export_col<int8_t>(wc, 0));
+        CHECK(export_col<int8_t>(w2, 0) == export_col<int8_t>(wc, 0));
+        ma_table_release(w1); ma_table_release(w2); ma_table_release(wc);
+
+        // Checked INT8_MIN / -1 -> MA_EOVERFLOW on both Call #1 and JIT Call #2.
+        ma_project_options popts{};
+        popts.struct_size = sizeof(popts);
+        popts.abi_version = MA_ARROW_ABI_VERSION;
+        popts.overflow_mode = MA_OVERFLOW_CHECKED;
+        const int64_t root = 3;
+        const char* nm = "z";
+        ma_table* err_out = nullptr;
+        CHECK(ma_table_project(ctx, t8, dnodes.data(), 4, &root, &nm, 1, &popts, MA_EXECUTION_GPU, &err_out) ==
+              MA_EOVERFLOW);
+        jit_wait_idle_for_test();
+        const uint64_t h1 = jit_stats().cache_hits;
+        CHECK(ma_table_project(ctx, t8, dnodes.data(), 4, &root, &nm, 1, &popts, MA_EXECUTION_GPU, &err_out) ==
+              MA_EOVERFLOW);
+        CHECK(jit_stats().cache_hits == h1 + 1);
+        ma_table_release(t8); ma_chunked_release(c8a); ma_chunked_release(c8b);
+
+        // u64 > INT64_MAX comparison + checked cast_int64 overflow.
+        std::vector<uint64_t> u64a = {0ull, (1ull << 63) + 5ull, UINT64_MAX, 42ull};
+        std::vector<uint64_t> u64b = {1ull, (1ull << 63) - 1ull, UINT64_MAX, 42ull};
+        auto* cua = import_fixed(ctx, "L", "a", u64a);
+        auto* cub = import_fixed(ctx, "L", "b", u64b);
+        auto* tu = make_table(ctx, {cua, cub}, 4);
+        std::vector<ma_expr_node> unodes = {
+            make_node(MA_EXPR_COLUMN, 0),
+            make_node(MA_EXPR_COLUMN, 1),
+            make_node(MA_EXPR_GT, 0, 1),
+            make_node(MA_EXPR_CAST_INT64, 0),
+        };
+        auto* u1 = run_project(ctx, tu, unodes, {2, 3}, {"gt", "c64"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        jit_wait_idle_for_test();
+        const uint64_t hu = jit_stats().cache_hits;
+        auto* u2 = run_project(ctx, tu, unodes, {2, 3}, {"gt", "c64"}, MA_OVERFLOW_WRAP, MA_EXECUTION_GPU);
+        auto* uc = run_project(ctx, tu, unodes, {2, 3}, {"gt", "c64"}, MA_OVERFLOW_WRAP, MA_EXECUTION_CPU);
+        CHECK(jit_stats().cache_hits == hu + 1);
+        CHECK(export_col<int64_t>(u2, 1) == export_col<int64_t>(uc, 1));
+        ma_table_release(u1); ma_table_release(u2); ma_table_release(uc);
+        const int64_t uroot = 3;
+        CHECK(ma_table_project(ctx, tu, unodes.data(), 4, &uroot, &nm, 1, &popts, MA_EXECUTION_GPU, &err_out) ==
+              MA_EOVERFLOW);
+        jit_wait_idle_for_test();
+        CHECK(ma_table_project(ctx, tu, unodes.data(), 4, &uroot, &nm, 1, &popts, MA_EXECUTION_GPU, &err_out) ==
+              MA_EOVERFLOW);
+        ma_table_release(tu); ma_chunked_release(cua); ma_chunked_release(cub);
+    }
+
+    // 4. kJitMaxLits (> 64 scalar literals) rejection in jit_describe_stage.
+    {
+        std::vector<JitInputMeta> in_m = {{MA_PTYPE_I64, false, true}};
+        std::vector<JitOutputMeta> out_m = {{0u, MA_PTYPE_I64, 0u, false, false, true}};
+        std::vector<JitFoldedInst> linsts;
+        for (uint32_t i = 0; i < 65u; ++i) {
+            linsts.push_back({i, MA_POP_SCALAR_I64, 0u, 0u, 0u, 0u, MA_PTYPE_I64, 0u, 0u, 0u, true});
+        }
+        JitStageDesc d{};
+        CHECK(!jit_describe_stage(0u, false, false, in_m, out_m, linsts, d));
+    }
+
+    // 5. Bounded pending cap (kJitMaxPending == 8) drop-on-full & LRU eviction (> kJitMaxCacheEntries == 256).
+    {
+        jit_reset_for_test();
+        auto make_distinct_desc = [](uint32_t tag) {
+            std::vector<JitInputMeta> in_m = {{MA_PTYPE_F32, false, true}};
+            std::vector<JitOutputMeta> out_m = {{1u, MA_PTYPE_F32, 0u, false, false, true}};
+            // Encode 9 bits of `tag` as ADD vs SUB sequence -> 512 distinct tiny structural SHA-256 hashes.
+            std::vector<JitFoldedInst> insts;
+            insts.push_back({0u, MA_POP_COLUMN, 0u, 0u, 0u, 0u, MA_PTYPE_F32, 0u, 0u, 0u, true});
+            insts.push_back({0u, MA_POP_ADD, 1u, 0u, 0u, 0u, MA_PTYPE_F32, MA_PTYPE_F32, MA_PTYPE_F32, 0u, true});
+            for (uint32_t bit = 0; bit < 9u; ++bit) {
+                const uint32_t op = ((tag >> bit) & 1u) ? MA_POP_SUB : MA_POP_ADD;
+                insts.push_back({0u, op, 1u, 1u, 0u, 0u, MA_PTYPE_F32, MA_PTYPE_F32, MA_PTYPE_F32, 0u, true});
+            }
+            JitStageDesc d{};
+            CHECK(jit_describe_stage(0u, false, false, in_m, out_m, insts, d));
+            return d;
+        };
+
+        // Burst enqueue without waiting to trigger drop-on-full (pending_count capped at kJitMaxPending = 8).
+        for (uint32_t i = 0; i < 40u; ++i) {
+            (void)jit_lookup_or_enqueue(make_distinct_desc(i), true);
+        }
+        const JitStats burst = jit_stats();
+        CHECK(burst.dropped_pending > 0);
+        jit_wait_idle_for_test();
+
+        // Populate 262 distinct entries draining between batches to exercise LRU eviction (> 256).
+        for (uint32_t i = 0; i < 262u; ++i) {
+            (void)jit_lookup_or_enqueue(make_distinct_desc(i), true);
+            if ((i + 1u) % kJitMaxPending == 0u) jit_wait_idle_for_test();
+        }
+        jit_wait_idle_for_test();
+        const JitStats after = jit_stats();
+        CHECK(after.cache_size <= kJitMaxCacheEntries);
+        CHECK(after.evictions >= 6u);
+        CHECK(after.pending_count == 0u);
+    }
+    std::printf("  [PASS] test_multistage_wrap_null_narrow_ints_and_cache_caps\n");
+}
+
 } // namespace
 
 int main() {
@@ -779,6 +994,7 @@ int main() {
     test_literal_independence_and_complex_dags(ctx);
     test_auto_thresholds(ctx);
     test_ternary_coalesce_kleene_casts_and_auto_promotion(ctx);
+    test_multistage_wrap_null_narrow_ints_and_cache_caps(ctx);
     test_concurrent_dispatch_and_fork_guard(ctx);
     ma_context_release(ctx);
     std::printf("All Wave 3D X1 JIT tests passed!\n");
