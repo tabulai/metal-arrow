@@ -360,13 +360,61 @@ std::vector<size_t> collect_subgraph(const std::vector<NodePlan>& plans, const s
     return sub;
 }
 
-std::optional<gpu::ProjectStageSpec> try_build_stage(const TableView& source, const std::vector<NodePlan>& plans,
-                                                     const std::vector<int32_t>& materialized_slot,
-                                                     const std::vector<TargetRequest>& targets) {
-    if (targets.empty() || targets.size() > MA_PROJECT_MAX_OUTPUTS) return std::nullopt;
-    const auto sub = collect_subgraph(plans, materialized_slot, targets);
-    if (sub.size() > MA_PROJECT_MAX_INSTS) return std::nullopt;
+std::vector<size_t> sethi_ullman_order(const std::vector<NodePlan>& plans,
+                                       const std::vector<int32_t>& materialized_slot,
+                                       const std::vector<TargetRequest>& targets,
+                                       const std::vector<size_t>& sub) {
+    std::vector<uint32_t> label(plans.size(), 0);
+    for (size_t idx : sub) {
+        if (materialized_slot[idx] >= 0 || plans[idx].spec.op == MA_EXPR_COLUMN ||
+            plans[idx].spec.op == MA_EXPR_SCALAR_INT64 || plans[idx].spec.op == MA_EXPR_SCALAR_FLOAT64 ||
+            plans[idx].spec.op == MA_EXPR_SCALAR_BOOL) {
+            label[idx] = 1;
+            continue;
+        }
+        int64_t kids[3];
+        size_t kc = 0;
+        node_children(plans[idx].spec, kids, kc);
+        uint32_t kl[3]{};
+        for (size_t k = 0; k < kc; ++k) kl[k] = label[static_cast<size_t>(kids[k])];
+        std::sort(kl, kl + kc, std::greater<uint32_t>());
+        uint32_t need = 1;
+        for (size_t k = 0; k < kc; ++k) need = std::max(need, kl[k] + static_cast<uint32_t>(k));
+        label[idx] = need;
+    }
+    std::vector<uint8_t> visited(plans.size(), 0);
+    std::vector<size_t> order;
+    order.reserve(sub.size());
+    auto dfs = [&](auto&& self, size_t idx) -> void {
+        if (visited[idx]) return;
+        visited[idx] = 1;
+        if (materialized_slot[idx] < 0 && plans[idx].spec.op != MA_EXPR_COLUMN) {
+            int64_t kids[3];
+            size_t kc = 0;
+            node_children(plans[idx].spec, kids, kc);
+            size_t child_idx[3]{};
+            for (size_t k = 0; k < kc; ++k) child_idx[k] = static_cast<size_t>(kids[k]);
+            std::stable_sort(child_idx, child_idx + kc,
+                             [&](size_t a, size_t b) { return label[a] > label[b]; });
+            for (size_t k = 0; k < kc; ++k) self(self, child_idx[k]);
+        }
+        order.push_back(idx);
+    };
+    std::vector<size_t> roots;
+    roots.reserve(targets.size());
+    for (const auto& t : targets) roots.push_back(t.node_idx);
+    std::stable_sort(roots.begin(), roots.end(), [&](size_t a, size_t b) { return label[a] > label[b]; });
+    for (size_t r : roots) dfs(dfs, r);
+    return order;
+}
 
+std::optional<gpu::ProjectStageSpec> try_build_stage_with_order(const TableView& source,
+                                                                const std::vector<NodePlan>& plans,
+                                                                const std::vector<int32_t>& materialized_slot,
+                                                                const std::vector<TargetRequest>& targets,
+                                                                const std::vector<size_t>& sub,
+                                                                uint32_t& out_max_reg) {
+    out_max_reg = UINT32_MAX;
     std::vector<uint8_t> pinned(plans.size(), 0);
     for (const auto& t : targets) pinned[t.node_idx] = 1;
 
@@ -382,6 +430,7 @@ std::optional<gpu::ProjectStageSpec> try_build_stage(const TableView& source, co
     gpu::ProjectStageSpec stage;
     stage.insts.reserve(sub.size());
     uint32_t free_mask = (1u << MA_PROJECT_MAX_REGS) - 1u;
+    uint32_t peak_reg = 0;
     std::vector<uint32_t> reg_of(plans.size(), UINT32_MAX);
 
     auto find_or_add_input = [&](const gpu::ProjectInputSpec& cand) -> std::optional<uint32_t> {
@@ -455,6 +504,7 @@ std::optional<gpu::ProjectStageSpec> try_build_stage(const TableView& source, co
         const uint32_t dst = static_cast<uint32_t>(std::countr_zero(free_mask));
         free_mask &= ~(1u << dst);
         reg_of[idx] = dst;
+        if (dst > peak_reg) peak_reg = dst;
 
         if (uses[idx] == 0 && !pinned[idx]) {
             free_mask |= (1u << dst);
@@ -471,7 +521,34 @@ std::optional<gpu::ProjectStageSpec> try_build_stage(const TableView& source, co
         const auto& plan = plans[t.node_idx];
         stage.outputs.push_back({t.schema, t.slot, reg_of[t.node_idx], plan.ptype, plan.can_be_null, t.is_temp});
     }
+    out_max_reg = peak_reg;
     return stage;
+}
+
+std::optional<gpu::ProjectStageSpec> try_build_stage(const TableView& source, const std::vector<NodePlan>& plans,
+                                                     const std::vector<int32_t>& materialized_slot,
+                                                     const std::vector<TargetRequest>& targets) {
+    if (targets.empty() || targets.size() > MA_PROJECT_MAX_OUTPUTS) return std::nullopt;
+    const auto sub = collect_subgraph(plans, materialized_slot, targets);
+    if (sub.size() > MA_PROJECT_MAX_INSTS) return std::nullopt;
+
+    bool any_err = false;
+    for (size_t idx : sub) {
+        if (materialized_slot[idx] < 0 && plans[idx].inst_can_error) {
+            any_err = true;
+            break;
+        }
+    }
+    uint32_t nat_peak = UINT32_MAX;
+    auto nat = try_build_stage_with_order(source, plans, materialized_slot, targets, sub, nat_peak);
+    if (any_err || sub.size() <= 3) return nat;
+    // For error-free subgraphs, prefer Sethi-Ullman order whenever it lowers peak register pressure
+    // (unlocks 4-GPR / 8-GPR GPU kernels and avoids unnecessary spills).
+    const auto su = sethi_ullman_order(plans, materialized_slot, targets, sub);
+    uint32_t su_peak = UINT32_MAX;
+    auto su_stage = try_build_stage_with_order(source, plans, materialized_slot, targets, su, su_peak);
+    if (su_stage && (!nat || su_peak < nat_peak)) return su_stage;
+    return nat;
 }
 
 void ensure_single_target_fits(const TableView& source, const std::vector<NodePlan>& plans,
@@ -1326,59 +1403,90 @@ bool eval_ssa_morsel(uint64_t row0, size_t M, bool checked,
             const uint64_t* c_reg = ms.regs[r0];
             const uint64_t* t_reg = ms.regs[r1];
             const uint64_t* f_reg = ms.regs[r2];
+            const bool alias = (dst == r0 || dst == r1 || dst == r2);
+            uint64_t* dst_reg = alias ? tmp : ms.regs[dst];
+            uint64_t* dst_val = alias ? out_valid : ms.valid[dst];
+            const size_t nwords = (M + 63) >> 6;
+            for (size_t w = nwords; w < kMorselWords; ++w) dst_val[w] = 0ull;
             if (t1 == out_t && t2 == out_t) {
-                for (size_t k = 0; k < M; ++k) {
-                    if (!mbit(ms.valid[r0], k)) {
-                        tmp[k] = 0;
-                        continue;
+                for (size_t w = 0; w < nwords; ++w) {
+                    const size_t base = w << 6;
+                    const size_t cnt = std::min<size_t>(64, M - base);
+                    const uint64_t vc = ms.valid[r0][w];
+                    const uint64_t vt = ms.valid[r1][w];
+                    const uint64_t vf = ms.valid[r2][w];
+                    uint64_t cw = 0ull;
+                    for (size_t b = 0; b < cnt; ++b) {
+                        const uint64_t is_true = static_cast<uint64_t>(c_reg[base + b] != 0ull);
+                        cw |= (is_true << b);
+                        const uint64_t cm = 0ull - is_true;
+                        dst_reg[base + b] = (t_reg[base + b] & cm) | (f_reg[base + b] & ~cm);
                     }
-                    const bool cond = c_reg[k] != 0ull;
-                    const bool bv = cond ? mbit(ms.valid[r1], k) : mbit(ms.valid[r2], k);
-                    if (bv) {
-                        out_valid[k >> 6] |= (1ull << (k & 63));
-                        tmp[k] = cond ? t_reg[k] : f_reg[k];
-                    } else {
-                        tmp[k] = 0;
+                    const uint64_t vw = vc & ((cw & vt) | (~cw & vf));
+                    dst_val[w] = vw;
+                    const uint64_t full = (cnt == 64) ? ~0ull : ((1ull << cnt) - 1ull);
+                    if (vw != full) {
+                        for (size_t b = 0; b < cnt; ++b) {
+                            const uint64_t vm = 0ull - ((vw >> b) & 1ull);
+                            dst_reg[base + b] &= vm;
+                        }
                     }
                 }
             } else {
+                for (size_t w = 0; w < nwords; ++w) dst_val[w] = 0ull;
                 for (size_t k = 0; k < M; ++k) {
                     if (!mbit(ms.valid[r0], k)) {
-                        tmp[k] = 0;
+                        dst_reg[k] = 0;
                         continue;
                     }
                     const bool cond = c_reg[k] != 0ull;
                     const bool bv = cond ? mbit(ms.valid[r1], k) : mbit(ms.valid[r2], k);
                     if (bv) {
-                        out_valid[k >> 6] |= (1ull << (k & 63));
-                        tmp[k] = convert_promoted_cpu(cond ? t_reg[k] : f_reg[k], cond ? t1 : t2, out_t);
+                        dst_val[k >> 6] |= (1ull << (k & 63));
+                        dst_reg[k] = convert_promoted_cpu(cond ? t_reg[k] : f_reg[k], cond ? t1 : t2, out_t);
                     } else {
-                        tmp[k] = 0;
+                        dst_reg[k] = 0;
                     }
                 }
             }
-            std::memcpy(ms.regs[dst], tmp, M * sizeof(uint64_t));
-            std::memcpy(ms.valid[dst], out_valid, sizeof(out_valid));
+            if (alias) {
+                std::memcpy(ms.regs[dst], tmp, M * sizeof(uint64_t));
+                std::memcpy(ms.valid[dst], out_valid, sizeof(out_valid));
+            }
             continue;
         }
 
         if (op == MA_POP_COALESCE) {
-            for (size_t w = 0; w < kMorselWords; ++w) out_valid[w] = ms.valid[r0][w] | ms.valid[r1][w];
+            const bool alias = (dst == r0 || dst == r1);
+            uint64_t* dst_reg = alias ? tmp : ms.regs[dst];
+            uint64_t* dst_val = alias ? out_valid : ms.valid[dst];
             const uint64_t* a = ms.regs[r0];
             const uint64_t* b = ms.regs[r1];
+            const size_t nwords = (M + 63) >> 6;
+            for (size_t w = 0; w < kMorselWords; ++w) dst_val[w] = ms.valid[r0][w] | ms.valid[r1][w];
             if (t0 == out_t && t1 == out_t) {
-                for (size_t k = 0; k < M; ++k) {
-                    tmp[k] = mbit(ms.valid[r0], k) ? a[k] : (mbit(ms.valid[r1], k) ? b[k] : 0ull);
+                for (size_t w = 0; w < nwords; ++w) {
+                    const size_t base = w << 6;
+                    const size_t cnt = std::min<size_t>(64, M - base);
+                    const uint64_t v0w = ms.valid[r0][w];
+                    const uint64_t v1w = ms.valid[r1][w];
+                    for (size_t bit = 0; bit < cnt; ++bit) {
+                        const uint64_t m0 = 0ull - ((v0w >> bit) & 1ull);
+                        const uint64_t m1 = 0ull - ((v1w >> bit) & 1ull);
+                        dst_reg[base + bit] = (a[base + bit] & m0) | (b[base + bit] & (~m0 & m1));
+                    }
                 }
             } else {
                 for (size_t k = 0; k < M; ++k) {
-                    if (mbit(ms.valid[r0], k)) tmp[k] = convert_promoted_cpu(a[k], t0, out_t);
-                    else if (mbit(ms.valid[r1], k)) tmp[k] = convert_promoted_cpu(b[k], t1, out_t);
-                    else tmp[k] = 0ull;
+                    if (mbit(ms.valid[r0], k)) dst_reg[k] = convert_promoted_cpu(a[k], t0, out_t);
+                    else if (mbit(ms.valid[r1], k)) dst_reg[k] = convert_promoted_cpu(b[k], t1, out_t);
+                    else dst_reg[k] = 0ull;
                 }
             }
-            std::memcpy(ms.regs[dst], tmp, M * sizeof(uint64_t));
-            std::memcpy(ms.valid[dst], out_valid, sizeof(out_valid));
+            if (alias) {
+                std::memcpy(ms.regs[dst], tmp, M * sizeof(uint64_t));
+                std::memcpy(ms.valid[dst], out_valid, sizeof(out_valid));
+            }
             continue;
         }
 
@@ -2147,6 +2255,15 @@ bool is_scalar_op(uint32_t op) noexcept {
     return op == MA_EXPR_SCALAR_INT64 || op == MA_EXPR_SCALAR_FLOAT64 || op == MA_EXPR_SCALAR_BOOL;
 }
 
+bool has_f64_math(const std::vector<NodePlan>& plans) noexcept {
+    for (const auto& p : plans) {
+        if (!p.needed || p.ptype != MA_PTYPE_F64) continue;
+        const uint32_t op = p.spec.op;
+        if (op == MA_EXPR_ADD || op == MA_EXPR_SUB || op == MA_EXPR_MUL || op == MA_EXPR_DIV) return true;
+    }
+    return false;
+}
+
 uint32_t count_needed_expr_complexity(const std::vector<NodePlan>& plans, uint64_t base_ops = 0) noexcept {
     uint64_t ops = base_ops;
     for (const auto& p : plans) {
@@ -2239,7 +2356,7 @@ extern "C" ma_status ma_table_project(ma_context* context, const ma_table* table
             }
         }
         bool on_gpu = policy::resolve_execution(context, execution, workload);
-        if (finals.empty() && execution == MA_EXECUTION_AUTO) on_gpu = false;
+        if (execution == MA_EXECUTION_AUTO && (finals.empty() || has_f64_math(plans))) on_gpu = false;
 
         auto assemble_projected_table = [&](std::vector<std::shared_ptr<const ArrayData>>&& computed_arrays) {
             std::vector<std::unique_ptr<OneChunk>> one_chunks(num_unique_finals);
@@ -2327,7 +2444,9 @@ extern "C" ma_status ma_table_filter_expr(ma_context* context, const ma_table* t
         workload.complexity = count_needed_expr_complexity(plans, source.columns.size());
         policy::inspect_table(source, workload);
 
-        if (policy::resolve_execution(context, execution, workload)) {
+        bool on_gpu = policy::resolve_execution(context, execution, workload);
+        if (execution == MA_EXECUTION_AUTO && has_f64_math(plans)) on_gpu = false;
+        if (on_gpu) {
             try {
                 check_gpu_dag(context, source, rows, plans);
                 if (null_selection == MA_NULL_SELECTION_DROP) {
@@ -2395,7 +2514,9 @@ extern "C" ma_status ma_table_count_expr(ma_context* context, const ma_table* ta
         workload.complexity = count_needed_expr_complexity(plans, 0);
         inspect_needed_expr_columns(source, plans, workload);
 
-        if (policy::resolve_execution(context, execution, workload)) {
+        bool on_gpu = policy::resolve_execution(context, execution, workload);
+        if (execution == MA_EXECUTION_AUTO && has_f64_math(plans)) on_gpu = false;
+        if (on_gpu) {
             try {
                 check_gpu_dag(context, source, rows, plans);
                 if (const auto fast = try_extract_integer_predicate(source, plans, pred_idx)) {

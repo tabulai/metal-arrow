@@ -1,5 +1,6 @@
 #include "dense_group_float.hpp"
 #include "gpu_internal.hpp"
+#include "ma/detail/parallel.hpp"
 #include "ma/detail/relational_group.hpp"
 #include "ma/detail/views.hpp"
 #include "../kernels/dense_group_reduce.h"
@@ -23,6 +24,7 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
         record_gpu(ctx, 1, 0, 0, 0);
         return slots;
     }
+    const bool has_v = (v.values != nullptr) || (value_data != nullptr);
     const auto tiles = static_cast<uint32_t>(groups(k.length, MA_RADIX_TILE));
     const bool small = cardinality <= MA_RADIX_BUCKETS;
     // Keep each CPU slice on whole GPU histogram tiles. The GPU's per-slice
@@ -31,21 +33,23 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
     const auto tiles_per_slice = static_cast<uint32_t>(groups(tiles, desired));
     const auto slices = static_cast<uint32_t>(groups(tiles, tiles_per_slice));
     const auto shift = std::max<uint32_t>(8, std::bit_width(cardinality - 1)) - 8;
+    const uint64_t v_off = v.values ? element_offset(v.values, ctx, v.values_offset, 8) : 0;
     const MADenseReduceParams p{k.length, element_offset(k.values, ctx, k.values_offset, 4),
                                 element_offset(a.values, ctx, a.values_offset, 4),
                                 element_offset(b.values, ctx, b.values_offset, 4),
-                                element_offset(v.values, ctx, v.values_offset, 8), tiles, cardinality,
-                                tiles_per_slice, shift};
+                                v_off, tiles, cardinality, tiles_per_slice, shift};
     const uint64_t entries = uint64_t{tiles} * MA_RADIX_BUCKETS;
     auto flags = scratch(ctx, sizeof(uint32_t), Fill::device_zero);
     auto out = bind_new(slots, ctx);
     auto flag = bind_new(flags, ctx);
     BufferPtr bucket_keys, bucket_values, offsets, slice_counts;
-    if (small) slice_counts = scratch(ctx, uint64_t{slices} * cardinality * sizeof(uint32_t), Fill::device_zero);
+    if (small && has_v) {
+        slice_counts = scratch(ctx, uint64_t{slices} * cardinality * sizeof(uint32_t), Fill::device_zero);
+    }
     {
         BufferPtr counts;
         std::optional<Scan> scan;
-        if (!small) {
+        if (!small && has_v) {
             counts = scratch(ctx, entries * 8, Fill::device_unfilled);
             offsets = scratch(ctx, (entries + 1) * 8, Fill::device_unfilled);
             bucket_keys = scratch(ctx, k.length * 4, Fill::device_unfilled);
@@ -54,29 +58,41 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
         }
         Batch batch(ctx);
         if (small) {
-            batch.dispatch("ma_dense_reduce_small", p,
-                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
-                            out, flag, bind_new(slice_counts, ctx)}, tiles);
-        } else {
+            if (has_v) {
+                batch.dispatch("ma_dense_reduce_small", p,
+                               {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
+                                out, flag, bind_new(slice_counts, ctx)}, tiles);
+            } else {
+                batch.dispatch("ma_dense_reduce_small_nov", p,
+                               {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
+                                out, flag}, tiles);
+            }
+        } else if (has_v) {
             batch.dispatch("ma_dense_reduce_large", p,
-                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx), bind(v.values, ctx),
-                            out, bind_new(counts, ctx), flag, flag}, tiles);
-        }
-        if (!small) {
+                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
+                            out, bind_new(counts, ctx), flag}, tiles);
             encode_scan(batch, ctx, *scan, bind_new(counts, ctx), bind_new(offsets, ctx), flag);
             const MARadixParams radix{k.length, p.keys_offset, p.v_offset, tiles, shift, 8, 1, 0, 0};
             batch.dispatch("ma_radix_scatter_k4_v8", radix,
                            {bind(k.values, ctx), bind(v.values, ctx), bind_new(offsets, ctx),
                             bind_new(bucket_keys, ctx), bind_new(bucket_values, ctx)}, tiles);
+        } else {
+            batch.dispatch("ma_dense_reduce_large_nov", p,
+                           {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
+                            out, flag}, tiles);
         }
-        batch.dispatch("ma_dense_reduce_finish", p, {out}, groups(cardinality, MA_GPU_THREADS));
         batch.commit_and_wait();
     }
     const uint32_t status = word(flags, ctx);
     if (status & 1u) throw Error(MA_EINVAL, "group key outside declared domain");
-    if (status & 2u) throw Error(MA_ENOTSUP, "dense grouped reduction requires non-NaN float inputs");
     auto* result = reinterpret_cast<relational::GroupReduceSlot*>(mutable_data(slots.get()));
-    if (small) {
+    if (!has_v) {
+        parallel::parallel_for(cardinality, 32768, [&](unsigned, uint64_t begin, uint64_t end) {
+            for (uint64_t code = begin; code < end; ++code) {
+                if (result[code].count) result[code].first = ~result[code].first;
+            }
+        });
+    } else if (small) {
         finish_small_dense_float_sums(ctx, reinterpret_cast<const int32_t*>(key_data),
                                       reinterpret_cast<const double*>(value_data), static_cast<uint32_t>(k.length),
                                       cardinality, result,

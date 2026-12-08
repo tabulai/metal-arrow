@@ -1,4 +1,5 @@
 #include "selection_internal.hpp"
+#include "../runtime/gpu_group_detail.hpp"
 #include "ma/detail/gpu.hpp"
 #include "ma/detail/keys.hpp"
 #include "ma/detail/options.hpp"
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -41,6 +43,24 @@ int64_t code_at(const Located& row, uint64_t width, uint64_t cardinality) {
     return code;
 }
 
+inline int64_t read_signed_inline(const uint8_t* p, uint64_t width) noexcept {
+    switch (width) {
+    case 1: return static_cast<int8_t>(p[0]);
+    case 2: { int16_t v; std::memcpy(&v, p, 2); return v; }
+    case 4: { int32_t v; std::memcpy(&v, p, 4); return v; }
+    default: { int64_t v; std::memcpy(&v, p, 8); return v; }
+    }
+}
+
+inline uint64_t read_unsigned_inline(const uint8_t* p, uint64_t width) noexcept {
+    switch (width) {
+    case 1: return p[0];
+    case 2: { uint16_t v; std::memcpy(&v, p, 2); return v; }
+    case 4: { uint32_t v; std::memcpy(&v, p, 4); return v; }
+    default: { uint64_t v; std::memcpy(&v, p, 8); return v; }
+    }
+}
+
 uint64_t unsigned_or_signed_code_check(ma_context* ctx, const ChunkedView& col, uint64_t max_card) {
     const bool is_signed = col.schema->format[0] >= 'a';
     const uint64_t width = col.schema->layout.byte_width;
@@ -49,21 +69,62 @@ uint64_t unsigned_or_signed_code_check(ma_context* ctx, const ChunkedView& col, 
     for (const auto& ch : *col.chunks) {
         if (!ch->length || ch->null_count == ch->length) continue;
         const auto rows = rows_of(ctx, *ch);
-        for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
-            if (!rows.valid(i)) continue;
-            if (is_signed) {
-                const int64_t v = signed_value(rows.values + i * width, width);
-                if (v < 0 || static_cast<uint64_t>(v) >= max_card)
-                    throw Error(MA_EINVAL, "group key code outside declared domain");
-                max_seen = std::max(max_seen, static_cast<uint64_t>(v));
+        const auto len = static_cast<uint64_t>(ch->length);
+        const bool has_nulls = rows.validity != nullptr && ch->null_count != 0;
+        std::array<uint64_t, parallel::max_lanes> lane_max{};
+        std::array<uint8_t, parallel::max_lanes> lane_any{};
+        parallel::EarliestError err;
+        const unsigned lanes = parallel::parallel_for(len, 65536, [&](unsigned lane, uint64_t begin, uint64_t end) {
+            uint64_t lmax = 0;
+            bool lany = false;
+            const uint8_t* vals = rows.values;
+            if (!has_nulls && is_signed && width == 4) {
+                int32_t mn = std::numeric_limits<int32_t>::max();
+                int32_t mx = std::numeric_limits<int32_t>::min();
+                for (uint64_t i = begin; i < end; ++i) {
+                    int32_t v;
+                    std::memcpy(&v, vals + i * 4, 4);
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+                if (begin < end) {
+                    if (mn < 0 || static_cast<uint64_t>(mx) >= max_card) {
+                        err.record(begin, MA_EINVAL, "group key code outside declared domain");
+                        return;
+                    }
+                    lmax = static_cast<uint64_t>(mx);
+                    lany = true;
+                }
             } else {
-                uint64_t v = 0;
-                std::memcpy(&v, rows.values + i * width, width);
-                if (v >= max_card)
-                    throw Error(MA_EINVAL, "group key code outside declared domain");
-                max_seen = std::max(max_seen, v);
+                for (uint64_t i = begin; i < end; ++i) {
+                    if (has_nulls && !rows.valid(i)) continue;
+                    if (is_signed) {
+                        const int64_t v = read_signed_inline(vals + i * width, width);
+                        if (v < 0 || static_cast<uint64_t>(v) >= max_card) {
+                            err.record(i, MA_EINVAL, "group key code outside declared domain");
+                            return;
+                        }
+                        if (static_cast<uint64_t>(v) > lmax) lmax = static_cast<uint64_t>(v);
+                    } else {
+                        const uint64_t v = read_unsigned_inline(vals + i * width, width);
+                        if (v >= max_card) {
+                            err.record(i, MA_EINVAL, "group key code outside declared domain");
+                            return;
+                        }
+                        if (v > lmax) lmax = v;
+                    }
+                    lany = true;
+                }
             }
-            any = true;
+            lane_max[lane] = lmax;
+            lane_any[lane] = lany ? 1u : 0u;
+        });
+        err.rethrow();
+        for (unsigned l = 0; l < lanes; ++l) {
+            if (lane_any[l]) {
+                any = true;
+                max_seen = std::max(max_seen, lane_max[l]);
+            }
         }
     }
     return any ? max_seen + 1 : 1;
@@ -75,20 +136,66 @@ std::optional<uint32_t> try_infer_i32_cardinality(ma_context* ctx, const Chunked
     for (const auto& ch : *col.chunks) {
         if (!ch->length || ch->null_count == ch->length) continue;
         const auto rows = rows_of(ctx, *ch);
-        for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
-            if (!rows.valid(i)) continue;
-            int32_t v;
-            std::memcpy(&v, rows.values + i * 4, 4);
-            if (v < 0 || static_cast<uint64_t>(v) >= dense_top2_limit) return std::nullopt;
-            max_seen = std::max(max_seen, static_cast<uint64_t>(v));
-            any = true;
+        const auto len = static_cast<uint64_t>(ch->length);
+        const bool has_nulls = rows.validity != nullptr && ch->null_count != 0;
+        std::array<uint64_t, parallel::max_lanes> lane_max{};
+        std::array<uint8_t, parallel::max_lanes> lane_any{};
+        std::atomic<bool> out_of_range{false};
+        const unsigned lanes = parallel::parallel_for(len, 65536, [&](unsigned lane, uint64_t begin, uint64_t end) {
+            const uint8_t* vals = rows.values;
+            if (!has_nulls) {
+                int32_t mn = std::numeric_limits<int32_t>::max();
+                int32_t mx = std::numeric_limits<int32_t>::min();
+                for (uint64_t i = begin; i < end; i += 4096) {
+                    if (out_of_range.load(std::memory_order_relaxed)) return;
+                    const uint64_t stop = std::min<uint64_t>(end, i + 4096);
+                    for (uint64_t j = i; j < stop; ++j) {
+                        int32_t v;
+                        std::memcpy(&v, vals + j * 4, 4);
+                        if (v < mn) mn = v;
+                        if (v > mx) mx = v;
+                    }
+                    if (mn < 0 || static_cast<uint64_t>(mx) >= dense_top2_limit) {
+                        out_of_range.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+                if (begin < end) {
+                    lane_max[lane] = static_cast<uint64_t>(mx);
+                    lane_any[lane] = 1u;
+                }
+                return;
+            }
+            uint64_t lmax = 0;
+            bool lany = false;
+            for (uint64_t i = begin; i < end; ++i) {
+                if ((i & 4095u) == 0u && out_of_range.load(std::memory_order_relaxed)) return;
+                if (!rows.valid(i)) continue;
+                int32_t v;
+                std::memcpy(&v, vals + i * 4, 4);
+                if (v < 0 || static_cast<uint64_t>(v) >= dense_top2_limit) {
+                    out_of_range.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                if (static_cast<uint64_t>(v) > lmax) lmax = static_cast<uint64_t>(v);
+                lany = true;
+            }
+            lane_max[lane] = lmax;
+            lane_any[lane] = lany ? 1u : 0u;
+        });
+        if (out_of_range.load(std::memory_order_relaxed)) return std::nullopt;
+        for (unsigned l = 0; l < lanes; ++l) {
+            if (lane_any[l]) {
+                any = true;
+                max_seen = std::max(max_seen, lane_max[l]);
+            }
         }
     }
     return static_cast<uint32_t>(any ? max_seen + 1 : 1);
 }
 
 ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const ChunkedView& values,
-                             uint32_t cardinality) {
+                             uint32_t cardinality, bool first_order) {
     const auto key_rows = ma::detail::rows_of(keys), value_rows = ma::detail::rows_of(values);
     const uint64_t total_rows = key_rows.length();
     if (!total_rows) return relational::finish_top2_positions(context, nullptr, 0);
@@ -104,6 +211,49 @@ ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const
             group.second = position;
         }
     };
+    auto emit_winners = [&](const Winners* base, const uint32_t* first_seen) -> ColumnPtr {
+        if (!first_order) {
+            uint64_t count = 0;
+            for (uint32_t key = 0; key < cardinality; ++key)
+                count += (base[key].first != 0) + (base[key].second != 0);
+            if (!count) return relational::finish_top2_positions(context, nullptr, 0);
+            const auto bytes = count * sizeof(uint64_t);
+            auto reservation = reserve(context, padded_capacity(bytes, context));
+            auto output = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+            auto* position = reinterpret_cast<uint64_t*>(mutable_data(output.get()));
+            for (uint32_t key = 0; key < cardinality; ++key) {
+                const auto& group = base[key];
+                if (group.first) *position++ = group.first - 1;
+                if (group.second) *position++ = group.second - 1;
+            }
+            return relational::finish_top2_positions(context, std::move(output), count);
+        }
+        struct Active { uint32_t seen, r0, r1; };
+        uint64_t active_n = 0, count = 0;
+        for (uint32_t key = 0; key < cardinality; ++key) {
+            if (base[key].first) {
+                ++active_n;
+                count += 1u + uint64_t(base[key].second != 0);
+            }
+        }
+        if (!count) return relational::finish_top2_positions(context, nullptr, 0);
+        UninitializedScratch<Active> active(context, active_n);
+        uint64_t idx = 0;
+        for (uint32_t key = 0; key < cardinality; ++key) {
+            if (base[key].first) active[idx++] = {first_seen[key], base[key].first, base[key].second};
+        }
+        std::sort(active.data(), active.data() + active_n,
+                  [](const Active& a, const Active& b) { return a.seen < b.seen; });
+        const auto bytes = count * sizeof(uint64_t);
+        auto reservation = reserve(context, padded_capacity(bytes, context));
+        auto output = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+        auto* position = reinterpret_cast<uint64_t*>(mutable_data(output.get()));
+        for (uint64_t i = 0; i < active_n; ++i) {
+            *position++ = active[i].r0 - 1;
+            if (active[i].r1) *position++ = active[i].r1 - 1;
+        }
+        return relational::finish_top2_positions(context, std::move(output), count);
+    };
 
     const ResolvedRows key_res(context, key_rows), val_res(context, value_rows);
 
@@ -111,10 +261,16 @@ ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const
         const unsigned lanes = parallel::choose_lanes(total_rows, 65536);
         if (lanes > 1) {
             std::unique_ptr<Scratch<Winners>> lane_winners;
+            std::unique_ptr<Scratch<uint32_t>> lane_first;
             try {
                 lane_winners = std::make_unique<Scratch<Winners>>(context, uint64_t(lanes) * cardinality);
+                if (first_order) {
+                    lane_first = std::make_unique<Scratch<uint32_t>>(context, uint64_t(lanes) * cardinality);
+                }
             } catch (const Error& err) {
                 if (err.status != MA_EOOM) throw;
+                lane_winners.reset();
+                lane_first.reset();
             }
             if (lane_winners) {
                 parallel::EarliestError domain_err;
@@ -122,6 +278,7 @@ ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const
                     const uint64_t begin = (uint64_t(lane) * total_rows) / lanes;
                     const uint64_t end = (uint64_t(lane + 1) * total_rows) / lanes;
                     Winners* local = lane_winners->data() + uint64_t(lane) * cardinality;
+                    uint32_t* lfirst = first_order ? (lane_first->data() + uint64_t(lane) * cardinality) : nullptr;
                     for (uint64_t row = begin; row < end; ++row) {
                         if (row >= domain_err.min_key()) break;
                         const auto kloc = key_res.at(row);
@@ -132,74 +289,52 @@ ColumnPtr cpu_top2_positions(ma_context* context, const ChunkedView& keys, const
                             domain_err.record(row, MA_EINVAL, "group key code outside declared domain");
                             break;
                         }
+                        const auto ucode = static_cast<uint32_t>(kcode);
+                        if (lfirst && !lfirst[ucode]) lfirst[ucode] = static_cast<uint32_t>(row + 1);
                         const auto vloc = val_res.at(row);
                         if (vloc.null()) continue;
                         double amount;
                         std::memcpy(&amount, vloc.values + vloc.row * sizeof(amount), sizeof(amount));
                         if (std::isnan(amount)) continue;
-                        insert_winner(local[static_cast<uint32_t>(kcode)], amount, static_cast<uint32_t>(row + 1));
+                        insert_winner(local[ucode], amount, static_cast<uint32_t>(row + 1));
                     }
                 });
                 domain_err.rethrow();
 
                 Winners* base = lane_winners->data();
+                uint32_t* base_first = first_order ? lane_first->data() : nullptr;
                 for (unsigned lane = 1; lane < lanes; ++lane) {
                     const Winners* src = lane_winners->data() + uint64_t(lane) * cardinality;
+                    const uint32_t* sfirst = first_order ? (lane_first->data() + uint64_t(lane) * cardinality) : nullptr;
                     for (uint32_t key = 0; key < cardinality; ++key) {
+                        if (sfirst && sfirst[key] && !base_first[key]) base_first[key] = sfirst[key];
                         if (src[key].first) insert_winner(base[key], src[key].best, src[key].first);
                         if (src[key].second) insert_winner(base[key], src[key].next, src[key].second);
                     }
                 }
-                uint64_t count = 0;
-                for (uint32_t key = 0; key < cardinality; ++key)
-                    count += (base[key].first != 0) + (base[key].second != 0);
-                if (!count) return relational::finish_top2_positions(context, nullptr, 0);
-                const auto bytes = count * sizeof(uint64_t);
-                auto reservation = reserve(context, padded_capacity(bytes, context));
-                auto output = allocate_reserved(context, reservation, bytes, Fill::unfilled);
-                auto* position = reinterpret_cast<uint64_t*>(mutable_data(output.get()));
-                for (uint32_t key = 0; key < cardinality; ++key) {
-                    const auto& group = base[key];
-                    if (group.first) *position++ = group.first - 1;
-                    if (group.second) *position++ = group.second - 1;
-                }
-                return relational::finish_top2_positions(context, std::move(output), count);
+                return emit_winners(base, base_first);
             }
         }
     }
 
     Scratch<Winners> winners(context, cardinality);
-    uint64_t count = 0;
+    std::unique_ptr<Scratch<uint32_t>> first_seen;
+    if (first_order) first_seen = std::make_unique<Scratch<uint32_t>>(context, cardinality);
+    uint32_t* fptr = first_seen ? first_seen->data() : nullptr;
     for (uint64_t row = 0; row < total_rows; ++row) {
         const auto key = code_at(key_res.at(row), sizeof(int32_t), cardinality);
         if (key < 0) continue;
+        const auto ukey = static_cast<uint32_t>(key);
+        const auto position = static_cast<uint32_t>(row + 1);
+        if (fptr && !fptr[ukey]) fptr[ukey] = position;
         const auto value = val_res.at(row);
         if (value.null()) continue;
         double amount;
         std::memcpy(&amount, value.values + value.row * sizeof(amount), sizeof(amount));
         if (std::isnan(amount)) continue;
-        auto& group = winners[static_cast<uint64_t>(key)];
-        const auto position = static_cast<uint32_t>(row + 1);
-        if (!group.first || amount > group.best) {
-            count += !group.second;
-            group = {amount, group.best, position, group.first};
-        } else if (!group.second || amount > group.next) {
-            count += !group.second;
-            group.next = amount;
-            group.second = position;
-        }
+        insert_winner(winners[ukey], amount, position);
     }
-    if (!count) return relational::finish_top2_positions(context, nullptr, 0);
-    const auto bytes = count * sizeof(uint64_t);
-    auto reservation = reserve(context, padded_capacity(bytes, context));
-    auto output = allocate_reserved(context, reservation, bytes, Fill::unfilled);
-    auto* position = reinterpret_cast<uint64_t*>(mutable_data(output.get()));
-    for (uint32_t key = 0; key < cardinality; ++key) {
-        const auto& group = winners[key];
-        if (group.first) *position++ = group.first - 1;
-        if (group.second) *position++ = group.second - 1;
-    }
-    return relational::finish_top2_positions(context, std::move(output), count);
+    return emit_winners(winners.data(), fptr);
 }
 
 bool row_is_missing(ma_context* ctx, const ChunkedView& col, const ResolvedRows& res, uint64_t row, bool numeric_nan) {
@@ -574,9 +709,10 @@ void execute_top_k_body(ma_context* context, const ma_table* table, const TableV
     const auto rows = static_cast<uint64_t>(source.rows);
     const ma_execution route_exec = on_gpu ? MA_EXECUTION_GPU : MA_EXECUTION_CPU;
 
-    // Specialized bounded int32 + descending float64 Top-2 route.
+    // Specialized bounded int32 + descending float64 Top-2 route
+    // (supports both MA_FACTORIZE_SORTED and MA_FACTORIZE_FIRST).
     if (num_group_keys == 1 && num_order_keys == 1 && opts.k == 2 &&
-        opts.group_order == MA_FACTORIZE_SORTED &&
+        (opts.group_order == MA_FACTORIZE_SORTED || opts.group_order == MA_FACTORIZE_FIRST) &&
         opts.flags == (MA_GROUP_DROP_NULL_KEYS | MA_TOP_K_DROP_NULL_ORDER) &&
         opts.float_equivalence == MA_FLOAT_EQUIVALENCE_NUMERIC &&
         order_keys[0].order == MA_SORT_DESCENDING &&
@@ -592,9 +728,10 @@ void execute_top_k_body(ma_context* context, const ma_table* table, const TableV
                 card = try_infer_i32_cardinality(context, gcol);
             }
             if (card.has_value()) {
+                const bool first_order = opts.group_order == MA_FACTORIZE_FIRST;
                 auto pos_col = on_gpu
-                    ? gpu::group_top2_positions_f64(context, gcol, vcol, *card)
-                    : cpu_top2_positions(context, gcol, vcol, *card);
+                    ? gpu::group_top2_positions_f64_ordered(context, gcol, vcol, *card, first_order)
+                    : cpu_top2_positions(context, gcol, vcol, *card, first_order);
                 auto arr = column_data(pos_col.get(), context);
                 auto indices = make_chunked(context, arr->schema, {arr});
                 check_status(context, ma_table_take(context, table, indices.get(), route_exec, out));
@@ -663,7 +800,431 @@ void execute_top_k_body(ma_context* context, const ma_table* table, const TableV
         return;
     }
 
-    // Grouped Top-K: decode any dictionary group keys for factorization.
+    // Fast pre-resolved missing-order-key checker (avoids per-row format string compares).
+    struct FastOrderCheck {
+        enum Kind : uint8_t { AlwaysValid, SingleF64, SingleF32, SingleValidOnly, General };
+        Kind kind = General;
+        const uint8_t* values = nullptr;
+        const uint8_t* validity = nullptr;
+        const ChunkedView* col = nullptr;
+        const ResolvedRows* res = nullptr;
+        bool numeric_nan = false;
+
+        inline bool missing(ma_context* ctx, uint64_t r) const {
+            switch (kind) {
+            case AlwaysValid: return false;
+            case SingleValidOnly: return !cpu::bit(validity, r);
+            case SingleF64: {
+                if (validity && !cpu::bit(validity, r)) return true;
+                uint64_t bits;
+                std::memcpy(&bits, values + r * 8, 8);
+                return (bits & 0x7fffffffffffffffull) > 0x7ff0000000000000ull;
+            }
+            case SingleF32: {
+                if (validity && !cpu::bit(validity, r)) return true;
+                uint32_t bits;
+                std::memcpy(&bits, values + r * 4, 4);
+                return (bits & 0x7fffffffu) > 0x7f800000u;
+            }
+            default:
+                return row_is_missing(ctx, *col, *res, r, numeric_nan);
+            }
+        }
+    };
+    auto build_order_checks = [&](std::vector<ResolvedRows>& resolved) {
+        std::vector<FastOrderCheck> checks;
+        if (!drop_null_order) return checks;
+        resolved.reserve(static_cast<size_t>(num_order_keys));
+        checks.reserve(static_cast<size_t>(num_order_keys));
+        for (int64_t i = 0; i < num_order_keys; ++i) {
+            const auto& ocol = source.columns[static_cast<size_t>(order_keys[i].column)];
+            resolved.emplace_back(context, ma::detail::rows_of(ocol));
+            FastOrderCheck fc{};
+            fc.col = &ocol;
+            fc.res = &resolved.back();
+            fc.numeric_nan = numeric_nan;
+            if (!ocol.schema->dictionary && ocol.schema->layout.kind != LayoutKind::Null &&
+                ocol.chunks->size() == 1 && (*ocol.chunks)[0]->length == source.rows) {
+                const auto& ch = *(*ocol.chunks)[0];
+                const auto rv = rows_of(context, ch);
+                const uint8_t* val_bmp = (ch.null_count != 0) ? rv.validity : nullptr;
+                if (numeric_nan && ocol.schema->format == "g") {
+                    fc.kind = FastOrderCheck::SingleF64;
+                    fc.values = rv.values;
+                    fc.validity = val_bmp;
+                } else if (numeric_nan && ocol.schema->format == "f") {
+                    fc.kind = FastOrderCheck::SingleF32;
+                    fc.values = rv.values;
+                    fc.validity = val_bmp;
+                } else if (!val_bmp) {
+                    fc.kind = FastOrderCheck::AlwaysValid;
+                } else {
+                    fc.kind = FastOrderCheck::SingleValidOnly;
+                    fc.validity = val_bmp;
+                }
+            }
+            checks.push_back(fc);
+        }
+        return checks;
+    };
+
+    // Parallel group-boundary-aligned top-k compaction over sorted_pos[0..rows)
+    // with exponential gallop + binary search to skip past large saturated groups.
+    auto compact_sorted_runs = [&](const uint64_t* sorted_pos, auto&& is_dropped_group,
+                                   auto&& same_group) -> ChunkedPtr {
+        std::vector<ResolvedRows> order_resolved;
+        const auto order_checks = build_order_checks(order_resolved);
+        const bool check_order = !order_checks.empty() &&
+            std::any_of(order_checks.begin(), order_checks.end(),
+                        [](const FastOrderCheck& c) { return c.kind != FastOrderCheck::AlwaysValid; });
+        const auto limit = static_cast<uint64_t>(opts.k);
+
+        auto order_bad = [&](uint64_t r) -> bool {
+            if (!check_order) return false;
+            for (const auto& fc : order_checks) {
+                if (fc.missing(context, r)) return true;
+            }
+            return false;
+        };
+        auto find_group_end = [&](uint64_t pos, uint64_t end) -> uint64_t {
+            const uint64_t ref = sorted_pos[pos];
+            // Check a few adjacent rows linearly first (fast for small groups).
+            const uint64_t lin_end = std::min<uint64_t>(end, pos + 8);
+            uint64_t cur = pos + 1;
+            while (cur < lin_end && same_group(ref, sorted_pos[cur])) ++cur;
+            if (cur < lin_end || cur == end) return cur;
+            // Exponential gallop + binary search for large groups.
+            uint64_t lo = cur;
+            uint64_t step = 8;
+            while (lo + step < end && same_group(ref, sorted_pos[lo + step])) {
+                lo += step;
+                step <<= 1;
+            }
+            uint64_t hi = std::min<uint64_t>(end, lo + step);
+            while (lo + 1 < hi) {
+                const uint64_t mid = lo + ((hi - lo) >> 1);
+                if (same_group(ref, sorted_pos[mid])) lo = mid;
+                else hi = mid;
+            }
+            return same_group(ref, sorted_pos[lo]) ? lo + 1 : lo;
+        };
+
+        const unsigned lanes = parallel::choose_lanes(rows, 65536);
+        std::array<uint64_t, parallel::max_lanes + 1> bounds{};
+        bounds[0] = 0;
+        bounds[lanes] = rows;
+        for (unsigned l = 1; l < lanes; ++l) {
+            uint64_t b = std::max(bounds[l - 1], (uint64_t(l) * rows) / lanes);
+            if (b > bounds[l - 1] && b < rows && same_group(sorted_pos[b - 1], sorted_pos[b])) {
+                b = find_group_end(b - 1, rows);
+            }
+            bounds[l] = b;
+        }
+
+        if (lanes == 1) {
+            UninitializedScratch<uint64_t> selected(context, rows);
+            uint64_t kept = 0;
+            uint64_t i = 0;
+            while (i < rows) {
+                const uint64_t r0 = sorted_pos[i];
+                if (is_dropped_group(r0)) {
+                    i = find_group_end(i, rows);
+                    continue;
+                }
+                uint64_t rank = 0;
+                uint64_t j = i;
+                while (j < rows && (j == i || same_group(r0, sorted_pos[j]))) {
+                    const uint64_t r = sorted_pos[j++];
+                    if (!order_bad(r)) {
+                        selected[kept++] = r;
+                        if (++rank == limit) {
+                            j = find_group_end(j - 1, rows);
+                            break;
+                        }
+                    }
+                }
+                i = j;
+            }
+            return make_u64_indices(context, selected.data(), kept);
+        }
+
+        std::array<std::vector<uint64_t>, parallel::max_lanes> local_sel;
+        parallel::run_lanes(lanes, [&](unsigned lane) {
+            const uint64_t begin = bounds[lane];
+            const uint64_t end = bounds[lane + 1];
+            if (begin >= end) return;
+            auto& out_vec = local_sel[lane];
+            uint64_t i = begin;
+            while (i < end) {
+                const uint64_t r0 = sorted_pos[i];
+                if (is_dropped_group(r0)) {
+                    i = find_group_end(i, end);
+                    continue;
+                }
+                uint64_t rank = 0;
+                uint64_t j = i;
+                while (j < end && (j == i || same_group(r0, sorted_pos[j]))) {
+                    const uint64_t r = sorted_pos[j++];
+                    if (!order_bad(r)) {
+                        out_vec.push_back(r);
+                        if (++rank == limit) {
+                            j = find_group_end(j - 1, end);
+                            break;
+                        }
+                    }
+                }
+                i = j;
+            }
+        });
+
+        std::array<uint64_t, parallel::max_lanes> dst_off{};
+        uint64_t total = 0;
+        for (unsigned l = 0; l < lanes; ++l) {
+            dst_off[l] = total;
+            total += local_sel[l].size();
+        }
+        if (!total) return make_u64_indices(context, nullptr, 0);
+        Schema type;
+        type.format = "L";
+        type.layout = {LayoutKind::Fixed, 8};
+        const uint64_t bytes = cpu::multiply(total, 8, "top_k index size overflow");
+        auto res = reserve(context, padded_capacity(bytes, context));
+        auto buf = allocate_reserved(context, res, bytes, Fill::unfilled);
+        auto* dst = reinterpret_cast<uint64_t*>(mutable_data(buf.get()));
+        parallel::run_lanes(lanes, [&](unsigned lane) {
+            if (!local_sel[lane].empty()) {
+                std::memcpy(dst + dst_off[lane], local_sel[lane].data(),
+                            local_sel[lane].size() * sizeof(uint64_t));
+            }
+        });
+        auto sc = result_schema(type, 0);
+        auto arr = result_array(context, sc, static_cast<int64_t>(total), 0, nullptr, std::move(buf));
+        return make_chunked(context, sc, {std::move(arr)});
+    };
+
+    // Single-sort fast path for MA_FACTORIZE_SORTED on GPU (and multi-order-key CPU):
+    // sorts directly by (group_keys... ASC, order_keys...) in ONE pass without
+    // running factorize_table or eagerly decoding dictionary group keys!
+    if (opts.group_order == MA_FACTORIZE_SORTED && (on_gpu || num_order_keys > 1)) {
+        bool can_single_sort = true;
+        for (int64_t i = 0; i < num_group_keys; ++i) {
+            const auto& gc = source.columns[static_cast<size_t>(group_keys[i])];
+            const Schema& sc = *gc.schema;
+            if (sc.dictionary) {
+                // Skip eager CPU decode only when dictionary has no embedded null entries
+                // and has fixed-width scalar values (safe to compare in sort order).
+                const Schema& ds = *sc.dictionary;
+                if (ds.layout.kind != LayoutKind::Fixed || extension(ds) ||
+                    (ds.layout.byte_width != 1 && ds.layout.byte_width != 2 &&
+                     ds.layout.byte_width != 4 && ds.layout.byte_width != 8)) {
+                    can_single_sort = false;
+                    break;
+                }
+                if (ds.format == "f" || ds.format == "g") {
+                    if (!numeric_nan || opts.null_placement != MA_NULLS_AT_END) {
+                        can_single_sort = false;
+                        break;
+                    }
+                }
+                for (const auto& ch : *gc.chunks) {
+                    if (ch->length && ch->dictionary && ch->dictionary->null_count != 0) {
+                        can_single_sort = false;
+                        break;
+                    }
+                }
+                if (!can_single_sort) break;
+            } else {
+                if (sc.layout.kind != LayoutKind::Fixed && sc.layout.kind != LayoutKind::Boolean &&
+                    sc.layout.kind != LayoutKind::Null) {
+                    can_single_sort = false;
+                    break;
+                }
+                if (sc.layout.kind == LayoutKind::Fixed &&
+                    sc.layout.byte_width != 1 && sc.layout.byte_width != 2 &&
+                    sc.layout.byte_width != 4 && sc.layout.byte_width != 8) {
+                    can_single_sort = false;
+                    break;
+                }
+                if (sc.format == "f" || sc.format == "g") {
+                    if (!numeric_nan || opts.null_placement != MA_NULLS_AT_END) {
+                        can_single_sort = false;
+                        break;
+                    }
+                }
+            }
+            if (!drop_null_group && opts.null_placement != MA_NULLS_AT_END) {
+                bool has_null = false;
+                for (const auto& ch : *gc.chunks) {
+                    if (ch->null_count != 0) { has_null = true; break; }
+                }
+                if (has_null) {
+                    can_single_sort = false;
+                    break;
+                }
+            }
+        }
+        if (can_single_sort) {
+            std::vector<ma_sort_key> combined_keys;
+            combined_keys.reserve(static_cast<size_t>(num_group_keys + num_order_keys));
+            for (int64_t i = 0; i < num_group_keys; ++i)
+                combined_keys.push_back({group_keys[i], MA_SORT_ASCENDING, 0});
+            for (int64_t i = 0; i < num_order_keys; ++i)
+                combined_keys.push_back({order_keys[i].column, order_keys[i].order, 0});
+
+            ColumnPtr sorted_col;
+            {
+                ma_column* raw_sorted = nullptr;
+                check_status(context, ma_table_sort_indices(context, table, combined_keys.data(),
+                                                            static_cast<int64_t>(combined_keys.size()),
+                                                            opts.null_placement, route_exec, &raw_sorted));
+                sorted_col.reset(raw_sorted);
+            }
+            const auto& sorted_arr = *column_data(sorted_col.get(), context);
+            const auto* sorted_pos = reinterpret_cast<const uint64_t*>(read(sorted_arr.buffers[1].get(), context).data);
+
+            struct KeyAccessor {
+                const ChunkedView* col = nullptr;
+                ResolvedRows res;
+                uint64_t width = 0;
+                uint64_t dict_width = 0;
+                bool is_dict = false;
+                bool dict_code_unsigned = false;
+                bool is_bool = false;
+                bool is_null_type = false;
+                bool is_f32 = false;
+                bool is_f64 = false;
+                bool has_nulls = false;
+                bool single_chunk = false;
+                const uint8_t* vals = nullptr;
+                const uint8_t* valid = nullptr;
+                const uint8_t* dict_vals = nullptr;
+
+                KeyAccessor(ma_context* ctx, const ChunkedView& c, int64_t total_rows)
+                    : col(&c), res(ctx, ma::detail::rows_of(c)) {
+                    const Schema& sc = *c.schema;
+                    is_dict = sc.dictionary != nullptr;
+                    dict_code_unsigned = is_dict && (sc.format == "C" || sc.format == "S" ||
+                                                     sc.format == "I" || sc.format == "L");
+                    const Schema& ts = is_dict ? *sc.dictionary : sc;
+                    width = sc.layout.byte_width;
+                    dict_width = ts.layout.byte_width;
+                    is_bool = !is_dict && sc.layout.kind == LayoutKind::Boolean;
+                    is_null_type = !is_dict && sc.layout.kind == LayoutKind::Null;
+                    is_f32 = ts.format == "f";
+                    is_f64 = ts.format == "g";
+                    for (const auto& ch : *c.chunks) {
+                        if (ch->null_count != 0) { has_nulls = true; break; }
+                    }
+                    if (!is_null_type && c.chunks->size() == 1 && (*c.chunks)[0]->length == total_rows) {
+                        single_chunk = true;
+                        const auto& ch = *(*c.chunks)[0];
+                        const auto rv = rows_of(ctx, ch);
+                        vals = rv.values;
+                        valid = has_nulls ? rv.validity : nullptr;
+                        if (is_dict && ch.dictionary) {
+                            dict_vals = rows_of(ctx, *ch.dictionary).values;
+                        }
+                    }
+                }
+
+                inline bool is_null(uint64_t r) const {
+                    if (is_null_type) return true;
+                    if (!has_nulls) return false;
+                    if (single_chunk) return valid && !cpu::bit(valid, r);
+                    return res.at(r).null();
+                }
+
+                inline uint64_t norm_bits(ma_context* ctx, uint64_t r) const {
+                    if (is_null_type) return 0;
+                    if (is_bool) {
+                        if (single_chunk) return cpu::bit(vals, r) ? 1ull : 0ull;
+                        const auto loc = res.at(r);
+                        return cpu::bit(loc.values, loc.row) ? 1ull : 0ull;
+                    }
+                    const uint8_t* vp = nullptr;
+                    uint64_t vw = width;
+                    if (single_chunk) {
+                        if (is_dict) {
+                            const uint64_t code = dict_code_unsigned
+                                ? read_unsigned_inline(vals + r * width, width)
+                                : static_cast<uint64_t>(read_signed_inline(vals + r * width, width));
+                            vp = dict_vals + code * dict_width;
+                            vw = dict_width;
+                        } else {
+                            vp = vals + r * width;
+                        }
+                    } else {
+                        const auto loc = res.at(r);
+                        if (is_dict) {
+                            const uint64_t code = dict_code_unsigned
+                                ? read_unsigned_inline(loc.values + loc.row * width, width)
+                                : static_cast<uint64_t>(read_signed_inline(loc.values + loc.row * width, width));
+                            const auto dr = rows_of(ctx, *loc.array->dictionary);
+                            vp = dr.values + code * dict_width;
+                            vw = dict_width;
+                        } else {
+                            vp = loc.values + loc.row * width;
+                        }
+                    }
+                    uint64_t bits = read_unsigned_inline(vp, vw);
+                    if (is_f32) {
+                        const uint32_t u = static_cast<uint32_t>(bits);
+                        const uint32_t mag = u & 0x7fffffffu;
+                        if (mag == 0u) return 0ull;
+                        if (mag > 0x7f800000u) return 0x7fc00000ull;
+                        return u;
+                    }
+                    if (is_f64) {
+                        const uint64_t mag = bits & 0x7fffffffffffffffull;
+                        if (mag == 0ull) return 0ull;
+                        if (mag > 0x7ff0000000000000ull) return 0x7ff8000000000000ull;
+                        return bits;
+                    }
+                    return bits;
+                }
+
+                inline bool equal(ma_context* ctx, uint64_t a, uint64_t b) const {
+                    if (is_null_type) return true;
+                    const bool na = is_null(a);
+                    const bool nb = is_null(b);
+                    if (na != nb) return false;
+                    if (na) return true;
+                    if (is_dict && single_chunk) {
+                        const uint64_t ca = read_unsigned_inline(vals + a * width, width);
+                        const uint64_t cb = read_unsigned_inline(vals + b * width, width);
+                        if (ca == cb) return true;
+                    }
+                    return norm_bits(ctx, a) == norm_bits(ctx, b);
+                }
+            };
+
+            std::vector<KeyAccessor> kacc;
+            kacc.reserve(static_cast<size_t>(num_group_keys));
+            for (int64_t i = 0; i < num_group_keys; ++i) {
+                kacc.emplace_back(context, source.columns[static_cast<size_t>(group_keys[i])], source.rows);
+            }
+            const bool any_group_null = std::any_of(kacc.begin(), kacc.end(),
+                                                    [](const KeyAccessor& k) { return k.has_nulls || k.is_null_type; });
+            auto is_dropped = [&](uint64_t r) -> bool {
+                if (!drop_null_group || !any_group_null) return false;
+                for (const auto& k : kacc) {
+                    if (k.is_null(r)) return true;
+                }
+                return false;
+            };
+            auto same_group = [&](uint64_t a, uint64_t b) -> bool {
+                for (const auto& k : kacc) {
+                    if (!k.equal(context, a, b)) return false;
+                }
+                return true;
+            };
+            auto idx = compact_sorted_runs(sorted_pos, is_dropped, same_group);
+            check_status(context, ma_table_take(context, table, idx.get(), route_exec, out));
+            return;
+        }
+    }
+
+    // Grouped Top-K: decode only dictionary group keys that require it (factorize path).
     std::vector<int64_t> dict_cols;
     for (int64_t i = 0; i < num_group_keys; ++i) {
         if (source.columns[static_cast<size_t>(group_keys[i])].schema->dictionary)
@@ -772,45 +1333,9 @@ void execute_top_k_body(ma_context* context, const ma_table* table, const TableV
     const auto* sorted_pos = reinterpret_cast<const uint64_t*>(read(sorted_arr.buffers[1].get(), context).data);
     const auto* raw_codes = reinterpret_cast<const int64_t*>(read(codes_arr->buffers[1].get(), context).data);
 
-    std::vector<ResolvedRows> order_resolved;
-    if (drop_null_order) {
-        order_resolved.reserve(static_cast<size_t>(num_order_keys));
-        for (int64_t i = 0; i < num_order_keys; ++i)
-            order_resolved.emplace_back(context,
-                                        ma::detail::rows_of(source.columns[static_cast<size_t>(order_keys[i].column)]));
-    }
-
-    UninitializedScratch<uint64_t> selected(context, rows);
-    uint64_t kept = 0;
-    int64_t cur_group = -2;
-    uint64_t cur_rank = 0;
-    const auto limit = static_cast<uint64_t>(opts.k);
-
-    for (uint64_t i = 0; i < rows; ++i) {
-        const uint64_t r = sorted_pos[i];
-        const int64_t g = raw_codes[r];
-        if (g < 0) continue; // dropped null group key
-        if (g != cur_group) {
-            cur_group = g;
-            cur_rank = 0;
-        }
-        if (cur_rank >= limit) continue;
-        if (drop_null_order) {
-            bool bad = false;
-            for (int64_t j = 0; j < num_order_keys; ++j) {
-                const auto& ocol = source.columns[static_cast<size_t>(order_keys[j].column)];
-                if (row_is_missing(context, ocol, order_resolved[static_cast<size_t>(j)], r, numeric_nan)) {
-                    bad = true;
-                    break;
-                }
-            }
-            if (bad) continue;
-        }
-        selected[kept++] = r;
-        ++cur_rank;
-    }
-
-    auto idx = make_u64_indices(context, selected.data(), kept);
+    auto idx = compact_sorted_runs(sorted_pos,
+                                   [&](uint64_t r) noexcept { return raw_codes[r] < 0; },
+                                   [&](uint64_t a, uint64_t b) noexcept { return raw_codes[a] == raw_codes[b]; });
     check_status(context, ma_table_take(context, table, idx.get(), route_exec, out));
 }
 } // namespace
@@ -877,7 +1402,10 @@ extern "C" ma_status ma_table_top_k(ma_context* context, const ma_table* table,
         policy::inspect_table(source, workload);
         bool on_gpu = policy::resolve_execution(context, execution, workload);
         if (execution == MA_EXECUTION_AUTO && on_gpu && !workload.async_gpu_resident &&
-            num_group_keys == 0 && opts.k <= 256 && rows < 1'048'576) {
+            num_group_keys == 0 &&
+            (opts.k == 0 ||
+             (num_order_keys == 1 && opts.k <= 4096 && static_cast<uint64_t>(opts.k) * 64 <= rows) ||
+             (opts.k <= 256 && rows < 1'048'576))) {
             on_gpu = false;
         }
 

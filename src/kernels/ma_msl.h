@@ -60,6 +60,10 @@ inline uint ma_find(device const MAChunk* chunks, uint count, ulong row) {
 // logical last byte. A missing bitmap means every input row is valid.
 inline uint ma_filter_valid_word(device const uchar* validity, ulong byte_first, ulong byte_count) {
     if (!validity) return 0xffffffffu;
+    if (byte_first + 4ul <= byte_count &&
+        ((reinterpret_cast<uintptr_t>(validity + byte_first) & uintptr_t(3u)) == 0u)) {
+        return *(device const uint*)(validity + byte_first);
+    }
     uint bits = 0;
     for (uint byte = 0; byte < 4; ++byte) {
         const ulong index = byte_first + byte;
@@ -146,6 +150,9 @@ static inline float ma_fadd32_ieee(float a, float b) {
     const uint ub = as_type<uint>(b);
     const uint mag_a = ua & 0x7fffffffu;
     const uint mag_b = ub & 0x7fffffffu;
+    if (mag_a == 0u && mag_b <= 0x7f800000u)
+        return mag_b == 0u ? as_type<float>((ua & ub) & 0x80000000u) : as_type<float>(ub);
+    if (mag_b == 0u && mag_a <= 0x7f800000u) return as_type<float>(ua);
     if (mag_a >= 0x00800000u && mag_b >= 0x00800000u) {
         const float s = a + b;
         if ((as_type<uint>(s) & 0x7fffffffu) >= 0x00800000u) return s;
@@ -409,12 +416,15 @@ static inline ulong ma_f64_div(ulong ua, ulong ub) {
 
 static inline uint ma_f32_add_ieee(uint ua, uint ub) {
     const uint mag_a = ua & 0x7fffffffu, mag_b = ub & 0x7fffffffu;
+    if (mag_a == 0u && mag_b <= 0x7f800000u)
+        return mag_b == 0u ? ((ua & ub) & 0x80000000u) : ub;
+    if (mag_b == 0u && mag_a <= 0x7f800000u) return ua;
     if (mag_a >= 0x00800000u && mag_a < 0x7f800000u && mag_b >= 0x00800000u && mag_b < 0x7f800000u) {
         const uint ur = as_type<uint>(as_type<float>(ua) + as_type<float>(ub));
         const uint mag_r = ur & 0x7fffffffu;
         if (mag_r >= 0x00800000u && mag_r < 0x7f800000u) return ur;
     }
-    return ma_f64_to_f32_bits(ma_f64_add(ma_f32_to_f64_bits(ua), ma_f32_to_f64_bits(ub)));
+    return ma_fadd32_soft(ua, ub);
 }
 
 static inline uint ma_f32_sub_ieee(uint ua, uint ub) {
@@ -423,6 +433,8 @@ static inline uint ma_f32_sub_ieee(uint ua, uint ub) {
 
 static inline uint ma_f32_mul_ieee(uint ua, uint ub) {
     const uint mag_a = ua & 0x7fffffffu, mag_b = ub & 0x7fffffffu;
+    if ((mag_a == 0u && mag_b < 0x7f800000u) || (mag_b == 0u && mag_a < 0x7f800000u))
+        return (ua ^ ub) & 0x80000000u;
     if (mag_a >= 0x00800000u && mag_a < 0x7f800000u && mag_b >= 0x00800000u && mag_b < 0x7f800000u) {
         const uint ur = as_type<uint>(as_type<float>(ua) * as_type<float>(ub));
         const uint mag_r = ur & 0x7fffffffu;
@@ -431,8 +443,81 @@ static inline uint ma_f32_mul_ieee(uint ua, uint ub) {
     return ma_f64_to_f32_bits(ma_f64_mul(ma_f32_to_f64_bits(ua), ma_f32_to_f64_bits(ub)));
 }
 
+// Universal exact 0.5 ULP IEEE-754 binary32 RNE division (0 integer divisions),
+// using a fast::divide seed followed by exact 48-bit integer remainder correction
+// and q == 0x01000000u carry-out handling.
 static inline uint ma_f32_div_ieee(uint ua, uint ub) {
-    return ma_f64_to_f32_bits(ma_f64_div(ma_f32_to_f64_bits(ua), ma_f32_to_f64_bits(ub)));
+    const uint sign = (ua ^ ub) & 0x80000000u;
+    const uint ea = (ua >> 23) & 0xffu;
+    const uint eb = (ub >> 23) & 0xffu;
+    const uint fa = ua & 0x7fffffu;
+    const uint fb = ub & 0x7fffffu;
+    const uint mag_a = ua & 0x7fffffffu;
+    const uint mag_b = ub & 0x7fffffffu;
+    if (ea == 0xffu || eb == 0xffu) {
+        if ((ea == 0xffu && fa != 0u) || (eb == 0xffu && fb != 0u)) return 0x7fc00000u;
+        if (ea == 0xffu && eb == 0xffu) return 0x7fc00000u;
+        return ea == 0xffu ? (sign | 0x7f800000u) : sign;
+    }
+    if (mag_b == 0u) return mag_a == 0u ? 0x7fc00000u : (sign | 0x7f800000u);
+    if (mag_a == 0u) return sign;
+
+    int exp_a = int(ea);
+    int exp_b = int(eb);
+    uint ma = fa;
+    uint mb = fb;
+    if (ea == 0u) {
+        const uint sh = uint(clz(fa)) - 8u;
+        ma = fa << sh;
+        exp_a = 1 - int(sh);
+    } else {
+        ma |= 0x800000u;
+    }
+    if (eb == 0u) {
+        const uint sh = uint(clz(fb)) - 8u;
+        mb = fb << sh;
+        exp_b = 1 - int(sh);
+    } else {
+        mb |= 0x800000u;
+    }
+
+    int exp_r = exp_a - exp_b + 127;
+    if (ma < mb) {
+        ma <<= 1;
+        exp_r -= 1;
+    }
+    if (exp_r >= 255) return sign | 0x7f800000u;
+    if (exp_r <= -24) return sign;
+
+    uint q = uint(fast::divide(float(ma), float(mb)) * 8388608.0f);
+    const ulong num = ulong(ma) << 23;
+    long rem = long(num) - long(ulong(q) * ulong(mb));
+    while (rem < 0l) {
+        --q;
+        rem += long(mb);
+    }
+    while (ulong(rem) >= ulong(mb)) {
+        ++q;
+        rem -= long(mb);
+    }
+    if (exp_r > 0) {
+        const ulong twice = ulong(rem) << 1;
+        if (twice > ulong(mb) || (twice == ulong(mb) && (q & 1u) != 0u)) {
+            ++q;
+            if (q == 0x01000000u) {
+                q >>= 1;
+                ++exp_r;
+                if (exp_r >= 255) return sign | 0x7f800000u;
+            }
+        }
+        return sign | (uint(exp_r) << 23) | (q & 0x7fffffu);
+    }
+    const uint shift = uint(1 - exp_r); // 1..24
+    const uint sub_q = q >> shift;
+    const uint low = q & ((1u << shift) - 1u);
+    const uint half_bit = 1u << (shift - 1u);
+    const bool round_up = (low > half_bit) || (low == half_bit && (rem != 0l || (sub_q & 1u) != 0u));
+    return sign | (sub_q + (round_up ? 1u : 0u));
 }
 
 #endif

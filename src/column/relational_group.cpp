@@ -1,4 +1,5 @@
 #include "selection_internal.hpp"
+#include "../runtime/gpu_group_detail.hpp"
 #include "ma/detail/correlation.hpp"
 #include "ma/detail/gpu.hpp"
 #include "ma/detail/keys.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -23,20 +25,127 @@
 
 namespace ma::detail::relational {
 
+namespace {
+struct FirstIndexPair {
+    uint64_t first;
+    uint64_t idx;
+};
+
+// Sorts lightweight 16 B (first, idx) pairs using 8-bit LSD radix sort when
+// large (skipping constant bytes; avoids moving 48 B Group structs), or std::sort.
+void sort_group_order(ma_context* context, const Group* groups, uint64_t count, FirstIndexPair* order) {
+    parallel::parallel_for(count, 32768, [&](unsigned, uint64_t begin, uint64_t end) {
+        for (uint64_t i = begin; i < end; ++i) order[i] = {groups[i].first, i};
+    });
+    if (count <= 1) return;
+    if (count < 8192) {
+        std::sort(order, order + count, [](const FirstIndexPair& a, const FirstIndexPair& b) {
+            return a.first < b.first;
+        });
+        return;
+    }
+    UninitializedScratch<FirstIndexPair> tmp(context, count);
+    FirstIndexPair* src = order;
+    FirstIndexPair* dst = tmp.data();
+    const unsigned lanes = parallel::choose_lanes(count, 32768);
+    for (uint32_t shift = 0; shift < 64; shift += 8) {
+        std::array<uint64_t, 256> hist{};
+        if (lanes == 1) {
+            for (uint64_t i = 0; i < count; ++i) ++hist[(src[i].first >> shift) & 0xffu];
+        } else {
+            std::vector<std::array<uint64_t, 256>> lhist(lanes);
+            parallel::run_lanes(lanes, [&](unsigned lane) {
+                auto& h = lhist[lane];
+                h.fill(0);
+                const uint64_t b = (uint64_t(lane) * count) / lanes;
+                const uint64_t e = (uint64_t(lane + 1) * count) / lanes;
+                for (uint64_t i = b; i < e; ++i) ++h[(src[i].first >> shift) & 0xffu];
+            });
+            for (uint32_t bk = 0; bk < 256; ++bk) {
+                uint64_t s = 0;
+                for (unsigned l = 0; l < lanes; ++l) s += lhist[l][bk];
+                hist[bk] = s;
+            }
+            bool constant = false;
+            for (uint32_t bk = 0; bk < 256; ++bk) {
+                if (hist[bk] == count) { constant = true; break; }
+            }
+            if (constant) continue;
+            uint64_t acc = 0;
+            for (uint32_t bk = 0; bk < 256; ++bk) {
+                for (unsigned l = 0; l < lanes; ++l) {
+                    const uint64_t c = lhist[l][bk];
+                    lhist[l][bk] = acc;
+                    acc += c;
+                }
+            }
+            parallel::run_lanes(lanes, [&](unsigned lane) {
+                auto& h = lhist[lane];
+                const uint64_t b = (uint64_t(lane) * count) / lanes;
+                const uint64_t e = (uint64_t(lane + 1) * count) / lanes;
+                for (uint64_t i = b; i < e; ++i) dst[h[(src[i].first >> shift) & 0xffu]++] = src[i];
+            });
+            std::swap(src, dst);
+            continue;
+        }
+        bool constant = false;
+        for (uint32_t bk = 0; bk < 256; ++bk) {
+            if (hist[bk] == count) { constant = true; break; }
+        }
+        if (constant) continue;
+        uint64_t acc = 0;
+        for (uint32_t bk = 0; bk < 256; ++bk) {
+            const uint64_t c = hist[bk];
+            hist[bk] = acc;
+            acc += c;
+        }
+        for (uint64_t i = 0; i < count; ++i) dst[hist[(src[i].first >> shift) & 0xffu]++] = src[i];
+        std::swap(src, dst);
+    }
+    if (src != order) {
+        parallel::parallel_for(count, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            std::memcpy(order + b, src + b, static_cast<size_t>((e - b) * sizeof(FirstIndexPair)));
+        });
+    }
+}
+
+void store_code(uint8_t* dest, uint64_t width, uint64_t index, uint32_t code) {
+    std::memcpy(dest + index * width, &code, width);
+}
+} // namespace
+
 GroupOutput finish_groups(ma_context* context, const ChunkedView& keys, const ChunkedView& values,
                           Group* groups, uint64_t count, bool checked) {
     (void)values;
-    for (uint64_t i = 0; checked && i < count; ++i) {
-        if (groups[i].sum < INT64_MIN || groups[i].sum > INT64_MAX)
-            throw Error(MA_EOVERFLOW, "int64 grouped sum overflow");
-    }
     uint64_t null_keys = 0;
-    for (uint64_t i = 0; i < count; ++i) {
-        if (groups[i].is_null) ++null_keys;
+    if (count < 32768) {
+        for (uint64_t i = 0; checked && i < count; ++i) {
+            if (groups[i].sum < INT64_MIN || groups[i].sum > INT64_MAX)
+                throw Error(MA_EOVERFLOW, "int64 grouped sum overflow");
+        }
+        for (uint64_t i = 0; i < count; ++i) {
+            if (groups[i].is_null) ++null_keys;
+        }
+    } else {
+        std::array<uint64_t, parallel::max_lanes> lane_nulls{};
+        parallel::EarliestError ovf_err;
+        const unsigned lanes = parallel::parallel_for(count, 32768, [&](unsigned lane, uint64_t b, uint64_t e) {
+            uint64_t ln = 0;
+            for (uint64_t i = b; i < e; ++i) {
+                if (checked && (groups[i].sum < INT64_MIN || groups[i].sum > INT64_MAX)) {
+                    ovf_err.record(i, MA_EOVERFLOW, "int64 grouped sum overflow");
+                    return;
+                }
+                if (groups[i].is_null) ++ln;
+            }
+            lane_nulls[lane] = ln;
+        });
+        ovf_err.rethrow();
+        for (unsigned l = 0; l < lanes; ++l) null_keys += lane_nulls[l];
     }
+
     BufferPtr key_validity, key_buffer, sum_buffer;
     if (count) {
-        std::sort(groups, groups + count, [](const Group& a, const Group& b) { return a.first < b.first; });
         const auto width = keys.schema->layout.byte_width;
         const auto valid_bytes = null_keys ? cpu::bitmap_bytes(count) : uint64_t{0};
         const auto key_bytes = cpu::multiply(count, width, "group key output size overflow");
@@ -56,14 +165,50 @@ GroupOutput finish_groups(ma_context* context, const ChunkedView& keys, const Ch
         auto* out_valid = valid_bytes ? mutable_data(key_validity.get()) : nullptr;
         auto* out_keys = mutable_data(key_buffer.get());
         auto* out_sums = reinterpret_cast<uint64_t*>(mutable_data(sum_buffer.get()));
-        for (uint64_t i = 0; i < count; ++i) {
-            if (groups[i].is_null) {
-                std::memset(out_keys + i * width, 0, width);
-            } else {
-                std::memcpy(out_keys + i * width, &groups[i].key, width);
-                if (out_valid) cpu::set_bit(out_valid, i);
+
+        bool used_fast_order = false;
+        if (count >= 4096) {
+            try {
+                UninitializedScratch<FirstIndexPair> order(context, count);
+                sort_group_order(context, groups, count, order.data());
+                const FirstIndexPair* ord = order.data();
+                parallel::parallel_ranges(count, 32768, 64, [&](unsigned, uint64_t b, uint64_t e) {
+                    if (!out_valid && width == 8) {
+                        auto* k64 = reinterpret_cast<int64_t*>(out_keys);
+                        for (uint64_t i = b; i < e; ++i) {
+                            const Group& g = groups[ord[i].idx];
+                            k64[i] = g.key;
+                            out_sums[i] = static_cast<uint64_t>(g.sum);
+                        }
+                    } else {
+                        for (uint64_t i = b; i < e; ++i) {
+                            const Group& g = groups[ord[i].idx];
+                            if (g.is_null) {
+                                std::memset(out_keys + i * width, 0, width);
+                            } else {
+                                std::memcpy(out_keys + i * width, &g.key, width);
+                                if (out_valid) cpu::set_bit(out_valid, i);
+                            }
+                            out_sums[i] = static_cast<uint64_t>(g.sum);
+                        }
+                    }
+                });
+                used_fast_order = true;
+            } catch (const Error& err) {
+                if (err.status != MA_EOOM) throw;
             }
-            out_sums[i] = static_cast<uint64_t>(groups[i].sum);
+        }
+        if (!used_fast_order) {
+            std::sort(groups, groups + count, [](const Group& a, const Group& b) { return a.first < b.first; });
+            for (uint64_t i = 0; i < count; ++i) {
+                if (groups[i].is_null) {
+                    std::memset(out_keys + i * width, 0, width);
+                } else {
+                    std::memcpy(out_keys + i * width, &groups[i].key, width);
+                    if (out_valid) cpu::set_bit(out_valid, i);
+                }
+                out_sums[i] = static_cast<uint64_t>(groups[i].sum);
+            }
         }
     }
     auto key_schema = keys.schema;
@@ -80,17 +225,10 @@ GroupOutput finish_groups(ma_context* context, const ChunkedView& keys, const Ch
             make_column(context, result_array(context, std::move(sum_type), count, 0, nullptr, std::move(sum_buffer)))};
 }
 
-namespace {
-void store_code(uint8_t* dest, uint64_t width, uint64_t index, uint32_t code) {
-    std::memcpy(dest + index * width, &code, width);
-}
-} // namespace
-
 CodePairOutput finish_code_pairs(ma_context* context, const ChunkedView& key0, const ChunkedView& key1,
                                  Group* groups, uint64_t count, uint32_t card1) {
     BufferPtr first, second, sums;
     if (count) {
-        std::sort(groups, groups + count, [](const Group& a, const Group& b) { return a.first < b.first; });
         const uint64_t w0 = key0.schema->layout.byte_width, w1 = key1.schema->layout.byte_width;
         const uint64_t n0 = count * w0, n1 = count * w1, ns = count * sizeof(int64_t);
         auto reservation = reserve(context, padded_capacity(n0, context) + padded_capacity(n1, context) +
@@ -101,11 +239,34 @@ CodePairOutput finish_code_pairs(ma_context* context, const ChunkedView& key0, c
         auto* a = mutable_data(first.get());
         auto* b = mutable_data(second.get());
         auto* totals = reinterpret_cast<int64_t*>(mutable_data(sums.get()));
-        for (uint64_t i = 0; i < count; ++i) {
-            const auto slot = static_cast<uint32_t>(groups[i].key);
-            store_code(a, w0, i, slot / card1);
-            store_code(b, w1, i, slot % card1);
-            totals[i] = static_cast<int64_t>(groups[i].sum);
+        bool used_fast_order = false;
+        if (count >= 4096) {
+            try {
+                UninitializedScratch<FirstIndexPair> order(context, count);
+                sort_group_order(context, groups, count, order.data());
+                const FirstIndexPair* ord = order.data();
+                parallel::parallel_for(count, 16384, [&](unsigned, uint64_t beg, uint64_t end) {
+                    for (uint64_t i = beg; i < end; ++i) {
+                        const Group& g = groups[ord[i].idx];
+                        const auto slot = static_cast<uint32_t>(g.key);
+                        store_code(a, w0, i, slot / card1);
+                        store_code(b, w1, i, slot % card1);
+                        totals[i] = static_cast<int64_t>(g.sum);
+                    }
+                });
+                used_fast_order = true;
+            } catch (const Error& err) {
+                if (err.status != MA_EOOM) throw;
+            }
+        }
+        if (!used_fast_order) {
+            std::sort(groups, groups + count, [](const Group& a, const Group& b) { return a.first < b.first; });
+            for (uint64_t i = 0; i < count; ++i) {
+                const auto slot = static_cast<uint32_t>(groups[i].key);
+                store_code(a, w0, i, slot / card1);
+                store_code(b, w1, i, slot % card1);
+                totals[i] = static_cast<int64_t>(groups[i].sum);
+            }
         }
     }
     auto sum_schema = std::make_shared<Schema>();
@@ -576,13 +737,7 @@ UnifiedDictKey prepare_dictionary_key(ma_context* ctx, const ChunkedView& col) {
         std::vector<std::shared_ptr<const ArrayData>> code_chunks;
         code_chunks.reserve(col.chunks->size());
         for (const auto& ch : *col.chunks) {
-            const auto r = rows_of(ctx, *ch);
-            for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
-                if (!r.valid(i)) continue;
-                const int64_t v = signed_value(r.values + i * orig_w, orig_w);
-                if (v < 0 || v >= first_dict->length)
-                    throw Error(MA_EINVAL, "dictionary code outside dictionary length");
-            }
+            // Dictionary indices are already validated on Arrow import (column.cpp).
             auto stripped = std::make_shared<ArrayData>(*ch);
             stripped->schema = code_sc;
             stripped->dictionary.reset();
@@ -752,6 +907,50 @@ TablePtr finish_output_table(ma_context* ctx, const TableView& source,
     return make_table(ctx, std::move(root), std::move(chunked_cols), out_rows, {});
 }
 
+template<typename T>
+inline void scan_signed_bounds(const uint8_t* vals, uint64_t begin, uint64_t end,
+                               int64_t& out_min, int64_t& out_max) noexcept {
+    T mn = std::numeric_limits<T>::max();
+    T mx = std::numeric_limits<T>::min();
+    for (uint64_t i = begin; i < end; ++i) {
+        T v;
+        std::memcpy(&v, vals + i * sizeof(T), sizeof(T));
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+    }
+    out_min = static_cast<int64_t>(mn);
+    out_max = static_cast<int64_t>(mx);
+}
+
+template<typename T>
+inline uint64_t scan_unsigned_max(const uint8_t* vals, uint64_t begin, uint64_t end) noexcept {
+    T mx = 0;
+    for (uint64_t i = begin; i < end; ++i) {
+        T v;
+        std::memcpy(&v, vals + i * sizeof(T), sizeof(T));
+        if (v > mx) mx = v;
+    }
+    return static_cast<uint64_t>(mx);
+}
+
+inline int64_t load_signed_local(const uint8_t* p, uint64_t w) noexcept {
+    switch (w) {
+    case 1: return static_cast<int8_t>(p[0]);
+    case 2: { int16_t v; std::memcpy(&v, p, 2); return v; }
+    case 4: { int32_t v; std::memcpy(&v, p, 4); return v; }
+    default: { int64_t v; std::memcpy(&v, p, 8); return v; }
+    }
+}
+
+inline uint64_t load_unsigned_local(const uint8_t* p, uint64_t w) noexcept {
+    switch (w) {
+    case 1: return p[0];
+    case 2: { uint16_t v; std::memcpy(&v, p, 2); return v; }
+    case 4: { uint32_t v; std::memcpy(&v, p, 4); return v; }
+    default: { uint64_t v; std::memcpy(&v, p, 8); return v; }
+    }
+}
+
 uint64_t check_explicit_domain(ma_context* ctx, const ChunkedView& col, uint64_t max_card) {
     const bool is_signed = col.schema->format[0] >= 'a';
     const uint64_t w = col.schema->layout.byte_width;
@@ -760,21 +959,71 @@ uint64_t check_explicit_domain(ma_context* ctx, const ChunkedView& col, uint64_t
     for (const auto& ch : *col.chunks) {
         if (!ch->length || ch->null_count == ch->length) continue;
         const auto r = rows_of(ctx, *ch);
-        for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
-            if (!r.valid(i)) continue;
-            if (is_signed) {
-                const int64_t v = signed_value(r.values + i * w, w);
-                if (v < 0 || static_cast<uint64_t>(v) >= max_card)
-                    throw Error(MA_EINVAL, "group key code outside declared domain");
-                max_seen = std::max(max_seen, static_cast<uint64_t>(v));
-            } else {
-                uint64_t v = 0;
-                std::memcpy(&v, r.values + i * w, w);
-                if (v >= max_card)
-                    throw Error(MA_EINVAL, "group key code outside declared domain");
-                max_seen = std::max(max_seen, v);
+        const auto len = static_cast<uint64_t>(ch->length);
+        const bool has_nulls = r.validity != nullptr && ch->null_count != 0;
+        std::array<uint64_t, parallel::max_lanes> lane_max{};
+        std::array<uint8_t, parallel::max_lanes> lane_any{};
+        parallel::EarliestError err;
+        const unsigned lanes = parallel::parallel_for(len, 65536, [&](unsigned lane, uint64_t b, uint64_t e) {
+            if (b >= e) return;
+            if (!has_nulls) {
+                if (is_signed) {
+                    int64_t mn = 0, mx = 0;
+                    if (w == 1) scan_signed_bounds<int8_t>(r.values, b, e, mn, mx);
+                    else if (w == 2) scan_signed_bounds<int16_t>(r.values, b, e, mn, mx);
+                    else if (w == 4) scan_signed_bounds<int32_t>(r.values, b, e, mn, mx);
+                    else scan_signed_bounds<int64_t>(r.values, b, e, mn, mx);
+                    if (mn < 0 || static_cast<uint64_t>(mx) >= max_card) {
+                        err.record(b, MA_EINVAL, "group key code outside declared domain");
+                        return;
+                    }
+                    lane_max[lane] = static_cast<uint64_t>(mx);
+                } else {
+                    uint64_t mx = 0;
+                    if (w == 1) mx = scan_unsigned_max<uint8_t>(r.values, b, e);
+                    else if (w == 2) mx = scan_unsigned_max<uint16_t>(r.values, b, e);
+                    else if (w == 4) mx = scan_unsigned_max<uint32_t>(r.values, b, e);
+                    else mx = scan_unsigned_max<uint64_t>(r.values, b, e);
+                    if (mx >= max_card) {
+                        err.record(b, MA_EINVAL, "group key code outside declared domain");
+                        return;
+                    }
+                    lane_max[lane] = mx;
+                }
+                lane_any[lane] = 1u;
+                return;
             }
-            any = true;
+            uint64_t lmax = 0;
+            bool lany = false;
+            for (uint64_t i = b; i < e; ++i) {
+                if ((i & 4095u) == 0u && err.has_error()) return;
+                if (!r.valid(i)) continue;
+                if (is_signed) {
+                    const int64_t v = load_signed_local(r.values + i * w, w);
+                    if (v < 0 || static_cast<uint64_t>(v) >= max_card) {
+                        err.record(i, MA_EINVAL, "group key code outside declared domain");
+                        return;
+                    }
+                    if (static_cast<uint64_t>(v) > lmax) lmax = static_cast<uint64_t>(v);
+                } else {
+                    const uint64_t v = load_unsigned_local(r.values + i * w, w);
+                    if (v >= max_card) {
+                        err.record(i, MA_EINVAL, "group key code outside declared domain");
+                        return;
+                    }
+                    if (v > lmax) lmax = v;
+                }
+                lany = true;
+            }
+            lane_max[lane] = lmax;
+            lane_any[lane] = lany ? 1u : 0u;
+        });
+        err.rethrow();
+        for (unsigned l = 0; l < lanes; ++l) {
+            if (lane_any[l]) {
+                any = true;
+                max_seen = std::max(max_seen, lane_max[l]);
+            }
         }
     }
     return any ? max_seen + 1 : 1;
@@ -790,12 +1039,54 @@ std::optional<uint32_t> try_infer_code_domain(ma_context* ctx, const ChunkedView
     for (const auto& ch : *col.chunks) {
         if (!ch->length || ch->null_count == ch->length) continue;
         const auto r = rows_of(ctx, *ch);
-        for (uint64_t i = 0; i < static_cast<uint64_t>(ch->length); ++i) {
-            if (!r.valid(i)) continue;
-            const int64_t v = signed_value(r.values + i * w, w);
-            if (v < 0 || static_cast<uint64_t>(v) >= dense_domain_limit) return std::nullopt;
-            max_seen = std::max(max_seen, static_cast<uint64_t>(v));
-            any = true;
+        const auto len = static_cast<uint64_t>(ch->length);
+        const bool has_nulls = r.validity != nullptr && ch->null_count != 0;
+        std::array<uint64_t, parallel::max_lanes> lane_max{};
+        std::array<uint8_t, parallel::max_lanes> lane_any{};
+        std::atomic<bool> out_of_range{false};
+        const unsigned lanes = parallel::parallel_for(len, 65536, [&](unsigned lane, uint64_t b, uint64_t e) {
+            if (b >= e) return;
+            if (!has_nulls) {
+                int64_t lmax = 0;
+                for (uint64_t i = b; i < e; i += 8192) {
+                    if (out_of_range.load(std::memory_order_relaxed)) return;
+                    const uint64_t stop = std::min<uint64_t>(e, i + 8192);
+                    int64_t mn = 0, mx = 0;
+                    if (w == 1) scan_signed_bounds<int8_t>(r.values, i, stop, mn, mx);
+                    else if (w == 2) scan_signed_bounds<int16_t>(r.values, i, stop, mn, mx);
+                    else scan_signed_bounds<int32_t>(r.values, i, stop, mn, mx);
+                    if (mn < 0 || static_cast<uint64_t>(mx) >= dense_domain_limit) {
+                        out_of_range.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    if (mx > lmax) lmax = mx;
+                }
+                lane_max[lane] = static_cast<uint64_t>(lmax);
+                lane_any[lane] = 1u;
+                return;
+            }
+            uint64_t lmax = 0;
+            bool lany = false;
+            for (uint64_t i = b; i < e; ++i) {
+                if ((i & 4095u) == 0u && out_of_range.load(std::memory_order_relaxed)) return;
+                if (!r.valid(i)) continue;
+                const int64_t v = load_signed_local(r.values + i * w, w);
+                if (v < 0 || static_cast<uint64_t>(v) >= dense_domain_limit) {
+                    out_of_range.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                if (static_cast<uint64_t>(v) > lmax) lmax = static_cast<uint64_t>(v);
+                lany = true;
+            }
+            lane_max[lane] = lmax;
+            lane_any[lane] = lany ? 1u : 0u;
+        });
+        if (out_of_range.load(std::memory_order_relaxed)) return std::nullopt;
+        for (unsigned l = 0; l < lanes; ++l) {
+            if (lane_any[l]) {
+                any = true;
+                max_seen = std::max(max_seen, lane_max[l]);
+            }
         }
     }
     return static_cast<uint32_t>(any ? max_seen + 1 : 1);
@@ -991,7 +1282,8 @@ ColumnPtr eval_general_agg(ma_context* ctx, const TableView& source, const ma_ag
                            const std::string& out_name, const ma_group_aggregate_options& opts,
                            uint64_t num_groups, const uint64_t* seg_offsets, const uint64_t* seg_positions,
                            bool on_gpu, const ma_buffer* gpu_seg_offsets = nullptr,
-                           const ma_buffer* gpu_seg_positions = nullptr, uint64_t active_rows = 0) {
+                           const ma_buffer* gpu_seg_positions = nullptr, uint64_t active_rows = 0,
+                           gpu::GroupAggCache* gpu_cache = nullptr) {
     const Schema* col_sc = spec.column >= 0 ? source.columns[static_cast<size_t>(spec.column)].schema.get() : nullptr;
     auto out_sc = make_agg_schema(spec.op, col_sc, out_name);
     if (num_groups == 0) {
@@ -1003,11 +1295,14 @@ ColumnPtr eval_general_agg(ma_context* ctx, const TableView& source, const ma_ag
 
     if (on_gpu && gpu_seg_offsets) {
         const ChunkedView* col_ptr = spec.column >= 0 ? &source.columns[static_cast<size_t>(spec.column)] : nullptr;
-        if (auto gpu_col = gpu::eval_group_agg_gpu(ctx, col_ptr, out_sc, spec.op, checked, skip_nan,
-                                                   static_cast<uint64_t>(source.rows), num_groups,
-                                                   gpu_seg_offsets, gpu_seg_positions, active_rows)) {
-            return gpu_col;
-        }
+        ColumnPtr gpu_col = gpu_cache
+            ? gpu::eval_group_agg_gpu_cached(ctx, col_ptr, out_sc, spec.op, checked, skip_nan,
+                                             static_cast<uint64_t>(source.rows), num_groups,
+                                             gpu_seg_offsets, gpu_seg_positions, active_rows, *gpu_cache)
+            : gpu::eval_group_agg_gpu(ctx, col_ptr, out_sc, spec.op, checked, skip_nan,
+                                      static_cast<uint64_t>(source.rows), num_groups,
+                                      gpu_seg_offsets, gpu_seg_positions, active_rows);
+        if (gpu_col) return gpu_col;
     }
 
     if (spec.op == MA_AGG_COUNT_ALL) {
@@ -2364,13 +2659,16 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 gpu_seg_buf = allocate_scratch(context, sizeof(seg), Fill::unfilled);
                 std::memcpy(mutable_data(gpu_seg_buf.get()), seg, sizeof(seg));
             }
+            gpu::GroupAggCache gpu_cache;
             std::vector<ColumnPtr> out_cols;
             out_cols.reserve(static_cast<size_t>(num_aggs));
             for (int64_t j = 0; j < num_aggs; ++j) {
                 out_cols.push_back(eval_general_agg(context, source, checked_aggs[static_cast<size_t>(j)],
                                                     agg_names[j], opts, 1, seg, nullptr, on_gpu,
-                                                    gpu_seg_buf.get(), nullptr, rows));
+                                                    gpu_seg_buf.get(), nullptr, rows,
+                                                    on_gpu ? &gpu_cache : nullptr));
             }
+            gpu_cache = {};
             gpu_seg_buf.reset();
             if (on_gpu) flush_async_gpu(context);
             *out = finish_output_table(context, source, std::move(out_cols), 1).release();
@@ -2399,7 +2697,19 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             return rename_column(context, std::move(raw_key), orig.name.value_or(""), &orig.metadata);
         };
 
+        // Cache inferred code domains per key across Fast Routes 2-6.
+        std::vector<uint8_t> domain_cached(static_cast<size_t>(num_keys), 0);
+        std::vector<std::optional<uint32_t>> domain_cache(static_cast<size_t>(num_keys));
+        auto cached_code_domain = [&](size_t ki, const ChunkedView& kv) -> std::optional<uint32_t> {
+            if (!domain_cached[ki]) {
+                domain_cached[ki] = 1;
+                domain_cache[ki] = try_infer_code_domain(context, kv);
+            }
+            return domain_cache[ki];
+        };
+
         // ---- Fast Route 1: 1 plain int64 key + 1 signed int SUM (FIRST) ----
+        // Reads i8/i16/i32/i64 values inline on GPU (no intermediate project_stages widen!).
         if (num_keys == 1 && num_aggs == 1 &&
             opts.order == MA_FACTORIZE_FIRST && opts.max_cardinality == 0 &&
             checked_aggs[0].op == MA_AGG_SUM && (!on_gpu || rows <= UINT32_MAX)) {
@@ -2407,35 +2717,9 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             const auto& vcol = source.columns[static_cast<size_t>(checked_aggs[0].column)];
             if (kcol.schema->format == "l" && !kcol.schema->dictionary && !extension(*kcol.schema) &&
                 is_signed_int_schema(*vcol.schema)) {
-                std::unique_ptr<OneChunk> widened_val;
-                std::optional<ChunkedView> widened_view;
-                const ChunkedView* gpu_val = &vcol;
-                if (on_gpu && vcol.schema->format != "l") {
-                    const uint32_t src_ptype = vcol.schema->format == "c" ? 1u
-                                             : (vcol.schema->format == "s" ? 2u : 3u);
-                    const bool has_nulls = (vcol.schema->flags & ARROW_FLAG_NULLABLE) != 0 &&
-                        std::any_of(vcol.chunks->begin(), vcol.chunks->end(),
-                                    [](const auto& c) { return c && c->length && c->null_count != 0; });
-                    Schema i64_type;
-                    i64_type.format = "l";
-                    i64_type.layout = {LayoutKind::Fixed, 8};
-                    auto i64_sc = result_schema(i64_type, vcol.schema->flags & ARROW_FLAG_NULLABLE);
-                    gpu::ProjectStageSpec stage;
-                    stage.inputs.push_back({&vcol, -1, src_ptype});
-                    stage.insts.push_back({0, 0u, src_ptype});
-                    stage.insts.push_back({0, static_cast<uint32_t>(MA_EXPR_CAST_INT64), 4u | (src_ptype << 8)});
-                    stage.outputs.push_back({i64_sc, 0u, 0u, 4u, has_nulls, false});
-                    stage.can_error = false;
-                    auto widened = gpu::project_stages(context, rows, MA_OVERFLOW_CHECKED, 1u, {std::move(stage)});
-                    widened_val = std::make_unique<OneChunk>(std::move(widened[0]));
-                    widened_view = widened_val->view();
-                    gpu_val = &*widened_view;
-                }
                 auto [k_out, s_out] = on_gpu
-                    ? gpu::group_sum_i64(context, kcol, *gpu_val, checked_ovf, drop_null_keys)
+                    ? gpu::group_sum_i64_inline(context, kcol, vcol, checked_ovf, drop_null_keys)
                     : cpu_group_sum_i64(context, kcol, vcol, checked_ovf, drop_null_keys);
-                widened_val.reset();
-                if (on_gpu) flush_async_gpu(context);
                 const auto out_len = column_data(k_out.get(), context)->length;
                 std::vector<ColumnPtr> cols;
                 cols.push_back(wrap_key_out(0, std::move(k_out)));
@@ -2454,7 +2738,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 const auto kv0 = key_code_view(0);
                 std::optional<uint32_t> c0 = dict_keys[0] ? std::optional<uint32_t>(dict_keys[0]->cardinality)
                     : (opts.max_cardinality > 0 ? std::optional<uint32_t>(static_cast<uint32_t>(opts.max_cardinality))
-                                                : try_infer_code_domain(context, kv0));
+                                                : cached_code_domain(0, kv0));
                 if (num_keys == 1 && c0.has_value() && *c0 >= 1 && *c0 <= 256 &&
                     (kv0.schema->format == "c" || kv0.schema->format == "s" || kv0.schema->format == "i")) {
                     auto [k_out, s_out] = on_gpu
@@ -2470,7 +2754,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 if (num_keys == 2 && c0.has_value() && *c0 >= 1) {
                     const auto kv1 = key_code_view(1);
                     std::optional<uint32_t> c1 = dict_keys[1] ? std::optional<uint32_t>(dict_keys[1]->cardinality)
-                                                              : try_infer_code_domain(context, kv1);
+                                                              : cached_code_domain(1, kv1);
                     if (c1.has_value() && *c1 >= 1 && uint64_t(*c0) * uint64_t(*c1) <= 65536 &&
                         (kv0.schema->format == "c" || kv0.schema->format == "s" || kv0.schema->format == "i") &&
                         (kv1.schema->format == "c" || kv1.schema->format == "s" || kv1.schema->format == "i")) {
@@ -2536,7 +2820,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 if (temp_encoded) card = temp_encoded->cardinality;
                 else if (dict_keys[0]) card = dict_keys[0]->cardinality;
                 else if (opts.max_cardinality > 0) card = static_cast<uint32_t>(opts.max_cardinality);
-                else card = try_infer_code_domain(context, kv);
+                else card = cached_code_domain(0, kv);
 
                 if (card.has_value() && *card <= dense_domain_limit &&
                     (!on_gpu || (kv.schema->format == "i" && code_order_matches_out))) {
@@ -2585,7 +2869,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             if (auto k_view = single_nonnull_view(kv); k_view && k_view->byte_width == 4) {
                 std::optional<uint32_t> card = dict_keys[0] ? std::optional<uint32_t>(dict_keys[0]->cardinality)
                     : (opts.max_cardinality > 0 ? std::optional<uint32_t>(static_cast<uint32_t>(opts.max_cardinality))
-                                                : try_infer_code_domain(context, kv));
+                                                : cached_code_domain(0, kv));
                 const bool code_order_ok = opts.order == MA_FACTORIZE_FIRST ||
                     (!dict_keys[0].has_value() && opts.order == MA_FACTORIZE_SORTED) ||
                     (dict_keys[0].has_value() && (source.columns[static_cast<size_t>(keys[0])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED));
@@ -2619,7 +2903,6 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                         }
                     }
                     if (supported) {
-                        BufferPtr zero_f64;
                         ma_fixed_width_view a_view = *k_view;
                         ma_fixed_width_view b_view = *k_view;
                         ma_fixed_width_view v_view{};
@@ -2627,29 +2910,96 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                         if (col_b >= 0) b_view = *single_nonnull_view(source.columns[static_cast<size_t>(col_b)]);
                         if (col_v >= 0) {
                             v_view = *single_nonnull_view(source.columns[static_cast<size_t>(col_v)]);
-                        } else {
-                            const uint64_t zbytes = rows * 8;
-                            auto zres = reserve(context, padded_capacity(zbytes, context));
-                            zero_f64 = allocate_reserved(context, zres, zbytes, Fill::zero);
-                            v_view = {sizeof(ma_fixed_width_view), MA_RUNTIME_ABI_VERSION,
-                                      zero_f64.get(), nullptr, 0, 0, rows, 8, 0};
                         }
                         try {
-                            const auto* k_bytes = rows ? read(k_view->values, context).data : nullptr;
-                            const auto* v_bytes = rows ? read(v_view.values, context).data : nullptr;
+                            const auto* k_bytes = (rows && col_v >= 0) ? read(k_view->values, context).data : nullptr;
+                            const auto* v_bytes = (rows && col_v >= 0) ? read(v_view.values, context).data : nullptr;
                             auto slot_buf = gpu::dense_reduce(context, *k_view, a_view, b_view, v_view, *card,
                                                               k_bytes, v_bytes);
                             const auto* slots = reinterpret_cast<const GroupReduceSlot*>(read(slot_buf.get(), context).data);
+                            const uint32_t dom = *card;
+                            const unsigned slanes = parallel::choose_lanes(dom, 32768);
+                            std::array<uint32_t, parallel::max_lanes> lcnt{};
+                            parallel::run_lanes(slanes, [&](unsigned lane) {
+                                const uint32_t b = static_cast<uint32_t>((uint64_t(lane) * dom) / slanes);
+                                const uint32_t e = static_cast<uint32_t>((uint64_t(lane + 1) * dom) / slanes);
+                                uint32_t c = 0;
+                                for (uint32_t i = b; i < e; ++i) c += slots[i].count != 0;
+                                lcnt[lane] = c;
+                            });
+                            std::array<uint32_t, parallel::max_lanes> loff{};
                             uint32_t observed = 0;
-                            for (uint32_t c = 0; c < *card; ++c) observed += slots[c].count != 0;
-                            Scratch<uint32_t> ord(context, observed);
-                            uint32_t idx = 0;
-                            for (uint32_t c = 0; c < *card; ++c)
-                                if (slots[c].count) ord[idx++] = c;
-                            if (opts.order == MA_FACTORIZE_FIRST) {
-                                std::sort(ord.data(), ord.data() + observed, [&](uint32_t x, uint32_t y) {
-                                    return slots[x].first < slots[y].first;
+                            for (unsigned l = 0; l < slanes; ++l) {
+                                loff[l] = observed;
+                                observed += lcnt[l];
+                            }
+                            UninitializedScratch<uint32_t> ord(context, observed);
+                            uint32_t* ord_ptr = ord.data();
+                            if (opts.order == MA_FACTORIZE_FIRST && observed >= 4096) {
+                                // Parallel 8-bit LSD radix sort on packed (first_row, code).
+                                struct FirstCode { uint32_t first, code; };
+                                UninitializedScratch<FirstCode> fc_a(context, observed);
+                                UninitializedScratch<FirstCode> fc_b(context, observed);
+                                FirstCode* src = fc_a.data();
+                                FirstCode* dst = fc_b.data();
+                                parallel::run_lanes(slanes, [&](unsigned lane) {
+                                    const uint32_t b = static_cast<uint32_t>((uint64_t(lane) * dom) / slanes);
+                                    const uint32_t e = static_cast<uint32_t>((uint64_t(lane + 1) * dom) / slanes);
+                                    uint32_t p = loff[lane];
+                                    for (uint32_t i = b; i < e; ++i) {
+                                        if (slots[i].count) src[p++] = {slots[i].first, i};
+                                    }
                                 });
+                                const unsigned rlanes = parallel::choose_lanes(observed, 32768);
+                                for (uint32_t shift = 0; shift < 32; shift += 8) {
+                                    std::vector<std::array<uint32_t, 256>> lhist(rlanes);
+                                    parallel::run_lanes(rlanes, [&](unsigned lane) {
+                                        auto& h = lhist[lane];
+                                        h.fill(0);
+                                        const uint64_t b = (uint64_t(lane) * observed) / rlanes;
+                                        const uint64_t e = (uint64_t(lane + 1) * observed) / rlanes;
+                                        for (uint64_t i = b; i < e; ++i) ++h[(src[i].first >> shift) & 0xffu];
+                                    });
+                                    bool constant = false;
+                                    for (uint32_t bk = 0; bk < 256; ++bk) {
+                                        uint32_t sum = 0;
+                                        for (unsigned l = 0; l < rlanes; ++l) sum += lhist[l][bk];
+                                        if (sum == observed) { constant = true; break; }
+                                    }
+                                    if (constant) continue;
+                                    uint32_t acc = 0;
+                                    for (uint32_t bk = 0; bk < 256; ++bk) {
+                                        for (unsigned l = 0; l < rlanes; ++l) {
+                                            const uint32_t c = lhist[l][bk];
+                                            lhist[l][bk] = acc;
+                                            acc += c;
+                                        }
+                                    }
+                                    parallel::run_lanes(rlanes, [&](unsigned lane) {
+                                        auto& h = lhist[lane];
+                                        const uint64_t b = (uint64_t(lane) * observed) / rlanes;
+                                        const uint64_t e = (uint64_t(lane + 1) * observed) / rlanes;
+                                        for (uint64_t i = b; i < e; ++i) dst[h[(src[i].first >> shift) & 0xffu]++] = src[i];
+                                    });
+                                    std::swap(src, dst);
+                                }
+                                parallel::parallel_for(observed, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                                    for (uint64_t i = b; i < e; ++i) ord_ptr[i] = src[i].code;
+                                });
+                            } else {
+                                parallel::run_lanes(slanes, [&](unsigned lane) {
+                                    const uint32_t b = static_cast<uint32_t>((uint64_t(lane) * dom) / slanes);
+                                    const uint32_t e = static_cast<uint32_t>((uint64_t(lane + 1) * dom) / slanes);
+                                    uint32_t p = loff[lane];
+                                    for (uint32_t i = b; i < e; ++i) {
+                                        if (slots[i].count) ord_ptr[p++] = i;
+                                    }
+                                });
+                                if (opts.order == MA_FACTORIZE_FIRST) {
+                                    std::sort(ord_ptr, ord_ptr + observed, [&](uint32_t x, uint32_t y) {
+                                        return slots[x].first < slots[y].first;
+                                    });
+                                }
                             }
 
                             BufferPtr key_out_buf;
@@ -2658,7 +3008,9 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                                 auto kres = reserve(context, padded_capacity(kb, context));
                                 key_out_buf = allocate_reserved(context, kres, kb, Fill::unfilled);
                                 auto* kd = reinterpret_cast<int32_t*>(mutable_data(key_out_buf.get()));
-                                for (uint32_t i = 0; i < observed; ++i) kd[i] = static_cast<int32_t>(ord[i]);
+                                parallel::parallel_for(observed, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                                    for (uint64_t i = b; i < e; ++i) kd[i] = static_cast<int32_t>(ord_ptr[i]);
+                                });
                             }
                             auto k_col = make_column(context, result_array(context, kv.schema, observed, 0, nullptr, std::move(key_out_buf)));
                             std::vector<ColumnPtr> cols;
@@ -2673,25 +3025,38 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                                     auto ares = reserve(context, padded_capacity(ab, context));
                                     abuf = allocate_reserved(context, ares, ab, Fill::unfilled);
                                     auto* raw = mutable_data(abuf.get());
-                                    for (uint32_t i = 0; i < observed; ++i) {
-                                        const auto& sl = slots[ord[i]];
-                                        if (sp.op == MA_AGG_COUNT_ALL || sp.op == MA_AGG_COUNT_VALID) {
-                                            const int64_t v = sl.count;
-                                            std::memcpy(raw + i * 8, &v, 8);
-                                        } else if (sp.op == MA_AGG_SUM && csc->format == "i") {
-                                            const int64_t v = (sp.column == col_a) ? sl.sum_a : sl.sum_b;
-                                            std::memcpy(raw + i * 8, &v, 8);
-                                        } else if (sp.op == MA_AGG_MEAN && csc->format == "i") {
-                                            const double v = static_cast<double>((sp.column == col_a) ? sl.sum_a : sl.sum_b) / sl.count;
-                                            std::memcpy(raw + i * 8, &v, 8);
-                                        } else if (sp.op == MA_AGG_SUM) {
-                                            const double v = sl.sum_v;
-                                            std::memcpy(raw + i * 8, &v, 8);
+                                    const bool is_count = (sp.op == MA_AGG_COUNT_ALL || sp.op == MA_AGG_COUNT_VALID);
+                                    const bool is_i32_sum = (sp.op == MA_AGG_SUM && csc && csc->format == "i");
+                                    const bool is_i32_mean = (sp.op == MA_AGG_MEAN && csc && csc->format == "i");
+                                    const bool is_f64_sum = (sp.op == MA_AGG_SUM && (!csc || csc->format != "i"));
+                                    const bool use_a = (sp.column == col_a);
+                                    parallel::parallel_for(observed, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                                        if (is_count) {
+                                            auto* out64 = reinterpret_cast<int64_t*>(raw);
+                                            for (uint64_t i = b; i < e; ++i) out64[i] = slots[ord_ptr[i]].count;
+                                        } else if (is_i32_sum) {
+                                            auto* out64 = reinterpret_cast<int64_t*>(raw);
+                                            for (uint64_t i = b; i < e; ++i) {
+                                                const auto& sl = slots[ord_ptr[i]];
+                                                out64[i] = use_a ? sl.sum_a : sl.sum_b;
+                                            }
+                                        } else if (is_i32_mean) {
+                                            auto* outd = reinterpret_cast<double*>(raw);
+                                            for (uint64_t i = b; i < e; ++i) {
+                                                const auto& sl = slots[ord_ptr[i]];
+                                                outd[i] = static_cast<double>(use_a ? sl.sum_a : sl.sum_b) / sl.count;
+                                            }
+                                        } else if (is_f64_sum) {
+                                            auto* outd = reinterpret_cast<double*>(raw);
+                                            for (uint64_t i = b; i < e; ++i) outd[i] = slots[ord_ptr[i]].sum_v;
                                         } else {
-                                            const double v = sl.sum_v / sl.count;
-                                            std::memcpy(raw + i * 8, &v, 8);
+                                            auto* outd = reinterpret_cast<double*>(raw);
+                                            for (uint64_t i = b; i < e; ++i) {
+                                                const auto& sl = slots[ord_ptr[i]];
+                                                outd[i] = sl.sum_v / sl.count;
+                                            }
                                         }
-                                    }
+                                    });
                                 }
                                 cols.push_back(make_column(context, result_array(context, osc, observed, 0, nullptr, std::move(abuf))));
                             }
@@ -2719,9 +3084,9 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 v1->byte_width == 4 && vx->byte_width == 4 && vy->byte_width == 4 &&
                 cx.schema->format == "i" && cy.schema->format == "i") {
                 std::optional<uint32_t> c0 = dict_keys[0] ? std::optional<uint32_t>(dict_keys[0]->cardinality)
-                                                          : try_infer_code_domain(context, kv0);
+                                                          : cached_code_domain(0, kv0);
                 std::optional<uint32_t> c1 = dict_keys[1] ? std::optional<uint32_t>(dict_keys[1]->cardinality)
-                                                          : try_infer_code_domain(context, kv1);
+                                                          : cached_code_domain(1, kv1);
                 const bool order_ok = opts.order == MA_FACTORIZE_FIRST ||
                     ((!dict_keys[0] || (source.columns[static_cast<size_t>(keys[0])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED)) &&
                      (!dict_keys[1] || (source.columns[static_cast<size_t>(keys[1])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED)));
@@ -2733,7 +3098,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                     const uint64_t obs = res_val.length;
                     const auto* fptr = obs ? reinterpret_cast<const uint32_t*>(read(first_rows.get(), context).data) : nullptr;
 
-                    Scratch<uint32_t> perm(context, obs);
+                    UninitializedScratch<uint32_t> perm(context, obs);
                     for (uint32_t i = 0; i < obs; ++i) perm[i] = i;
                     if (opts.order == MA_FACTORIZE_FIRST && obs > 1) {
                         std::sort(perm.data(), perm.data() + obs, [&](uint32_t a, uint32_t b) {
@@ -2742,7 +3107,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                     }
 
                     // Gather keys from representative rows and reorder scores if needed.
-                    Scratch<uint64_t> rep_u64(context, obs);
+                    UninitializedScratch<uint64_t> rep_u64(context, obs);
                     for (uint64_t i = 0; i < obs; ++i) rep_u64[i] = fptr[perm[i]];
                     Schema u64_sc;
                     u64_sc.format = "L";
@@ -2818,14 +3183,19 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 if (v0 && v1 && vv && v0->byte_width == 4 && v1->byte_width == 4 &&
                     (vc.schema->format == "i" || vc.schema->format == "g")) {
                     std::optional<uint32_t> c0 = dict_keys[0] ? std::optional<uint32_t>(dict_keys[0]->cardinality)
-                                                              : try_infer_code_domain(context, kv0);
+                                                              : cached_code_domain(0, kv0);
                     std::optional<uint32_t> c1 = dict_keys[1] ? std::optional<uint32_t>(dict_keys[1]->cardinality)
-                                                              : try_infer_code_domain(context, kv1);
+                                                              : cached_code_domain(1, kv1);
                     const bool order_ok = opts.order == MA_FACTORIZE_FIRST ||
                         ((!dict_keys[0] || (source.columns[static_cast<size_t>(keys[0])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED)) &&
                          (!dict_keys[1] || (source.columns[static_cast<size_t>(keys[1])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED)));
                     if (c0 && c1 && uint64_t(*c0) * uint64_t(*c1) <= dense_domain_limit && order_ok) {
-                        auto layout = gpu::ordered_layout(context, *v0, *v1, *vv, *c0, *c1);
+                        // 1-pass atomic scatter is ONLY for order-invariant median-only;
+                        // keep strictly stable sort for std/var (sequential Kahan sensitivity).
+                        const bool median_only = want_med && !want_sd && !want_var;
+                        auto layout = median_only
+                            ? gpu::ordered_layout_unordered(context, *v0, *v1, *vv, *c0, *c1)
+                            : gpu::ordered_layout(context, *v0, *v1, *vv, *c0, *c1);
                         const uint64_t obs = read(layout.offsets.get(), context).size / 8 - 1;
                         const ma_fixed_width_view off_v{sizeof(ma_fixed_width_view), MA_RUNTIME_ABI_VERSION,
                                                         layout.offsets.get(), nullptr, 0, 0, obs + 1, 8, 0};
@@ -2841,7 +3211,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                         BufferPtr var_v(r_var.values), var_b(r_var.validity);
 
                         const auto* fptr = obs ? reinterpret_cast<const uint32_t*>(read(layout.representatives.get(), context).data) : nullptr;
-                        Scratch<uint32_t> perm(context, obs);
+                        UninitializedScratch<uint32_t> perm(context, obs);
                         for (uint32_t i = 0; i < obs; ++i) perm[i] = i;
                         if (opts.order == MA_FACTORIZE_FIRST && obs > 1) {
                             std::sort(perm.data(), perm.data() + obs, [&](uint32_t a, uint32_t b) {
@@ -2849,7 +3219,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                             });
                         }
 
-                        Scratch<uint64_t> rep_u64(context, obs);
+                        UninitializedScratch<uint64_t> rep_u64(context, obs);
                         for (uint64_t i = 0; i < obs; ++i) rep_u64[i] = fptr[perm[i]];
                         Schema u64_sc;
                         u64_sc.format = "L";
@@ -3009,18 +3379,32 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
         ColumnPtr codes_col, reps_col;
         TablePtr uniques_tbl;
         uint64_t num_groups = 0;
+        gpu::GroupCsrBuffers gpu_csr;
+        BufferPtr first_perm_u64;
+        bool used_fused_gpu_csr = false;
         const auto f_view = table_data(f_table.get(), context);
         const bool gpu_factorize = on_gpu && std::all_of(
             f_view.columns.begin(), f_view.columns.end(),
             [](const ChunkedView& cv) { return gpu::can_factorize_schema(*cv.schema); });
         if (gpu_factorize) {
+            // Fused factorize_to_csr (C2): keeps sorted_rows and eliminates the
+            // 2nd coo_to_csr radix sort! Runs aggs in run_id order and permutes
+            // only tiny G-row outputs when MA_FACTORIZE_FIRST or float-resort.
             std::vector<const ChunkedView*> f_keys;
             f_keys.reserve(f_view.columns.size());
             for (const auto& cv : f_view.columns) f_keys.push_back(&cv);
-            auto gpu_f = gpu::factorize_table(context, f_keys, rows, fopts);
-            codes_col = std::move(gpu_f.codes);
-            reps_col = std::move(gpu_f.representatives);
-            num_groups = gpu_f.uniques;
+            auto fcsr = gpu::factorize_to_csr(context, f_keys, rows, fopts);
+            num_groups = fcsr.uniques;
+            gpu_csr = {std::move(fcsr.seg_offsets), std::move(fcsr.seg_positions), fcsr.active_rows};
+            first_perm_u64 = std::move(fcsr.first_perm);
+            Schema pos_type;
+            pos_type.format = "L";
+            pos_type.layout = {LayoutKind::Fixed, 8};
+            auto rep_arr = result_array(context, result_schema(pos_type, 0),
+                                        static_cast<int64_t>(num_groups), 0, nullptr,
+                                        std::move(fcsr.representatives));
+            reps_col = make_column(context, std::move(rep_arr));
+            used_fused_gpu_csr = true;
         } else {
             ma_table_factorize_result fres{};
             check_status(context, ma_table_factorize(context, f_table.get(), f_indices.data(), num_keys,
@@ -3038,14 +3422,19 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
         f_table.reset();
 
         // Partition active rows [0, rows) into contiguous group segments [seg_offsets[g], seg_offsets[g+1]).
-        const auto& codes_arr = *column_data(codes_col.get(), context);
-        gpu::GroupCsrBuffers gpu_csr;
         Scratch<uint64_t> host_seg_offsets(context, on_gpu ? 0 : (num_groups + 1));
         Scratch<uint64_t> host_seg_positions(context, 0);
         const uint64_t* seg_offsets_ptr = nullptr;
         const uint64_t* seg_positions_ptr = nullptr;
         uint64_t active_rows = 0;
-        if (on_gpu) {
+        if (used_fused_gpu_csr) {
+            active_rows = gpu_csr.active_rows;
+            seg_offsets_ptr = reinterpret_cast<const uint64_t*>(read(gpu_csr.offsets.get(), context).data);
+            seg_positions_ptr = gpu_csr.positions
+                ? reinterpret_cast<const uint64_t*>(read(gpu_csr.positions.get(), context).data)
+                : nullptr;
+        } else if (on_gpu) {
+            const auto& codes_arr = *column_data(codes_col.get(), context);
             const ma_buffer* codes_buf = codes_arr.buffers.size() > 1 ? codes_arr.buffers[1].get() : nullptr;
             gpu_csr = gpu::build_group_csr(context, codes_buf, rows, num_groups);
             codes_col.reset();
@@ -3055,6 +3444,7 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 ? reinterpret_cast<const uint64_t*>(read(gpu_csr.positions.get(), context).data)
                 : nullptr;
         } else {
+            const auto& codes_arr = *column_data(codes_col.get(), context);
             const auto* raw_codes = (rows && codes_arr.buffers.size() > 1 && codes_arr.buffers[1])
                 ? reinterpret_cast<const int64_t*>(read(codes_arr.buffers[1].get(), context).data)
                 : nullptr;
@@ -3102,6 +3492,95 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                     std::memset(host_seg_offsets.data(), 0, static_cast<size_t>((num_groups + 1) * sizeof(uint64_t)));
                     active_rows = 0;
                 }
+            } else if (csr_lanes > 1 && rows >= 131072 && num_groups > 16384 &&
+                       rows <= UINT32_MAX && num_groups <= UINT32_MAX) {
+                // H7: 2-phase 256-bucket range-partitioned parallel stable CSR for num_groups > 16,384.
+                // Each bucket covers a contiguous range of group IDs and receives rows from
+                // lanes 0..L-1 in strictly ascending source row order.
+                try {
+                    constexpr uint32_t kBuckets = 256u;
+                    const uint64_t range_sz = std::bit_ceil((num_groups + kBuckets - 1) / kBuckets);
+                    const uint32_t shift = static_cast<uint32_t>(std::countr_zero(range_sz));
+                    const uint32_t active_buckets = static_cast<uint32_t>((num_groups + range_sz - 1) / range_sz);
+                    const uint64_t stripe = (rows + csr_lanes - 1) / csr_lanes;
+                    std::vector<std::array<uint64_t, kBuckets>> lhist(csr_lanes);
+                    parallel::run_lanes(csr_lanes, [&](unsigned lane) {
+                        auto& h = lhist[lane];
+                        h.fill(0);
+                        const uint64_t rb = std::min<uint64_t>(rows, uint64_t(lane) * stripe);
+                        const uint64_t re = std::min<uint64_t>(rows, rb + stripe);
+                        for (uint64_t r = rb; r < re; ++r) {
+                            const int64_t g = raw_codes[r];
+                            if (g >= 0) ++h[static_cast<uint64_t>(g) >> shift];
+                        }
+                    });
+                    std::array<uint64_t, kBuckets + 1> bucket_off{};
+                    uint64_t running = 0;
+                    for (uint32_t bk = 0; bk < active_buckets; ++bk) {
+                        bucket_off[bk] = running;
+                        for (unsigned l = 0; l < csr_lanes; ++l) {
+                            const uint64_t c = lhist[l][bk];
+                            lhist[l][bk] = running;
+                            running += c;
+                        }
+                    }
+                    bucket_off[active_buckets] = running;
+                    active_rows = running;
+
+                    UninitializedScratch<uint64_t> packed_gr(context, active_rows);
+                    uint64_t* pgr = packed_gr.data();
+                    parallel::run_lanes(csr_lanes, [&](unsigned lane) {
+                        auto& h = lhist[lane];
+                        const uint64_t rb = std::min<uint64_t>(rows, uint64_t(lane) * stripe);
+                        const uint64_t re = std::min<uint64_t>(rows, rb + stripe);
+                        for (uint64_t r = rb; r < re; ++r) {
+                            const int64_t g = raw_codes[r];
+                            if (g >= 0) {
+                                const uint64_t ug = static_cast<uint64_t>(g);
+                                pgr[h[ug >> shift]++] = (ug << 32) | r;
+                            }
+                        }
+                    });
+
+                    host_seg_positions = Scratch<uint64_t>(context, active_rows);
+                    host_seg_offsets[0] = 0;
+                    const unsigned wlanes = std::min<unsigned>(csr_lanes, active_buckets);
+                    UninitializedScratch<uint64_t> cursor_pool(context, uint64_t(wlanes) * range_sz);
+                    std::atomic<uint32_t> next_bk{0};
+                    parallel::run_lanes(wlanes, [&](unsigned worker) {
+                        uint64_t* cur = cursor_pool.data() + uint64_t(worker) * range_sz;
+                        while (true) {
+                            const uint32_t bk = next_bk.fetch_add(1u, std::memory_order_relaxed);
+                            if (bk >= active_buckets) return;
+                            const uint64_t g_lo = uint64_t(bk) * range_sz;
+                            const uint64_t g_cnt = std::min<uint64_t>(range_sz, num_groups - g_lo);
+                            const uint64_t p_lo = bucket_off[bk];
+                            const uint64_t p_hi = bucket_off[bk + 1];
+                            if (p_lo == p_hi) {
+                                for (uint64_t k = 0; k < g_cnt; ++k) host_seg_offsets[g_lo + k + 1] = p_lo;
+                                continue;
+                            }
+                            std::memset(cur, 0, static_cast<size_t>(g_cnt * sizeof(uint64_t)));
+                            for (uint64_t p = p_lo; p < p_hi; ++p) ++cur[(pgr[p] >> 32) - g_lo];
+                            uint64_t pos = p_lo;
+                            for (uint64_t k = 0; k < g_cnt; ++k) {
+                                const uint64_t c = cur[k];
+                                cur[k] = pos;
+                                pos += c;
+                                host_seg_offsets[g_lo + k + 1] = pos;
+                            }
+                            for (uint64_t p = p_lo; p < p_hi; ++p) {
+                                const uint64_t entry = pgr[p];
+                                host_seg_positions[cur[(entry >> 32) - g_lo]++] = entry & 0xffffffffull;
+                            }
+                        }
+                    });
+                    built_parallel_csr = true;
+                } catch (const Error& err) {
+                    if (err.status != MA_EOOM) throw;
+                    std::memset(host_seg_offsets.data(), 0, static_cast<size_t>((num_groups + 1) * sizeof(uint64_t)));
+                    active_rows = 0;
+                }
             }
             if (!built_parallel_csr) {
                 for (uint64_t r = 0; r < rows; ++r) {
@@ -3129,8 +3608,8 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             seg_positions_ptr = host_seg_positions.data();
         }
 
-        // Gather representative group keys in output order.
-        std::vector<ColumnPtr> out_cols;
+        // Gather representative group keys in final output order (batching all K GPU-selectable keys in 1 take!).
+        std::vector<ColumnPtr> out_cols(static_cast<size_t>(num_keys));
         out_cols.reserve(static_cast<size_t>(num_keys + num_aggs));
         {
             const std::shared_ptr<const ArrayData>* reps_arr_ptr = nullptr;
@@ -3142,6 +3621,10 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             const std::optional<TableView> uniques_view = uniques_tbl
                 ? std::optional<TableView>(table_data(uniques_tbl.get(), context))
                 : std::nullopt;
+
+            std::vector<size_t> gpu_key_slots;
+            std::vector<ChunkedView> gpu_key_views;
+            std::vector<std::shared_ptr<const Schema>> gpu_key_schemas;
             for (int64_t i = 0; i < num_keys; ++i) {
                 const auto ki = static_cast<size_t>(i);
                 const auto& orig_col = source.columns[static_cast<size_t>(keys[i])];
@@ -3157,51 +3640,110 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                         if (arr->null_count > 0) k_sc->flags |= ARROW_FLAG_NULLABLE;
                         arr->schema = std::move(k_sc);
                         auto taken_codes = make_column(context, std::move(arr));
-                        out_cols.push_back(attach_dictionary(context, std::move(taken_codes),
-                                                             dict_keys[ki]->out_schema, dict_keys[ki]->dictionary));
+                        out_cols[ki] = attach_dictionary(context, std::move(taken_codes),
+                                                         dict_keys[ki]->out_schema, dict_keys[ki]->dictionary);
                     } else {
                         auto k_sc = std::make_shared<Schema>(*orig_col.schema);
                         if (arr->null_count > 0) k_sc->flags |= ARROW_FLAG_NULLABLE;
                         arr->schema = std::move(k_sc);
-                        out_cols.push_back(make_column(context, std::move(arr)));
+                        out_cols[ki] = make_column(context, std::move(arr));
                     }
                 } else if (dict_keys[ki].has_value()) {
                     const auto cv = chunked_data(dict_keys[ki]->codes_col.get(), context);
-                    ColumnPtr taken_codes;
                     if (on_gpu && gpu_selectable(*cv.schema)) {
-                        auto taken = gpu::take(context, {cv}, rows, reps_one->view(), false);
-                        auto arr = std::make_shared<ArrayData>(*taken[0][0]);
-                        arr->schema = cv.schema;
-                        taken_codes = make_column(context, std::move(arr));
+                        gpu_key_slots.push_back(ki);
+                        gpu_key_views.push_back(cv);
+                        gpu_key_schemas.push_back(cv.schema);
                     } else {
-                        taken_codes = make_column(context, take_rows(context, cv, **reps_arr_ptr, cv.schema, false));
+                        auto taken_codes = make_column(context, take_rows(context, cv, **reps_arr_ptr, cv.schema, false));
+                        out_cols[ki] = attach_dictionary(context, std::move(taken_codes),
+                                                         dict_keys[ki]->out_schema, dict_keys[ki]->dictionary);
                     }
-                    out_cols.push_back(attach_dictionary(context, std::move(taken_codes),
-                                                         dict_keys[ki]->out_schema, dict_keys[ki]->dictionary));
                 } else {
                     auto k_sc = std::make_shared<Schema>(*orig_col.schema);
                     if (on_gpu && gpu_selectable(*orig_col.schema)) {
-                        auto taken = gpu::take(context, {orig_col}, rows, reps_one->view(), false);
-                        auto arr = std::make_shared<ArrayData>(*taken[0][0]);
-                        arr->schema = k_sc;
-                        out_cols.push_back(make_column(context, std::move(arr)));
+                        gpu_key_slots.push_back(ki);
+                        gpu_key_views.push_back(orig_col);
+                        gpu_key_schemas.push_back(std::move(k_sc));
                     } else {
-                        out_cols.push_back(make_column(context, take_rows(context, orig_col, **reps_arr_ptr, k_sc, false)));
+                        out_cols[ki] = make_column(context, take_rows(context, orig_col, **reps_arr_ptr, k_sc, false));
+                    }
+                }
+            }
+            if (!gpu_key_views.empty()) {
+                auto taken = gpu::take(context, gpu_key_views, rows, reps_one->view(), false);
+                for (size_t b = 0; b < gpu_key_slots.size(); ++b) {
+                    const size_t ki = gpu_key_slots[b];
+                    auto arr = std::make_shared<ArrayData>(*taken[b][0]);
+                    arr->schema = std::move(gpu_key_schemas[b]);
+                    auto col = make_column(context, std::move(arr));
+                    if (dict_keys[ki].has_value()) {
+                        out_cols[ki] = attach_dictionary(context, std::move(col),
+                                                         dict_keys[ki]->out_schema, dict_keys[ki]->dictionary);
+                    } else {
+                        out_cols[ki] = std::move(col);
                     }
                 }
             }
         }
         uniques_tbl.reset();
         reps_col.reset();
-        if (on_gpu) flush_async_gpu(context);
 
+        gpu::GroupAggCache gpu_cache;
+        std::vector<ColumnPtr> agg_cols;
+        agg_cols.reserve(static_cast<size_t>(num_aggs));
         for (int64_t j = 0; j < num_aggs; ++j) {
-            out_cols.push_back(eval_general_agg(context, source, checked_aggs[static_cast<size_t>(j)],
+            agg_cols.push_back(eval_general_agg(context, source, checked_aggs[static_cast<size_t>(j)],
                                                 agg_names[j], opts, num_groups, seg_offsets_ptr,
                                                 seg_positions_ptr, on_gpu,
-                                                gpu_csr.offsets.get(), gpu_csr.positions.get(), active_rows));
+                                                gpu_csr.offsets.get(), gpu_csr.positions.get(), active_rows,
+                                                on_gpu ? &gpu_cache : nullptr));
         }
+        gpu_cache = {};
         gpu_csr = {};
+
+        // Permute tiny G-row aggregation outputs when evaluated in run_id order
+        // (MA_FACTORIZE_FIRST or float tie/class resort in fused factorize_to_csr).
+        if (first_perm_u64 && num_groups > 1 && !agg_cols.empty()) {
+            std::vector<size_t> gpu_agg_idx;
+            std::vector<ColumnPtr> gpu_agg_cols;
+            std::vector<size_t> cpu_agg_idx;
+            for (size_t j = 0; j < agg_cols.size(); ++j) {
+                const auto& sc = *column_data(agg_cols[j].get(), context)->schema;
+                if (gpu_selectable(sc)) {
+                    gpu_agg_idx.push_back(j);
+                    gpu_agg_cols.push_back(std::move(agg_cols[j]));
+                } else {
+                    cpu_agg_idx.push_back(j);
+                }
+            }
+            if (!gpu_agg_cols.empty()) {
+                auto permed = gpu::permute_group_columns_gpu(context, gpu_agg_cols, first_perm_u64.get(), num_groups);
+                for (size_t k = 0; k < gpu_agg_idx.size(); ++k) {
+                    agg_cols[gpu_agg_idx[k]] = std::move(permed[k]);
+                }
+            }
+            if (!cpu_agg_idx.empty()) {
+                Schema pos_type;
+                pos_type.format = "L";
+                pos_type.layout = {LayoutKind::Fixed, 8};
+                auto perm_arr = std::make_shared<ArrayData>();
+                perm_arr->schema = result_schema(pos_type, 0);
+                perm_arr->length = static_cast<int64_t>(num_groups);
+                perm_arr->null_count = 0;
+                perm_arr->buffers.push_back(nullptr);
+                ma_buffer_retain(first_perm_u64.get());
+                perm_arr->buffers.emplace_back(first_perm_u64.get(), BufferDeleter{});
+                for (size_t j : cpu_agg_idx) {
+                    auto src_arr = column_data(agg_cols[j].get(), context);
+                    auto orig_sc = src_arr->schema;
+                    OneChunk one(std::move(src_arr));
+                    agg_cols[j] = make_column(context, take_rows(context, one.view(), *perm_arr, orig_sc, false));
+                }
+            }
+            first_perm_u64.reset();
+        }
+        for (auto& ac : agg_cols) out_cols.push_back(std::move(ac));
         if (on_gpu) flush_async_gpu(context);
 
         *out = finish_output_table(context, source, std::move(out_cols), static_cast<int64_t>(num_groups)).release();

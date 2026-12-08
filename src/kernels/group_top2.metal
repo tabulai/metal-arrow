@@ -53,9 +53,10 @@ inline uint ma_top2_insert(device atomic_uint* slot, device const MAChunk* value
     }
 }
 
-template<bool contiguous, bool prefix>
+template<bool contiguous, bool prefix, bool track_first>
 inline void ma_top2_select(constant MAGroupTop2Params& p, device const MAChunk* keys,
-                           device const MAChunk* values, device MAGroupTop2Slot* slots, device atomic_uint* error,
+                           device const MAChunk* values, device MAGroupTop2Slot* slots,
+                           device atomic_uint* error, device atomic_uint* first_inv,
                            uint row) {
     if (row >= p.rows) return;
     device const MAChunk& kc = ma_top2_chunk<contiguous>(keys, p.key_chunks, row);
@@ -65,6 +66,15 @@ inline void ma_top2_select(constant MAGroupTop2Params& p, device const MAChunk* 
     if (code >= p.cardinality) {
         if (prefix) atomic_store_explicit(error, 1u, memory_order_relaxed);
         return;
+    }
+    // CRITICAL for MA_FACTORIZE_FIRST: record earliest occurrence of `code`
+    // in a separate uint32[cardinality] array BEFORE dropping null/NaN order
+    // values, preserving exact group rank and 16-byte MAGroupTop2Slot alignment.
+    if (prefix && track_first) {
+        const uint inv = ~row;
+        device atomic_uint* cell = &first_inv[code];
+        if (inv > atomic_load_explicit(cell, memory_order_relaxed))
+            atomic_fetch_max_explicit(cell, inv, memory_order_relaxed);
     }
     device const MAChunk& vc = ma_top2_chunk<contiguous>(values, p.value_chunks, row);
     const ulong vi = contiguous ? ulong(row) : ulong(row) - vc.first;
@@ -89,16 +99,29 @@ inline void ma_top2_select(constant MAGroupTop2Params& p, device const MAChunk* 
 }
 
 #define MA_TOP2_SELECT(NAME, CONTIGUOUS, PREFIX)                                                          \
-kernel void NAME(constant MAGroupTop2Params& p [[buffer(0)]], device const MAChunk* keys [[buffer(1)]],     \
-                 device const MAChunk* values [[buffer(2)]], device MAGroupTop2Slot* slots [[buffer(3)]],  \
-                 device atomic_uint* error [[buffer(4)]], uint row [[thread_position_in_grid]]) {           \
-    ma_top2_select<CONTIGUOUS, PREFIX>(p, keys, values, slots, error, row);                                 \
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]                                                     \
+kernel void NAME(constant MAGroupTop2Params& p [[buffer(0)]], device const MAChunk* keys [[buffer(1)]],   \
+                 device const MAChunk* values [[buffer(2)]], device MAGroupTop2Slot* slots [[buffer(3)]], \
+                 device atomic_uint* error [[buffer(4)]], uint row [[thread_position_in_grid]]) {         \
+    ma_top2_select<CONTIGUOUS, PREFIX, false>(p, keys, values, slots, error, nullptr, row);               \
 }
 MA_TOP2_SELECT(ma_top2_prefix_contiguous, true, true)
 MA_TOP2_SELECT(ma_top2_prefix_chunked, false, true)
 MA_TOP2_SELECT(ma_top2_rows_contiguous, true, false)
 MA_TOP2_SELECT(ma_top2_rows_chunked, false, false)
 
+#define MA_TOP2_PREFIX_FIRST(NAME, CONTIGUOUS)                                                            \
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]                                                     \
+kernel void NAME(constant MAGroupTop2Params& p [[buffer(0)]], device const MAChunk* keys [[buffer(1)]],   \
+                 device const MAChunk* values [[buffer(2)]], device MAGroupTop2Slot* slots [[buffer(3)]], \
+                 device atomic_uint* error [[buffer(4)]], device atomic_uint* first_inv [[buffer(5)]],    \
+                 uint row [[thread_position_in_grid]]) {                                                  \
+    ma_top2_select<CONTIGUOUS, true, true>(p, keys, values, slots, error, first_inv, row);                \
+}
+MA_TOP2_PREFIX_FIRST(ma_top2_prefix_first_contiguous, true)
+MA_TOP2_PREFIX_FIRST(ma_top2_prefix_first_chunked, false)
+
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_top2_tile_counts(constant MAGroupTop2Params& p [[buffer(0)]],
                                 device MAGroupTop2Slot* slots [[buffer(1)]], device ulong* totals [[buffer(2)]],
                                 uint code [[thread_position_in_grid]], uint tile [[threadgroup_position_in_grid]],
@@ -120,6 +143,7 @@ kernel void ma_top2_tile_counts(constant MAGroupTop2Params& p [[buffer(0)]],
     }
 }
 
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_top2_emit(constant MAGroupTop2Params& p [[buffer(0)]], device MAGroupTop2Slot* slots [[buffer(1)]],
                          device const ulong* starts [[buffer(2)]], device ulong* positions [[buffer(3)]],
                          uint code [[thread_position_in_grid]], uint tile [[threadgroup_position_in_grid]],

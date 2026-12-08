@@ -79,6 +79,18 @@ struct MAProjectOutputDesc {
     ma_u32 reserved;
 };
 
+#define MA_PROJECT_BIN_LHS_SCALAR 1u
+#define MA_PROJECT_BIN_RHS_SCALAR 2u
+#define MA_PROJECT_BIN_UNSIGNED   4u
+#define MA_PROJECT_BIN_CHECKED    8u
+
+struct MAProjectBinParams {
+    ma_u64 rows;
+    ma_u64 scalar_bits;
+    ma_u32 op;
+    ma_u32 flags;
+};
+
 struct MAProjectFusedParams {
     ma_u64 rows;
     ma_u32 num_inputs;
@@ -86,7 +98,7 @@ struct MAProjectFusedParams {
     ma_u32 num_outputs;
     ma_u32 overflow_mode;
     ma_u32 has_status;
-    ma_u32 reserved;
+    ma_u32 num_regs;
     MAProjectInputDesc inputs[MA_PROJECT_MAX_INPUTS];
     MAProjectInst insts[MA_PROJECT_MAX_INSTS];
     MAProjectOutputDesc outputs[MA_PROJECT_MAX_OUTPUTS];
@@ -102,6 +114,8 @@ struct MAExprFilterParams {
     ma_u32 write_mask_validity;
     ma_u32 has_status;
     ma_u32 grid_groups;
+    ma_u32 num_regs;
+    ma_u32 reserved;
     MAProjectInputDesc inputs[MA_PROJECT_MAX_INPUTS];
     MAProjectInst insts[MA_PROJECT_MAX_INSTS];
 };

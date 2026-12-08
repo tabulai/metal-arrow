@@ -2,20 +2,26 @@
 #define MA_RELATIONAL_GROUP_H
 #include "ma_kernels.h"
 
-// Bindings 1/2: key/value MAChunk tables. 3: zeroed group slots (slots + 1). 4: retry flag.
-// The low-cardinality kernel handles one row tile per threadgroup. The hash route
-// claims slots wait-free using 3 inline non-zero tagged 32-bit key words, with
-// slot[slots] reserved for the null-key group when keep_null_keys is set.
-#define MA_GROUP_TILE (MA_GPU_THREADS * 16u)
+// Bindings 1/2: key/value MAChunk tables. 3: zeroed group slots (slots + 1).
+// 4: retry flag. 5 (dense only): 1,024-register HLL sketch.
+// The low-cardinality kernel handles one row tile per threadgroup (4,116 B TG).
+// The hash route claims slots wait-free using 3 inline non-zero 22+22+20-bit
+// tagged 32-bit key words (bit 31 = 1), with slot[slots] reserved for the
+// null-key group when keep_null_keys is set.
+#define MA_GROUP_TILE            (MA_GPU_THREADS * 16u)
 #define MA_GROUP_CODE_MAX_GROUPS 256u
+#define MA_GROUP_HLL_REGS        1024u
+#define MA_CODE_PAIR_TG_MAX      1024u
+
 struct MAGroupSumParams {
     ma_u32 rows, key_chunks, value_chunks, slots;
-    ma_u32 probe_limit, keep_null_keys;
+    ma_u32 probe_limit, keep_null_keys, value_width, reserved;
 };
 // The two bounded dictionary codes index the Cartesian product directly.
 struct MACodePairParams {
     ma_u32 rows, card0, card1, key0_chunks;
     ma_u32 key1_chunks, value_chunks, key0_width, key1_width;
+    ma_u32 slots, replicas, grid_groups, reserved;
 };
 struct MACodeSumParams {
     ma_u32 rows, cardinality, key_chunks, value_chunks, key_width, reserved;
@@ -26,14 +32,15 @@ using ma_group_word = metal::atomic_uint;
 using ma_group_word = uint32_t;
 #endif
 struct MAGroupSlot {
-    ma_group_word tag0, tag1, tag2; // tag0 = owner (row + 1, 0 = unclaimed); (tag1, tag2) = inline 64-bit key
+    ma_group_word tag0, tag1, tag2; // wait-free 22+22+20-bit tagged key limbs (| 0x80000000u)
     ma_group_word first_inv;        // ~first row; zero iff group absent
     ma_group_word lo, mid, hi;      // exact signed 96-bit sum for fewer than 2^32 inputs
-    ma_group_word valid_count;      // count of valid payload rows accumulated
+    ma_u32 pad;                     // keeps 32-byte alignment (dropped write-only valid_count)
 };
 struct MACodePairSlot {
     ma_group_word first_inv;   // ~first row, or zero for an unobserved group
     ma_group_word lo, hi;      // exact int64 sum of <2^32 signed int32 values
+    ma_u32 pad;                // padded 12 B -> 16 B for cache-line alignment
 };
 
 #define MA_FACTORIZE_KIND_NULL  0u
@@ -94,10 +101,10 @@ struct MAGroupPayloadParams {
 };
 
 #ifndef __METAL_VERSION__
-static_assert(sizeof(MAGroupSumParams) == 24);
+static_assert(sizeof(MAGroupSumParams) == 32);
 static_assert(sizeof(MAGroupSlot) == 32);
-static_assert(sizeof(MACodePairParams) == 32);
-static_assert(sizeof(MACodePairSlot) == 12);
+static_assert(sizeof(MACodePairParams) == 48);
+static_assert(sizeof(MACodePairSlot) == 16);
 static_assert(sizeof(MACodeSumParams) == 24);
 static_assert(sizeof(MAFactorizeKeyDesc) == 16);
 static_assert(sizeof(MAFactorizeParams) == 32);

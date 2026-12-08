@@ -5,8 +5,8 @@
 #include <cstring>
 
 static_assert(sizeof(MAProjectInputDesc) == 16 && sizeof(MAProjectInst) == 16 &&
-              sizeof(MAProjectOutputDesc) == 32 && sizeof(MAProjectFusedParams) == 1952 &&
-              sizeof(MAExprFilterParams) == 1448,
+              sizeof(MAProjectOutputDesc) == 32 && sizeof(MAProjectBinParams) == 24 &&
+              sizeof(MAProjectFusedParams) == 1952 && sizeof(MAExprFilterParams) == 1456,
               "Phase 4 project/filter bytecode parameter layouts must match MSL");
 
 namespace ma::detail::gpu {
@@ -109,6 +109,190 @@ void check_error_words(uint32_t inv_div0, uint32_t inv_ovf, uint32_t inv_null_em
     throw Error(MA_EINVAL, "emitted null selection would add a null to a non-nullable root field");
 }
 
+uint32_t compute_num_regs(const std::vector<ProjectInstSpec>& insts,
+                          const std::vector<ProjectOutputSpec>* outputs,
+                          uint32_t extra_reg = 0) {
+    uint32_t max_reg = extra_reg;
+    for (const auto& inst : insts) {
+        const uint32_t op = inst.op_regs & 0xffu;
+        const uint32_t dst = (inst.op_regs >> 8) & 0x3fu;
+        const uint32_t r0 = (inst.op_regs >> 14) & 0x3fu;
+        const uint32_t r1 = (inst.op_regs >> 20) & 0x3fu;
+        const uint32_t r2 = (inst.op_regs >> 26) & 0x3fu;
+        max_reg = std::max(max_reg, dst);
+        if (op != MA_POP_COLUMN && op != MA_POP_SCALAR_I64 && op != MA_POP_SCALAR_F64 && op != MA_POP_SCALAR_BOOL) {
+            max_reg = std::max(max_reg, r0);
+            if (op == MA_POP_IF_ELSE) max_reg = std::max({max_reg, r1, r2});
+            else if (op == MA_POP_COALESCE || op == MA_POP_AND || op == MA_POP_OR ||
+                     (op >= MA_POP_ADD && op <= MA_POP_GE))
+                max_reg = std::max(max_reg, r1);
+        }
+    }
+    if (outputs) {
+        for (const auto& out : *outputs) max_reg = std::max(max_reg, out.src_reg);
+    }
+    return std::min<uint32_t>(max_reg + 1u, MA_PROJECT_MAX_REGS);
+}
+
+const char* project_fused_kernel_name(uint32_t num_regs, bool track_err) {
+    if (num_regs <= 4u) return track_err ? "ma_project_fused_r4_err" : "ma_project_fused_r4";
+    if (num_regs <= 8u) return track_err ? "ma_project_fused_r8_err" : "ma_project_fused_r8";
+    return "ma_project_fused";
+}
+
+const char* expr_filter_kernel_name(uint32_t num_regs, bool track_err) {
+    if (num_regs <= 4u) return track_err ? "ma_expr_filter_words_r4_err" : "ma_expr_filter_words_r4";
+    if (num_regs <= 8u) return track_err ? "ma_expr_filter_words_r8_err" : "ma_expr_filter_words_r8";
+    return "ma_expr_filter_words";
+}
+
+const char* expr_count_kernel_name(uint32_t num_regs, bool track_err) {
+    if (num_regs <= 4u) return track_err ? "ma_expr_count_r4_err" : "ma_expr_count_r4";
+    if (num_regs <= 8u) return track_err ? "ma_expr_count_r8_err" : "ma_expr_count_r8";
+    return "ma_expr_count";
+}
+
+struct FastBinStage {
+    const char* kernel = nullptr;
+    MAProjectBinParams params{};
+    const ma_buffer* lhs_buf = nullptr;
+    const ma_buffer* rhs_buf = nullptr;
+    const ma_buffer* out_buf = nullptr;
+    uint64_t elems_per_thread = 4;
+    bool needs_status = false;
+};
+
+// Returns single non-empty non-null 16B-aligned value buffer for an input, or nullptr.
+const ma_buffer* single_nonnull_aligned16_buffer(ma_context* context, const ProjectInputSpec& inp,
+                                                 const std::vector<SlotStorage>& slots, uint64_t rows) {
+    if (inp.ptype == MA_PTYPE_VALIDITY_ONLY) return nullptr;
+    if (inp.prior_slot >= 0) {
+        const auto& sb = slots[static_cast<size_t>(inp.prior_slot)];
+        if (sb.validity || !sb.values) return nullptr;
+        if (device_view(sb.values.get(), context).offset % 16 != 0) return nullptr;
+        return sb.values.get();
+    }
+    if (!inp.column || inp.column->schema->layout.kind == LayoutKind::Null) return nullptr;
+    const ma_buffer* found = nullptr;
+    for (const auto& arr_ptr : *inp.column->chunks) {
+        if (!arr_ptr || !arr_ptr->length) continue;
+        if (found) return nullptr; // multi-chunk
+        if (static_cast<uint64_t>(arr_ptr->length) != rows) return nullptr;
+        if (!arr_ptr->buffers.empty() && arr_ptr->buffers[0]) return nullptr; // has validity bitmap
+        if (arr_ptr->buffers.size() <= 1 || !arr_ptr->buffers[1]) return nullptr;
+        const ma_buffer* vals = arr_ptr->buffers[1].get();
+        if (device_view(vals, context).offset % 16 != 0) return nullptr;
+        found = vals;
+    }
+    return found;
+}
+
+// Checks whether a stage's single output is statically guaranteed zero-null at runtime
+// and matches a specialized register-only vectorized binary arithmetic kernel.
+bool match_fast_bin_stage(ma_context* context, uint64_t rows, uint32_t overflow_mode,
+                          const ProjectStageSpec& st, const std::vector<SlotStorage>& slots,
+                          FastBinStage& match) {
+    if (st.outputs.size() != 1) return false;
+    if (st.insts.size() != 2 && st.insts.size() != 3) return false;
+    const auto& out = st.outputs[0];
+    const auto& last = st.insts.back();
+    const uint32_t op = last.op_regs & 0xffu;
+    const uint32_t dst = (last.op_regs >> 8) & 0x3fu;
+    const uint32_t r0 = (last.op_regs >> 14) & 0x3fu;
+    const uint32_t r1 = (last.op_regs >> 20) & 0x3fu;
+    const uint32_t out_t = last.types & 0xffu;
+    const uint32_t t0 = (last.types >> 8) & 0xffu;
+    const uint32_t t1 = (last.types >> 16) & 0xffu;
+    if (dst != out.src_reg || out_t != out.out_type || t0 != out_t || t1 != out_t) return false;
+
+    const bool is_f32 = out_t == MA_PTYPE_F32;
+    const bool is_i64 = out_t == MA_PTYPE_I64 || out_t == MA_PTYPE_U64;
+    const bool is_i32 = out_t == MA_PTYPE_I32 || out_t == MA_PTYPE_U32;
+    if (!is_f32 && !is_i64 && !is_i32) return false;
+    if (op != MA_POP_ADD && op != MA_POP_SUB && op != MA_POP_MUL && !(is_f32 && op == MA_POP_DIV)) return false;
+
+    struct Operand {
+        bool present = false;
+        bool is_scalar = false;
+        uint64_t scalar_bits = 0;
+        const ma_buffer* buf = nullptr;
+    };
+    Operand ops[2]{};
+    uint32_t regs[2]{UINT32_MAX, UINT32_MAX};
+    const size_t n_defs = st.insts.size() - 1;
+    for (size_t i = 0; i < n_defs; ++i) {
+        const auto& ins = st.insts[i];
+        const uint32_t iop = ins.op_regs & 0xffu;
+        const uint32_t idst = (ins.op_regs >> 8) & 0x3fu;
+        const uint32_t itype = ins.types & 0xffu;
+        if (itype != out_t) return false;
+        regs[i] = idst;
+        if (iop == MA_POP_COLUMN) {
+            if (ins.imm >= st.inputs.size()) return false;
+            const ma_buffer* b = single_nonnull_aligned16_buffer(context, st.inputs[ins.imm], slots, rows);
+            if (!b) return false;
+            ops[i] = {true, false, 0, b};
+        } else if (iop == MA_POP_SCALAR_I64 && is_i64) {
+            ops[i] = {true, true, ins.imm, nullptr};
+        } else {
+            return false;
+        }
+    }
+
+    Operand lhs_op{}, rhs_op{};
+    if (n_defs == 1) {
+        if (r0 != regs[0] || r1 != regs[0] || ops[0].is_scalar) return false;
+        lhs_op = ops[0];
+        rhs_op = ops[0];
+    } else {
+        if (regs[0] == regs[1]) return false;
+        if (r0 == regs[0] && r1 == regs[1]) {
+            lhs_op = ops[0];
+            rhs_op = ops[1];
+        } else if (r0 == regs[1] && r1 == regs[0]) {
+            lhs_op = ops[1];
+            rhs_op = ops[0];
+        } else {
+            return false;
+        }
+        if (lhs_op.is_scalar && rhs_op.is_scalar) return false;
+    }
+
+    match = FastBinStage{};
+    match.params.rows = rows;
+    match.params.op = op;
+    match.params.flags = 0u;
+    if (lhs_op.is_scalar) {
+        match.params.flags |= MA_PROJECT_BIN_LHS_SCALAR;
+        match.params.scalar_bits = lhs_op.scalar_bits;
+        match.lhs_buf = rhs_op.buf;
+        match.rhs_buf = rhs_op.buf;
+    } else if (rhs_op.is_scalar) {
+        match.params.flags |= MA_PROJECT_BIN_RHS_SCALAR;
+        match.params.scalar_bits = rhs_op.scalar_bits;
+        match.lhs_buf = lhs_op.buf;
+        match.rhs_buf = lhs_op.buf;
+    } else {
+        match.lhs_buf = lhs_op.buf;
+        match.rhs_buf = rhs_op.buf;
+    }
+
+    if (is_f32) {
+        match.kernel = "ma_project_bin_f32_v4";
+        match.elems_per_thread = 4;
+        match.needs_status = false;
+    } else {
+        const bool is_unsigned = (out_t == MA_PTYPE_U64 || out_t == MA_PTYPE_U32);
+        const bool checked = (overflow_mode == 0u) && st.can_error;
+        if (is_unsigned) match.params.flags |= MA_PROJECT_BIN_UNSIGNED;
+        if (checked) match.params.flags |= MA_PROJECT_BIN_CHECKED;
+        match.kernel = is_i64 ? "ma_project_bin_i64_v2" : "ma_project_bin_i32_v4";
+        match.elems_per_thread = is_i64 ? 2 : 4;
+        match.needs_status = true;
+    }
+    return true;
+}
+
 void encode_temp_stages(ma_context* context, uint64_t rows, uint32_t overflow_mode,
                         const std::vector<ProjectStageSpec>& pre_stages, std::vector<SlotStorage>& slots,
                         std::vector<MAChunk>& chunk_vec, std::vector<MAProjectFusedParams>& stage_params,
@@ -128,6 +312,7 @@ void encode_temp_stages(ma_context* context, uint64_t rows, uint32_t overflow_mo
         p.num_outputs = static_cast<uint32_t>(st.outputs.size());
         p.overflow_mode = overflow_mode;
         p.has_status = st.can_error ? MA_PROJECT_STATUS_ERRORS : 0u;
+        p.num_regs = compute_num_regs(st.insts, &st.outputs);
         for (size_t i = 0; i < st.inputs.size(); ++i)
             p.inputs[i] = append_input_chunks(context, rows, st.inputs[i], slots, chunk_vec, read_resources);
         for (size_t i = 0; i < st.insts.size(); ++i)
@@ -197,6 +382,17 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         return empty_res;
     }
 
+    // Detect single-stage non-null aligned binary arithmetic fast path before
+    // allocating final validity bitmaps (avoids unnecessary bitmap + sync on
+    // Arrow columns whose schema is nullable but runtime validity is absent).
+    FastBinStage single_fast{};
+    const bool is_single_fast = stages.size() == 1 && stages[0].outputs.size() == 1 && !stages[0].outputs[0].is_temp &&
+                                match_fast_bin_stage(context, rows, overflow_mode, stages[0], slots, single_fast);
+    if (is_single_fast) {
+        auto& sb = slots[stages[0].outputs[0].slot];
+        sb.can_be_null = false;
+    }
+
     const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
     uint64_t reserved_cap = 0;
     uint32_t num_nullable_finals = 0;
@@ -227,10 +423,55 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         }
     }
 
+    if (is_single_fast) {
+        auto& sb = slots[stages[0].outputs[0].slot];
+        if (device_view(sb.values.get(), context).offset % 16 == 0) {
+            single_fast.out_buf = sb.values.get();
+            const bool checked = (single_fast.params.flags & MA_PROJECT_BIN_CHECKED) != 0u;
+            BufferPtr status_buf;
+            if (checked) status_buf = scratch(context, 3u * sizeof(uint32_t), Fill::device_zero);
+            const uint64_t vec_items = (rows + single_fast.elems_per_thread - 1) / single_fast.elems_per_thread;
+            const uint64_t vec_grid = groups(vec_items, MA_GPU_THREADS);
+            {
+                Batch batch(context);
+                if (single_fast.needs_status) {
+                    const Binding status_bind = status_buf ? bind_new(status_buf, context) : bind(single_fast.out_buf, context);
+                    batch.dispatch(single_fast.kernel, single_fast.params,
+                                   {bind(single_fast.lhs_buf, context), bind(single_fast.rhs_buf, context),
+                                    bind(single_fast.out_buf, context), status_bind},
+                                   vec_grid);
+                } else {
+                    batch.dispatch(single_fast.kernel, single_fast.params,
+                                   {bind(single_fast.lhs_buf, context), bind(single_fast.rhs_buf, context),
+                                    bind(single_fast.out_buf, context)},
+                                   vec_grid);
+                }
+                if (!checked) {
+                    batch.commit_async(async_outputs);
+                    std::vector<ArrayPtr> res;
+                    res.push_back(result_array(context, std::move(sb.schema), static_cast<int64_t>(rows), 0, nullptr,
+                                               std::move(sb.values)));
+                    record_gpu(context, 1, 0, 0, 0);
+                    return res;
+                }
+                batch.commit_and_wait();
+            }
+            uint32_t words[3]{};
+            std::memcpy(words, read(status_buf.get(), context).data, sizeof(words));
+            check_error_words(words[0], words[1]);
+            std::vector<ArrayPtr> res;
+            res.push_back(result_array(context, std::move(sb.schema), static_cast<int64_t>(rows), 0, nullptr,
+                                       std::move(sb.values)));
+            record_gpu(context, 1, 0, 0, 0);
+            return res;
+        }
+    }
+
     std::vector<MAChunk> chunk_vec;
     std::vector<MTL::Buffer*> read_resources;
     std::vector<MAProjectFusedParams> stage_params(stages.size());
     std::vector<std::vector<const ma_buffer*>> stage_temp_binds(stages.size());
+    std::vector<std::optional<FastBinStage>> stage_fast(stages.size());
     bool any_can_error = false;
     for (size_t s = 0; s < stages.size(); ++s) {
         const auto& st = stages[s];
@@ -242,6 +483,25 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         p.num_outputs = static_cast<uint32_t>(st.outputs.size());
         p.overflow_mode = overflow_mode;
         p.has_status = st.can_error ? MA_PROJECT_STATUS_ERRORS : 0u;
+        p.num_regs = compute_num_regs(st.insts, &st.outputs);
+
+        FastBinStage fb{};
+        if (!st.outputs.empty() && !slots[st.outputs[0].slot].can_be_null &&
+            match_fast_bin_stage(context, rows, overflow_mode, st, slots, fb)) {
+            const auto& out = st.outputs[0];
+            auto& sb = slots[out.slot];
+            if (out.is_temp) {
+                sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
+                write_resources.push_back(resource(sb.values.get(), context));
+                stage_temp_binds[s].push_back(sb.values.get());
+            }
+            if (device_view(sb.values.get(), context).offset % 16 == 0) {
+                fb.out_buf = sb.values.get();
+                stage_fast[s] = fb;
+                continue;
+            }
+        }
+
         for (size_t i = 0; i < st.inputs.size(); ++i)
             p.inputs[i] = append_input_chunks(context, rows, st.inputs[i], slots, chunk_vec, read_resources);
         for (size_t i = 0; i < st.insts.size(); ++i)
@@ -250,9 +510,11 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             const auto& out = st.outputs[k];
             auto& sb = slots[out.slot];
             if (out.is_temp) {
-                sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
-                write_resources.push_back(resource(sb.values.get(), context));
-                stage_temp_binds[s].push_back(sb.values.get());
+                if (!sb.values) {
+                    sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
+                    write_resources.push_back(resource(sb.values.get(), context));
+                    stage_temp_binds[s].push_back(sb.values.get());
+                }
                 if (out.can_be_null) {
                     sb.validity = scratch(context, bmp_bytes, Fill::device_unfilled);
                     write_resources.push_back(resource(sb.validity.get(), context));
@@ -283,11 +545,31 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         if (!read_resources.empty()) batch.use(read_resources, MTL::ResourceUsageRead);
         if (!write_resources.empty()) batch.use(write_resources, MTL::ResourceUsageWrite);
         for (size_t s = 0; s < stages.size(); ++s) {
+            if (stage_fast[s]) {
+                const auto& fb = *stage_fast[s];
+                const uint64_t vec_items = (rows + fb.elems_per_thread - 1) / fb.elems_per_thread;
+                const uint64_t vec_grid = groups(vec_items, MA_GPU_THREADS);
+                if (fb.needs_status) {
+                    batch.dispatch(fb.kernel, fb.params,
+                                   {bind(fb.lhs_buf, context), bind(fb.rhs_buf, context),
+                                    bind(fb.out_buf, context), status_bind},
+                                   vec_grid);
+                } else {
+                    batch.dispatch(fb.kernel, fb.params,
+                                   {bind(fb.lhs_buf, context), bind(fb.rhs_buf, context),
+                                    bind(fb.out_buf, context)},
+                                   vec_grid);
+                }
+                continue;
+            }
             std::vector<Binding> binds{chunks_bind, status_bind};
             for (const ma_buffer* tb : stage_temp_binds[s]) {
                 if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
             }
-            batch.dispatch("ma_project_fused", stage_params[s], binds, grid);
+            const bool track_err = (stage_params[s].has_status & MA_PROJECT_STATUS_ERRORS) != 0u &&
+                                   (overflow_mode == 0u);
+            batch.dispatch(project_fused_kernel_name(stage_params[s].num_regs, track_err),
+                           stage_params[s], binds, grid);
         }
         if (!need_sync) {
             batch.commit_async(async_outputs);
@@ -353,6 +635,7 @@ PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, 
     p.has_status = (any_can_error ? MA_PROJECT_STATUS_ERRORS : 0u) |
                    (check_null_emit ? MA_PROJECT_STATUS_NULL_EMIT : 0u);
     p.grid_groups = static_cast<uint32_t>(groups(rows, MA_GPU_THREADS));
+    p.num_regs = compute_num_regs(expr.insts, nullptr, expr.pred_reg);
     for (size_t i = 0; i < expr.inputs.size(); ++i)
         p.inputs[i] = append_input_chunks(context, rows, expr.inputs[i], slots, chunk_vec, read_resources);
     for (size_t i = 0; i < expr.insts.size(); ++i)
@@ -378,11 +661,13 @@ PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, 
         for (const ma_buffer* tb : pre_binds[s]) {
             if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
         }
-        batch.dispatch("ma_project_fused", pre_params[s], binds, grid);
+        const bool pre_err = (pre_params[s].has_status & MA_PROJECT_STATUS_ERRORS) != 0u && (expr.overflow_mode == 0u);
+        batch.dispatch(project_fused_kernel_name(pre_params[s].num_regs, pre_err), pre_params[s], binds, grid);
     }
 
     const Binding mask_bind = mask_validity ? bind_new(mask_validity, context) : bind_new(selected_words, context);
-    batch.dispatch("ma_expr_filter_words", p,
+    const bool filt_err = (p.has_status & MA_PROJECT_STATUS_ERRORS) != 0u && (expr.overflow_mode == 0u);
+    batch.dispatch(expr_filter_kernel_name(p.num_regs, filt_err), p,
                    {chunks_bind, bind_new(selected_words, context), bind_new(flags, context), mask_bind, status_bind},
                    grid);
     return prep;
@@ -424,6 +709,7 @@ uint64_t count_expr(ma_context* context, uint64_t rows, const ExprFilterPlan& ex
     p.overflow_mode = expr.overflow_mode;
     p.has_status = any_can_error ? MA_PROJECT_STATUS_ERRORS : 0u;
     p.grid_groups = static_cast<uint32_t>(grid_groups);
+    p.num_regs = compute_num_regs(expr.insts, nullptr, expr.pred_reg);
     for (size_t i = 0; i < expr.inputs.size(); ++i)
         p.inputs[i] = append_input_chunks(context, rows, expr.inputs[i], slots, chunk_vec, read_resources);
     for (size_t i = 0; i < expr.insts.size(); ++i)
@@ -444,10 +730,12 @@ uint64_t count_expr(ma_context* context, uint64_t rows, const ExprFilterPlan& ex
                 for (const ma_buffer* tb : pre_binds[s]) {
                     if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
                 }
-                batch.dispatch("ma_project_fused", pre_params[s], binds, full_grid);
+                const bool pre_err = (pre_params[s].has_status & MA_PROJECT_STATUS_ERRORS) != 0u && (expr.overflow_mode == 0u);
+                batch.dispatch(project_fused_kernel_name(pre_params[s].num_regs, pre_err), pre_params[s], binds, full_grid);
             }
         }
-        batch.dispatch("ma_expr_count", p, {chunks_bind, status_bind}, grid_groups);
+        const bool cnt_err = (p.has_status & MA_PROJECT_STATUS_ERRORS) != 0u && (expr.overflow_mode == 0u);
+        batch.dispatch(expr_count_kernel_name(p.num_regs, cnt_err), p, {chunks_bind, status_bind}, grid_groups);
         batch.commit_and_wait();
     }
 
