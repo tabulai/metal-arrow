@@ -5,6 +5,8 @@
 #include "ma/detail/parallel.hpp"
 #include "ma/detail/policy.hpp"
 #include "../kernels/project.h"
+#include "../kernels/expr_sinks.h"
+#include "../runtime/gpu_expr_sinks.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2539,5 +2541,1440 @@ extern "C" ma_status ma_table_count_expr(ma_context* context, const ma_table* ta
 
         const auto expr_plan = compile_filter_plan(source, plans, pred_idx, opts.overflow_mode);
         *out = eval_cpu_count_expr(context, rows, expr_plan);
+    });
+}
+
+// =============================================================================
+// Wave 3C S3: Split-phase DAG scheduler, CPU reference oracles, and 3 additive
+// C ABI v1 fused expression sink entry points.
+// =============================================================================
+namespace {
+
+struct TableHandleGuard {
+    ma_table* ptr = nullptr;
+    TableHandleGuard() = default;
+    explicit TableHandleGuard(ma_table* p) : ptr(p) {}
+    ~TableHandleGuard() { if (ptr) ma_table_release(ptr); }
+    TableHandleGuard(const TableHandleGuard&) = delete;
+    TableHandleGuard& operator=(const TableHandleGuard&) = delete;
+    ma_table* release() noexcept { ma_table* p = ptr; ptr = nullptr; return p; }
+};
+
+struct ColumnHandleGuard {
+    ma_column* ptr = nullptr;
+    ~ColumnHandleGuard() { if (ptr) ma_column_release(ptr); }
+    ColumnHandleGuard() = default;
+    ColumnHandleGuard(const ColumnHandleGuard&) = delete;
+    ColumnHandleGuard& operator=(const ColumnHandleGuard&) = delete;
+};
+
+struct ChunkedHandleGuard {
+    ma_chunked_column* ptr = nullptr;
+    ~ChunkedHandleGuard() { if (ptr) ma_chunked_release(ptr); }
+    ChunkedHandleGuard() = default;
+    ChunkedHandleGuard(const ChunkedHandleGuard&) = delete;
+    ChunkedHandleGuard& operator=(const ChunkedHandleGuard&) = delete;
+};
+
+void check_sub_status(ma_context* ctx, ma_status st) {
+    if (st != MA_OK) {
+        char buf[512]{};
+        if (ctx && ma_context_error_copy(ctx, buf, sizeof(buf)) == MA_OK && buf[0] != '\0') {
+            throw Error(st, std::string(buf));
+        }
+        throw Error(st, ma_status_message(st));
+    }
+}
+
+bool is_binary_agg_op(uint32_t op) noexcept {
+    return op == MA_AGG_COV_SAMP || op == MA_AGG_CORR || op == MA_AGG_REGR_R2;
+}
+
+std::shared_ptr<Schema> make_sink_agg_schema(uint32_t op, const Schema* col_sc, std::string name) {
+    auto out = std::make_shared<Schema>();
+    out->name = std::move(name);
+    switch (op) {
+    case MA_AGG_COUNT_ALL:
+    case MA_AGG_COUNT_VALID:
+        out->format = "l";
+        out->layout = {LayoutKind::Fixed, 8};
+        out->flags = 0;
+        return out;
+    case MA_AGG_SUM: {
+        out->flags = 0;
+        if (col_sc->format == "f") {
+            out->format = "f";
+            out->layout = {LayoutKind::Fixed, 4};
+        } else if (col_sc->format == "g") {
+            out->format = "g";
+            out->layout = {LayoutKind::Fixed, 8};
+        } else if (col_sc->layout.kind == LayoutKind::Fixed && col_sc->format.size() == 1 &&
+                   std::string_view("CSIL").find(col_sc->format[0]) != std::string_view::npos) {
+            out->format = "L";
+            out->layout = {LayoutKind::Fixed, 8};
+        } else {
+            out->format = "l";
+            out->layout = {LayoutKind::Fixed, 8};
+        }
+        return out;
+    }
+    case MA_AGG_MIN:
+    case MA_AGG_MAX:
+    case MA_AGG_FIRST:
+    case MA_AGG_LAST: {
+        auto copy = std::make_shared<Schema>(*col_sc);
+        copy->name = out->name;
+        copy->metadata.reset();
+        copy->flags |= ARROW_FLAG_NULLABLE;
+        return copy;
+    }
+    default:
+        out->format = "g";
+        out->layout = {LayoutKind::Fixed, 8};
+        out->flags = ARROW_FLAG_NULLABLE;
+        return out;
+    }
+}
+
+ma_group_aggregate_options validate_group_agg_options(const ma_group_aggregate_options* options) {
+    const auto& opts = checked_options(options, MA_ARROW_ABI_VERSION, MA_GROUP_DROP_NULL_KEYS);
+    if (opts.order > MA_FACTORIZE_SORTED)
+        throw Error(MA_ENOTSUP, "unknown group aggregate order");
+    if (opts.overflow_mode > MA_OVERFLOW_WRAP)
+        throw Error(MA_ENOTSUP, "unknown group aggregate overflow mode");
+    if (opts.float_equivalence > MA_FLOAT_EQUIVALENCE_NUMERIC)
+        throw Error(MA_ENOTSUP, "unknown float equivalence mode");
+    if ((opts.flags & ~MA_GROUP_DROP_NULL_KEYS) != 0u)
+        throw Error(MA_ENOTSUP, "unknown group aggregate flags");
+    return opts;
+}
+
+std::vector<ma_agg_spec> validate_expr_aggs(const std::vector<NodePlan>& plans,
+                                            const ma_agg_spec* aggs, const char* const* agg_names,
+                                            int64_t num_aggs, std::set<std::string>& seen_names) {
+    if (num_aggs < 0) throw Error(MA_EINVAL, "negative aggregate count");
+    if (num_aggs > 0 && (!aggs || !agg_names))
+        throw Error(MA_EINVAL, "missing aggregate specs or names");
+    const auto nnodes = static_cast<int64_t>(plans.size());
+    std::vector<ma_agg_spec> out;
+    out.reserve(static_cast<size_t>(num_aggs));
+    for (int64_t i = 0; i < num_aggs; ++i) {
+        if (!agg_names[i]) throw Error(MA_EINVAL, "aggregate output name is null");
+        if (!seen_names.insert(agg_names[i]).second)
+            throw Error(MA_EINVAL, "duplicate output column name");
+        const auto& sp = checked_options(&aggs[i], MA_ARROW_ABI_VERSION);
+        if (sp.op > MA_AGG_LAST) throw Error(MA_ENOTSUP, "unknown aggregation operator");
+        if (sp.op == MA_AGG_COUNT_ALL) {
+            if (sp.column != -1 || sp.aux_column != -1)
+                throw Error(MA_EINVAL, "COUNT_ALL cannot reference expression nodes");
+            out.push_back(sp);
+            continue;
+        }
+        if (is_binary_agg_op(sp.op)) {
+            if (sp.column < 0 || sp.column >= nnodes || sp.aux_column < 0 || sp.aux_column >= nnodes)
+                throw Error(MA_EINVAL, "binary aggregate node index is out of range");
+            const auto& p0 = plans[static_cast<size_t>(sp.column)];
+            const auto& p1 = plans[static_cast<size_t>(sp.aux_column)];
+            if (p0.ptype == UINT32_MAX || !is_numeric(p0.ptype) ||
+                p1.ptype == UINT32_MAX || !is_numeric(p1.ptype))
+                throw Error(MA_ENOTSUP, "binary statistical aggregation requires numeric expressions");
+            out.push_back(sp);
+            continue;
+        }
+        if (sp.column < 0 || sp.column >= nnodes || sp.aux_column != -1)
+            throw Error(MA_EINVAL, "invalid unary aggregate node index");
+        const auto& pc = plans[static_cast<size_t>(sp.column)];
+        if (extension(*pc.schema))
+            throw Error(MA_ENOTSUP, "aggregation does not support extension types");
+        if (sp.op == MA_AGG_SUM || sp.op == MA_AGG_MEAN) {
+            if (pc.ptype == UINT32_MAX)
+                throw Error(MA_ENOTSUP, "SUM/MEAN require numeric or Boolean expressions");
+        } else if (sp.op == MA_AGG_MIN || sp.op == MA_AGG_MAX) {
+            const Schema& target = pc.schema->dictionary ? *pc.schema->dictionary : *pc.schema;
+            (void)spec_of(target);
+        } else if (sp.op == MA_AGG_VAR_SAMP || sp.op == MA_AGG_STD_SAMP || sp.op == MA_AGG_MEDIAN) {
+            if (pc.ptype == UINT32_MAX || !is_numeric(pc.ptype))
+                throw Error(MA_ENOTSUP, "statistical aggregation requires a numeric expression");
+        }
+        out.push_back(sp);
+    }
+    return out;
+}
+
+// Compute whether an expression node is guaranteed to evaluate to NULL without
+// raising any error when EVERY MA_EXPR_COLUMN returns NULL (used for EMIT_NULL
+// optimization in ma_expr_filter_project_scatter).
+struct NullEvalInfo {
+    bool guaranteed_null = false;
+    bool may_error = false;
+};
+
+std::vector<NullEvalInfo> analyze_all_null_row(const std::vector<NodePlan>& plans) {
+    std::vector<NullEvalInfo> info(plans.size());
+    for (size_t i = 0; i < plans.size(); ++i) {
+        const auto& pl = plans[i];
+        const auto& sp = pl.spec;
+        switch (sp.op) {
+        case MA_EXPR_COLUMN:
+            info[i] = {true, false};
+            break;
+        case MA_EXPR_SCALAR_INT64:
+        case MA_EXPR_SCALAR_FLOAT64:
+        case MA_EXPR_SCALAR_BOOL:
+            info[i] = {false, false};
+            break;
+        case MA_EXPR_IS_NULL:
+        case MA_EXPR_IS_VALID:
+            info[i] = {false, info[static_cast<size_t>(sp.lhs)].may_error};
+            break;
+        case MA_EXPR_COALESCE: {
+            const auto& l = info[static_cast<size_t>(sp.lhs)];
+            const auto& r = info[static_cast<size_t>(sp.rhs)];
+            info[i] = {l.guaranteed_null && r.guaranteed_null && !l.may_error && !r.may_error,
+                       l.may_error || (l.guaranteed_null && r.may_error)};
+            break;
+        }
+        case MA_EXPR_IF_ELSE: {
+            const auto& c = info[static_cast<size_t>(sp.lhs)];
+            const auto& t = info[static_cast<size_t>(sp.rhs)];
+            const auto& e = info[static_cast<size_t>(sp.scalar_bits)];
+            if (c.guaranteed_null && !c.may_error) info[i] = {true, false};
+            else info[i] = {false, c.may_error || t.may_error || e.may_error};
+            break;
+        }
+        case MA_EXPR_AND:
+        case MA_EXPR_OR: {
+            const auto& l = info[static_cast<size_t>(sp.lhs)];
+            const auto& r = info[static_cast<size_t>(sp.rhs)];
+            info[i] = {l.guaranteed_null && r.guaranteed_null && !l.may_error && !r.may_error,
+                       l.may_error || r.may_error};
+            break;
+        }
+        case MA_EXPR_NEG:
+        case MA_EXPR_NOT:
+        case MA_EXPR_CAST_INT64:
+        case MA_EXPR_CAST_FLOAT64:
+        case MA_EXPR_CAST_BOOL:
+        case MA_EXPR_CAST_INT32:
+        case MA_EXPR_CAST_FLOAT32: {
+            const auto& c = info[static_cast<size_t>(sp.lhs)];
+            const bool err = c.may_error || (!c.guaranteed_null && pl.inst_can_error);
+            info[i] = {c.guaranteed_null && !err, err};
+            break;
+        }
+        default: {
+            const auto& l = info[static_cast<size_t>(sp.lhs)];
+            const auto& r = info[static_cast<size_t>(sp.rhs)];
+            const bool err = l.may_error || r.may_error ||
+                             (!l.guaranteed_null && !r.guaranteed_null && pl.inst_can_error);
+            info[i] = {(l.guaranteed_null || r.guaranteed_null) && !err, err};
+            break;
+        }
+        }
+    }
+    return info;
+}
+
+struct SplitPhaseCompiled {
+    std::vector<gpu::SinkInputSpec> inputs;
+    std::vector<gpu::ProjectInstSpec> insts;
+    uint32_t pred_num_insts = 0;
+    uint32_t key_num_insts = 0;
+    uint32_t pred_reg = 0;
+    uint32_t key_reg = 0;
+    std::vector<uint32_t> agg_regs;
+    uint32_t peak_reg = 0;
+    bool pred_can_error = false;
+    bool body_can_error = false;
+    bool body_self_contained = false;
+    bool uses_dim_payload = false;
+};
+
+// Strictly split-phase DAG scheduler: Phase A [0, pred_num_insts) contains ONLY
+// predicate nodes; Phase B [pred_num_insts, total) contains body nodes (with
+// optional key subgraph emitted first so HLL sketch stops at key_num_insts).
+// sethi_ullman_order is ONLY ever run strictly within Phase A or within Phase B,
+// never across the split boundary, so Phase B ops are NEVER hoisted ahead of
+// pred_num_insts.
+std::optional<SplitPhaseCompiled> try_compile_split_phase_mode(
+    const std::vector<const ChunkedView*>& col_ptrs, size_t fact_col_count,
+    const std::vector<NodePlan>& plans, std::optional<size_t> pred_node,
+    std::optional<size_t> key_node, const std::vector<std::optional<size_t>>& agg_nodes,
+    bool share_readonly_regs, uint32_t max_allowed_regs) {
+    const size_t N = plans.size();
+    const std::vector<int32_t> no_mat(N, -1);
+
+    std::vector<size_t> pred_sub;
+    std::vector<uint8_t> in_pred(N, 0);
+    bool pred_err = false;
+    if (pred_node) {
+        pred_sub = collect_subgraph(plans, no_mat, {{*pred_node, 0, nullptr, true}});
+        for (size_t idx : pred_sub) {
+            in_pred[idx] = 1;
+            if (plans[idx].inst_can_error) pred_err = true;
+        }
+    }
+
+    std::vector<TargetRequest> body_targets;
+    if (key_node) body_targets.push_back({*key_node, 0, nullptr, true});
+    for (const auto& an : agg_nodes) {
+        if (an) body_targets.push_back({*an, 0, nullptr, true});
+    }
+
+    std::vector<size_t> body_sub;
+    bool body_err = false;
+    if (!body_targets.empty()) {
+        body_sub = collect_subgraph(plans, no_mat, body_targets);
+        for (size_t idx : body_sub) {
+            if (plans[idx].inst_can_error) body_err = true;
+        }
+    }
+
+    // Only share read-only error-free column/scalar nodes across Phase A -> B.
+    std::vector<uint8_t> shared(N, 0);
+    bool any_shared = false;
+    if (share_readonly_regs && pred_node) {
+        for (size_t idx : body_sub) {
+            if (!in_pred[idx]) continue;
+            const uint32_t op = plans[idx].spec.op;
+            if (op == MA_EXPR_COLUMN || is_scalar_op(op)) {
+                shared[idx] = 1;
+                any_shared = true;
+            }
+        }
+    }
+
+    // Order Phase A strictly within pred_sub.
+    std::vector<size_t> pred_order = pred_sub;
+    if (pred_node && !pred_err && pred_sub.size() > 3) {
+        pred_order = sethi_ullman_order(plans, no_mat, {{*pred_node, 0, nullptr, true}}, pred_sub);
+    }
+
+    // Order Phase B strictly within body_sub \ shared, emitting key_sub before agg-only nodes.
+    std::vector<size_t> key_order;
+    std::vector<uint8_t> emitted_b(N, 0);
+    for (size_t i = 0; i < N; ++i) {
+        if (shared[i]) emitted_b[i] = 1;
+    }
+    auto filter_unemitted = [&](const std::vector<size_t>& ord) {
+        std::vector<size_t> out;
+        out.reserve(ord.size());
+        for (size_t idx : ord) {
+            if (!emitted_b[idx]) {
+                emitted_b[idx] = 1;
+                out.push_back(idx);
+            }
+        }
+        return out;
+    };
+    if (key_node) {
+        auto ksub = collect_subgraph(plans, no_mat, {{*key_node, 0, nullptr, true}});
+        if (!body_err && ksub.size() > 3) {
+            ksub = sethi_ullman_order(plans, no_mat, {{*key_node, 0, nullptr, true}}, ksub);
+        }
+        key_order = filter_unemitted(ksub);
+    }
+    std::vector<size_t> agg_order;
+    if (!agg_nodes.empty()) {
+        std::vector<TargetRequest> at;
+        for (const auto& an : agg_nodes) {
+            if (an) at.push_back({*an, 0, nullptr, true});
+        }
+        if (!at.empty()) {
+            auto asub = collect_subgraph(plans, no_mat, at);
+            if (!body_err && asub.size() > 3) {
+                asub = sethi_ullman_order(plans, no_mat, at, asub);
+            }
+            agg_order = filter_unemitted(asub);
+        }
+    }
+
+    const size_t total_insts = pred_order.size() + key_order.size() + agg_order.size();
+    if (total_insts > MA_PROJECT_MAX_INSTS) return std::nullopt;
+
+    SplitPhaseCompiled res;
+    res.pred_can_error = pred_err;
+    res.body_can_error = body_err;
+    res.body_self_contained = !any_shared;
+    res.agg_regs.assign(agg_nodes.size(), 0u);
+    res.insts.reserve(total_insts);
+
+    auto find_or_add_input = [&](size_t col_idx, uint32_t pt) -> std::optional<uint32_t> {
+        const bool is_dim = col_idx >= fact_col_count;
+        const ChunkedView* ptr = col_ptrs[col_idx];
+        for (size_t i = 0; i < res.inputs.size(); ++i) {
+            if (res.inputs[i].column == ptr && res.inputs[i].ptype == pt && res.inputs[i].is_dim == is_dim)
+                return static_cast<uint32_t>(i);
+        }
+        if (res.inputs.size() >= MA_PROJECT_MAX_INPUTS) return std::nullopt;
+        if (is_dim) res.uses_dim_payload = true;
+        res.inputs.push_back({ptr, pt, is_dim});
+        return static_cast<uint32_t>(res.inputs.size() - 1);
+    };
+
+    const uint32_t reg_limit_mask = (max_allowed_regs >= 32u) ? ~0u : ((1u << max_allowed_regs) - 1u);
+    uint32_t free_mask = reg_limit_mask;
+    std::vector<uint32_t> reg_of(N, UINT32_MAX);
+    uint32_t peak_reg = 0;
+
+    auto emit_inst = [&](size_t idx, std::vector<uint32_t>& uses, const std::vector<uint8_t>& pinned) -> bool {
+        const auto& pl = plans[idx];
+        const auto& sp = pl.spec;
+        uint32_t op = sp.op;
+        uint32_t r0 = 0, r1 = 0, r2 = 0;
+        const uint32_t out_t = pl.ptype == UINT32_MAX ? MA_PTYPE_VALIDITY_ONLY : pl.ptype;
+        uint32_t t0 = 0, t1 = 0, t2 = 0;
+        uint64_t imm = 0;
+        if (sp.op == MA_EXPR_COLUMN) {
+            op = MA_POP_COLUMN;
+            const auto ii = find_or_add_input(static_cast<size_t>(sp.lhs), out_t);
+            if (!ii) return false;
+            imm = *ii;
+        } else if (is_scalar_op(sp.op)) {
+            imm = sp.scalar_bits;
+        } else {
+            int64_t kids[3];
+            size_t kc = 0;
+            node_children(sp, kids, kc);
+            if (kc >= 1) {
+                const auto k0 = static_cast<size_t>(kids[0]);
+                r0 = reg_of[k0];
+                t0 = plans[k0].ptype == UINT32_MAX ? MA_PTYPE_VALIDITY_ONLY : plans[k0].ptype;
+            }
+            if (kc >= 2) {
+                const auto k1 = static_cast<size_t>(kids[1]);
+                r1 = reg_of[k1];
+                t1 = plans[k1].ptype == UINT32_MAX ? MA_PTYPE_VALIDITY_ONLY : plans[k1].ptype;
+            }
+            if (kc >= 3) {
+                const auto k2 = static_cast<size_t>(kids[2]);
+                r2 = reg_of[k2];
+                t2 = plans[k2].ptype == UINT32_MAX ? MA_PTYPE_VALIDITY_ONLY : plans[k2].ptype;
+            } else if (sp.op >= MA_EXPR_EQ && sp.op <= MA_EXPR_GE) {
+                t2 = cmp_domain_type(t0, t1);
+            }
+            for (size_t k = 0; k < kc; ++k) {
+                const auto ku = static_cast<size_t>(kids[k]);
+                if (--uses[ku] == 0 && !pinned[ku]) {
+                    free_mask |= (1u << reg_of[ku]);
+                }
+            }
+        }
+        if (!free_mask) return false;
+        const uint32_t dst = static_cast<uint32_t>(std::countr_zero(free_mask));
+        free_mask &= ~(1u << dst);
+        reg_of[idx] = dst;
+        if (dst > peak_reg) peak_reg = dst;
+        if (uses[idx] == 0 && !pinned[idx]) free_mask |= (1u << dst);
+        const uint32_t op_regs = (op & 0xffu) | ((dst & 0x3fu) << 8) | ((r0 & 0x3fu) << 14) |
+                                 ((r1 & 0x3fu) << 20) | ((r2 & 0x3fu) << 26);
+        const uint32_t types = (out_t & 0xffu) | ((t0 & 0xffu) << 8) | ((t1 & 0xffu) << 16) | ((t2 & 0xffu) << 24);
+        res.insts.push_back({imm, op_regs, types});
+        return true;
+    };
+
+    // Phase A register allocation (pin pred_node and any shared read-only nodes).
+    if (pred_node) {
+        std::vector<uint32_t> p_uses(N, 0);
+        for (size_t idx : pred_order) {
+            if (plans[idx].spec.op == MA_EXPR_COLUMN) continue;
+            int64_t kids[3];
+            size_t kc = 0;
+            node_children(plans[idx].spec, kids, kc);
+            for (size_t k = 0; k < kc; ++k) ++p_uses[static_cast<size_t>(kids[k])];
+        }
+        std::vector<uint8_t> p_pin(N, 0);
+        p_pin[*pred_node] = 1;
+        for (size_t i = 0; i < N; ++i) {
+            if (shared[i]) p_pin[i] = 1;
+        }
+        for (size_t idx : pred_order) {
+            if (!emit_inst(idx, p_uses, p_pin)) return std::nullopt;
+        }
+        res.pred_reg = reg_of[*pred_node];
+        res.pred_num_insts = static_cast<uint32_t>(res.insts.size());
+
+        // Release pred_reg (unless it is itself shared into Phase B).
+        free_mask = reg_limit_mask;
+        for (size_t i = 0; i < N; ++i) {
+            if (shared[i]) {
+                free_mask &= ~(1u << reg_of[i]);
+            } else {
+                reg_of[i] = UINT32_MAX;
+            }
+        }
+    }
+
+    // Phase B register allocation (key_order then agg_order).
+    std::vector<uint32_t> b_uses(N, 0);
+    auto add_uses = [&](const std::vector<size_t>& ord) {
+        for (size_t idx : ord) {
+            if (plans[idx].spec.op == MA_EXPR_COLUMN) continue;
+            int64_t kids[3];
+            size_t kc = 0;
+            node_children(plans[idx].spec, kids, kc);
+            for (size_t k = 0; k < kc; ++k) ++b_uses[static_cast<size_t>(kids[k])];
+        }
+    };
+    add_uses(key_order);
+    add_uses(agg_order);
+    std::vector<uint8_t> b_pin(N, 0);
+    if (key_node) b_pin[*key_node] = 1;
+    for (const auto& an : agg_nodes) {
+        if (an) b_pin[*an] = 1;
+    }
+
+    for (size_t idx : key_order) {
+        if (!emit_inst(idx, b_uses, b_pin)) return std::nullopt;
+    }
+    res.key_num_insts = static_cast<uint32_t>(res.insts.size());
+    if (key_node) res.key_reg = reg_of[*key_node];
+
+    for (size_t idx : agg_order) {
+        if (!emit_inst(idx, b_uses, b_pin)) return std::nullopt;
+    }
+    for (size_t a = 0; a < agg_nodes.size(); ++a) {
+        if (agg_nodes[a]) res.agg_regs[a] = reg_of[*agg_nodes[a]];
+    }
+    res.peak_reg = peak_reg;
+    return res;
+}
+
+std::optional<SplitPhaseCompiled> try_compile_split_phase(
+    const std::vector<const ChunkedView*>& col_ptrs, size_t fact_col_count,
+    const std::vector<NodePlan>& plans, std::optional<size_t> pred_node,
+    std::optional<size_t> key_node, const std::vector<std::optional<size_t>>& agg_nodes,
+    bool prefer_self_contained = false) {
+    if (!prefer_self_contained && pred_node) {
+        // Share read-only CSE column registers across Phase A -> B when peak_reg < 8 (<= 8 regs).
+        if (auto shared = try_compile_split_phase_mode(col_ptrs, fact_col_count, plans, pred_node,
+                                                       key_node, agg_nodes, true, 8u)) {
+            return shared;
+        }
+    }
+    if (auto reload = try_compile_split_phase_mode(col_ptrs, fact_col_count, plans, pred_node,
+                                                   key_node, agg_nodes, false, MA_PROJECT_MAX_REGS)) {
+        return reload;
+    }
+    if (pred_node) {
+        // Last chance if reloading exceeded 64 insts: try sharing up to 16 regs.
+        return try_compile_split_phase_mode(col_ptrs, fact_col_count, plans, pred_node,
+                                            key_node, agg_nodes, true, MA_PROJECT_MAX_REGS);
+    }
+    return std::nullopt;
+}
+
+bool classify_sink_agg(const ma_agg_spec& sp, uint32_t in_ptype, uint64_t rows, bool is_global,
+                       bool wrap_sum, uint32_t& out_sink_op, uint8_t& out_wrap64) noexcept {
+    out_wrap64 = 0;
+    switch (sp.op) {
+    case MA_AGG_COUNT_ALL:
+        out_sink_op = MA_SINK_AGG_COUNT_ALL;
+        return true;
+    case MA_AGG_COUNT_VALID:
+        if (in_ptype == UINT32_MAX) return false;
+        out_sink_op = MA_SINK_AGG_COUNT_VALID;
+        return true;
+    case MA_AGG_SUM:
+        // Explicitly exclude SUM(f32/f64) to preserve ADR 0006 64-row positional tree.
+        if (is_signed_int(in_ptype) || in_ptype == MA_PTYPE_BOOL) {
+            out_sink_op = MA_SINK_AGG_SUM_SIGNED;
+            out_wrap64 = (!is_global && wrap_sum) ? 1u : 0u;
+            return true;
+        }
+        if (is_unsigned_int(in_ptype)) {
+            out_sink_op = MA_SINK_AGG_SUM_UNSIGNED;
+            out_wrap64 = (!is_global && wrap_sum) ? 1u : 0u;
+            return true;
+        }
+        return false;
+    case MA_AGG_MEAN:
+        if (!is_global) return false;
+        // Exact integer MEAN matching FastAggKind::MeanExactInt bit-for-bit (sum <= 2^53).
+        if (in_ptype == MA_PTYPE_BOOL || in_ptype == MA_PTYPE_I8 || in_ptype == MA_PTYPE_I16 ||
+            (in_ptype == MA_PTYPE_I32 && rows <= (1ULL << 21))) {
+            out_sink_op = MA_SINK_AGG_MEAN_SIGNED;
+            return true;
+        }
+        if (in_ptype == MA_PTYPE_U8 || in_ptype == MA_PTYPE_U16 ||
+            (in_ptype == MA_PTYPE_U32 && rows <= (1ULL << 21))) {
+            out_sink_op = MA_SINK_AGG_MEAN_UNSIGNED;
+            return true;
+        }
+        return false;
+    case MA_AGG_MIN:
+        if (in_ptype == UINT32_MAX) return false;
+        out_sink_op = MA_SINK_AGG_MIN;
+        return true;
+    case MA_AGG_MAX:
+        if (in_ptype == UINT32_MAX) return false;
+        out_sink_op = MA_SINK_AGG_MAX;
+        return true;
+    case MA_AGG_FIRST:
+        if (!is_global || in_ptype == UINT32_MAX) return false;
+        out_sink_op = MA_SINK_AGG_FIRST;
+        return true;
+    case MA_AGG_LAST:
+        if (!is_global || in_ptype == UINT32_MAX) return false;
+        out_sink_op = MA_SINK_AGG_LAST;
+        return true;
+    default:
+        return false;
+    }
+}
+
+TablePtr assemble_agg_sink_table(ma_context* context, const std::shared_ptr<const Schema>& root_meta_src,
+                                 gpu::AggSinkResult&& res) {
+    auto root = std::make_shared<Schema>();
+    root->format = "+s";
+    root->layout.kind = LayoutKind::Struct;
+    if (root_meta_src) root->metadata = root_meta_src->metadata;
+    std::vector<ChunkedPtr> cols;
+    cols.reserve((res.key_col ? 1 : 0) + res.agg_cols.size());
+    auto wrap_col = [&](ColumnPtr&& c) {
+        auto arr = column_data(c.get(), context);
+        std::vector<std::shared_ptr<const ArrayData>> ch;
+        if (arr->length > 0) ch.push_back(arr);
+        auto ck = make_chunked(context, arr->schema, std::move(ch));
+        root->children.push_back(arr->schema);
+        cols.push_back(std::move(ck));
+    };
+    if (res.key_col) wrap_col(std::move(res.key_col));
+    for (auto& ac : res.agg_cols) wrap_col(std::move(ac));
+    return make_table(context, std::move(root), std::move(cols), static_cast<int64_t>(res.num_rows), {});
+}
+
+bool is_star_join_key_ptype(uint32_t pt) noexcept {
+    return pt == MA_PTYPE_I32 || pt == MA_PTYPE_I64 || pt == MA_PTYPE_U32 || pt == MA_PTYPE_U64;
+}
+
+bool is_star_region_ptype(uint32_t pt) noexcept {
+    return pt == MA_PTYPE_BOOL || is_int(pt);
+}
+
+ma_table* run_unfused_filter_project(ma_context* context, const ma_table* table,
+                                     const ma_expr_node* nodes, int64_t num_nodes,
+                                     int64_t predicate_node, uint32_t null_selection,
+                                     const int64_t* output_nodes, const char* const* output_names,
+                                     int64_t num_outputs, const ma_project_options* options,
+                                     ma_execution exec) {
+    TableHandleGuard filtered;
+    check_sub_status(context, ma_table_filter_expr(context, table, nodes, num_nodes, predicate_node,
+                                                   null_selection, options, exec, &filtered.ptr));
+    TableHandleGuard projected;
+    check_sub_status(context, ma_table_project(context, filtered.ptr, nodes, num_nodes, output_nodes,
+                                               output_names, num_outputs, options, exec, &projected.ptr));
+    return projected.release();
+}
+
+ma_table* run_unfused_filter_aggregate(ma_context* context, const ma_table* table,
+                                       const ma_expr_node* nodes, int64_t num_nodes,
+                                       int64_t predicate_node,
+                                       const int64_t* key_nodes, const char* const* key_names, int64_t num_keys,
+                                       const std::vector<ma_agg_spec>& checked_aggs,
+                                       const char* const* agg_names, int64_t num_aggs,
+                                       const ma_project_options* expr_options,
+                                       const ma_group_aggregate_options* agg_options,
+                                       ma_execution exec) {
+    TableHandleGuard filtered;
+    const ma_table* stage_tbl = table;
+    if (predicate_node >= 0) {
+        check_sub_status(context, ma_table_filter_expr(context, table, nodes, num_nodes, predicate_node,
+                                                       MA_NULL_SELECTION_DROP, expr_options, exec, &filtered.ptr));
+        stage_tbl = filtered.ptr;
+    }
+
+    // Build minimal projected table: one column per key (distinct index for
+    // ma_table_group_aggregate) followed by deduplicated unique agg value nodes.
+    std::vector<int64_t> proj_nodes;
+    std::vector<std::string> proj_name_strs;
+    std::vector<int64_t> key_col_indices;
+    key_col_indices.reserve(static_cast<size_t>(num_keys));
+    for (int64_t k = 0; k < num_keys; ++k) {
+        key_col_indices.push_back(static_cast<int64_t>(proj_nodes.size()));
+        proj_nodes.push_back(key_nodes[k]);
+        proj_name_strs.emplace_back(key_names[k]);
+    }
+    auto find_or_add_val = [&](int64_t nidx) -> int64_t {
+        for (size_t i = static_cast<size_t>(num_keys); i < proj_nodes.size(); ++i) {
+            if (proj_nodes[i] == nidx) return static_cast<int64_t>(i);
+        }
+        const auto cid = static_cast<int64_t>(proj_nodes.size());
+        proj_nodes.push_back(nidx);
+        // Generate a name guaranteed not to collide with key_names.
+        std::string nm = "__ma_s3_v" + std::to_string(cid);
+        while (std::find(proj_name_strs.begin(), proj_name_strs.end(), nm) != proj_name_strs.end()) {
+            nm.push_back('_');
+        }
+        proj_name_strs.push_back(std::move(nm));
+        return cid;
+    };
+    std::vector<ma_agg_spec> mapped_aggs = checked_aggs;
+    for (auto& sp : mapped_aggs) {
+        if (sp.column >= 0) sp.column = find_or_add_val(sp.column);
+        if (sp.aux_column >= 0) sp.aux_column = find_or_add_val(sp.aux_column);
+    }
+    std::vector<const char*> proj_names;
+    proj_names.reserve(proj_name_strs.size());
+    for (const auto& s : proj_name_strs) proj_names.push_back(s.c_str());
+
+    TableHandleGuard projected;
+    check_sub_status(context, ma_table_project(context, stage_tbl, nodes, num_nodes,
+                                               proj_nodes.empty() ? nullptr : proj_nodes.data(),
+                                               proj_names.empty() ? nullptr : proj_names.data(),
+                                               static_cast<int64_t>(proj_nodes.size()),
+                                               expr_options, exec, &projected.ptr));
+
+    TableHandleGuard result;
+    check_sub_status(context, ma_table_group_aggregate(
+        context, projected.ptr,
+        key_col_indices.empty() ? nullptr : key_col_indices.data(), num_keys,
+        mapped_aggs.empty() ? nullptr : mapped_aggs.data(),
+        agg_names, num_aggs, agg_options, exec, &result.ptr));
+    return result.release();
+}
+
+ma_table* run_unfused_star_expr_aggregate(
+    ma_context* context, const ma_table* fact, const ma_table* dim,
+    const TableView& fact_view, const TableView& dim_view,
+    int64_t fact_key_column, int64_t dim_key_column,
+    int64_t dim_region_column, const char* region_name,
+    const ma_expr_node* nodes, int64_t num_nodes,
+    int64_t predicate_node, const std::vector<NodePlan>& combined_plans,
+    const std::vector<ma_agg_spec>& checked_aggs, const char* const* agg_names, int64_t num_aggs,
+    const ma_join_options& jopts, const ma_project_options& eopts, const ma_group_aggregate_options& aopts,
+    ma_execution exec) {
+    const auto F = static_cast<int64_t>(fact_view.columns.size());
+    const auto D = static_cast<int64_t>(dim_view.columns.size());
+
+    // Step 1: Optional fact-side filter (remap predicate subgraph using fact cols only).
+    TableHandleGuard filtered_fact;
+    const ma_table* cur_fact = fact;
+    if (predicate_node >= 0) {
+        std::vector<ma_expr_node> pred_nodes(nodes, nodes + num_nodes);
+        // Unneeded nodes referencing dim columns would fail fact-only validate_dag;
+        // replace unreferenced dim column nodes with dummy scalar 0.
+        std::vector<uint8_t> in_pred(static_cast<size_t>(num_nodes), 0);
+        in_pred[static_cast<size_t>(predicate_node)] = 1;
+        for (int64_t i = num_nodes - 1; i >= 0; --i) {
+            if (!in_pred[static_cast<size_t>(i)]) continue;
+            const auto& sp = nodes[i];
+            if (sp.op == MA_EXPR_COLUMN) continue;
+            if (sp.lhs >= 0) in_pred[static_cast<size_t>(sp.lhs)] = 1;
+            if (sp.rhs >= 0) in_pred[static_cast<size_t>(sp.rhs)] = 1;
+            if (sp.op == MA_EXPR_IF_ELSE) in_pred[static_cast<size_t>(sp.scalar_bits)] = 1;
+        }
+        for (int64_t i = 0; i < num_nodes; ++i) {
+            if (!in_pred[static_cast<size_t>(i)]) {
+                pred_nodes[static_cast<size_t>(i)] = ma_expr_node{
+                    sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_SCALAR_INT64, 0, -1, -1, 0, {0, 0}};
+            }
+        }
+        check_sub_status(context, ma_table_filter_expr(context, fact, pred_nodes.data(), num_nodes,
+                                                       predicate_node, MA_NULL_SELECTION_DROP,
+                                                       &eopts, exec, &filtered_fact.ptr));
+        cur_fact = filtered_fact.ptr;
+    }
+
+    // Step 2: Join indexers (validates dim uniqueness even when cur_fact is empty).
+    ma_join_indexers_result jres{};
+    check_sub_status(context, ma_table_join_indexers(context, cur_fact, dim,
+                                                     &fact_key_column, &dim_key_column, 1,
+                                                     &jopts, exec, &jres));
+    ColumnHandleGuard left_idx_guard;
+    left_idx_guard.ptr = jres.left_indices;
+    ColumnHandleGuard right_idx_guard;
+    right_idx_guard.ptr = jres.right_indices;
+
+    const auto cur_fact_view = table_data(cur_fact, context);
+
+    // Build combined minimal table: col 0 = joined dim_region (renamed to region_name),
+    // followed by each fact/dim column referenced by aggregate nodes.
+    std::vector<int64_t> col_remap(static_cast<size_t>(F + D), -1);
+    std::vector<ChunkedPtr> joined_cols;
+    auto joined_root = std::make_shared<Schema>();
+    joined_root->format = "+s";
+    joined_root->layout.kind = LayoutKind::Struct;
+    joined_root->metadata = fact_view.schema->metadata;
+
+    auto wrap_idx_chunked = [&](ma_column* idx_col) -> ChunkedPtr {
+        auto arr = column_data(idx_col, context);
+        std::vector<std::shared_ptr<const ArrayData>> ch;
+        if (arr->length > 0) ch.push_back(arr);
+        return make_chunked(context, arr->schema, std::move(ch));
+    };
+    ChunkedPtr left_idx_ck = jres.left_indices ? wrap_idx_chunked(jres.left_indices) : nullptr;
+    ChunkedPtr right_idx_ck = wrap_idx_chunked(jres.right_indices);
+
+    auto take_side = [&](const ChunkedView& src_col, ma_chunked_column* src_handle, bool is_right,
+                         const std::string& nm, bool force_nullable) -> ChunkedPtr {
+        ChunkedPtr taken_ptr;
+        if (!is_right && !left_idx_ck) {
+            taken_ptr = rename_chunked(context, src_col, src_handle, nm);
+        } else {
+            ChunkedHandleGuard taken_raw;
+            check_sub_status(context, ma_chunked_take(context, src_handle,
+                                                      is_right ? right_idx_ck.get() : left_idx_ck.get(),
+                                                      exec, &taken_raw.ptr));
+            taken_ptr = rename_chunked(context, chunked_data(taken_raw.ptr, context), taken_raw.ptr, nm);
+        }
+        if (force_nullable) {
+            const auto tv = chunked_data(taken_ptr.get(), context);
+            if (!nullable(*tv.schema)) {
+                auto sc = std::make_shared<Schema>(*tv.schema);
+                sc->flags |= ARROW_FLAG_NULLABLE;
+                std::vector<std::shared_ptr<const ArrayData>> ch = *tv.chunks;
+                for (auto& a : ch) {
+                    auto copy = std::make_shared<ArrayData>(*a);
+                    copy->schema = sc;
+                    a = std::move(copy);
+                }
+                taken_ptr = make_chunked(context, std::move(sc), std::move(ch));
+            }
+        }
+        return taken_ptr;
+    };
+
+    const bool is_left = (jopts.kind == MA_JOIN_LEFT);
+    {
+        auto rc = take_side(dim_view.columns[static_cast<size_t>(dim_region_column)],
+                            (*dim_view.handles)[static_cast<size_t>(dim_region_column)].get(),
+                            true, region_name, is_left);
+        joined_root->children.push_back(chunked_data(rc.get(), context).schema);
+        joined_cols.push_back(std::move(rc));
+        col_remap[static_cast<size_t>(F + dim_region_column)] = 0;
+    }
+
+    // Mark only aggregate-reachable nodes.
+    std::vector<uint8_t> in_agg(static_cast<size_t>(num_nodes), 0);
+    for (const auto& sp : checked_aggs) {
+        if (sp.column >= 0) in_agg[static_cast<size_t>(sp.column)] = 1;
+        if (sp.aux_column >= 0) in_agg[static_cast<size_t>(sp.aux_column)] = 1;
+    }
+    for (int64_t i = num_nodes - 1; i >= 0; --i) {
+        if (!in_agg[static_cast<size_t>(i)]) continue;
+        const auto& sp = combined_plans[static_cast<size_t>(i)].spec;
+        if (sp.op == MA_EXPR_COLUMN) continue;
+        if (sp.lhs >= 0) in_agg[static_cast<size_t>(sp.lhs)] = 1;
+        if (sp.rhs >= 0) in_agg[static_cast<size_t>(sp.rhs)] = 1;
+        if (sp.op == MA_EXPR_IF_ELSE) in_agg[static_cast<size_t>(sp.scalar_bits)] = 1;
+    }
+
+    std::vector<ma_expr_node> remapped_nodes(static_cast<size_t>(num_nodes));
+    for (int64_t i = 0; i < num_nodes; ++i) {
+        if (!in_agg[static_cast<size_t>(i)]) {
+            remapped_nodes[static_cast<size_t>(i)] = ma_expr_node{
+                sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_SCALAR_INT64, 0, -1, -1, 0, {0, 0}};
+            continue;
+        }
+        remapped_nodes[static_cast<size_t>(i)] = nodes[i];
+        if (nodes[i].op == MA_EXPR_COLUMN) {
+            const auto orig = static_cast<size_t>(nodes[i].lhs);
+            if (col_remap[orig] < 0) {
+                const auto cid = static_cast<int64_t>(joined_cols.size());
+                std::string nm = "__ma_star_c" + std::to_string(cid);
+                if (nm == region_name) nm.push_back('_');
+                ChunkedPtr col;
+                if (orig < static_cast<size_t>(F)) {
+                    col = take_side(cur_fact_view.columns[orig], (*cur_fact_view.handles)[orig].get(),
+                                    false, nm, false);
+                } else {
+                    const size_t di = orig - static_cast<size_t>(F);
+                    col = take_side(dim_view.columns[di], (*dim_view.handles)[di].get(),
+                                    true, nm, is_left);
+                }
+                joined_root->children.push_back(chunked_data(col.get(), context).schema);
+                joined_cols.push_back(std::move(col));
+                col_remap[orig] = cid;
+            }
+            remapped_nodes[static_cast<size_t>(i)].lhs = col_remap[orig];
+        }
+    }
+
+    // Add node referencing column 0 (region) for key_nodes[0].
+    const int64_t region_node_idx = static_cast<int64_t>(remapped_nodes.size());
+    remapped_nodes.push_back(ma_expr_node{
+        sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_COLUMN, 0, 0, -1, 0, {0, 0}});
+
+    auto joined_tbl = make_table(context, std::move(joined_root), std::move(joined_cols), jres.num_rows, {});
+    return run_unfused_filter_aggregate(context, joined_tbl.get(),
+                                        remapped_nodes.data(), static_cast<int64_t>(remapped_nodes.size()),
+                                        -1, &region_node_idx, &region_name, 1,
+                                        checked_aggs, agg_names, num_aggs, &eopts, &aopts, exec);
+}
+
+} // namespace
+
+extern "C" ma_status ma_table_filter_project(ma_context* context, const ma_table* table,
+                                             const ma_expr_node* nodes, int64_t num_nodes,
+                                             int64_t predicate_node, uint32_t null_selection,
+                                             const int64_t* output_nodes, const char* const* output_names,
+                                             int64_t num_outputs, const ma_project_options* options,
+                                             ma_execution execution, ma_table** out) {
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "filter_project output pointer is null");
+        check_execution(execution);
+        if (null_selection != MA_NULL_SELECTION_DROP && null_selection != MA_NULL_SELECTION_EMIT_NULL)
+            throw Error(MA_EINVAL, "invalid null selection behavior");
+        const auto source = table_data(table, context);
+        if (num_nodes <= 0 || !nodes || num_outputs < 0)
+            throw Error(MA_EINVAL, "invalid filter_project node or output count");
+        if (num_outputs > 0 && (!output_nodes || !output_names))
+            throw Error(MA_EINVAL, "missing filter_project output nodes or names");
+
+        const auto& opts = checked_options(options, MA_ARROW_ABI_VERSION);
+        if (opts.overflow_mode > MA_OVERFLOW_WRAP)
+            throw Error(MA_ENOTSUP, "unknown projection overflow mode");
+
+        auto plans = validate_dag(source, nodes, num_nodes, opts);
+        if (predicate_node < 0 || predicate_node >= num_nodes)
+            throw Error(MA_EINVAL, "filter_project predicate node index is out of range");
+        if (plans[static_cast<size_t>(predicate_node)].ptype != MA_PTYPE_BOOL)
+            throw Error(MA_EINVAL, "filter_project predicate expression must produce a Boolean result");
+
+        std::set<std::string> seen_names;
+        for (int64_t o = 0; o < num_outputs; ++o) {
+            if (!output_names[o]) throw Error(MA_EINVAL, "filter_project output column name is null");
+            if (!seen_names.insert(output_names[o]).second)
+                throw Error(MA_EINVAL, "duplicate filter_project output column name");
+            if (output_nodes[o] < 0 || output_nodes[o] >= num_nodes)
+                throw Error(MA_EINVAL, "filter_project output node index is out of range");
+            plans[static_cast<size_t>(output_nodes[o])].needed = true;
+        }
+        const auto pred_idx = static_cast<size_t>(predicate_node);
+        plans[pred_idx].needed = true;
+        propagate_needed(plans);
+
+        const auto rows = static_cast<uint64_t>(source.rows);
+        const bool nullable_root = every_root_nullable(source);
+
+        policy::Workload workload;
+        workload.kind = policy::OpKind::Project;
+        workload.rows = rows;
+        workload.complexity = count_needed_expr_complexity(plans, static_cast<uint64_t>(num_outputs) + 1u);
+        inspect_needed_expr_columns(source, plans, workload);
+        bool on_gpu = policy::resolve_execution(context, execution, workload);
+        if (execution == MA_EXECUTION_AUTO && has_f64_math(plans)) on_gpu = false;
+
+        if (on_gpu) {
+            try {
+                check_gpu_dag(context, source, rows, plans);
+
+                // Collect unique output targets (all primitive for single-stage scatter).
+                bool all_prim = true;
+                std::vector<TargetRequest> body_targets;
+                std::vector<int32_t> unique_slot(plans.size(), -1);
+                std::vector<size_t> out_to_slot(static_cast<size_t>(num_outputs), 0);
+                for (int64_t o = 0; o < num_outputs; ++o) {
+                    const auto nidx = static_cast<size_t>(output_nodes[o]);
+                    if (plans[nidx].ptype == UINT32_MAX) {
+                        all_prim = false;
+                        break;
+                    }
+                    if (unique_slot[nidx] < 0) {
+                        const auto slot = static_cast<uint32_t>(body_targets.size());
+                        unique_slot[nidx] = static_cast<int32_t>(slot);
+                        std::shared_ptr<Schema> osc;
+                        if (plans[nidx].spec.op == MA_EXPR_COLUMN) {
+                            osc = std::make_shared<Schema>(*plans[nidx].schema);
+                            osc->name = output_names[o];
+                        } else {
+                            osc = schema_for_ptype(plans[nidx].ptype, plans[nidx].can_be_null, output_names[o]);
+                        }
+                        body_targets.push_back({nidx, slot, std::move(osc), false});
+                    }
+                    out_to_slot[static_cast<size_t>(o)] = static_cast<size_t>(unique_slot[nidx]);
+                }
+
+                std::vector<int32_t> no_mat(plans.size(), -1);
+                std::optional<gpu::ProjectStageSpec> body_stage;
+                if (all_prim && !body_targets.empty() && body_targets.size() <= MA_PROJECT_MAX_OUTPUTS) {
+                    body_stage = try_build_stage(source, plans, no_mat, body_targets);
+                }
+
+                if (all_prim && (body_targets.empty() || body_stage.has_value())) {
+                    gpu::FilterProjectSinkPlan fp_plan;
+                    fp_plan.pred = compile_filter_plan(source, plans, pred_idx, opts.overflow_mode);
+                    fp_plan.has_pred = true;
+                    fp_plan.null_selection = null_selection;
+                    fp_plan.nullable_root = nullable_root;
+                    fp_plan.overflow_mode = opts.overflow_mode;
+                    if (body_stage) {
+                        fp_plan.body_can_error = body_stage->can_error;
+                        fp_plan.body_inputs.reserve(body_stage->inputs.size());
+                        for (const auto& bi : body_stage->inputs) {
+                            fp_plan.body_inputs.push_back({bi.column, bi.ptype, false});
+                        }
+                        fp_plan.body_insts = std::move(body_stage->insts);
+                        fp_plan.body_outputs = std::move(body_stage->outputs);
+                        if (null_selection == MA_NULL_SELECTION_EMIT_NULL && fp_plan.pred.can_be_null) {
+                            const auto null_info = analyze_all_null_row(plans);
+                            for (size_t k = 0; k < body_targets.size(); ++k) {
+                                const auto& ni = null_info[body_targets[k].node_idx];
+                                if (ni.guaranteed_null && !ni.may_error) {
+                                    fp_plan.strict_mask |= (1u << static_cast<uint32_t>(k));
+                                } else {
+                                    fp_plan.eval_nonstrict_on_null = true;
+                                }
+                            }
+                        }
+                    }
+
+                    GpuOperationScope gpu_scope(context, true);
+                    auto fres = gpu::expr_filter_project(context, rows, fp_plan);
+
+                    std::vector<std::unique_ptr<OneChunk>> one_chunks(fres.arrays.size());
+                    for (size_t s = 0; s < fres.arrays.size(); ++s) {
+                        one_chunks[s] = std::make_unique<OneChunk>(std::move(fres.arrays[s]));
+                    }
+                    auto root = std::make_shared<Schema>();
+                    root->format = "+s";
+                    root->layout.kind = LayoutKind::Struct;
+                    root->metadata = source.schema->metadata;
+                    std::vector<ChunkedPtr> out_cols;
+                    out_cols.reserve(static_cast<size_t>(num_outputs));
+                    for (int64_t o = 0; o < num_outputs; ++o) {
+                        const size_t s = out_to_slot[static_cast<size_t>(o)];
+                        auto col = rename_chunked(context, one_chunks[s]->view(), nullptr, output_names[o]);
+                        root->children.push_back(chunked_data(col.get(), context).schema);
+                        out_cols.push_back(std::move(col));
+                    }
+                    auto tbl = make_table(context, std::move(root), std::move(out_cols),
+                                          static_cast<int64_t>(fres.rows), {});
+                    gpu_scope.complete();
+                    *out = tbl.release();
+                    return;
+                }
+
+                // Multi-stage spilled body (or non-primitive passthrough): decline S3 fusion
+                // cleanly (never evaluate body pre-stages on filtered-out rows).
+                *out = run_unfused_filter_project(context, table, nodes, num_nodes, predicate_node,
+                                                  null_selection, output_nodes, output_names, num_outputs,
+                                                  options, execution);
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+
+        *out = run_unfused_filter_project(context, table, nodes, num_nodes, predicate_node,
+                                          null_selection, output_nodes, output_names, num_outputs,
+                                          options, MA_EXECUTION_CPU);
+    });
+}
+
+extern "C" ma_status ma_table_filter_aggregate(ma_context* context, const ma_table* table,
+                                               const ma_expr_node* nodes, int64_t num_nodes,
+                                               int64_t predicate_node,
+                                               const int64_t* key_nodes, const char* const* key_names,
+                                               int64_t num_keys,
+                                               const ma_agg_spec* aggs, const char* const* agg_names,
+                                               int64_t num_aggs,
+                                               const ma_project_options* expr_options,
+                                               const ma_group_aggregate_options* agg_options,
+                                               ma_execution execution, ma_table** out) {
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "filter_aggregate output pointer is null");
+        check_execution(execution);
+        const auto source = table_data(table, context);
+        if (num_nodes < 0 || num_keys < 0 || num_aggs < 0)
+            throw Error(MA_EINVAL, "negative filter_aggregate count");
+        if (num_nodes > 0 && !nodes)
+            throw Error(MA_EINVAL, "missing filter_aggregate expression nodes");
+        if (num_keys > 0 && (!key_nodes || !key_names))
+            throw Error(MA_EINVAL, "missing filter_aggregate keys or key names");
+
+        const auto& eopts = checked_options(expr_options, MA_ARROW_ABI_VERSION);
+        if (eopts.overflow_mode > MA_OVERFLOW_WRAP)
+            throw Error(MA_ENOTSUP, "unknown projection overflow mode");
+        const auto aopts = validate_group_agg_options(agg_options);
+
+        auto plans = validate_dag(source, nodes, num_nodes, eopts);
+        std::optional<size_t> pred_opt;
+        if (predicate_node != -1) {
+            if (predicate_node < 0 || predicate_node >= num_nodes)
+                throw Error(MA_EINVAL, "filter_aggregate predicate node index is out of range");
+            if (plans[static_cast<size_t>(predicate_node)].ptype != MA_PTYPE_BOOL)
+                throw Error(MA_EINVAL, "filter_aggregate predicate must produce a Boolean result");
+            pred_opt = static_cast<size_t>(predicate_node);
+            plans[*pred_opt].needed = true;
+        }
+
+        std::set<std::string> seen_names;
+        for (int64_t k = 0; k < num_keys; ++k) {
+            if (!key_names[k]) throw Error(MA_EINVAL, "filter_aggregate key name is null");
+            if (!seen_names.insert(key_names[k]).second)
+                throw Error(MA_EINVAL, "duplicate output column name");
+            if (key_nodes[k] < 0 || key_nodes[k] >= num_nodes)
+                throw Error(MA_EINVAL, "filter_aggregate key node index is out of range");
+            plans[static_cast<size_t>(key_nodes[k])].needed = true;
+        }
+        auto checked_aggs = validate_expr_aggs(plans, aggs, agg_names, num_aggs, seen_names);
+        for (const auto& sp : checked_aggs) {
+            if (sp.column >= 0) plans[static_cast<size_t>(sp.column)].needed = true;
+            if (sp.aux_column >= 0) plans[static_cast<size_t>(sp.aux_column)].needed = true;
+        }
+        propagate_needed(plans);
+
+        if (aopts.max_cardinality > 0) {
+            if (num_keys != 1)
+                throw Error(MA_EINVAL, "max_cardinality requires a single integer group key");
+            const auto& kpl = plans[static_cast<size_t>(key_nodes[0])];
+            if (kpl.ptype == UINT32_MAX || !is_int(kpl.ptype))
+                throw Error(MA_EINVAL, "max_cardinality requires a single non-dictionary integer group key");
+        }
+
+        const auto rows = static_cast<uint64_t>(source.rows);
+        policy::Workload workload;
+        workload.kind = policy::OpKind::GroupReduce;
+        workload.rows = rows;
+        workload.complexity = count_needed_expr_complexity(plans, static_cast<uint64_t>(num_aggs + num_keys + 1));
+        inspect_needed_expr_columns(source, plans, workload);
+        bool on_gpu = policy::resolve_execution(context, execution, workload);
+        if (execution == MA_EXECUTION_AUTO && has_f64_math(plans)) on_gpu = false;
+        // For global agg in AUTO mode, keep small tables on CPU and enable resident GPU for >= 1M rows.
+        if (execution == MA_EXECUTION_AUTO && num_keys == 0 && rows < (1ULL << 20)) on_gpu = false;
+
+        if (on_gpu) {
+            try {
+                check_gpu_dag(context, source, rows, plans);
+                const bool is_global = (num_keys == 0);
+                const bool is_grouped_1k = (num_keys == 1) && (rows < UINT32_MAX);
+                const bool skip_nan = (aopts.float_equivalence == MA_FLOAT_EQUIVALENCE_NUMERIC);
+                const bool wrap_sum = (aopts.overflow_mode == MA_OVERFLOW_WRAP);
+
+                bool can_fuse = (is_global || is_grouped_1k) &&
+                                static_cast<uint64_t>(num_aggs) <= MA_SINK_MAX_AGGS;
+                if (can_fuse && is_grouped_1k) {
+                    const uint32_t kpt = plans[static_cast<size_t>(key_nodes[0])].ptype;
+                    if (!is_star_region_ptype(kpt)) can_fuse = false;
+                }
+                std::vector<uint32_t> sink_ops(checked_aggs.size(), 0);
+                std::vector<uint8_t> wrap_flags(checked_aggs.size(), 0);
+                std::vector<std::optional<size_t>> agg_node_opts(checked_aggs.size());
+                if (can_fuse) {
+                    for (size_t i = 0; i < checked_aggs.size(); ++i) {
+                        const auto& sp = checked_aggs[i];
+                        const uint32_t ipt = (sp.column >= 0) ? plans[static_cast<size_t>(sp.column)].ptype : 0u;
+                        if (!classify_sink_agg(sp, ipt, rows, is_global, wrap_sum, sink_ops[i], wrap_flags[i])) {
+                            can_fuse = false;
+                            break;
+                        }
+                        if (sp.column >= 0) agg_node_opts[i] = static_cast<size_t>(sp.column);
+                    }
+                }
+
+                if (can_fuse) {
+                    std::vector<const ChunkedView*> col_ptrs(source.columns.size());
+                    for (size_t i = 0; i < source.columns.size(); ++i) col_ptrs[i] = &source.columns[i];
+                    const std::optional<size_t> key_opt =
+                        is_grouped_1k ? std::optional<size_t>(static_cast<size_t>(key_nodes[0])) : std::nullopt;
+                    if (auto comp = try_compile_split_phase(col_ptrs, col_ptrs.size(), plans,
+                                                            pred_opt, key_opt, agg_node_opts, false)) {
+                        std::vector<gpu::ExprAggPlanSpec> agg_specs;
+                        agg_specs.reserve(checked_aggs.size());
+                        for (size_t i = 0; i < checked_aggs.size(); ++i) {
+                            const auto& sp = checked_aggs[i];
+                            const Schema* csc = (sp.column >= 0) ? plans[static_cast<size_t>(sp.column)].schema.get()
+                                                                 : nullptr;
+                            const uint32_t ipt = (sp.column >= 0) ? plans[static_cast<size_t>(sp.column)].ptype : 0u;
+                            agg_specs.push_back({sp.op, sink_ops[i], comp->agg_regs[i], ipt,
+                                                 make_sink_agg_schema(sp.op, csc, agg_names[i]),
+                                                 skip_nan, wrap_flags[i] != 0});
+                        }
+
+                        GpuOperationScope gpu_scope(context, true);
+                        std::optional<gpu::AggSinkResult> gres;
+                        if (is_global) {
+                            gpu::GlobalAggSinkPlan gp;
+                            gp.has_pred = pred_opt.has_value();
+                            gp.pred_num_insts = comp->pred_num_insts;
+                            gp.pred_reg = comp->pred_reg;
+                            gp.overflow_mode = eopts.overflow_mode;
+                            gp.agg_overflow_mode = aopts.overflow_mode;
+                            gp.pred_can_error = comp->pred_can_error;
+                            gp.body_can_error = comp->body_can_error;
+                            gp.inputs = std::move(comp->inputs);
+                            gp.insts = std::move(comp->insts);
+                            gp.aggs = std::move(agg_specs);
+                            gres = gpu::expr_global_agg(context, rows, gp);
+                        } else {
+                            const auto kn = static_cast<size_t>(key_nodes[0]);
+                            std::shared_ptr<Schema> ksc;
+                            if (plans[kn].spec.op == MA_EXPR_COLUMN) {
+                                ksc = std::make_shared<Schema>(*plans[kn].schema);
+                                ksc->name = key_names[0];
+                            } else {
+                                ksc = schema_for_ptype(plans[kn].ptype, plans[kn].can_be_null, key_names[0]);
+                            }
+                            gpu::GroupAggSinkPlan gp;
+                            gp.has_pred = pred_opt.has_value();
+                            gp.pred_num_insts = comp->pred_num_insts;
+                            gp.key_num_insts = comp->key_num_insts;
+                            gp.pred_reg = comp->pred_reg;
+                            gp.key_reg = comp->key_reg;
+                            gp.key_ptype = plans[kn].ptype;
+                            gp.key_schema = std::move(ksc);
+                            gp.overflow_mode = eopts.overflow_mode;
+                            gp.agg_overflow_mode = aopts.overflow_mode;
+                            gp.pred_can_error = comp->pred_can_error;
+                            gp.body_can_error = comp->body_can_error;
+                            gp.sorted_order = (aopts.order == MA_FACTORIZE_SORTED);
+                            gp.drop_null_keys = (aopts.flags & MA_GROUP_DROP_NULL_KEYS) != 0u;
+                            gp.body_self_contained = comp->body_self_contained;
+                            gp.max_cardinality = aopts.max_cardinality;
+                            gp.inputs = std::move(comp->inputs);
+                            gp.insts = std::move(comp->insts);
+                            gp.aggs = std::move(agg_specs);
+                            gres = gpu::expr_group_agg(context, rows, gp);
+                        }
+                        if (gres) {
+                            auto tbl = assemble_agg_sink_table(context, source.schema, std::move(*gres));
+                            gpu_scope.complete();
+                            *out = tbl.release();
+                            return;
+                        }
+                    }
+                }
+
+                // Fall back to unfused GPU pipeline (or CPU under AUTO).
+                *out = run_unfused_filter_aggregate(context, table, nodes, num_nodes, predicate_node,
+                                                    key_nodes, key_names, num_keys, checked_aggs, agg_names,
+                                                    num_aggs, expr_options, agg_options, execution);
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+
+        *out = run_unfused_filter_aggregate(context, table, nodes, num_nodes, predicate_node,
+                                            key_nodes, key_names, num_keys, checked_aggs, agg_names,
+                                            num_aggs, expr_options, agg_options, MA_EXECUTION_CPU);
+    });
+}
+
+extern "C" ma_status ma_table_star_expr_aggregate(ma_context* context, const ma_table* fact, const ma_table* dim,
+                                                  int64_t fact_key_column, int64_t dim_key_column,
+                                                  int64_t dim_region_column, const char* region_name,
+                                                  const ma_expr_node* nodes, int64_t num_nodes,
+                                                  int64_t predicate_node,
+                                                  const ma_agg_spec* aggs, const char* const* agg_names,
+                                                  int64_t num_aggs,
+                                                  const ma_join_options* join_options,
+                                                  const ma_project_options* expr_options,
+                                                  const ma_group_aggregate_options* agg_options,
+                                                  ma_execution execution, ma_table** out) {
+    return api(context, [&] {
+        if (!out) throw Error(MA_EINVAL, "star_expr_aggregate output pointer is null");
+        check_execution(execution);
+        const auto fact_view = table_data(fact, context);
+        const auto dim_view = table_data(dim, context);
+        const auto F = static_cast<int64_t>(fact_view.columns.size());
+        const auto D = static_cast<int64_t>(dim_view.columns.size());
+        if (fact_key_column < 0 || fact_key_column >= F)
+            throw Error(MA_EINVAL, "fact_key_column is out of range");
+        if (dim_key_column < 0 || dim_key_column >= D)
+            throw Error(MA_EINVAL, "dim_key_column is out of range");
+        if (dim_region_column < 0 || dim_region_column >= D)
+            throw Error(MA_EINVAL, "dim_region_column is out of range");
+        if (!region_name) throw Error(MA_EINVAL, "region_name is null");
+        if (num_nodes < 0 || num_aggs < 0)
+            throw Error(MA_EINVAL, "negative star_expr_aggregate count");
+        if (num_nodes > 0 && !nodes)
+            throw Error(MA_EINVAL, "missing star_expr_aggregate expression nodes");
+
+        const auto& jopts = checked_options(join_options, MA_ARROW_ABI_VERSION);
+        if (jopts.kind > MA_JOIN_ANTI) throw Error(MA_ENOTSUP, "unknown join kind");
+        if (jopts.kind != MA_JOIN_INNER && jopts.kind != MA_JOIN_LEFT)
+            throw Error(MA_ENOTSUP, "star_expr_aggregate supports only INNER and LEFT joins");
+        if (jopts.null_keys > MA_NULL_KEYS_NEVER) throw Error(MA_ENOTSUP, "unknown join null_keys mode");
+        if (jopts.uniqueness > MA_JOIN_BUILD_UNIQUE) throw Error(MA_ENOTSUP, "unknown join uniqueness mode");
+        if (jopts.uniqueness != MA_JOIN_BUILD_UNIQUE)
+            throw Error(MA_ENOTSUP, "star_expr_aggregate requires MA_JOIN_BUILD_UNIQUE");
+        if (jopts.flags != 0u) throw Error(MA_ENOTSUP, "unsupported join flags for star_expr_aggregate");
+
+        const auto& eopts = checked_options(expr_options, MA_ARROW_ABI_VERSION);
+        if (eopts.overflow_mode > MA_OVERFLOW_WRAP)
+            throw Error(MA_ENOTSUP, "unknown projection overflow mode");
+        const auto aopts = validate_group_agg_options(agg_options);
+
+        // Validate DAG over virtual combined table [fact cols 0..F-1, dim cols F..F+D-1].
+        TableView combined_view;
+        combined_view.rows = fact_view.rows;
+        combined_view.schema = fact_view.schema;
+        combined_view.columns.reserve(static_cast<size_t>(F + D));
+        for (const auto& c : fact_view.columns) combined_view.columns.push_back(c);
+        for (const auto& c : dim_view.columns) {
+            ChunkedView dc = c;
+            if (jopts.kind == MA_JOIN_LEFT && !nullable(*dc.schema)) {
+                auto nsc = std::make_shared<Schema>(*dc.schema);
+                nsc->flags |= ARROW_FLAG_NULLABLE;
+                dc.schema = std::move(nsc);
+            }
+            combined_view.columns.push_back(std::move(dc));
+        }
+
+        auto plans = validate_dag(combined_view, nodes, num_nodes, eopts);
+        std::optional<size_t> pred_opt;
+        if (predicate_node != -1) {
+            if (predicate_node < 0 || predicate_node >= num_nodes)
+                throw Error(MA_EINVAL, "star_expr_aggregate predicate node index is out of range");
+            if (plans[static_cast<size_t>(predicate_node)].ptype != MA_PTYPE_BOOL)
+                throw Error(MA_EINVAL, "star_expr_aggregate predicate must produce a Boolean result");
+            pred_opt = static_cast<size_t>(predicate_node);
+            // Enforce fact-only column refs inside predicate subgraph.
+            const std::vector<int32_t> no_mat(plans.size(), -1);
+            for (size_t idx : collect_subgraph(plans, no_mat, {{*pred_opt, 0, nullptr, true}})) {
+                if (plans[idx].spec.op == MA_EXPR_COLUMN && plans[idx].spec.lhs >= F)
+                    throw Error(MA_EINVAL, "star_expr_aggregate predicate cannot reference dimension columns");
+            }
+            plans[*pred_opt].needed = true;
+        }
+
+        std::set<std::string> seen_names;
+        seen_names.insert(region_name);
+        auto checked_aggs = validate_expr_aggs(plans, aggs, agg_names, num_aggs, seen_names);
+        for (const auto& sp : checked_aggs) {
+            if (sp.column >= 0) plans[static_cast<size_t>(sp.column)].needed = true;
+            if (sp.aux_column >= 0) plans[static_cast<size_t>(sp.aux_column)].needed = true;
+        }
+        propagate_needed(plans);
+
+        const auto reg_pt_opt = ptype_of(*dim_view.columns[static_cast<size_t>(dim_region_column)].schema);
+        if (aopts.max_cardinality > 0 && (!reg_pt_opt || !is_int(*reg_pt_opt)))
+            throw Error(MA_EINVAL, "max_cardinality requires a non-dictionary integer region column");
+
+        const auto fact_rows = static_cast<uint64_t>(fact_view.rows);
+        const auto dim_rows = static_cast<uint64_t>(dim_view.rows);
+
+        policy::Workload workload;
+        workload.kind = policy::OpKind::Join;
+        workload.rows = fact_rows;
+        workload.complexity = count_needed_expr_complexity(plans, static_cast<uint64_t>(num_aggs + 2));
+        policy::inspect_chunked(fact_view.columns[static_cast<size_t>(fact_key_column)], workload);
+        policy::inspect_chunked(dim_view.columns[static_cast<size_t>(dim_key_column)], workload);
+        policy::inspect_chunked(dim_view.columns[static_cast<size_t>(dim_region_column)], workload);
+        inspect_needed_expr_columns(combined_view, plans, workload);
+        bool on_gpu = policy::resolve_execution(context, execution, workload);
+        if (execution == MA_EXECUTION_AUTO && has_f64_math(plans)) on_gpu = false;
+
+        if (on_gpu) {
+            try {
+                const auto fk_pt = ptype_of(*fact_view.columns[static_cast<size_t>(fact_key_column)].schema);
+                const auto dk_pt = ptype_of(*dim_view.columns[static_cast<size_t>(dim_key_column)].schema);
+                const bool same_key_type = fk_pt && dk_pt && (*fk_pt == *dk_pt) && is_star_join_key_ptype(*fk_pt);
+                const bool ok_region = reg_pt_opt && is_star_region_ptype(*reg_pt_opt);
+                const bool skip_nan = (aopts.float_equivalence == MA_FLOAT_EQUIVALENCE_NUMERIC);
+                const bool wrap_sum = (aopts.overflow_mode == MA_OVERFLOW_WRAP);
+
+                bool can_fuse = (fact_rows < UINT32_MAX) && (dim_rows < UINT32_MAX) &&
+                                same_key_type && ok_region && jopts.max_output_rows == 0 &&
+                                static_cast<uint64_t>(num_aggs) <= MA_SINK_MAX_AGGS;
+                std::vector<uint32_t> sink_ops(checked_aggs.size(), 0);
+                std::vector<uint8_t> wrap_flags(checked_aggs.size(), 0);
+                std::vector<std::optional<size_t>> agg_node_opts(checked_aggs.size());
+                if (can_fuse) {
+                    for (size_t i = 0; i < checked_aggs.size(); ++i) {
+                        const auto& sp = checked_aggs[i];
+                        const uint32_t ipt = (sp.column >= 0) ? plans[static_cast<size_t>(sp.column)].ptype : 0u;
+                        if (!classify_sink_agg(sp, ipt, fact_rows, false, wrap_sum, sink_ops[i], wrap_flags[i])) {
+                            can_fuse = false;
+                            break;
+                        }
+                        if (sp.column >= 0) agg_node_opts[i] = static_cast<size_t>(sp.column);
+                    }
+                }
+
+                if (can_fuse) {
+                    check_gpu_dag(context, combined_view, std::max(fact_rows, dim_rows), plans);
+                    gpu::check_project_input(context, fact_view.columns[static_cast<size_t>(fact_key_column)], *fk_pt);
+                    gpu::check_project_input(context, dim_view.columns[static_cast<size_t>(dim_key_column)], *dk_pt);
+                    gpu::check_project_input(context, dim_view.columns[static_cast<size_t>(dim_region_column)],
+                                             *reg_pt_opt);
+
+                    std::vector<const ChunkedView*> col_ptrs;
+                    col_ptrs.reserve(static_cast<size_t>(F + D));
+                    for (const auto& c : fact_view.columns) col_ptrs.push_back(&c);
+                    for (const auto& c : dim_view.columns) col_ptrs.push_back(&c);
+
+                    if (auto comp = try_compile_split_phase(col_ptrs, static_cast<size_t>(F), plans,
+                                                            pred_opt, std::nullopt, agg_node_opts, false)) {
+                        auto r_sc = std::make_shared<Schema>(
+                            *dim_view.columns[static_cast<size_t>(dim_region_column)].schema);
+                        r_sc->name = region_name;
+                        if (jopts.kind == MA_JOIN_LEFT) r_sc->flags |= ARROW_FLAG_NULLABLE;
+
+                        gpu::StarExprAggSinkPlan sp_plan;
+                        sp_plan.fact_key = &fact_view.columns[static_cast<size_t>(fact_key_column)];
+                        sp_plan.dim_key = &dim_view.columns[static_cast<size_t>(dim_key_column)];
+                        sp_plan.dim_region = &dim_view.columns[static_cast<size_t>(dim_region_column)];
+                        sp_plan.fact_key_ptype = *fk_pt;
+                        sp_plan.dim_key_ptype = *dk_pt;
+                        sp_plan.region_ptype = *reg_pt_opt;
+                        sp_plan.region_out_schema = std::move(r_sc);
+                        sp_plan.join_kind = jopts.kind;
+                        sp_plan.match_nulls = (jopts.null_keys == MA_NULL_KEYS_MATCH);
+                        sp_plan.has_pred = pred_opt.has_value();
+                        sp_plan.pred_num_insts = comp->pred_num_insts;
+                        sp_plan.pred_reg = comp->pred_reg;
+                        sp_plan.overflow_mode = eopts.overflow_mode;
+                        sp_plan.agg_overflow_mode = aopts.overflow_mode;
+                        sp_plan.pred_can_error = comp->pred_can_error;
+                        sp_plan.body_can_error = comp->body_can_error;
+                        sp_plan.sorted_order = (aopts.order == MA_FACTORIZE_SORTED);
+                        sp_plan.drop_null_keys = (aopts.flags & MA_GROUP_DROP_NULL_KEYS) != 0u;
+                        sp_plan.uses_dim_payload = comp->uses_dim_payload;
+                        sp_plan.max_cardinality = aopts.max_cardinality;
+                        sp_plan.inputs = std::move(comp->inputs);
+                        sp_plan.insts = std::move(comp->insts);
+                        sp_plan.aggs.reserve(checked_aggs.size());
+                        for (size_t i = 0; i < checked_aggs.size(); ++i) {
+                            const auto& sp = checked_aggs[i];
+                            const Schema* csc = (sp.column >= 0) ? plans[static_cast<size_t>(sp.column)].schema.get()
+                                                                 : nullptr;
+                            const uint32_t ipt = (sp.column >= 0) ? plans[static_cast<size_t>(sp.column)].ptype : 0u;
+                            sp_plan.aggs.push_back({sp.op, sink_ops[i], comp->agg_regs[i], ipt,
+                                                    make_sink_agg_schema(sp.op, csc, agg_names[i]),
+                                                    skip_nan, wrap_flags[i] != 0});
+                        }
+
+                        GpuOperationScope gpu_scope(context, true);
+                        try {
+                            if (auto sres = gpu::star_expr_agg(context, fact_rows, dim_rows, sp_plan)) {
+                                auto tbl = assemble_agg_sink_table(context, fact_view.schema, std::move(*sres));
+                                gpu_scope.complete();
+                                *out = tbl.release();
+                                return;
+                            }
+                        } catch (const Error& err) {
+                            // If duplicate dim key fired while a checked fact predicate could error,
+                            // check predicate first so pred errors strictly precede join uniqueness error.
+                            if (err.status == MA_ENOTSUP && pred_opt && comp->pred_can_error &&
+                                eopts.overflow_mode == MA_OVERFLOW_CHECKED) {
+                                const auto fplan = compile_filter_plan(fact_view, plans, *pred_opt,
+                                                                       eopts.overflow_mode);
+                                (void)gpu::count_expr(context, fact_rows, fplan);
+                            }
+                            throw;
+                        }
+                    }
+                }
+
+                *out = run_unfused_star_expr_aggregate(context, fact, dim, fact_view, dim_view,
+                                                       fact_key_column, dim_key_column, dim_region_column,
+                                                       region_name, nodes, num_nodes, predicate_node, plans,
+                                                       checked_aggs, agg_names, num_aggs, jopts, eopts, aopts,
+                                                       execution);
+                return;
+            } catch (const Error& err) {
+                if (!policy::should_fallback_to_cpu(execution, err)) throw;
+            }
+        }
+
+        *out = run_unfused_star_expr_aggregate(context, fact, dim, fact_view, dim_view,
+                                               fact_key_column, dim_key_column, dim_region_column,
+                                               region_name, nodes, num_nodes, predicate_node, plans,
+                                               checked_aggs, agg_names, num_aggs, jopts, eopts, aopts,
+                                               MA_EXECUTION_CPU);
     });
 }

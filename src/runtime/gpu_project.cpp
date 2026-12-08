@@ -1,7 +1,12 @@
 #include "gpu_internal.hpp"
+#include "gpu_expr_sinks.hpp"
 #include "../kernels/project.h"
+#include "../kernels/expr_sinks.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <climits>
 #include <cstring>
 
 static_assert(sizeof(MAProjectInputDesc) == 16 && sizeof(MAProjectInst) == 16 &&
@@ -162,6 +167,139 @@ struct FastBinStage {
     bool needs_status = false;
 };
 
+struct FusedF32V4Stage {
+    const char* kernel = nullptr;
+    MAProjectF32V4Params params{};
+    std::vector<const ma_buffer*> input_bufs;
+    std::vector<const ma_buffer*> output_bufs;
+};
+
+inline uint32_t canon_f32_host(uint32_t u) noexcept {
+    return (u & 0x7fffffffu) > 0x7f800000u ? 0x7fc00000u : u;
+}
+
+// Synthetic folded opcodes used solely inside gpu_project.cpp stage matchers.
+constexpr uint32_t kFoldedScalarF32 = 250u;
+constexpr uint32_t kFoldedScalarI32 = 251u;
+
+struct FoldedInst {
+    uint64_t imm = 0;
+    uint32_t op = 0;
+    uint32_t dst = 0;
+    uint32_t r0 = 0;
+    uint32_t r1 = 0;
+    uint32_t r2 = 0;
+    uint32_t out_t = 0;
+    uint32_t t0 = 0;
+    uint32_t t1 = 0;
+    uint32_t t2 = 0;
+    bool live = true;
+};
+
+// Constant-folds CAST_FLOAT32(SCALAR_{F64,I64,BOOL}) and lossless
+// CAST_INT32(SCALAR_I64 in [INT32_MIN, INT32_MAX]) and drops dead scalar defs
+// so 1-op scalar binary fast paths (ma_project_bin_{f32,i32}_v4) and S3-f32
+// (ma_project_fused_f32_v4) match scalar expressions without runtime casts.
+std::vector<FoldedInst> fold_scalar_casts(const ProjectStageSpec& st) {
+    const size_t n = st.insts.size();
+    std::vector<FoldedInst> out;
+    out.reserve(n);
+
+    enum class ConstKind : uint8_t { None, F64, I64, Bool };
+    struct RegConst {
+        ConstKind kind = ConstKind::None;
+        uint64_t bits = 0;
+    };
+    std::array<RegConst, MA_PROJECT_MAX_REGS> rconst{};
+    std::array<int32_t, MA_PROJECT_MAX_REGS> def_pc{};
+    def_pc.fill(-1);
+    std::vector<uint32_t> use_count(n, 0);
+
+    for (size_t pc = 0; pc < n; ++pc) {
+        const auto& ins = st.insts[pc];
+        FoldedInst fi{};
+        fi.imm = ins.imm;
+        fi.op = ins.op_regs & 0xffu;
+        fi.dst = (ins.op_regs >> 8) & 0x3fu;
+        fi.r0 = (ins.op_regs >> 14) & 0x3fu;
+        fi.r1 = (ins.op_regs >> 20) & 0x3fu;
+        fi.r2 = (ins.op_regs >> 26) & 0x3fu;
+        fi.out_t = ins.types & 0xffu;
+        fi.t0 = (ins.types >> 8) & 0xffu;
+        fi.t1 = (ins.types >> 16) & 0xffu;
+        fi.t2 = (ins.types >> 24) & 0xffu;
+
+        bool folded = false;
+        if (fi.op == MA_POP_CAST_FLOAT32 && fi.r0 < MA_PROJECT_MAX_REGS &&
+            rconst[fi.r0].kind != ConstKind::None) {
+            float fv = 0.0f;
+            if (rconst[fi.r0].kind == ConstKind::F64) {
+                fv = static_cast<float>(std::bit_cast<double>(rconst[fi.r0].bits));
+            } else if (rconst[fi.r0].kind == ConstKind::I64) {
+                fv = static_cast<float>(std::bit_cast<int64_t>(rconst[fi.r0].bits));
+            } else {
+                fv = static_cast<float>(rconst[fi.r0].bits & 1ull);
+            }
+            fi.op = kFoldedScalarF32;
+            fi.imm = canon_f32_host(std::bit_cast<uint32_t>(fv));
+            fi.out_t = MA_PTYPE_F32;
+            fi.r0 = fi.r1 = fi.r2 = 0;
+            fi.t0 = fi.t1 = fi.t2 = 0;
+            folded = true;
+        } else if (fi.op == MA_POP_CAST_INT32 && fi.r0 < MA_PROJECT_MAX_REGS &&
+                   rconst[fi.r0].kind == ConstKind::I64) {
+            const int64_t sv = std::bit_cast<int64_t>(rconst[fi.r0].bits);
+            if (sv >= INT32_MIN && sv <= INT32_MAX) {
+                fi.op = kFoldedScalarI32;
+                fi.imm = static_cast<uint64_t>(sv);
+                fi.out_t = MA_PTYPE_I32;
+                fi.r0 = fi.r1 = fi.r2 = 0;
+                fi.t0 = fi.t1 = fi.t2 = 0;
+                folded = true;
+            }
+        }
+
+        if (!folded && fi.op != MA_POP_COLUMN && fi.op != MA_POP_SCALAR_I64 &&
+            fi.op != MA_POP_SCALAR_F64 && fi.op != MA_POP_SCALAR_BOOL) {
+            if (fi.r0 < MA_PROJECT_MAX_REGS && def_pc[fi.r0] >= 0) ++use_count[static_cast<size_t>(def_pc[fi.r0])];
+            if (fi.op == MA_POP_IF_ELSE) {
+                if (fi.r1 < MA_PROJECT_MAX_REGS && def_pc[fi.r1] >= 0) ++use_count[static_cast<size_t>(def_pc[fi.r1])];
+                if (fi.r2 < MA_PROJECT_MAX_REGS && def_pc[fi.r2] >= 0) ++use_count[static_cast<size_t>(def_pc[fi.r2])];
+            } else if (fi.op == MA_POP_COALESCE || fi.op == MA_POP_AND || fi.op == MA_POP_OR ||
+                       (fi.op >= MA_POP_ADD && fi.op <= MA_POP_GE)) {
+                if (fi.r1 < MA_PROJECT_MAX_REGS && def_pc[fi.r1] >= 0) ++use_count[static_cast<size_t>(def_pc[fi.r1])];
+            }
+        }
+
+        if (fi.dst < MA_PROJECT_MAX_REGS) {
+            def_pc[fi.dst] = static_cast<int32_t>(pc);
+            if (fi.op == MA_POP_SCALAR_F64) rconst[fi.dst] = {ConstKind::F64, fi.imm};
+            else if (fi.op == MA_POP_SCALAR_I64) rconst[fi.dst] = {ConstKind::I64, fi.imm};
+            else if (fi.op == MA_POP_SCALAR_BOOL) rconst[fi.dst] = {ConstKind::Bool, fi.imm & 1ull};
+            else rconst[fi.dst] = {ConstKind::None, 0};
+        }
+        out.push_back(fi);
+    }
+
+    for (const auto& o : st.outputs) {
+        if (o.src_reg < MA_PROJECT_MAX_REGS && def_pc[o.src_reg] >= 0) {
+            ++use_count[static_cast<size_t>(def_pc[o.src_reg])];
+        }
+    }
+
+    std::vector<FoldedInst> compact;
+    compact.reserve(n);
+    for (size_t pc = 0; pc < n; ++pc) {
+        const uint32_t op = out[pc].op;
+        if (use_count[pc] == 0 &&
+            (op == MA_POP_SCALAR_F64 || op == MA_POP_SCALAR_I64 || op == MA_POP_SCALAR_BOOL)) {
+            continue;
+        }
+        compact.push_back(out[pc]);
+    }
+    return compact;
+}
+
 // Returns single non-empty non-null 16B-aligned value buffer for an input, or nullptr.
 const ma_buffer* single_nonnull_aligned16_buffer(ma_context* context, const ProjectInputSpec& inp,
                                                  const std::vector<SlotStorage>& slots, uint64_t rows) {
@@ -190,19 +328,19 @@ const ma_buffer* single_nonnull_aligned16_buffer(ma_context* context, const Proj
 // Checks whether a stage's single output is statically guaranteed zero-null at runtime
 // and matches a specialized register-only vectorized binary arithmetic kernel.
 bool match_fast_bin_stage(ma_context* context, uint64_t rows, uint32_t overflow_mode,
-                          const ProjectStageSpec& st, const std::vector<SlotStorage>& slots,
-                          FastBinStage& match) {
+                          const ProjectStageSpec& st, const std::vector<FoldedInst>& insts,
+                          const std::vector<SlotStorage>& slots, FastBinStage& match) {
     if (st.outputs.size() != 1) return false;
-    if (st.insts.size() != 2 && st.insts.size() != 3) return false;
+    if (insts.size() != 2 && insts.size() != 3) return false;
     const auto& out = st.outputs[0];
-    const auto& last = st.insts.back();
-    const uint32_t op = last.op_regs & 0xffu;
-    const uint32_t dst = (last.op_regs >> 8) & 0x3fu;
-    const uint32_t r0 = (last.op_regs >> 14) & 0x3fu;
-    const uint32_t r1 = (last.op_regs >> 20) & 0x3fu;
-    const uint32_t out_t = last.types & 0xffu;
-    const uint32_t t0 = (last.types >> 8) & 0xffu;
-    const uint32_t t1 = (last.types >> 16) & 0xffu;
+    const auto& last = insts.back();
+    const uint32_t op = last.op;
+    const uint32_t dst = last.dst;
+    const uint32_t r0 = last.r0;
+    const uint32_t r1 = last.r1;
+    const uint32_t out_t = last.out_t;
+    const uint32_t t0 = last.t0;
+    const uint32_t t1 = last.t1;
     if (dst != out.src_reg || out_t != out.out_type || t0 != out_t || t1 != out_t) return false;
 
     const bool is_f32 = out_t == MA_PTYPE_F32;
@@ -219,20 +357,21 @@ bool match_fast_bin_stage(ma_context* context, uint64_t rows, uint32_t overflow_
     };
     Operand ops[2]{};
     uint32_t regs[2]{UINT32_MAX, UINT32_MAX};
-    const size_t n_defs = st.insts.size() - 1;
+    const size_t n_defs = insts.size() - 1;
     for (size_t i = 0; i < n_defs; ++i) {
-        const auto& ins = st.insts[i];
-        const uint32_t iop = ins.op_regs & 0xffu;
-        const uint32_t idst = (ins.op_regs >> 8) & 0x3fu;
-        const uint32_t itype = ins.types & 0xffu;
-        if (itype != out_t) return false;
-        regs[i] = idst;
-        if (iop == MA_POP_COLUMN) {
+        const auto& ins = insts[i];
+        if (ins.out_t != out_t) return false;
+        regs[i] = ins.dst;
+        if (ins.op == MA_POP_COLUMN) {
             if (ins.imm >= st.inputs.size()) return false;
             const ma_buffer* b = single_nonnull_aligned16_buffer(context, st.inputs[ins.imm], slots, rows);
             if (!b) return false;
             ops[i] = {true, false, 0, b};
-        } else if (iop == MA_POP_SCALAR_I64 && is_i64) {
+        } else if (ins.op == MA_POP_SCALAR_I64 && is_i64) {
+            ops[i] = {true, true, ins.imm, nullptr};
+        } else if (ins.op == kFoldedScalarF32 && is_f32) {
+            ops[i] = {true, true, ins.imm, nullptr};
+        } else if (ins.op == kFoldedScalarI32 && out_t == MA_PTYPE_I32) {
             ops[i] = {true, true, ins.imm, nullptr};
         } else {
             return false;
@@ -290,6 +429,140 @@ bool match_fast_bin_stage(ma_context* context, uint64_t rows, uint32_t overflow_
         match.elems_per_thread = is_i64 ? 2 : 4;
         match.needs_status = true;
     }
+    return true;
+}
+
+// S3-f32 matcher: pure float32 multi-op DAG on single-chunk non-null 16B-aligned
+// buffers fitting in <= 8 float4 registers (r4 or r8 kernel).
+bool match_fused_f32_v4_stage(ma_context* context, uint64_t rows, const ProjectStageSpec& st,
+                              const std::vector<FoldedInst>& insts, const std::vector<SlotStorage>& slots,
+                              FusedF32V4Stage& match) {
+    if (st.can_error || st.outputs.empty() || st.outputs.size() > MA_F32V4_MAX_OUTPUTS) return false;
+    if (insts.empty() || insts.size() > MA_F32V4_MAX_INSTS) return false;
+    for (const auto& out : st.outputs) {
+        if (out.out_type != MA_PTYPE_F32) return false;
+    }
+
+    match = FusedF32V4Stage{};
+    match.params.rows = rows;
+    match.params.num_outputs = static_cast<uint32_t>(st.outputs.size());
+
+    std::array<int32_t, MA_PROJECT_MAX_INPUTS> input_remap{};
+    input_remap.fill(-1);
+
+    // Quick live-range coloring over the folded instructions so dropping dead
+    // SCALAR_F64 defs can pack registers even below 8 (or into 4 for r4).
+    std::vector<uint32_t> inst_fop(insts.size(), 0);
+    std::vector<uint32_t> inst_imm(insts.size(), 0);
+    for (size_t i = 0; i < insts.size(); ++i) {
+        const auto& ins = insts[i];
+        if (ins.out_t != MA_PTYPE_F32) return false;
+        switch (ins.op) {
+        case MA_POP_COLUMN: {
+            if (ins.imm >= st.inputs.size()) return false;
+            const auto src_idx = static_cast<size_t>(ins.imm);
+            if (st.inputs[src_idx].ptype != MA_PTYPE_F32) return false;
+            if (input_remap[src_idx] < 0) {
+                if (match.input_bufs.size() >= MA_F32V4_MAX_INPUTS) return false;
+                const ma_buffer* b = single_nonnull_aligned16_buffer(context, st.inputs[src_idx], slots, rows);
+                if (!b) return false;
+                const auto new_idx = static_cast<uint32_t>(match.input_bufs.size());
+                input_remap[src_idx] = static_cast<int32_t>(new_idx);
+                match.input_bufs.push_back(b);
+                match.params.inputs[new_idx] = address(b, context);
+            }
+            inst_fop[i] = MA_F32V4_OP_COLUMN;
+            inst_imm[i] = static_cast<uint32_t>(input_remap[src_idx]);
+            break;
+        }
+        case kFoldedScalarF32:
+            inst_fop[i] = MA_F32V4_OP_SCALAR;
+            inst_imm[i] = static_cast<uint32_t>(ins.imm);
+            break;
+        case MA_POP_NEG:
+            if (ins.t0 != MA_PTYPE_F32) return false;
+            inst_fop[i] = MA_F32V4_OP_NEG;
+            break;
+        case MA_POP_CAST_FLOAT32:
+            if (ins.t0 != MA_PTYPE_F32) return false;
+            inst_fop[i] = MA_F32V4_OP_CANON;
+            break;
+        case MA_POP_ADD:
+        case MA_POP_SUB:
+        case MA_POP_MUL:
+        case MA_POP_DIV:
+            if (ins.t0 != MA_PTYPE_F32 || ins.t1 != MA_PTYPE_F32) return false;
+            inst_fop[i] = ins.op == MA_POP_ADD ? MA_F32V4_OP_ADD
+                        : ins.op == MA_POP_SUB ? MA_F32V4_OP_SUB
+                        : ins.op == MA_POP_MUL ? MA_F32V4_OP_MUL
+                                               : MA_F32V4_OP_DIV;
+            break;
+        default:
+            return false;
+        }
+    }
+
+    // Track last use of each definition to support tight <= 8 register packing.
+    std::array<int32_t, MA_PROJECT_MAX_REGS> active_def{};
+    active_def.fill(-1);
+    std::vector<uint32_t> rem_uses(insts.size(), 0);
+    std::vector<int32_t> src0_def(insts.size(), -1);
+    std::vector<int32_t> src1_def(insts.size(), -1);
+    for (size_t i = 0; i < insts.size(); ++i) {
+        const uint32_t fop = inst_fop[i];
+        if (fop >= MA_F32V4_OP_NEG) {
+            if (insts[i].r0 >= MA_PROJECT_MAX_REGS || active_def[insts[i].r0] < 0) return false;
+            src0_def[i] = active_def[insts[i].r0];
+            ++rem_uses[static_cast<size_t>(src0_def[i])];
+        }
+        if (fop >= MA_F32V4_OP_ADD) {
+            if (insts[i].r1 >= MA_PROJECT_MAX_REGS || active_def[insts[i].r1] < 0) return false;
+            src1_def[i] = active_def[insts[i].r1];
+            ++rem_uses[static_cast<size_t>(src1_def[i])];
+        }
+        if (insts[i].dst >= MA_PROJECT_MAX_REGS) return false;
+        active_def[insts[i].dst] = static_cast<int32_t>(i);
+    }
+    std::vector<int32_t> out_def(st.outputs.size(), -1);
+    std::vector<uint8_t> pinned(insts.size(), 0);
+    for (size_t k = 0; k < st.outputs.size(); ++k) {
+        const uint32_t sr = st.outputs[k].src_reg;
+        if (sr >= MA_PROJECT_MAX_REGS || active_def[sr] < 0) return false;
+        out_def[k] = active_def[sr];
+        pinned[static_cast<size_t>(out_def[k])] = 1;
+    }
+    uint32_t free_mask = 0xffu; // 8 float4 registers
+    uint32_t peak_reg = 0;
+    std::vector<uint32_t> def_reg(insts.size(), 0);
+    for (size_t i = 0; i < insts.size(); ++i) {
+        uint32_t r0 = 0, r1 = 0;
+        if (src0_def[i] >= 0) r0 = def_reg[static_cast<size_t>(src0_def[i])];
+        if (src1_def[i] >= 0) r1 = def_reg[static_cast<size_t>(src1_def[i])];
+        if (src0_def[i] >= 0 && --rem_uses[static_cast<size_t>(src0_def[i])] == 0 &&
+            !pinned[static_cast<size_t>(src0_def[i])]) {
+            free_mask |= (1u << r0);
+        }
+        if (src1_def[i] >= 0 && --rem_uses[static_cast<size_t>(src1_def[i])] == 0 &&
+            !pinned[static_cast<size_t>(src1_def[i])]) {
+            free_mask |= (1u << r1);
+        }
+        if (!free_mask) return false;
+        const uint32_t dst = static_cast<uint32_t>(std::countr_zero(free_mask));
+        free_mask &= ~(1u << dst);
+        def_reg[i] = dst;
+        if (dst > peak_reg) peak_reg = dst;
+        if (rem_uses[i] == 0 && !pinned[i]) free_mask |= (1u << dst);
+        const uint32_t op_regs = (inst_fop[i] & 0xffu) | ((dst & 0x3fu) << 8) |
+                                 ((r0 & 0x3fu) << 14) | ((r1 & 0x3fu) << 20);
+        match.params.insts[i] = {op_regs, inst_imm[i]};
+    }
+    for (size_t k = 0; k < st.outputs.size(); ++k) {
+        match.params.out_regs[k] = def_reg[static_cast<size_t>(out_def[k])];
+    }
+    match.params.num_inputs = static_cast<uint32_t>(match.input_bufs.size());
+    match.params.num_insts = static_cast<uint32_t>(insts.size());
+    match.params.num_regs = peak_reg + 1u;
+    match.kernel = (match.params.num_regs <= 4u) ? "ma_project_fused_f32_v4_r4" : "ma_project_fused_f32_v4_r8";
     return true;
 }
 
@@ -382,15 +655,33 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         return empty_res;
     }
 
-    // Detect single-stage non-null aligned binary arithmetic fast path before
-    // allocating final validity bitmaps (avoids unnecessary bitmap + sync on
-    // Arrow columns whose schema is nullable but runtime validity is absent).
+    // Constant-fold scalar casts per stage once for fast-bin and S3-f32 matchers.
+    std::vector<std::vector<FoldedInst>> folded_stages(stages.size());
+    for (size_t s = 0; s < stages.size(); ++s) {
+        folded_stages[s] = fold_scalar_casts(stages[s]);
+    }
+
+    // Detect single-stage non-null aligned binary arithmetic or pure-f32 float4
+    // fast path before allocating final validity bitmaps (avoids unnecessary
+    // bitmap + sync on Arrow columns whose schema is nullable but runtime
+    // validity is absent).
     FastBinStage single_fast{};
     const bool is_single_fast = stages.size() == 1 && stages[0].outputs.size() == 1 && !stages[0].outputs[0].is_temp &&
-                                match_fast_bin_stage(context, rows, overflow_mode, stages[0], slots, single_fast);
+                                match_fast_bin_stage(context, rows, overflow_mode, stages[0], folded_stages[0], slots,
+                                                     single_fast);
+    FusedF32V4Stage single_f32_v4{};
+    const bool is_single_f32_v4 = !is_single_fast && stages.size() == 1 &&
+                                  std::all_of(stages[0].outputs.begin(), stages[0].outputs.end(),
+                                              [](const ProjectOutputSpec& o) { return !o.is_temp; }) &&
+                                  match_fused_f32_v4_stage(context, rows, stages[0], folded_stages[0], slots,
+                                                           single_f32_v4);
     if (is_single_fast) {
         auto& sb = slots[stages[0].outputs[0].slot];
         sb.can_be_null = false;
+    } else if (is_single_f32_v4) {
+        for (const auto& out : stages[0].outputs) {
+            slots[out.slot].can_be_null = false;
+        }
     }
 
     const uint64_t bmp_bytes = cpu::bitmap_bytes(rows);
@@ -467,11 +758,54 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         }
     }
 
+    if (is_single_f32_v4) {
+        bool all_aligned = true;
+        for (size_t k = 0; k < stages[0].outputs.size(); ++k) {
+            const auto& sb = slots[stages[0].outputs[k].slot];
+            if (device_view(sb.values.get(), context).offset % 16 != 0) {
+                all_aligned = false;
+                break;
+            }
+            single_f32_v4.params.outputs[k] = address(sb.values.get(), context);
+        }
+        if (all_aligned) {
+            std::vector<MTL::Buffer*> f32_reads;
+            f32_reads.reserve(single_f32_v4.input_bufs.size());
+            for (const ma_buffer* b : single_f32_v4.input_bufs) f32_reads.push_back(resource(b, context));
+            std::vector<Binding> f32_binds;
+            f32_binds.reserve(std::min<size_t>(single_f32_v4.input_bufs.size(), max_bound_buffers));
+            for (const ma_buffer* b : single_f32_v4.input_bufs) {
+                if (f32_binds.size() < max_bound_buffers) f32_binds.push_back(bind(b, context));
+            }
+            const uint64_t vec_items = (rows + 3u) / 4u;
+            const uint64_t vec_grid = groups(vec_items, MA_GPU_THREADS);
+            {
+                Batch batch(context);
+                if (!f32_reads.empty()) batch.use(f32_reads, MTL::ResourceUsageRead);
+                if (!write_resources.empty()) batch.use(write_resources, MTL::ResourceUsageWrite);
+                batch.dispatch(single_f32_v4.kernel, single_f32_v4.params, f32_binds, vec_grid);
+                batch.commit_async(async_outputs);
+            }
+            std::vector<ArrayPtr> res;
+            res.reserve(total_slots);
+            for (uint32_t slot = 0; slot < total_slots; ++slot) {
+                auto& sb = slots[slot];
+                if (!sb.is_temp && sb.schema) {
+                    res.push_back(result_array(context, std::move(sb.schema), static_cast<int64_t>(rows), 0, nullptr,
+                                               std::move(sb.values)));
+                }
+            }
+            record_gpu(context, 1, 0, 0, 0);
+            return res;
+        }
+    }
+
     std::vector<MAChunk> chunk_vec;
     std::vector<MTL::Buffer*> read_resources;
     std::vector<MAProjectFusedParams> stage_params(stages.size());
     std::vector<std::vector<const ma_buffer*>> stage_temp_binds(stages.size());
     std::vector<std::optional<FastBinStage>> stage_fast(stages.size());
+    std::vector<std::optional<FusedF32V4Stage>> stage_f32_v4(stages.size());
     bool any_can_error = false;
     for (size_t s = 0; s < stages.size(); ++s) {
         const auto& st = stages[s];
@@ -487,7 +821,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
 
         FastBinStage fb{};
         if (!st.outputs.empty() && !slots[st.outputs[0].slot].can_be_null &&
-            match_fast_bin_stage(context, rows, overflow_mode, st, slots, fb)) {
+            match_fast_bin_stage(context, rows, overflow_mode, st, folded_stages[s], slots, fb)) {
             const auto& out = st.outputs[0];
             auto& sb = slots[out.slot];
             if (out.is_temp) {
@@ -498,6 +832,36 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             if (device_view(sb.values.get(), context).offset % 16 == 0) {
                 fb.out_buf = sb.values.get();
                 stage_fast[s] = fb;
+                continue;
+            }
+        }
+
+        FusedF32V4Stage f32s{};
+        const bool all_out_nonnull = std::all_of(st.outputs.begin(), st.outputs.end(),
+                                                 [&](const ProjectOutputSpec& o) {
+                                                     return o.is_temp || !slots[o.slot].can_be_null;
+                                                 });
+        if (!st.outputs.empty() && all_out_nonnull &&
+            match_fused_f32_v4_stage(context, rows, st, folded_stages[s], slots, f32s)) {
+            bool aligned_ok = true;
+            for (size_t k = 0; k < st.outputs.size(); ++k) {
+                const auto& out = st.outputs[k];
+                auto& sb = slots[out.slot];
+                if (out.is_temp && !sb.values) {
+                    sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
+                    sb.can_be_null = false;
+                    write_resources.push_back(resource(sb.values.get(), context));
+                    stage_temp_binds[s].push_back(sb.values.get());
+                }
+                if (device_view(sb.values.get(), context).offset % 16 != 0) {
+                    aligned_ok = false;
+                    break;
+                }
+                f32s.params.outputs[k] = address(sb.values.get(), context);
+            }
+            if (aligned_ok) {
+                for (const ma_buffer* b : f32s.input_bufs) read_resources.push_back(resource(b, context));
+                stage_f32_v4[s] = std::move(f32s);
                 continue;
             }
         }
@@ -560,6 +924,20 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                                     bind(fb.out_buf, context)},
                                    vec_grid);
                 }
+                continue;
+            }
+            if (stage_f32_v4[s]) {
+                const auto& f32s = *stage_f32_v4[s];
+                std::vector<Binding> f32_binds;
+                for (const ma_buffer* b : f32s.input_bufs) {
+                    if (f32_binds.size() < max_bound_buffers) f32_binds.push_back(bind(b, context));
+                }
+                for (const ma_buffer* tb : stage_temp_binds[s]) {
+                    if (f32_binds.size() < max_bound_buffers) f32_binds.push_back(bind(tb, context));
+                }
+                const uint64_t vec_items = (rows + 3u) / 4u;
+                const uint64_t vec_grid = groups(vec_items, MA_GPU_THREADS);
+                batch.dispatch(f32s.kernel, f32s.params, f32_binds, vec_grid);
                 continue;
             }
             std::vector<Binding> binds{chunks_bind, status_bind};
@@ -677,6 +1055,77 @@ PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, 
     batch.dispatch(expr_filter_kernel_name(p.num_regs, filt_err), p,
                    {chunks_bind, bind_new(selected_words, context), bind_new(flags, context), mask_bind, status_bind,
                     null_cols_bind, null_counts_bind},
+                   grid);
+    return prep;
+}
+
+PreparedExprFilter encode_expr_filter_words_u32(ma_context* context, uint64_t rows, uint32_t mode, bool nullable_root,
+                                                const ExprFilterPlan& expr, const BufferPtr& selected_words,
+                                                const BufferPtr& counts_u32, const BufferPtr& mask_validity,
+                                                Batch& batch) {
+    PreparedExprFilter prep;
+    std::vector<SlotStorage> slots(expr.total_slots);
+    std::vector<MAChunk> chunk_vec;
+    std::vector<MTL::Buffer*> read_resources;
+    std::vector<MTL::Buffer*> write_resources;
+    std::vector<MAProjectFusedParams> pre_params;
+    std::vector<std::vector<const ma_buffer*>> pre_binds;
+    bool any_can_error = expr.can_error;
+
+    if (!expr.pre_stages.empty()) {
+        encode_temp_stages(context, rows, expr.overflow_mode, expr.pre_stages, slots, chunk_vec, pre_params, pre_binds,
+                           read_resources, write_resources, any_can_error);
+    }
+
+    MAExprFilterParams p{};
+    p.rows = rows;
+    p.num_inputs = static_cast<uint32_t>(expr.inputs.size());
+    p.num_insts = static_cast<uint32_t>(expr.insts.size());
+    p.pred_reg = expr.pred_reg;
+    p.overflow_mode = expr.overflow_mode;
+    p.emit_nulls = mode == MA_NULL_SELECTION_EMIT_NULL ? 1u : 0u;
+    p.write_mask_validity = mask_validity ? 1u : 0u;
+    const bool check_null_emit = (mode == MA_NULL_SELECTION_EMIT_NULL) && !nullable_root && expr.can_be_null;
+    const bool track_err_status = any_can_error || check_null_emit;
+    p.has_status = (any_can_error ? MA_PROJECT_STATUS_ERRORS : 0u) |
+                   (check_null_emit ? MA_PROJECT_STATUS_NULL_EMIT : 0u) |
+                   MA_PROJECT_STATUS_COUNTS_U32;
+    p.grid_groups = static_cast<uint32_t>(groups(rows, MA_GPU_THREADS));
+    p.num_regs = compute_num_regs(expr.insts, nullptr, expr.pred_reg);
+    for (size_t i = 0; i < expr.inputs.size(); ++i)
+        p.inputs[i] = append_input_chunks(context, rows, expr.inputs[i], slots, chunk_vec, read_resources);
+    for (size_t i = 0; i < expr.insts.size(); ++i)
+        p.insts[i] = {expr.insts[i].imm, expr.insts[i].op_regs, expr.insts[i].types};
+
+    prep.all_chunks = upload_chunks(context, chunk_vec);
+    prep.has_status = track_err_status;
+    prep.check_null_emit = check_null_emit;
+    if (prep.has_status) prep.status_buf = scratch(context, 3 * sizeof(uint32_t), Fill::device_zero);
+    for (auto& sb : slots) {
+        if (sb.values) prep.temp_buffers.push_back(std::move(sb.values));
+        if (sb.validity) prep.temp_buffers.push_back(std::move(sb.validity));
+    }
+
+    if (!read_resources.empty()) batch.use(read_resources, MTL::ResourceUsageRead);
+    if (!write_resources.empty()) batch.use(write_resources, MTL::ResourceUsageWrite);
+
+    const Binding chunks_bind = bind_new(prep.all_chunks, context);
+    const Binding status_bind = prep.status_buf ? bind_new(prep.status_buf, context) : chunks_bind;
+    const uint64_t grid = groups(rows, MA_GPU_THREADS);
+    for (size_t s = 0; s < pre_params.size(); ++s) {
+        std::vector<Binding> binds{chunks_bind, status_bind};
+        for (const ma_buffer* tb : pre_binds[s]) {
+            if (binds.size() < max_bound_buffers) binds.push_back(bind(tb, context));
+        }
+        const bool pre_err = (pre_params[s].has_status & MA_PROJECT_STATUS_ERRORS) != 0u && (expr.overflow_mode == 0u);
+        batch.dispatch(project_fused_kernel_name(pre_params[s].num_regs, pre_err), pre_params[s], binds, grid);
+    }
+
+    const Binding mask_bind = mask_validity ? bind_new(mask_validity, context) : bind_new(selected_words, context);
+    const bool filt_err = any_can_error && (expr.overflow_mode == 0u);
+    batch.dispatch(expr_filter_kernel_name(p.num_regs, filt_err), p,
+                   {chunks_bind, bind_new(selected_words, context), bind_new(counts_u32, context), mask_bind,
+                    status_bind, chunks_bind, status_bind},
                    grid);
     return prep;
 }

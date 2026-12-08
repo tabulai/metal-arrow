@@ -736,6 +736,53 @@ ma_status ma_table_join_writable(ma_context*, const ma_table* left, const ma_tab
                                  struct ArrowSchema* out_schema, ma_writable_buffer** out_leases,
                                  int64_t num_leases, int64_t* out_num_rows);
 
+/* ---- Additive C ABI v1 fused expression sinks (S3) ------------------------ */
+
+/* Fused filter -> project over a flat DAG of ma_expr_node values. Evaluates
+ * nodes[predicate_node] (Boolean) on every input row; semantics, error/overflow
+ * precedence, null_selection (DROP / EMIT_NULL), and output schemas/names match
+ * ma_table_filter_expr followed by ma_table_project on the filtered table. */
+ma_status ma_table_filter_project(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                                  int64_t predicate_node, uint32_t null_selection,
+                                  const int64_t* output_nodes, const char* const* output_names,
+                                  int64_t num_outputs, const ma_project_options*,
+                                  ma_execution, ma_table** out);
+
+/* Fused optional filter (predicate_node == -1 for unfiltered, else Boolean node
+ * with DROP null semantics) -> computed key/value projection -> global
+ * (num_keys == 0, emitting 1 row) or grouped (num_keys >= 1) aggregation.
+ * aggs[i].column and aux_column reference node indices in nodes[0..num_nodes)
+ * (or -1 where unused, e.g. COUNT_ALL). Output column names (key_names followed
+ * by agg_names) must be non-NULL and distinct. Semantics and error precedence
+ * match ma_table_filter_expr (DROP) -> ma_table_project -> ma_table_group_aggregate. */
+ma_status ma_table_filter_aggregate(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                                    int64_t predicate_node,
+                                    const int64_t* key_nodes, const char* const* key_names, int64_t num_keys,
+                                    const ma_agg_spec* aggs, const char* const* agg_names, int64_t num_aggs,
+                                    const ma_project_options* expr_options,
+                                    const ma_group_aggregate_options* agg_options,
+                                    ma_execution, ma_table** out);
+
+/* Fused optional fact filter (predicate_node == -1 or Boolean node referencing
+ * only fact columns [0, fact.num_columns)) -> unique-right equi-join
+ * (MA_JOIN_INNER or MA_JOIN_LEFT, MA_JOIN_BUILD_UNIQUE) -> grouped aggregation
+ * by dim[dim_region_column] (named region_name). Inside nodes, MA_EXPR_COLUMN
+ * with lhs in [0, F) references fact column lhs, and lhs in [F, F + D)
+ * references dim column lhs - F (allowed only in aggregate expressions, reading
+ * NULL on unmatched LEFT join rows). aggs[i].column and aux_column reference
+ * node indices in nodes[0..num_nodes) (or -1 for COUNT_ALL). Duplicate active
+ * dim keys return MA_ENOTSUP (even when fact is empty). */
+ma_status ma_table_star_expr_aggregate(ma_context*, const ma_table* fact, const ma_table* dim,
+                                       int64_t fact_key_column, int64_t dim_key_column,
+                                       int64_t dim_region_column, const char* region_name,
+                                       const ma_expr_node* nodes, int64_t num_nodes,
+                                       int64_t predicate_node,
+                                       const ma_agg_spec* aggs, const char* const* agg_names, int64_t num_aggs,
+                                       const ma_join_options* join_options,
+                                       const ma_project_options* expr_options,
+                                       const ma_group_aggregate_options* agg_options,
+                                       ma_execution, ma_table** out);
+
 #ifdef __cplusplus
 }
 #endif

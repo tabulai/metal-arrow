@@ -450,6 +450,17 @@ def load(path=None):
         "ma_table_join_writable": [v, v, v, p(c.c_int64), p(c.c_int64), c.c_int64,
                                    c.c_char_p, c.c_char_p, p(JoinOptions), c.c_int,
                                    p(ArrowSchema), p(v), c.c_int64, p(c.c_int64)],
+        # ma_arrow.h: ABI v1 fused expression sinks (S3).
+        "ma_table_filter_project": [v, v, p(ExprNode), c.c_int64, c.c_int64, c.c_uint32,
+                                    p(c.c_int64), p(c.c_char_p), c.c_int64, p(ProjectOptions), c.c_int, p(v)],
+        "ma_table_filter_aggregate": [v, v, p(ExprNode), c.c_int64, c.c_int64,
+                                      p(c.c_int64), p(c.c_char_p), c.c_int64,
+                                      p(AggSpec), p(c.c_char_p), c.c_int64,
+                                      p(ProjectOptions), p(GroupAggregateOptions), c.c_int, p(v)],
+        "ma_table_star_expr_aggregate": [v, v, v, c.c_int64, c.c_int64, c.c_int64, c.c_char_p,
+                                         p(ExprNode), c.c_int64, c.c_int64,
+                                         p(AggSpec), p(c.c_char_p), c.c_int64,
+                                         p(JoinOptions), p(ProjectOptions), p(GroupAggregateOptions), c.c_int, p(v)],
     }
     if hasattr(lib, "ma_host_count_where"):  # fused ingestion (ADR 0022)
         signatures.update({

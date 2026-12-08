@@ -55,6 +55,7 @@ if(MA_ENABLE_METAL)
   set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
     src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal
     src/kernels/select.metal src/kernels/predicate.metal src/kernels/project.metal
+    src/kernels/expr_sinks.metal
     src/kernels/relational_join.metal src/kernels/relational_group.metal src/kernels/group_top2.metal
     src/kernels/group_range.metal src/kernels/dense_group_reduce.metal src/kernels/group_layout.metal
     src/kernels/group_correlation.metal)
@@ -177,7 +178,7 @@ if(MA_ENABLE_METAL)
   endif()
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
-    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp
+    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp src/runtime/gpu_expr_sinks.cpp
     src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
     src/runtime/gpu_group_top2.cpp src/runtime/gpu_group_range.cpp
     src/runtime/dense_group_reduce.cpp src/runtime/group_layout.cpp src/runtime/group_correlation.cpp
@@ -300,6 +301,9 @@ if(MA_ENABLE_METAL)
   add_executable(ma_fused_star_test tests/native/fused_star_test.cpp)
   target_link_libraries(ma_fused_star_test PRIVATE macore Threads::Threads)
   ma_add_gpu_test(fused_star ma_fused_star_test PLAIN VALIDATED)
+  add_executable(ma_expr_sinks_test tests/native/expr_sinks_test.cpp)
+  target_link_libraries(ma_expr_sinks_test PRIVATE macore Threads::Threads)
+  ma_add_gpu_test(expr_sinks ma_expr_sinks_test PLAIN POISONED VALIDATED)
   # Batch dispatch guards, through the core's internal C++ symbols.
   add_executable(ma_batch_guard_test tests/native/batch_guard_test.cpp)
   target_include_directories(ma_batch_guard_test PRIVATE src/runtime)

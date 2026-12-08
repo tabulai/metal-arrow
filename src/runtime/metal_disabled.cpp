@@ -2,6 +2,7 @@
 #include "ma/detail/gpu.hpp"
 #include "ma/detail/relational_group.hpp"
 #include "ma/detail/relational_join.hpp"
+#include "gpu_expr_sinks.hpp"
 
 namespace ma::detail {
 RawAllocation allocate_metal(uint64_t) {
@@ -131,6 +132,10 @@ Filtered filter_expr(ma_context*, const std::vector<ChunkedView>&, uint64_t, uin
     disabled();
 }
 uint64_t count_expr(ma_context*, uint64_t, const ExprFilterPlan&) { disabled(); }
+FilterProjectSinkResult expr_filter_project(ma_context*, uint64_t, const FilterProjectSinkPlan&) { disabled(); }
+std::optional<AggSinkResult> expr_global_agg(ma_context*, uint64_t, const GlobalAggSinkPlan&) { disabled(); }
+std::optional<AggSinkResult> expr_group_agg(ma_context*, uint64_t, const GroupAggSinkPlan&) { disabled(); }
+std::optional<AggSinkResult> star_expr_agg(ma_context*, uint64_t, uint64_t, const StarExprAggSinkPlan&) { disabled(); }
 std::vector<ArrayPtr> combine(ma_context*, const std::vector<ChunkedView>&) { disabled(); }
 BufferPtr sort_indices(ma_context*, std::vector<Key>&, uint64_t, uint32_t) { disabled(); }
 Inverted invert_permutation(ma_context*, const Rows&, const Schema&) { disabled(); }
