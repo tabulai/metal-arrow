@@ -17,6 +17,8 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -4316,6 +4318,8 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
     }
     } catch (const std::bad_alloc&) {
         status = MA_EOOM;
+    } catch (...) {
+        status = MA_EBACKEND;
     }
     Py_END_ALLOW_THREADS
 
@@ -4328,6 +4332,609 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
                          static_cast<Py_ssize_t>(out_sums.size() * sizeof(double)),
                          reinterpret_cast<const char*>(out_counts.data()),
                          static_cast<Py_ssize_t>(out_counts.size() * sizeof(uint32_t)));
+}
+
+// Parallel bit-exact Pandas 3.0.x Kahan summation for float64 / float32 groupby
+// sum and mean. Two-pass stable bucket partition across group IDs strictly
+// preserves ascending source row order (i = 0 .. N-1) inside every group.
+template <typename T>
+struct KahanGroupState {
+    T sum;
+    T comp;
+    int64_t nobs;
+};
+
+template <typename T>
+[[gnu::always_inline]] inline T kahan_canonical_qnan() noexcept {
+    if constexpr (sizeof(T) == 8) {
+        return std::bit_cast<double>(uint64_t{0x7ff8000000000000ull});
+    } else {
+        return std::bit_cast<float>(uint32_t{0x7fc00000u});
+    }
+}
+
+template <typename T>
+[[gnu::always_inline]] inline bool kahan_is_finite(T x) noexcept {
+    if constexpr (sizeof(T) == 8) {
+        return (std::bit_cast<uint64_t>(x) & 0x7fffffffffffffffull) < 0x7ff0000000000000ull;
+    } else {
+        return (std::bit_cast<uint32_t>(x) & 0x7fffffffu) < 0x7f800000u;
+    }
+}
+
+// Matches pandas/_libs/groupby.pyx group_sum & group_mean in Pandas 3.0.5:
+// - group_sum resets non-finite comp (Inf or NaN) to +0.0.
+// - group_mean resets only NaN comp to +0.0 (preserving Inf comp on overflow).
+// - skipna=False stops updating once sum is NaN; on NaN input stores canonical
+//   qNaN (and zeroes nobs for mean).
+template <typename T, bool IsMean, bool SkipNa>
+[[gnu::always_inline]] inline void kahan_step(T& sum, T& comp, int64_t& nobs, T val) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    if constexpr (SkipNa) {
+        if (val != val) return;
+    } else {
+        if (sum != sum) return;
+        if (val != val) {
+            sum = kahan_canonical_qnan<T>();
+            if constexpr (IsMean) nobs = 0;
+            return;
+        }
+    }
+    ++nobs;
+    const T y = val - comp;
+    const T t = sum + y;
+    T c = (t - sum) - y;
+    if constexpr (IsMean) {
+        if (c != c) c = T(0);
+    } else {
+        if (!kahan_is_finite(c)) c = T(0);
+    }
+    comp = c;
+    sum = t;
+}
+
+template <typename T, bool IsMean>
+[[gnu::always_inline]] inline T kahan_finalize(T sum, int64_t nobs, int64_t min_count) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    if constexpr (IsMean) {
+        return nobs == 0 ? kahan_canonical_qnan<T>() : (sum / static_cast<T>(nobs));
+    } else {
+        return nobs < min_count ? kahan_canonical_qnan<T>() : sum;
+    }
+}
+
+template <typename T, typename CodeT, typename LocalCodeT, uint32_t MaxBuckets, bool WriteCodes, bool ContigRow>
+void kahan_scatter_lane(const CodeT* codes, const T* col_vals, uint64_t row_stride,
+                        uint64_t lo, uint64_t hi, uint32_t ngroups, uint32_t shift,
+                        uint32_t local_mask, uint32_t num_buckets,
+                        const uint32_t* lane_off, const uint32_t* lane_cnt,
+                        T* bvals, LocalCodeT* bcodes, std::atomic<bool>& bad_code) noexcept {
+    constexpr uint32_t kBuf = 8u;
+    uint32_t dst[MaxBuckets];
+    uint32_t stop[MaxBuckets];
+    uint8_t fill[MaxBuckets];
+    alignas(64) T vbuf[MaxBuckets][kBuf];
+    alignas(64) LocalCodeT cbuf[WriteCodes ? MaxBuckets : 1u][kBuf];
+
+    for (uint32_t b = 0; b < num_buckets; ++b) {
+        dst[b] = lane_off[b];
+        stop[b] = lane_off[b] + lane_cnt[b];
+        fill[b] = 0u;
+    }
+
+    bool local_bad = false;
+    auto flush = [&](uint32_t b, uint32_t cnt) noexcept {
+        const uint32_t p = dst[b];
+        if (cnt > stop[b] - p) {
+            local_bad = true;
+            return;
+        }
+        std::memcpy(bvals + p, vbuf[b], size_t(cnt) * sizeof(T));
+        if constexpr (WriteCodes) {
+            std::memcpy(bcodes + p, cbuf[b], size_t(cnt) * sizeof(LocalCodeT));
+        }
+        dst[b] = p + cnt;
+    };
+
+    for (uint64_t i = lo; i < hi; ++i) {
+        const int64_t raw = static_cast<int64_t>(codes[i]);
+        if (raw < 0) continue;
+        if (static_cast<uint64_t>(raw) >= ngroups) {
+            local_bad = true;
+            break;
+        }
+        const uint32_t code = static_cast<uint32_t>(raw);
+        const uint32_t b = shift ? (code >> shift) : code;
+        const uint32_t f = fill[b];
+        vbuf[b][f] = ContigRow ? col_vals[i] : col_vals[i * row_stride];
+        if constexpr (WriteCodes) {
+            cbuf[b][f] = static_cast<LocalCodeT>(code & local_mask);
+        }
+        if (f + 1u == kBuf) {
+            flush(b, kBuf);
+            if (local_bad) break;
+            fill[b] = 0u;
+        } else {
+            fill[b] = static_cast<uint8_t>(f + 1u);
+        }
+    }
+
+    if (!local_bad) {
+        for (uint32_t b = 0; b < num_buckets; ++b) {
+            if (fill[b]) {
+                flush(b, fill[b]);
+                if (local_bad) break;
+            }
+            if (dst[b] != stop[b]) {
+                local_bad = true;
+                break;
+            }
+        }
+    }
+    if (local_bad) {
+        bad_code.store(true, std::memory_order_relaxed);
+    }
+}
+
+template <typename T, typename CodeT, uint32_t MaxBuckets, bool IsMean, bool SkipNa>
+ma_status kahan_groupby_bucketed(const CodeT* codes, const T* values, T* out,
+                                 uint32_t rows, uint32_t ngroups, uint32_t ncols,
+                                 uint64_t col_stride, uint64_t row_stride, uint64_t out_col_stride,
+                                 uint32_t shift, uint32_t num_buckets, int64_t min_count) {
+    static_assert(std::numeric_limits<T>::is_iec559);
+    static_assert(std::is_trivially_copyable_v<KahanGroupState<T>>);
+    static_assert(std::bit_cast<uint64_t>(0.0) == 0ull);
+    static_assert(std::bit_cast<uint32_t>(0.0f) == 0u);
+
+    const T empty_val = (IsMean || min_count > 0) ? kahan_canonical_qnan<T>() : T(0);
+    const uint32_t bucket_span = uint32_t{1} << shift;
+    const uint32_t local_mask = bucket_span - 1u;
+
+    const unsigned hw = std::thread::hardware_concurrency();
+    const uint32_t max_workers = std::clamp<uint32_t>(hw ? hw : 1u, 1u, 32u);
+    uint32_t workers = std::min<uint32_t>(max_workers, num_buckets);
+
+    // Cap per-call state pool memory so extreme ngroups fallback cleanly.
+    std::unique_ptr<KahanGroupState<T>[]> states_pool;
+    if (shift > 0) {
+        constexpr uint64_t kMaxStateBytes = 128ull * 1024ull * 1024ull;
+        const uint64_t per_worker_bytes = uint64_t(bucket_span) * sizeof(KahanGroupState<T>);
+        if (per_worker_bytes > kMaxStateBytes) return MA_ENOTSUP;
+        const uint32_t mem_workers = static_cast<uint32_t>(kMaxStateBytes / per_worker_bytes);
+        workers = std::max<uint32_t>(1u, std::min<uint32_t>(workers, mem_workers));
+        states_pool = std::make_unique_for_overwrite<KahanGroupState<T>[]>(size_t(workers) * bucket_span);
+    }
+
+    const uint32_t lanes = (rows >= 1024u)
+        ? static_cast<uint32_t>(std::clamp<uint64_t>(uint64_t(rows) / 262144u, 2u, 64u))
+        : 1u;
+    const uint64_t rows_per_lane = (uint64_t(rows) + lanes - 1u) / lanes;
+
+    std::vector<uint32_t> lane_counts(size_t(lanes) * num_buckets, 0u);
+    std::atomic<bool> bad_code{false};
+
+    // Pass 1: parallel per-lane histogram of destination bucket.
+    run_parallel_count(lanes, [&](size_t l_idx) noexcept {
+        if (bad_code.load(std::memory_order_relaxed)) return;
+        const uint64_t lo = rows_per_lane * l_idx;
+        if (lo >= rows) return;
+        const uint64_t hi = std::min<uint64_t>(rows, lo + rows_per_lane);
+        bool local_bad = false;
+        uint32_t* dst = lane_counts.data() + l_idx * num_buckets;
+        if constexpr (MaxBuckets <= 256u) {
+            uint32_t part[4][MaxBuckets] = {};
+            uint64_t i = lo;
+            for (; i + 4u <= hi; i += 4u) {
+                const int64_t c0 = static_cast<int64_t>(codes[i]);
+                const int64_t c1 = static_cast<int64_t>(codes[i + 1u]);
+                const int64_t c2 = static_cast<int64_t>(codes[i + 2u]);
+                const int64_t c3 = static_cast<int64_t>(codes[i + 3u]);
+                if (c0 >= 0) {
+                    if (static_cast<uint64_t>(c0) >= ngroups) { local_bad = true; break; }
+                    ++part[0][shift ? (static_cast<uint32_t>(c0) >> shift) : static_cast<uint32_t>(c0)];
+                }
+                if (c1 >= 0) {
+                    if (static_cast<uint64_t>(c1) >= ngroups) { local_bad = true; break; }
+                    ++part[1][shift ? (static_cast<uint32_t>(c1) >> shift) : static_cast<uint32_t>(c1)];
+                }
+                if (c2 >= 0) {
+                    if (static_cast<uint64_t>(c2) >= ngroups) { local_bad = true; break; }
+                    ++part[2][shift ? (static_cast<uint32_t>(c2) >> shift) : static_cast<uint32_t>(c2)];
+                }
+                if (c3 >= 0) {
+                    if (static_cast<uint64_t>(c3) >= ngroups) { local_bad = true; break; }
+                    ++part[3][shift ? (static_cast<uint32_t>(c3) >> shift) : static_cast<uint32_t>(c3)];
+                }
+            }
+            if (!local_bad) {
+                for (; i < hi; ++i) {
+                    const int64_t c = static_cast<int64_t>(codes[i]);
+                    if (c < 0) continue;
+                    if (static_cast<uint64_t>(c) >= ngroups) { local_bad = true; break; }
+                    ++part[0][shift ? (static_cast<uint32_t>(c) >> shift) : static_cast<uint32_t>(c)];
+                }
+            }
+            if (!local_bad) {
+                for (uint32_t b = 0; b < num_buckets; ++b) {
+                    dst[b] = part[0][b] + part[1][b] + part[2][b] + part[3][b];
+                }
+            }
+        } else {
+            uint32_t part[2][MaxBuckets] = {};
+            uint64_t i = lo;
+            for (; i + 2u <= hi; i += 2u) {
+                const int64_t c0 = static_cast<int64_t>(codes[i]);
+                const int64_t c1 = static_cast<int64_t>(codes[i + 1u]);
+                if (c0 >= 0) {
+                    if (static_cast<uint64_t>(c0) >= ngroups) { local_bad = true; break; }
+                    ++part[0][static_cast<uint32_t>(c0) >> shift];
+                }
+                if (c1 >= 0) {
+                    if (static_cast<uint64_t>(c1) >= ngroups) { local_bad = true; break; }
+                    ++part[1][static_cast<uint32_t>(c1) >> shift];
+                }
+            }
+            if (!local_bad && i < hi) {
+                const int64_t c = static_cast<int64_t>(codes[i]);
+                if (c >= 0) {
+                    if (static_cast<uint64_t>(c) >= ngroups) {
+                        local_bad = true;
+                    } else {
+                        ++part[0][static_cast<uint32_t>(c) >> shift];
+                    }
+                }
+            }
+            if (!local_bad) {
+                for (uint32_t b = 0; b < num_buckets; ++b) {
+                    dst[b] = part[0][b] + part[1][b];
+                }
+            }
+        }
+        if (local_bad) bad_code.store(true, std::memory_order_relaxed);
+    });
+
+    if (bad_code.load(std::memory_order_relaxed)) return MA_EINVAL;
+
+    // Exclusive prefix sum per (bucket, lane) so lane 0 precedes lane 1, ..., preserving row order.
+    std::vector<uint32_t> bucket_offsets(size_t(num_buckets) + 1u);
+    std::vector<uint32_t> lane_offsets(size_t(lanes) * num_buckets);
+    uint32_t total_valid = 0u;
+    for (uint32_t b = 0; b < num_buckets; ++b) {
+        bucket_offsets[b] = total_valid;
+        for (uint32_t l = 0; l < lanes; ++l) {
+            const size_t idx = size_t(l) * num_buckets + b;
+            lane_offsets[idx] = total_valid;
+            total_valid += lane_counts[idx];
+        }
+    }
+    bucket_offsets[num_buckets] = total_valid;
+
+    if (total_valid == 0u) {
+        for (uint32_t col = 0; col < ncols; ++col) {
+            std::fill_n(out + size_t(col) * out_col_stride, ngroups, empty_val);
+        }
+        return MA_OK;
+    }
+
+    auto bvals_buf = std::make_unique_for_overwrite<T[]>(total_valid);
+    T* const bvals = bvals_buf.get();
+    const bool use_u16_local = (shift > 0 && bucket_span <= 65536u);
+    std::unique_ptr<uint16_t[]> bcodes16_buf;
+    std::unique_ptr<uint32_t[]> bcodes32_buf;
+    if (shift > 0) {
+        if (use_u16_local) {
+            bcodes16_buf = std::make_unique_for_overwrite<uint16_t[]>(total_valid);
+        } else {
+            bcodes32_buf = std::make_unique_for_overwrite<uint32_t[]>(total_valid);
+        }
+    }
+    uint16_t* const bcodes16 = bcodes16_buf.get();
+    uint32_t* const bcodes32 = bcodes32_buf.get();
+    KahanGroupState<T>* const pool = states_pool.get();
+    const uint32_t* const b_off = bucket_offsets.data();
+    const bool contig_row = (row_stride == 1u);
+
+    for (uint32_t col = 0; col < ncols; ++col) {
+        const T* const col_vals = values + size_t(col) * col_stride;
+        T* const out_col = out + size_t(col) * out_col_stride;
+        const bool write_codes = (shift > 0 && col == 0);
+
+        // Pass 2: parallel write-combined stable scatter into per-lane bucket slices.
+        run_parallel_count(lanes, [&](size_t l_idx) noexcept {
+            if (bad_code.load(std::memory_order_relaxed)) return;
+            const uint64_t lo = rows_per_lane * l_idx;
+            if (lo >= rows) return;
+            const uint64_t hi = std::min<uint64_t>(rows, lo + rows_per_lane);
+            const uint32_t* loff = lane_offsets.data() + l_idx * num_buckets;
+            const uint32_t* lcnt = lane_counts.data() + l_idx * num_buckets;
+            if (write_codes) {
+                if (use_u16_local) {
+                    if (contig_row) {
+                        kahan_scatter_lane<T, CodeT, uint16_t, MaxBuckets, true, true>(
+                            codes, col_vals, row_stride, lo, hi, ngroups, shift, local_mask,
+                            num_buckets, loff, lcnt, bvals, bcodes16, bad_code);
+                    } else {
+                        kahan_scatter_lane<T, CodeT, uint16_t, MaxBuckets, true, false>(
+                            codes, col_vals, row_stride, lo, hi, ngroups, shift, local_mask,
+                            num_buckets, loff, lcnt, bvals, bcodes16, bad_code);
+                    }
+                } else {
+                    if (contig_row) {
+                        kahan_scatter_lane<T, CodeT, uint32_t, MaxBuckets, true, true>(
+                            codes, col_vals, row_stride, lo, hi, ngroups, shift, local_mask,
+                            num_buckets, loff, lcnt, bvals, bcodes32, bad_code);
+                    } else {
+                        kahan_scatter_lane<T, CodeT, uint32_t, MaxBuckets, true, false>(
+                            codes, col_vals, row_stride, lo, hi, ngroups, shift, local_mask,
+                            num_buckets, loff, lcnt, bvals, bcodes32, bad_code);
+                    }
+                }
+            } else {
+                if (contig_row) {
+                    kahan_scatter_lane<T, CodeT, uint16_t, MaxBuckets, false, true>(
+                        codes, col_vals, row_stride, lo, hi, ngroups, shift, local_mask,
+                        num_buckets, loff, lcnt, bvals, nullptr, bad_code);
+                } else {
+                    kahan_scatter_lane<T, CodeT, uint16_t, MaxBuckets, false, false>(
+                        codes, col_vals, row_stride, lo, hi, ngroups, shift, local_mask,
+                        num_buckets, loff, lcnt, bvals, nullptr, bad_code);
+                }
+            }
+        });
+
+        if (bad_code.load(std::memory_order_relaxed)) return MA_EINVAL;
+
+        // Pass 3: dynamic work-stealing across 12P+4E cores; each bucket walked in exact ascending row order.
+        std::atomic<uint32_t> next_bucket{0u};
+        run_parallel_count(workers, [&](size_t w_idx) noexcept {
+            if (shift == 0) {
+                for (;;) {
+                    const uint32_t b = next_bucket.fetch_add(1u, std::memory_order_relaxed);
+                    if (b >= num_buckets) break;
+                    const uint32_t p_lo = b_off[b];
+                    const uint32_t p_hi = b_off[b + 1u];
+                    if (p_lo == p_hi) {
+                        out_col[b] = empty_val;
+                        continue;
+                    }
+                    T sum = T(0);
+                    T comp = T(0);
+                    int64_t nobs = 0;
+                    for (uint32_t p = p_lo; p < p_hi; ++p) {
+                        kahan_step<T, IsMean, SkipNa>(sum, comp, nobs, bvals[p]);
+                    }
+                    out_col[b] = kahan_finalize<T, IsMean>(sum, nobs, min_count);
+                }
+                return;
+            }
+            KahanGroupState<T>* const st = pool + w_idx * bucket_span;
+            for (;;) {
+                const uint32_t b = next_bucket.fetch_add(1u, std::memory_order_relaxed);
+                if (b >= num_buckets) break;
+                const uint32_t b_base = b << shift;
+                const uint32_t b_len = static_cast<uint32_t>(std::min<uint64_t>(bucket_span, uint64_t(ngroups) - b_base));
+                const uint32_t p_lo = b_off[b];
+                const uint32_t p_hi = b_off[b + 1u];
+                if (p_lo == p_hi) {
+                    std::fill_n(out_col + b_base, b_len, empty_val);
+                    continue;
+                }
+                std::memset(st, 0, size_t(b_len) * sizeof(KahanGroupState<T>));
+                if (use_u16_local) {
+                    for (uint32_t p = p_lo; p < p_hi; ++p) {
+                        KahanGroupState<T>& g = st[bcodes16[p]];
+                        kahan_step<T, IsMean, SkipNa>(g.sum, g.comp, g.nobs, bvals[p]);
+                    }
+                } else {
+                    for (uint32_t p = p_lo; p < p_hi; ++p) {
+                        KahanGroupState<T>& g = st[bcodes32[p]];
+                        kahan_step<T, IsMean, SkipNa>(g.sum, g.comp, g.nobs, bvals[p]);
+                    }
+                }
+                for (uint32_t g = 0; g < b_len; ++g) {
+                    out_col[b_base + g] = kahan_finalize<T, IsMean>(st[g].sum, st[g].nobs, min_count);
+                }
+            }
+        });
+    }
+    return MA_OK;
+}
+
+template <typename T, typename CodeT, bool IsMean, bool SkipNa>
+ma_status kahan_groupby_dispatch_mode(const CodeT* codes, const T* values, T* out,
+                                      uint32_t rows, uint32_t ngroups, uint32_t ncols,
+                                      uint64_t col_stride, uint64_t row_stride, uint64_t out_col_stride,
+                                      int64_t min_count) {
+    if (ngroups == 1u) {
+        // Single group: Kahan is inherently sequential across rows; parallelize across columns if ncols > 1.
+        std::atomic<bool> bad_code{false};
+        run_parallel_count(ncols, [&](size_t col) noexcept {
+            const T* const col_vals = values + col * col_stride;
+            T sum = T(0);
+            T comp = T(0);
+            int64_t nobs = 0;
+            for (uint64_t i = 0; i < rows; ++i) {
+                const int64_t raw = static_cast<int64_t>(codes[i]);
+                if (raw < 0) continue;
+                if (raw != 0) {
+                    bad_code.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                const T v = (row_stride == 1u) ? col_vals[i] : col_vals[i * row_stride];
+                kahan_step<T, IsMean, SkipNa>(sum, comp, nobs, v);
+            }
+            out[col * out_col_stride] = kahan_finalize<T, IsMean>(sum, nobs, min_count);
+        });
+        return bad_code.load(std::memory_order_relaxed) ? MA_EINVAL : MA_OK;
+    }
+    if (ngroups <= 256u) {
+        return kahan_groupby_bucketed<T, CodeT, 256u, IsMean, SkipNa>(
+            codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride,
+            0u, ngroups, min_count);
+    }
+    const unsigned bits = static_cast<unsigned>(std::bit_width(ngroups - 1u));
+    if (ngroups > (1u << 22)) {
+        const uint32_t shift = bits - 9u;
+        const uint32_t bucket_span = uint32_t{1} << shift;
+        const uint32_t num_buckets = static_cast<uint32_t>((uint64_t(ngroups) + bucket_span - 1u) >> shift);
+        return kahan_groupby_bucketed<T, CodeT, 512u, IsMean, SkipNa>(
+            codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride,
+            shift, num_buckets, min_count);
+    }
+    const uint32_t shift = bits - 8u;
+    const uint32_t bucket_span = uint32_t{1} << shift;
+    const uint32_t num_buckets = static_cast<uint32_t>((uint64_t(ngroups) + bucket_span - 1u) >> shift);
+    return kahan_groupby_bucketed<T, CodeT, 256u, IsMean, SkipNa>(
+        codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride,
+        shift, num_buckets, min_count);
+}
+
+template <typename T, typename CodeT>
+ma_status kahan_groupby_dispatch_flags(const CodeT* codes, const T* values, T* out,
+                                       uint32_t rows, uint32_t ngroups, uint32_t ncols,
+                                       uint64_t col_stride, uint64_t row_stride, uint64_t out_col_stride,
+                                       bool is_mean, bool skipna, int64_t min_count) {
+    if (is_mean) {
+        if (skipna) {
+            return kahan_groupby_dispatch_mode<T, CodeT, true, true>(
+                codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride, min_count);
+        }
+        return kahan_groupby_dispatch_mode<T, CodeT, true, false>(
+            codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride, min_count);
+    }
+    if (skipna) {
+        return kahan_groupby_dispatch_mode<T, CodeT, false, true>(
+            codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride, min_count);
+    }
+    return kahan_groupby_dispatch_mode<T, CodeT, false, false>(
+        codes, values, out, rows, ngroups, ncols, col_stride, row_stride, out_col_stride, min_count);
+}
+
+bool ranges_overlap(uint64_t a_start, uint64_t a_bytes, uint64_t b_start, uint64_t b_bytes) noexcept {
+    if (a_bytes == 0 || b_bytes == 0) return false;
+    if (a_start > UINT64_MAX - a_bytes || b_start > UINT64_MAX - b_bytes) return true;
+    const uint64_t a_end = a_start + a_bytes;
+    const uint64_t b_end = b_start + b_bytes;
+    return a_start < b_end && b_start < a_end;
+}
+
+PyObject* py_pandas_groupby_kahan_exact(PyObject*, PyObject* args) {
+    unsigned long long codes_addr = 0, val_addr = 0, out_addr = 0;
+    unsigned long long rows_ull = 0, ngroups_ull = 0;
+    unsigned long long col_stride = 0, row_stride = 0, out_col_stride = 0;
+    unsigned int ncols = 0;
+    int code_width = 0, is_float32 = 0, is_mean = 0, skipna = 1;
+    long long min_count = -1;
+    if (!PyArg_ParseTuple(args, "KiKKKKIKKKiiiL",
+                          &codes_addr, &code_width, &val_addr, &out_addr,
+                          &rows_ull, &ngroups_ull, &ncols,
+                          &col_stride, &row_stride, &out_col_stride,
+                          &is_float32, &is_mean, &skipna, &min_count)) {
+        return nullptr;
+    }
+    if ((code_width != 4 && code_width != 8) ||
+        (is_float32 != 0 && is_float32 != 1) ||
+        (is_mean != 0 && is_mean != 1) ||
+        (skipna != 0 && skipna != 1) ||
+        codes_addr == 0 || val_addr == 0 || out_addr == 0) {
+        return PyLong_FromLong(static_cast<long>(MA_EINVAL));
+    }
+    if (rows_ull == 0 || rows_ull > UINT32_MAX ||
+        ngroups_ull == 0 || ngroups_ull > static_cast<unsigned long long>(INT32_MAX) ||
+        ncols == 0 || ncols > 64u) {
+        return PyLong_FromLong(static_cast<long>(MA_ENOTSUP));
+    }
+    const uint64_t elem_size = is_float32 ? 4ull : 8ull;
+    if ((codes_addr % static_cast<uint64_t>(code_width)) != 0 ||
+        (val_addr % elem_size) != 0 ||
+        (out_addr % elem_size) != 0) {
+        return PyLong_FromLong(static_cast<long>(MA_ENOTSUP));
+    }
+    if (row_stride == 0 || (ncols > 1u && (col_stride == 0 || out_col_stride < ngroups_ull))) {
+        return PyLong_FromLong(static_cast<long>(MA_EINVAL));
+    }
+    // Overflow-safe span calculation and alias checks against out buffer.
+    const uint64_t codes_bytes = rows_ull * static_cast<uint64_t>(code_width);
+    if (ncols > 1u && out_col_stride > (UINT64_MAX - ngroups_ull) / uint64_t(ncols - 1u)) {
+        return PyLong_FromLong(static_cast<long>(MA_EOVERFLOW));
+    }
+    const uint64_t out_span_elems = (ncols > 1u)
+        ? (uint64_t(ncols - 1u) * out_col_stride + ngroups_ull)
+        : ngroups_ull;
+    if (out_span_elems > UINT64_MAX / elem_size) {
+        return PyLong_FromLong(static_cast<long>(MA_EOVERFLOW));
+    }
+    if ((rows_ull > 1u && row_stride > UINT64_MAX / (rows_ull - 1u)) ||
+        (ncols > 1u && col_stride > UINT64_MAX / uint64_t(ncols - 1u))) {
+        return PyLong_FromLong(static_cast<long>(MA_EOVERFLOW));
+    }
+    const uint64_t row_span = (rows_ull - 1u) * row_stride;
+    const uint64_t col_span = uint64_t(ncols - 1u) * col_stride;
+    if (row_span > UINT64_MAX - col_span || row_span + col_span > UINT64_MAX - 1u) {
+        return PyLong_FromLong(static_cast<long>(MA_EOVERFLOW));
+    }
+    const uint64_t val_span_elems = row_span + col_span + 1u;
+    if (val_span_elems > UINT64_MAX / elem_size) {
+        return PyLong_FromLong(static_cast<long>(MA_EOVERFLOW));
+    }
+    const uint64_t out_bytes = out_span_elems * elem_size;
+    const uint64_t val_bytes = val_span_elems * elem_size;
+    if (ranges_overlap(out_addr, out_bytes, codes_addr, codes_bytes) ||
+        ranges_overlap(out_addr, out_bytes, val_addr, val_bytes)) {
+        return PyLong_FromLong(static_cast<long>(MA_EINVAL));
+    }
+
+    const uint32_t rows = static_cast<uint32_t>(rows_ull);
+    const uint32_t ngroups = static_cast<uint32_t>(ngroups_ull);
+    ma_status status = MA_OK;
+
+    Py_BEGIN_ALLOW_THREADS
+    try {
+        if (is_float32) {
+            const auto* vals = reinterpret_cast<const float*>(static_cast<uintptr_t>(val_addr));
+            auto* out_ptr = reinterpret_cast<float*>(static_cast<uintptr_t>(out_addr));
+            if (code_width == 8) {
+                const auto* codes = reinterpret_cast<const int64_t*>(static_cast<uintptr_t>(codes_addr));
+                status = kahan_groupby_dispatch_flags<float, int64_t>(
+                    codes, vals, out_ptr, rows, ngroups, ncols,
+                    col_stride, row_stride, out_col_stride,
+                    is_mean != 0, skipna != 0, static_cast<int64_t>(min_count));
+            } else {
+                const auto* codes = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(codes_addr));
+                status = kahan_groupby_dispatch_flags<float, int32_t>(
+                    codes, vals, out_ptr, rows, ngroups, ncols,
+                    col_stride, row_stride, out_col_stride,
+                    is_mean != 0, skipna != 0, static_cast<int64_t>(min_count));
+            }
+        } else {
+            const auto* vals = reinterpret_cast<const double*>(static_cast<uintptr_t>(val_addr));
+            auto* out_ptr = reinterpret_cast<double*>(static_cast<uintptr_t>(out_addr));
+            if (code_width == 8) {
+                const auto* codes = reinterpret_cast<const int64_t*>(static_cast<uintptr_t>(codes_addr));
+                status = kahan_groupby_dispatch_flags<double, int64_t>(
+                    codes, vals, out_ptr, rows, ngroups, ncols,
+                    col_stride, row_stride, out_col_stride,
+                    is_mean != 0, skipna != 0, static_cast<int64_t>(min_count));
+            } else {
+                const auto* codes = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(codes_addr));
+                status = kahan_groupby_dispatch_flags<double, int32_t>(
+                    codes, vals, out_ptr, rows, ngroups, ncols,
+                    col_stride, row_stride, out_col_stride,
+                    is_mean != 0, skipna != 0, static_cast<int64_t>(min_count));
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        status = MA_EOOM;
+    } catch (...) {
+        status = MA_EBACKEND;
+    }
+    Py_END_ALLOW_THREADS
+
+    return PyLong_FromLong(static_cast<long>(status));
 }
 
 PyMethodDef g_methods[] = {
@@ -4412,6 +5019,8 @@ PyMethodDef g_methods[] = {
     {"table_group_aggregate", py_table_group_aggregate, METH_VARARGS, "Call ma_table_group_aggregate."},
     {"dense_small_f64_sum_exact", py_dense_small_f64_sum_exact, METH_VARARGS,
      "Exact 64-row block pairwise f64 sum for small dense int32 keys (cardinality <= 256)."},
+    {"pandas_groupby_kahan_exact", py_pandas_groupby_kahan_exact, METH_VARARGS,
+     "Parallel bit-exact Pandas 3.0.x Kahan sum/mean for float64/float32 groupby."},
     {"table_join", py_table_join, METH_VARARGS, "Call ma_table_join."},
     {"table_join_indexers", py_table_join_indexers, METH_VARARGS, "Call ma_table_join_indexers."},
     {"table_join_writable", py_table_join_writable, METH_VARARGS, "Call ma_table_join_writable."},

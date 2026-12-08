@@ -904,7 +904,12 @@ def _factorize(values, sort=False, use_na_sentinel=True, size_hint=None):
 # -- accelerator mode: groupby agg & multi-key group compression (H8, ADR 0012) ------
 _GROUPBY_INT_KINDS = frozenset(("i", "u"))
 _GROUPBY_OPS = frozenset(("sum", "mean", "min", "max"))
-_GROUPBY_FLOAT_OPS = frozenset(("min", "max"))  # bit-exact vs pandas Kahan sum/mean
+_GROUPBY_FLOAT_MINMAX = frozenset(("min", "max"))
+_GROUPBY_FLOAT_KAHAN = frozenset(("sum", "mean"))
+_GROUPBY_KAHAN_MIN_ROWS = 1 << 17
+_GROUPBY_KAHAN_MIN_GROUPS = 256
+_GROUPBY_KAHAN_MAX_COLS = 64
+_INT64_BOUND = 1 << 62
 
 
 def _compress_group_index(group_index, sort=True):
@@ -1034,26 +1039,104 @@ def _groupby_cython_operation(self, kind, values, how, axis, min_count=-1, **kwa
     original = _originals["numpy_groupby_agg"]
     call = lambda: original(self, kind, values, how, axis, min_count=min_count, **kwargs)
     config = r.config
-    if (kind != "aggregate" or how not in _GROUPBY_OPS or min_count > 0
+    if (kind != "aggregate" or how not in _GROUPBY_OPS
             or "numpy_groupby_agg" not in _installed
             or not r.routing() or "numpy_groupby_agg" not in config.operations
             or r.active()
             or type(values) is not np.ndarray):
-        return call()
-    if kwargs and kwargs != {"skipna": True}:
         return call()
     dtype = values.dtype
     if not dtype.isnative:
         return call()
     is_int = dtype.kind in _GROUPBY_INT_KINDS
     is_float = dtype.kind == "f" and dtype.itemsize in (4, 8)
+    if is_float and how in _GROUPBY_FLOAT_KAHAN:
+        if isinstance(min_count, bool) or not isinstance(min_count, (int, np.integer)):
+            return call()
+        mc = int(min_count)
+        if how == "mean":
+            if mc != -1:
+                return call()
+        elif mc < -_INT64_BOUND or mc > _INT64_BOUND:
+            return call()
+        skipna = True
+        for k, v in kwargs.items():
+            if k == "skipna" and isinstance(v, (bool, np.bool_)):
+                skipna = bool(v)
+            elif k in ("mask", "result_mask") and v is None:
+                continue
+            elif k == "initial" and how == "sum" and type(v) is int and v == 0:
+                continue
+            else:
+                return call()
+        if values.ndim == 1 and axis == 0 and values.flags.c_contiguous:
+            is_2d = False
+            ncols = 1
+            n_rows = values.shape[0]
+            col_stride = 0
+            row_stride = 1
+        elif (values.ndim == 2 and axis == 1
+              and 1 <= values.shape[0] <= _GROUPBY_KAHAN_MAX_COLS
+              and (values.flags.c_contiguous or values.flags.f_contiguous)):
+            is_2d = True
+            ncols = values.shape[0]
+            n_rows = values.shape[1]
+            if values.flags.c_contiguous:
+                col_stride = n_rows
+                row_stride = 1
+            else:
+                col_stride = 1
+                row_stride = ncols
+        else:
+            return call()
+        min_rows = config.min_rows["numpy_groupby_agg"]
+        if n_rows == 0 or n_rows >= (1 << 32):
+            return call()
+        if min_rows > 0 and n_rows < max(min_rows, _GROUPBY_KAHAN_MIN_ROWS):
+            return call()
+        comp_ids = self.ids
+        ngroups = int(self.ngroups)
+        if (type(comp_ids) is not np.ndarray or comp_ids.ndim != 1 or len(comp_ids) != n_rows
+                or not comp_ids.flags.c_contiguous or not comp_ids.dtype.isnative
+                or comp_ids.dtype not in (np.dtype(np.int64), np.dtype(np.int32))
+                or ngroups <= 0 or ngroups >= (1 << 31)):
+            return call()
+        if min_rows > 0 and ngroups < _GROUPBY_KAHAN_MIN_GROUPS:
+            return call()
+
+        def run_float_kahan():
+            context = get_context()
+            raw = getattr(getattr(context, "_native", None), "raw", None)
+            fn = getattr(raw, "pandas_groupby_kahan_exact", None)
+            if fn is None:
+                raise _Declined("pandas_groupby_kahan_exact unavailable")
+            out = np.empty((ncols, ngroups) if is_2d else ngroups, dtype=dtype, order="C")
+            st = fn(
+                comp_ids.ctypes.data, comp_ids.dtype.itemsize,
+                values.ctypes.data, out.ctypes.data,
+                n_rows, ngroups, ncols,
+                col_stride, row_stride, ngroups if is_2d else 0,
+                1 if dtype.itemsize == 4 else 0,
+                1 if how == "mean" else 0,
+                1 if skipna else 0,
+                mc,
+            )
+            if st != _ffi.OK:
+                raise _Declined(f"pandas_groupby_kahan_exact status {st}")
+            return out
+
+        return _run("numpy_groupby_agg", run_float_kahan, call)
+
+    if min_count > 0:
+        return call()
+    if kwargs and kwargs != {"skipna": True}:
+        return call()
     if is_int:
         # uint64 sum/mean can exceed signed int64; keep uint64 strictly on min/max or stock pandas.
         if dtype == np.dtype(np.uint64) and how in ("sum", "mean"):
             return call()
     elif is_float:
-        # Only route float min/max (bit-exact vs pandas); keep float sum/mean on stock Kahan.
-        if how not in _GROUPBY_FLOAT_OPS:
+        if how not in _GROUPBY_FLOAT_MINMAX:
             return call()
     else:
         return call()
