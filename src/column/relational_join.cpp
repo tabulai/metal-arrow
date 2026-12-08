@@ -2195,7 +2195,7 @@ std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPl
     if (!plan.on_gpu || (!is_inner && !is_semi && !is_anti) ||
         plan.opts.uniqueness != MA_JOIN_BUILD_UNIQUE || plan.left_keys.size() != 1)
         return std::nullopt;
-    const uint64_t total_cols = plan.left.columns.size() + plan.right_payloads.size();
+    const uint64_t total_cols = plan.left.columns.size() + (is_inner ? plan.right_payloads.size() : 0);
     if (total_cols > 32) return std::nullopt;
     const auto lrows = static_cast<uint64_t>(plan.left.rows);
     const auto rrows = static_cast<uint64_t>(plan.right.rows);
@@ -2232,14 +2232,16 @@ std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPl
         payloads.push_back(col);
         sides.push_back(0);
     }
-    for (size_t rj : plan.right_payloads) {
-        const auto& col = plan.right.columns[rj];
-        const auto w = col.schema->layout.byte_width;
-        if (col.schema->layout.kind != LayoutKind::Fixed || col.schema->dictionary || extension(*col.schema) ||
-            (w != 1 && w != 2 && w != 4 && w != 8) || total_nulls(col) > 0)
-            return std::nullopt;
-        payloads.push_back(col);
-        sides.push_back(1);
+    if (is_inner) {
+        for (size_t rj : plan.right_payloads) {
+            const auto& col = plan.right.columns[rj];
+            const auto w = col.schema->layout.byte_width;
+            if (col.schema->layout.kind != LayoutKind::Fixed || col.schema->dictionary || extension(*col.schema) ||
+                (w != 1 && w != 2 && w != 4 && w != 8) || total_nulls(col) > 0)
+                return std::nullopt;
+            payloads.push_back(col);
+            sides.push_back(1);
+        }
     }
 
     auto fast = try_align_single_integer_key(ctx, lk_col, (*plan.left.handles)[lk_idx].get(),

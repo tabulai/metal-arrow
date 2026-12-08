@@ -565,6 +565,70 @@ class AbiV1PythonApiTests(unittest.TestCase):
             self.assertEqual(cnt, 2)
             self.assertEqual(c2["gpu_command_buffers"] - c1["gpu_command_buffers"], 1)
 
+    def test_single_key_unique_semi_anti_with_right_payloads_and_overflow(self):
+        # Regression: try_plan_fused_inner must NOT append right_payloads for SEMI/ANTI
+        # (previously caused out-of-bounds read on out_schema->children / GPU OOB on ANTI).
+        ctx = ma.get_context()
+        if not ctx.metal:
+            self.skipTest("Metal backend unavailable")
+        for kt in (pa.int32(), pa.int64()):
+            left = pa.table({
+                "k": pa.array([0, 1, 2, 3, 4, 5, -1, 100] * 16, type=kt),
+                "lv": pa.array(np.arange(128, dtype=np.int64), type=pa.int64()),
+            })
+            right_fw = pa.table({
+                "k": pa.array([1, 3, 5, 7, 9], type=kt),
+                "rv1": pa.array([10, 20, 30, 40, 50], type=pa.int64()),
+                "rv2": pa.array([1.5, 2.5, 3.5, 4.5, 5.5], type=pa.float64()),
+            })
+            right_str = pa.table({
+                "k": pa.array([1, 3, 5, 7], type=kt),
+                "rs": pa.array(["a", None, "c", "d"], type=pa.string()),
+            })
+            right_null = pa.table({
+                "k": pa.array([1, None, 5], type=kt),
+                "rv": pa.array([10, 20, 30], type=pa.int64()),
+            })
+            right_empty = pa.table({
+                "k": pa.array([], type=kt),
+                "rv": pa.array([], type=pa.int64()),
+            })
+            left_null = pa.table({
+                "k": pa.array([1, None, 2, 5, None] * 10, type=kt),
+                "lv": pa.array(np.arange(50, dtype=np.int64), type=pa.int64()),
+            })
+            for L, R in ((left, right_fw), (left, right_str), (left, right_null),
+                         (left, right_empty), (left_null, right_fw), (left_null, right_null)):
+                for how in ("semi", "anti"):
+                    for nk in ("never", "match"):
+                        g = ma.join(L, R, on="k", how=how, uniqueness="build_unique",
+                                    null_keys=nk, execution="gpu")
+                        ct = ma.join(L, R, on="k", how=how, uniqueness="build_unique",
+                                     null_keys=nk, execution="cpu")
+                        self.assertEqual(g.schema, ct.schema)
+                        self.assertTrue(g.equals(ct), f"{kt}/{how}/{nk}")
+            right_dup = pa.table({
+                "k": pa.array([1, 1, 2], type=kt),
+                "rv": pa.array([10, 20, 30], type=pa.int64()),
+            })
+            for how in ("semi", "anti"):
+                with self.assertRaises(ma.NativeError):
+                    ma.join(left, right_dup, on="k", how=how, uniqueness="build_unique", execution="gpu")
+                with self.assertRaises(ma.NativeError) as err:
+                    ma.join(left, right_fw, on="k", how=how, uniqueness="build_unique",
+                            max_output_rows=5, execution="gpu")
+                self.assertEqual(err.exception.status, f.EOVERFLOW)
+
+        # Exact 2^32 (65536 * 65536) multimap scan_u32 overflow fallback.
+        big_l = pa.table({"k": np.zeros(65536, dtype=np.int32)})
+        big_r = pa.table({"k": np.zeros(65536, dtype=np.int32)})
+        for how in ("inner", "left"):
+            for max_out, exp_st in ((0, f.ENOTSUP), (1000, f.EOVERFLOW),
+                                    ((1 << 32) - 1, f.EOVERFLOW), (1 << 32, f.ENOTSUP)):
+                with self.assertRaises(ma.NativeError) as err:
+                    ma.join(big_l, big_r, on="k", how=how, max_output_rows=max_out, execution="gpu")
+                self.assertEqual(err.exception.status, exp_st)
+
 
 if __name__ == "__main__":
     unittest.main()

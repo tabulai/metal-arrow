@@ -1672,7 +1672,8 @@ std::optional<HashMultiResult> try_group_hash_multi(ma_context* context, const C
         }
         uint32_t cidx = UINT32_MAX;
         for (uint32_t c = 0; c < pcols.size(); ++c) {
-            if (pcols[c].view->chunks == sp.column->chunks) {
+            if (pcols[c].view->chunks == sp.column->chunks &&
+                pcols[c].width == vw && pcols[c].kind == vk) {
                 cidx = c;
                 break;
             }

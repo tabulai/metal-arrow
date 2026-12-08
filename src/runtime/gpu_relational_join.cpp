@@ -321,6 +321,12 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
                                      const uint32_t* sides, bool match_nulls, bool invert_match = false) {
     const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();
     require_gpu(context, std::max(probe_rows, build_rows));
+    const bool any_right = !payloads.empty() &&
+        std::any_of(sides, sides + payloads.size(), [](uint32_t s) { return s != 0u; });
+    if (invert_match && any_right)
+        throw Error(MA_EINVAL, "anti gather cannot project right-side payloads");
+    if (invert_match && probe_rows && !build_rows)
+        throw Error(MA_EINVAL, "anti gather requires non-empty build side");
     InnerGatherBuffers result;
     result.values.resize(payloads.size());
     std::vector<MTL::Buffer*> resources;
@@ -343,8 +349,6 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
     // Save sequential u32 matched_row[P] when the dense index exceeds Apple9's
     // 12 MiB gather cache cap (J5!) or when probing a sorted index (avoids 2nd O(log B) search).
     // SEMI/ANTI joins have zero right-side payloads and never need a re-probe or saved matches.
-    const bool any_right = !invert_match &&
-        std::any_of(sides, sides + payloads.size(), [](uint32_t s) { return s != 0u; });
     BufferPtr matched_rows;
     const bool want_save = any_right &&
         (params.sorted != 0 || dense_slots * sizeof(uint32_t) > apple9_gather_cap_bytes);

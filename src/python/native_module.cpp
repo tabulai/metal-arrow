@@ -4179,6 +4179,7 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
     std::vector<uint32_t> out_counts;
 
     Py_BEGIN_ALLOW_THREADS
+    try {
     // Fast early reject on leading rows so high-cardinality columns exit in ~50 ns.
     const uint32_t probe_n = std::min<uint32_t>(rows, 256u);
     bool quick_bad = false;
@@ -4193,7 +4194,7 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
         status = MA_EINVAL;
     } else {
         const uint32_t slices = static_cast<uint32_t>(std::clamp<uint64_t>(rows / 131072u, 1u, 64u));
-        const uint32_t rows_per_slice = (rows + slices - 1u) / slices;
+        const uint32_t rows_per_slice = static_cast<uint32_t>((uint64_t{rows} + slices - 1u) / slices);
         std::vector<uint32_t> slice_counts(static_cast<size_t>(slices) * limit, 0u);
         std::vector<uint32_t> slice_max(slices, 0u);
         std::atomic<bool> bad_key{false};
@@ -4312,6 +4313,9 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
                 });
             }
         }
+    }
+    } catch (const std::bad_alloc&) {
+        status = MA_EOOM;
     }
     Py_END_ALLOW_THREADS
 

@@ -277,3 +277,31 @@ class GroupAggregateTest(unittest.TestCase):
                 )
             for nm in ("k1", "k2", "ca", "cv", "si"):
                 self.assertTrue(g[nm].combine_chunks().equals(c[nm].combine_chunks()))
+
+    def test_hash_multi_agg_hll_underestimate_retry_and_fallback(self):
+        if "gpu" not in routes():
+            self.skipTest("GPU route unavailable")
+        # Invert Murmur3 fmix64 so every key lands in HLL register 0 and slot 0,
+        # forcing target=256: 400 keys exercises slot doubling (256->512), 600 keys
+        # exhausts both attempts and falls back to factorize_to_csr.
+        def inv_mix64(h):
+            h &= 0xFFFFFFFFFFFFFFFF
+            h ^= h >> 33
+            h = (h * 0x9CB4B2F8129337DB) & 0xFFFFFFFFFFFFFFFF
+            h ^= h >> 33
+            h = (h * 0x4F74430C22A54005) & 0xFFFFFFFFFFFFFFFF
+            h ^= h >> 33
+            return h
+
+        rng = np.random.default_rng(123)
+        aggs = {"s": ("v", "sum"), "mn": ("v", "min"), "mx": ("v", "max"), "c": ("v", "size")}
+        for n_distinct in (400, 600):
+            keys = np.resize(np.array([inv_mix64((i + 1) << 14) for i in range(n_distinct)], dtype=np.uint64), 8192)
+            rng.shuffle(keys)
+            vals = rng.integers(-1000, 1000, size=len(keys), dtype=np.int64)
+            tbl = pa.table({"k": pa.array(keys, type=pa.uint64()), "v": pa.array(vals, type=pa.int64())})
+            for order in ("first", "sorted"):
+                g = ma.group_aggregate(tbl, "k", aggs, order=order, execution="gpu")
+                c = ma.group_aggregate(tbl, "k", aggs, order=order, execution="cpu")
+                self.assertEqual(g.schema, c.schema)
+                self.assertTrue(g.equals(c), f"G={n_distinct}/{order}")

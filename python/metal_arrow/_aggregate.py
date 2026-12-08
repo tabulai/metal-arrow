@@ -332,7 +332,7 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
     # at 100M rows) by evaluating the exact bit-identical 64-row block tree in place
     # via _ma_native while running ma_dense_reduce_small_nov on the GPU.
     if (output in ("arrow", "pandas") and len(keys) == 1 and
-            131072 <= source.num_rows <= 0xFFFFFFFF and route != f.CPU and
+            131072 <= source.num_rows <= 0xFFFFFFFF and context.metal and route != f.CPU and
             0 <= int(max_cardinality) <= 256 and
             _use_native_fn(context, "ma_table_group_aggregate") and
             hasattr(context._native.raw, "dense_small_f64_sum_exact")):
@@ -391,7 +391,10 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
                 v_chunk = selected[f64_col_name].chunk(0)
                 kbuf = k_idx_chunk.buffers()[1]
                 vbuf = v_chunk.buffers()[1]
-                if kbuf is not None and vbuf is not None and kbuf.address and vbuf.address:
+                if (kbuf is not None and vbuf is not None and kbuf.address and vbuf.address and
+                        getattr(kbuf, "is_cpu", True) and getattr(vbuf, "is_cpu", True) and
+                        kbuf.size >= (k_idx_chunk.offset + source.num_rows) * 4 and
+                        vbuf.size >= (v_chunk.offset + source.num_rows) * 8):
                     k_addr = kbuf.address + k_idx_chunk.offset * 4
                     v_addr = vbuf.address + v_chunk.offset * 8
                     h3_st, eff_card, sums_b, cnts_b = context._native.raw.dense_small_f64_sum_exact(
