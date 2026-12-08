@@ -115,7 +115,7 @@ struct MAExprFilterParams {
     ma_u32 has_status;
     ma_u32 grid_groups;
     ma_u32 num_regs;
-    ma_u32 reserved;
+    ma_u32 inline_null_cols;
     MAProjectInputDesc inputs[MA_PROJECT_MAX_INPUTS];
     MAProjectInst insts[MA_PROJECT_MAX_INSTS];
 };

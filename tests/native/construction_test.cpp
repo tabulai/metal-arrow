@@ -741,14 +741,19 @@ void budget_sweeps() {
             return [=](ma_execution mode) { return positions(context, rows->view, 12, 1, 4, mode); };
         },
         extras);
-    // The GPU's charged scratch never admits it below the CPU route's own need.
-    if (settings().gpu_available) CHECK(csr_admission.gpu >= csr_admission.cpu && sort_admission.gpu >= sort_admission.cpu);
     if (settings().gpu_available)
         std::printf("budget sweeps: admitted at %llu (CPU) / %llu (GPU) bytes above the inputs for CSR, %llu / %llu "
                     "for sort positions\n",
                     static_cast<unsigned long long>(csr_admission.cpu), static_cast<unsigned long long>(csr_admission.gpu),
                     static_cast<unsigned long long>(sort_admission.cpu),
                     static_cast<unsigned long long>(sort_admission.gpu));
+    // GPU scratch is strictly charged: CSR charges more than output alone, and
+    // 2-pass GPU radix_order omits final_keys + uses u32 offsets (smaller than
+    // CPU's 4-buffer scratch), while still charging key+position+offset scratch.
+    if (settings().gpu_available) {
+        CHECK(csr_admission.gpu >= csr_admission.cpu);
+        CHECK(sort_admission.gpu >= 3 * count * 4);
+    }
 }
 
 // Repeated forced-GPU calls: identical bytes, no native allocation once warm,

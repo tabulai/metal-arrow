@@ -703,8 +703,13 @@ static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
                                              device ulong* counts,
                                              device uchar* mask_validity,
                                              device atomic_uint* status_words,
+                                             device const MAChunk* null_cols,
+                                             device atomic_uint* null_counts,
+                                             threadgroup uint tg_nulls[4][MA_GPU_SIMD_GROUPS],
                                              uint gid,
-                                             ushort lane) {
+                                             uint tid,
+                                             ushort lane,
+                                             ushort group) {
     const ulong row = ulong(gid);
     const bool in_range = row < p.rows;
 
@@ -724,7 +729,9 @@ static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
 
     const bool keep = in_range && (pred_valid ? pred_true : (p.emit_nulls != 0u));
     const uint bits = uint(ulong(simd_ballot(keep)));
-    const uint valid_vote = p.write_mask_validity != 0u ? uint(ulong(simd_ballot(in_range && pred_valid))) : 0u;
+    const bool need_valid_vote = (p.write_mask_validity != 0u) ||
+                                 (p.inline_null_cols != 0u && p.emit_nulls != 0u);
+    const uint valid_vote = need_valid_vote ? uint(ulong(simd_ballot(in_range && pred_valid))) : bits;
 
     uint max_div0 = 0u, max_ovf = 0u, max_null = 0u;
     if (p.has_status != 0u) {
@@ -740,17 +747,33 @@ static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
 
     const ulong w = ulong(gid) / 32ul;
     const ulong first_row = w * 32ul;
-    if (lane == 0 && first_row < p.rows) {
-        words[w] = bits;
-        counts[w] = ulong(popcount(bits));
-        if (p.write_mask_validity != 0u) {
-            const ulong byte_count = (p.rows + 7ul) / 8ul;
-            const ulong byte_first = w * 4ul;
-            ma_proj_store_bitmap_word(mask_validity, byte_first, byte_count, valid_vote);
+    const ulong byte_count = (p.rows + 7ul) / 8ul;
+    const ulong byte_first = w * 4ul;
+    if (lane == 0) {
+        if (first_row < p.rows) {
+            words[w] = bits;
+            counts[w] = ulong(popcount(bits));
+            if (p.write_mask_validity != 0u) {
+                ma_proj_store_bitmap_word(mask_validity, byte_first, byte_count, valid_vote);
+            }
+            if (TrackErr && max_div0) atomic_fetch_max_explicit(&status_words[0], max_div0, memory_order_relaxed);
+            if (TrackErr && max_ovf)  atomic_fetch_max_explicit(&status_words[1], max_ovf,  memory_order_relaxed);
+            if (max_null) atomic_fetch_max_explicit(&status_words[2], max_null, memory_order_relaxed);
+            for (uint m = 0u; m < p.inline_null_cols; ++m) {
+                const uint col_v = ma_filter_valid_word(null_cols[m].validity, byte_first, byte_count);
+                tg_nulls[m][group] = popcount(bits & ~(valid_vote & col_v));
+            }
+        } else {
+            for (uint m = 0u; m < p.inline_null_cols; ++m) tg_nulls[m][group] = 0u;
         }
-        if (TrackErr && max_div0) atomic_fetch_max_explicit(&status_words[0], max_div0, memory_order_relaxed);
-        if (TrackErr && max_ovf)  atomic_fetch_max_explicit(&status_words[1], max_ovf,  memory_order_relaxed);
-        if (max_null) atomic_fetch_max_explicit(&status_words[2], max_null, memory_order_relaxed);
+    }
+    if (p.inline_null_cols != 0u) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < p.inline_null_cols) {
+            uint total = 0u;
+            for (uint g = 0u; g < MA_GPU_SIMD_GROUPS; ++g) total += tg_nulls[tid][g];
+            if (total) atomic_fetch_add_explicit(&null_counts[tid], total, memory_order_relaxed);
+        }
     }
 }
 
@@ -761,9 +784,15 @@ kernel void ma_expr_filter_words_r4(constant MAExprFilterParams& p [[buffer(0)]]
                                     device ulong* counts [[buffer(3)]],
                                     device uchar* mask_validity [[buffer(4)]],
                                     device atomic_uint* status_words [[buffer(5)]],
+                                    device const MAChunk* null_cols [[buffer(6)]],
+                                    device atomic_uint* null_counts [[buffer(7)]],
                                     uint gid [[thread_position_in_grid]],
-                                    ushort lane [[thread_index_in_simdgroup]]) {
-    ma_expr_filter_words_impl<MARegFile4<false>, false>(p, all_chunks, words, counts, mask_validity, status_words, gid, lane);
+                                    uint tid [[thread_index_in_threadgroup]],
+                                    ushort lane [[thread_index_in_simdgroup]],
+                                    ushort group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint tg_nulls[4][MA_GPU_SIMD_GROUPS];
+    ma_expr_filter_words_impl<MARegFile4<false>, false>(p, all_chunks, words, counts, mask_validity, status_words,
+                                                        null_cols, null_counts, tg_nulls, gid, tid, lane, group);
 }
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
@@ -773,9 +802,15 @@ kernel void ma_expr_filter_words_r4_err(constant MAExprFilterParams& p [[buffer(
                                         device ulong* counts [[buffer(3)]],
                                         device uchar* mask_validity [[buffer(4)]],
                                         device atomic_uint* status_words [[buffer(5)]],
+                                        device const MAChunk* null_cols [[buffer(6)]],
+                                        device atomic_uint* null_counts [[buffer(7)]],
                                         uint gid [[thread_position_in_grid]],
-                                        ushort lane [[thread_index_in_simdgroup]]) {
-    ma_expr_filter_words_impl<MARegFile4<true>, true>(p, all_chunks, words, counts, mask_validity, status_words, gid, lane);
+                                        uint tid [[thread_index_in_threadgroup]],
+                                        ushort lane [[thread_index_in_simdgroup]],
+                                        ushort group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint tg_nulls[4][MA_GPU_SIMD_GROUPS];
+    ma_expr_filter_words_impl<MARegFile4<true>, true>(p, all_chunks, words, counts, mask_validity, status_words,
+                                                      null_cols, null_counts, tg_nulls, gid, tid, lane, group);
 }
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
@@ -785,9 +820,15 @@ kernel void ma_expr_filter_words_r8(constant MAExprFilterParams& p [[buffer(0)]]
                                     device ulong* counts [[buffer(3)]],
                                     device uchar* mask_validity [[buffer(4)]],
                                     device atomic_uint* status_words [[buffer(5)]],
+                                    device const MAChunk* null_cols [[buffer(6)]],
+                                    device atomic_uint* null_counts [[buffer(7)]],
                                     uint gid [[thread_position_in_grid]],
-                                    ushort lane [[thread_index_in_simdgroup]]) {
-    ma_expr_filter_words_impl<MARegFile8<false>, false>(p, all_chunks, words, counts, mask_validity, status_words, gid, lane);
+                                    uint tid [[thread_index_in_threadgroup]],
+                                    ushort lane [[thread_index_in_simdgroup]],
+                                    ushort group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint tg_nulls[4][MA_GPU_SIMD_GROUPS];
+    ma_expr_filter_words_impl<MARegFile8<false>, false>(p, all_chunks, words, counts, mask_validity, status_words,
+                                                        null_cols, null_counts, tg_nulls, gid, tid, lane, group);
 }
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
@@ -797,9 +838,15 @@ kernel void ma_expr_filter_words_r8_err(constant MAExprFilterParams& p [[buffer(
                                         device ulong* counts [[buffer(3)]],
                                         device uchar* mask_validity [[buffer(4)]],
                                         device atomic_uint* status_words [[buffer(5)]],
+                                        device const MAChunk* null_cols [[buffer(6)]],
+                                        device atomic_uint* null_counts [[buffer(7)]],
                                         uint gid [[thread_position_in_grid]],
-                                        ushort lane [[thread_index_in_simdgroup]]) {
-    ma_expr_filter_words_impl<MARegFile8<true>, true>(p, all_chunks, words, counts, mask_validity, status_words, gid, lane);
+                                        uint tid [[thread_index_in_threadgroup]],
+                                        ushort lane [[thread_index_in_simdgroup]],
+                                        ushort group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint tg_nulls[4][MA_GPU_SIMD_GROUPS];
+    ma_expr_filter_words_impl<MARegFile8<true>, true>(p, all_chunks, words, counts, mask_validity, status_words,
+                                                      null_cols, null_counts, tg_nulls, gid, tid, lane, group);
 }
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
@@ -809,9 +856,15 @@ kernel void ma_expr_filter_words(constant MAExprFilterParams& p [[buffer(0)]],
                                  device ulong* counts [[buffer(3)]],
                                  device uchar* mask_validity [[buffer(4)]],
                                  device atomic_uint* status_words [[buffer(5)]],
+                                 device const MAChunk* null_cols [[buffer(6)]],
+                                 device atomic_uint* null_counts [[buffer(7)]],
                                  uint gid [[thread_position_in_grid]],
-                                 ushort lane [[thread_index_in_simdgroup]]) {
-    ma_expr_filter_words_impl<MARegFile16, true>(p, all_chunks, words, counts, mask_validity, status_words, gid, lane);
+                                 uint tid [[thread_index_in_threadgroup]],
+                                 ushort lane [[thread_index_in_simdgroup]],
+                                 ushort group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint tg_nulls[4][MA_GPU_SIMD_GROUPS];
+    ma_expr_filter_words_impl<MARegFile16, true>(p, all_chunks, words, counts, mask_validity, status_words,
+                                                 null_cols, null_counts, tg_nulls, gid, tid, lane, group);
 }
 
 template <typename RegFile, bool TrackErr>

@@ -326,6 +326,154 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
     context = get_context()
     route = execution_route(context, execution)
     native = _native(context, "ma_table_group_aggregate")
+
+    # H3 (Q4): ma_dense_reduce_small (cardinality <= 256) never binds the float64
+    # payload `v` on the GPU; skip snapshotting that large buffer (e.g. 800 MB v3
+    # at 100M rows) by evaluating the exact bit-identical 64-row block tree in place
+    # via _ma_native while running ma_dense_reduce_small_nov on the GPU.
+    if (output in ("arrow", "pandas") and len(keys) == 1 and
+            131072 <= source.num_rows <= 0xFFFFFFFF and route != f.CPU and
+            0 <= int(max_cardinality) <= 256 and
+            _use_native_fn(context, "ma_table_group_aggregate") and
+            hasattr(context._native.raw, "dense_small_f64_sum_exact")):
+        kname = keys[0]
+        kcol = selected[kname]
+        k_idx_chunk = None
+        card_limit = int(max_cardinality)
+        if kcol.num_chunks == 1 and kcol.null_count == 0:
+            kc = kcol.chunk(0)
+            if pa.types.is_int32(kc.type):
+                k_idx_chunk = kc
+            elif (int(max_cardinality) == 0 and pa.types.is_dictionary(kc.type) and
+                  pa.types.is_int32(kc.type.index_type) and
+                  1 <= len(kc.dictionary) <= 256 and (order == "first" or kc.type.ordered)):
+                k_idx_chunk = kc.indices
+                card_limit = len(kc.dictionary)
+        if k_idx_chunk is not None and k_idx_chunk.null_count == 0:
+            f64_col_name = None
+            i32_cols = set()
+            h3_ok = True
+            for _, op_code, col_x, col_y in specs:
+                if col_y is not None:
+                    h3_ok = False
+                    break
+                if op_code == f.AGG_COUNT_ALL:
+                    continue
+                mc = selected[col_x]
+                if mc.num_chunks != 1 or mc.null_count != 0:
+                    h3_ok = False
+                    break
+                mt = mc.type
+                if op_code == f.AGG_COUNT_VALID:
+                    if pa.types.is_int32(mt) or pa.types.is_float64(mt):
+                        continue
+                    h3_ok = False
+                    break
+                if op_code in (f.AGG_SUM, f.AGG_MEAN):
+                    if pa.types.is_float64(mt):
+                        if f64_col_name is None or f64_col_name == col_x:
+                            f64_col_name = col_x
+                        else:
+                            h3_ok = False
+                            break
+                    elif pa.types.is_int32(mt):
+                        i32_cols.add(col_x)
+                        if len(i32_cols) > 2:
+                            h3_ok = False
+                            break
+                    else:
+                        h3_ok = False
+                        break
+                else:
+                    h3_ok = False
+                    break
+            if h3_ok and f64_col_name is not None:
+                v_chunk = selected[f64_col_name].chunk(0)
+                kbuf = k_idx_chunk.buffers()[1]
+                vbuf = v_chunk.buffers()[1]
+                if kbuf is not None and vbuf is not None and kbuf.address and vbuf.address:
+                    k_addr = kbuf.address + k_idx_chunk.offset * 4
+                    v_addr = vbuf.address + v_chunk.offset * 8
+                    h3_st, eff_card, sums_b, cnts_b = context._native.raw.dense_small_f64_sum_exact(
+                        k_addr, v_addr, source.num_rows, card_limit
+                    )
+                    if h3_st == f.OK and 1 <= eff_card <= 256:
+                        gpu_col_names = [n for n in col_names if n != f64_col_name]
+                        gpu_slot_of = {n: i for i, n in enumerate(gpu_col_names)}
+                        gpu_specs = []
+                        f64_specs = {}
+                        for out_name, op_code, col_x, _ in specs:
+                            if col_x == f64_col_name:
+                                f64_specs[out_name] = op_code
+                            else:
+                                gpu_specs.append((out_name, op_code, col_x))
+                        dummy_cnt = False
+                        if not gpu_specs:
+                            dummy_cnt = True
+                            dummy_name = "__ma_h3_cnt__" if kname != "__ma_h3_cnt__" else "__ma_h3_cnt_2__"
+                            gpu_specs.append((dummy_name, f.AGG_COUNT_ALL, None))
+                        with _borrow_context(context) as ctx_h, ExitStack() as resources:
+                            ctx_handle = ctx_h or context.handle
+                            handles = [_snapshot(context, selected[n], resources) for n in gpu_col_names]
+                            in_table = _named_table(context, resources, handles, gpu_col_names, source.num_rows)
+                            c_aggs_h3 = (f.AggSpec * len(gpu_specs))(*(
+                                f.AggSpec(
+                                    struct_size=c.sizeof(f.AggSpec),
+                                    abi_version=f.ARROW_ABI_VERSION,
+                                    op=op_code,
+                                    flags=0,
+                                    column=-1 if col_x is None else gpu_slot_of[col_x],
+                                    aux_column=-1,
+                                )
+                                for _, op_code, col_x in gpu_specs
+                            ))
+                            opts_h3 = f.GroupAggregateOptions(
+                                struct_size=c.sizeof(f.GroupAggregateOptions),
+                                abi_version=f.ARROW_ABI_VERSION,
+                                order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
+                                overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
+                                float_equivalence=f.EQUIVALENCE_NUMERIC if float_equivalence == "numeric" else f.EQUIVALENCE_BITWISE,
+                                flags=f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0,
+                                max_cardinality=(int(max_cardinality) if int(max_cardinality) > 0
+                                                 else (int(eff_card) if pa.types.is_int32(kcol.type) else 0)),
+                            )
+                            st, err, out_h_val = context._native.table_group_aggregate(
+                                ctx_handle, in_table, [gpu_slot_of[kname]], bytes(c_aggs_h3),
+                                [nm for nm, _, _ in gpu_specs], bytes(opts_h3), route,
+                            )
+                            context._raise_status(st, err)
+                            resources.callback(context.release, "table", out_h_val)
+                            meta = dict(source.schema.metadata or {})
+                            meta.pop(b"pandas", None)
+                            gpu_res = _export_native_table(context, out_h_val, meta or None)
+                        key_col_out = gpu_res.column(0)
+                        key_arr = key_col_out.combine_chunks() if key_col_out.num_chunks != 1 else key_col_out.chunk(0)
+                        codes_np = (key_arr.indices if pa.types.is_dictionary(key_arr.type) else key_arr).to_numpy(zero_copy_only=False)
+                        sums_all = np.frombuffer(sums_b, dtype=np.float64)
+                        cnts_all = np.frombuffer(cnts_b, dtype=np.uint32)
+                        sums_sel = sums_all[codes_np]
+                        cnts_sel = cnts_all[codes_np]
+                        out_fields = [gpu_res.schema.field(0)]
+                        out_arrays = [key_col_out]
+                        gpu_map = {gpu_res.schema.field(i).name: (gpu_res.schema.field(i), gpu_res.column(i))
+                                   for i in range(1, gpu_res.num_columns) if not dummy_cnt}
+                        for out_name, op_code, col_x, _ in specs:
+                            if out_name in f64_specs:
+                                if op_code == f.AGG_COUNT_VALID:
+                                    out_fields.append(pa.field(out_name, pa.int64(), nullable=False))
+                                    out_arrays.append(pa.array(cnts_sel.astype(np.int64, copy=True), type=pa.int64()))
+                                elif op_code == f.AGG_SUM:
+                                    out_fields.append(pa.field(out_name, pa.float64(), nullable=False))
+                                    out_arrays.append(pa.array(sums_sel.copy(), type=pa.float64()))
+                                else:
+                                    out_fields.append(pa.field(out_name, pa.float64(), nullable=True))
+                                    out_arrays.append(pa.array(sums_sel / cnts_sel.astype(np.float64), type=pa.float64()))
+                            else:
+                                fld, arr = gpu_map[out_name]
+                                out_fields.append(fld)
+                                out_arrays.append(arr)
+                        result = pa.Table.from_arrays(out_arrays, schema=pa.schema(out_fields, metadata=gpu_res.schema.metadata))
+                        return _finish(result, output)
     with _borrow_context(context) as ctx_h, ExitStack() as resources:
         ctx_handle = ctx_h or context.handle
         if col_names:

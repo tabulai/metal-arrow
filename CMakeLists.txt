@@ -110,6 +110,35 @@ if(MA_ENABLE_METAL)
       message(STATUS "Precompiling Metal pipelines for macOS ${_ma_archive_target} Apple-family7+ GPUs")
       set(MA_PIPELINE_ARCHIVE ${CMAKE_CURRENT_BINARY_DIR}/kernels/metal_arrow_pipelines.metalarc)
       set(_ma_archive_stamp ${CMAKE_CURRENT_BINARY_DIR}/kernels/pipeline_archive.stamp)
+      set(_ma_archive_header ${CMAKE_CURRENT_BINARY_DIR}/generated/relational_pipelines_table.h)
+      # Generate the archived-kernel name table directly from RelationalPipelines.mtlp-json
+      # so metal_compute.cpp has no hardcoded strcmp list (keeps .metalarc size unchanged).
+      file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json" _ma_archive_json)
+      string(JSON _ma_archive_list GET "${_ma_archive_json}" "pipelines" "compute_pipelines")
+      string(JSON _ma_archive_len LENGTH "${_ma_archive_list}")
+      set(_ma_archive_entries "")
+      math(EXPR _ma_archive_last "${_ma_archive_len} - 1")
+      if(_ma_archive_len GREATER 0)
+        foreach(_ma_idx RANGE 0 ${_ma_archive_last})
+          string(JSON _ma_fn GET "${_ma_archive_list}" ${_ma_idx} "compute_function")
+          string(REGEX REPLACE "^.*#" "" _ma_fn_name "${_ma_fn}")
+          string(APPEND _ma_archive_entries "    \"${_ma_fn_name}\",\n")
+        endforeach()
+      endif()
+      string(CONCAT _ma_archive_header_content
+        "// Auto-generated from cmake/RelationalPipelines.mtlp-json; do not edit.\n"
+        "#pragma once\n"
+        "#include <array>\n"
+        "#include <string_view>\n"
+        "inline constexpr std::array<std::string_view, ${_ma_archive_len}> kArchivedMetalPipelines = {\n"
+        "${_ma_archive_entries}};\n")
+      file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+      set(_ma_archive_header_tmp "${_ma_archive_header}.tmp")
+      file(WRITE "${_ma_archive_header_tmp}" "${_ma_archive_header_content}")
+      execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ma_archive_header_tmp}" "${_ma_archive_header}")
+      file(REMOVE "${_ma_archive_header_tmp}")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json")
       add_custom_command(OUTPUT ${_ma_archive_stamp}
         BYPRODUCTS ${MA_PIPELINE_ARCHIVE}
         COMMAND ${CMAKE_COMMAND} -DXCRUN=${XCRUN} -DTARGET_VERSION=${_ma_archive_target}
@@ -123,6 +152,7 @@ if(MA_ENABLE_METAL)
       add_custom_target(ma_pipeline_archive DEPENDS ${_ma_archive_stamp})
       add_dependencies(macore ma_pipeline_archive)
       target_compile_definitions(macore PRIVATE MA_HAS_PIPELINE_ARCHIVE=1)
+      target_include_directories(macore PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
       # The loader uses the dylib's sibling path, including custom output
       # directories and multi-config builds. A changed archive must recopy even
       # when no C++ source changed, so it is also a link dependency.

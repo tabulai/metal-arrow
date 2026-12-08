@@ -4,6 +4,10 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +21,11 @@
 #include <vector>
 
 #ifdef __APPLE__
+#include <dispatch/dispatch.h>
 #include <sys/sysctl.h>
+#endif
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #include "dlpack.hpp"
@@ -4113,6 +4121,211 @@ PyObject* py_cpu_segment_reduce(PyObject*, PyObject* args) {
     return make_result(MA_OK, "", payload);
 }
 
+// Exact bit-identical 64-row block pairwise f64 sum for small dense int32 keys
+// (cardinality <= 256), mirroring src/runtime/dense_group_float.hpp so H2O Q4
+// skips importing an unused 800 MB float64 buffer into Metal storage (H3).
+double finish_block_tree_f64(double* sums, uint32_t count) noexcept {
+    const uint32_t blocks = count / 64u + (count % 64u != 0u);
+    for (uint32_t n = blocks; n > 1u; n = n / 2u + n % 2u) {
+        const uint32_t pairs = n / 2u;
+        uint32_t i = 0u;
+#if defined(__ARM_NEON)
+        for (; i + 2u <= pairs; i += 2u) {
+            const float64x2_t p0 = vld1q_f64(sums + 2u * i);
+            const float64x2_t p1 = vld1q_f64(sums + 2u * i + 2u);
+            vst1q_f64(sums + i, vpaddq_f64(p0, p1));
+        }
+#endif
+        for (; i < pairs; ++i) sums[i] = sums[2u * i] + sums[2u * i + 1u];
+        if (n % 2u) sums[pairs] = sums[n - 1u];
+    }
+    return std::isnan(sums[0]) ? std::bit_cast<double>(uint64_t{0x7ff8000000000000ull}) : sums[0];
+}
+
+template<class Fn>
+void run_parallel_count(size_t count, Fn&& fn) {
+    if (count <= 1) {
+        if (count == 1) fn(0);
+        return;
+    }
+#ifdef __APPLE__
+    struct Ctx {
+        Fn* fn;
+    } ctx{&fn};
+    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
+                     [](void* raw, size_t idx) { (*static_cast<Ctx*>(raw)->fn)(idx); });
+#else
+    for (size_t i = 0; i < count; ++i) fn(i);
+#endif
+}
+
+PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
+    unsigned long long key_addr = 0, val_addr = 0, rows_ull = 0;
+    unsigned int max_card = 0;
+    if (!PyArg_ParseTuple(args, "KKKI", &key_addr, &val_addr, &rows_ull, &max_card)) return nullptr;
+    if (rows_ull == 0 || rows_ull > UINT32_MAX || max_card > 256u ||
+        key_addr == 0 || val_addr == 0 || (key_addr % 4ull) != 0 || (val_addr % 8ull) != 0) {
+        return Py_BuildValue("(iIy#y#)", static_cast<int>(MA_ENOTSUP), 0u, "", static_cast<Py_ssize_t>(0),
+                             "", static_cast<Py_ssize_t>(0));
+    }
+    const auto* keys = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(key_addr));
+    const auto* values = reinterpret_cast<const double*>(static_cast<uintptr_t>(val_addr));
+    const uint32_t rows = static_cast<uint32_t>(rows_ull);
+    const uint32_t limit = max_card > 0u ? max_card : 256u;
+
+    ma_status status = MA_OK;
+    uint32_t eff_card = limit;
+    std::vector<double> out_sums;
+    std::vector<uint32_t> out_counts;
+
+    Py_BEGIN_ALLOW_THREADS
+    // Fast early reject on leading rows so high-cardinality columns exit in ~50 ns.
+    const uint32_t probe_n = std::min<uint32_t>(rows, 256u);
+    bool quick_bad = false;
+    for (uint32_t i = 0; i < probe_n; ++i) {
+        const uint32_t k = static_cast<uint32_t>(keys[i]);
+        if (k >= limit) {
+            quick_bad = true;
+            break;
+        }
+    }
+    if (quick_bad) {
+        status = MA_EINVAL;
+    } else {
+        const uint32_t slices = static_cast<uint32_t>(std::clamp<uint64_t>(rows / 131072u, 1u, 64u));
+        const uint32_t rows_per_slice = (rows + slices - 1u) / slices;
+        std::vector<uint32_t> slice_counts(static_cast<size_t>(slices) * limit, 0u);
+        std::vector<uint32_t> slice_max(slices, 0u);
+        std::atomic<bool> bad_key{false};
+
+        run_parallel_count(slices, [&](size_t s_idx) {
+            if (bad_key.load(std::memory_order_relaxed)) return;
+            const uint64_t lo = uint64_t(rows_per_slice) * s_idx;
+            if (lo >= rows) return;
+            const uint64_t hi = std::min<uint64_t>(rows, lo + rows_per_slice);
+            uint32_t* sc = slice_counts.data() + s_idx * limit;
+            uint32_t lmax = 0u;
+            for (uint64_t i = lo; i < hi; ++i) {
+                const uint32_t k = static_cast<uint32_t>(keys[i]);
+                if (k >= limit) {
+                    bad_key.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                if (k > lmax) lmax = k;
+                ++sc[k];
+            }
+            slice_max[s_idx] = lmax;
+        });
+
+        if (bad_key.load(std::memory_order_relaxed)) {
+            status = MA_EINVAL;
+        } else {
+            if (max_card == 0u) {
+                uint32_t gmax = 0u;
+                for (uint32_t m : slice_max) {
+                    if (m > gmax) gmax = m;
+                }
+                eff_card = gmax + 1u;
+            }
+            struct State {
+                double acc;
+                uint32_t start, next, head_end, head_offset, block_base;
+            };
+            auto states = std::make_unique_for_overwrite<State[]>(static_cast<size_t>(slices) * eff_card);
+            State* const all = states.get();
+            out_counts.assign(eff_card, 0u);
+            out_sums.assign(eff_card, 0.0);
+            uint32_t total_blocks = 0u, total_heads = 0u;
+            for (uint32_t k = 0; k < eff_card; ++k) {
+                uint32_t start = 0u;
+                for (uint32_t s = 0; s < slices; ++s) {
+                    State& st = all[size_t(s) * eff_card + k];
+                    const uint32_t cnt = slice_counts[size_t(s) * limit + k];
+                    const uint32_t head = (start & 63u) ? std::min<uint32_t>(64u - (start & 63u), cnt) : 0u;
+                    st.acc = -0.0;
+                    st.start = st.next = start;
+                    st.head_end = start + head;
+                    st.head_offset = total_heads;
+                    st.block_base = total_blocks;
+                    total_heads += head;
+                    start += cnt;
+                }
+                out_counts[k] = start;
+                total_blocks += start / 64u + (start % 64u != 0u);
+            }
+            auto partial_storage = std::make_unique_for_overwrite<double[]>(std::max<uint32_t>(total_blocks, 1u));
+            auto head_storage = std::make_unique_for_overwrite<double[]>(std::max<uint32_t>(total_heads, 1u));
+            double* const partials = partial_storage.get();
+            double* const heads = head_storage.get();
+            std::atomic<bool> input_nan{false};
+
+            run_parallel_count(slices, [&](size_t s_idx) {
+                if (input_nan.load(std::memory_order_relaxed)) return;
+                const uint64_t lo = uint64_t(rows_per_slice) * s_idx;
+                if (lo >= rows) return;
+                const uint64_t hi = std::min<uint64_t>(rows, lo + rows_per_slice);
+                State* const state = all + s_idx * eff_card;
+                for (uint64_t i = lo; i < hi; ++i) {
+                    const double val = values[i];
+                    if ((std::bit_cast<uint64_t>(val) & 0x7fffffffffffffffull) > 0x7ff0000000000000ull) {
+                        input_nan.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    State& g = state[static_cast<uint32_t>(keys[i])];
+                    const uint32_t pos = g.next++;
+                    if (pos < g.head_end) {
+                        heads[g.head_offset + (pos - g.start)] = val;
+                    } else {
+                        const double sum = g.acc + val;
+                        if (((pos + 1u) & 63u) == 0u) {
+                            partials[g.block_base + (pos >> 6)] = sum;
+                            g.acc = -0.0;
+                        } else {
+                            g.acc = sum;
+                        }
+                    }
+                }
+                for (uint32_t k = 0; k < eff_card; ++k) {
+                    const State& g = state[k];
+                    if (g.next > g.head_end && (g.next & 63u) != 0u) {
+                        partials[g.block_base + ((g.next - 1u) >> 6)] = g.acc;
+                    }
+                }
+            });
+
+            if (input_nan.load(std::memory_order_relaxed)) {
+                status = MA_ENOTSUP;
+            } else {
+                run_parallel_count(eff_card, [&](size_t k) {
+                    const uint32_t cnt = out_counts[k];
+                    if (!cnt) return;
+                    double* const sums = partials + all[k].block_base;
+                    for (uint32_t s = 0; s < slices; ++s) {
+                        const State& st = all[size_t(s) * eff_card + k];
+                        if (st.start == st.head_end) continue;
+                        double& block = sums[st.start >> 6];
+                        for (uint32_t pos = st.start; pos < st.head_end; ++pos) {
+                            block += heads[st.head_offset + (pos - st.start)];
+                        }
+                    }
+                    out_sums[k] = finish_block_tree_f64(sums, cnt);
+                });
+            }
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    if (status != MA_OK) {
+        return Py_BuildValue("(iIy#y#)", static_cast<int>(status), 0u, "", static_cast<Py_ssize_t>(0),
+                             "", static_cast<Py_ssize_t>(0));
+    }
+    return Py_BuildValue("(iIy#y#)", static_cast<int>(MA_OK), eff_card,
+                         reinterpret_cast<const char*>(out_sums.data()),
+                         static_cast<Py_ssize_t>(out_sums.size() * sizeof(double)),
+                         reinterpret_cast<const char*>(out_counts.data()),
+                         static_cast<Py_ssize_t>(out_counts.size() * sizeof(uint32_t)));
+}
+
 PyMethodDef g_methods[] = {
     {"bind_library", py_bind_library, METH_VARARGS, "Bind libmetalarrow.dylib via dlopen/dlsym."},
     {"cpu_brand_string", py_cpu_brand_string, METH_NOARGS, "Query Apple Silicon CPU brand string via sysctlbyname."},
@@ -4193,6 +4406,8 @@ PyMethodDef g_methods[] = {
     {"table_count_expr", py_table_count_expr, METH_VARARGS, "Call ma_table_count_expr."},
     {"table_top_k", py_table_top_k, METH_VARARGS, "Call ma_table_top_k."},
     {"table_group_aggregate", py_table_group_aggregate, METH_VARARGS, "Call ma_table_group_aggregate."},
+    {"dense_small_f64_sum_exact", py_dense_small_f64_sum_exact, METH_VARARGS,
+     "Exact 64-row block pairwise f64 sum for small dense int32 keys (cardinality <= 256)."},
     {"table_join", py_table_join, METH_VARARGS, "Call ma_table_join."},
     {"table_join_indexers", py_table_join_indexers, METH_VARARGS, "Call ma_table_join_indexers."},
     {"table_join_writable", py_table_join_writable, METH_VARARGS, "Call ma_table_join_writable."},

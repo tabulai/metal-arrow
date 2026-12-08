@@ -100,6 +100,52 @@ struct MAGroupPayloadParams {
     ma_u32 reserved;
 };
 
+#define MA_HASH_MULTI_MAX_AGGS  8u
+#define MA_HASH_MULTI_MAX_COLS  8u
+#define MA_HASH_MULTI_HDR_WORDS 6u
+
+#define MA_HASH_OP_COUNT_ALL    0u
+#define MA_HASH_OP_COUNT_VALID  1u
+#define MA_HASH_OP_SUM_SIGNED   2u
+#define MA_HASH_OP_SUM_UNSIGNED 3u
+#define MA_HASH_OP_MIN          4u
+#define MA_HASH_OP_MAX          5u
+
+#define MA_HASH_TYPE_SIGNED     0u
+#define MA_HASH_TYPE_UNSIGNED   1u
+#define MA_HASH_TYPE_F32        2u
+#define MA_HASH_TYPE_F64        3u
+#define MA_HASH_TYPE_BOOL       4u
+
+struct MAHashMultiColDesc {
+    ma_u32 chunk_offset;
+    ma_u32 chunk_count;
+    ma_u32 width;
+    ma_u32 kind;
+};
+struct MAHashMultiAggDesc {
+    ma_u32 op;
+    ma_u32 col_idx;
+    ma_u32 word_offset;
+    ma_u32 flags; // bit 0: skip_nan
+};
+struct MAHashMultiParams {
+    ma_u32 rows;
+    ma_u32 key_chunks;
+    ma_u32 key_width;
+    ma_u32 key_signed;
+    ma_u32 slots;
+    ma_u32 probe_limit;
+    ma_u32 keep_null_keys;
+    ma_u32 slot_words;
+    ma_u32 num_cols;
+    ma_u32 num_aggs;
+    ma_u32 need_count;
+    ma_u32 reserved;
+    MAHashMultiColDesc cols[MA_HASH_MULTI_MAX_COLS];
+    MAHashMultiAggDesc aggs[MA_HASH_MULTI_MAX_AGGS];
+};
+
 #ifndef __METAL_VERSION__
 static_assert(sizeof(MAGroupSumParams) == 32);
 static_assert(sizeof(MAGroupSlot) == 32);
@@ -111,5 +157,8 @@ static_assert(sizeof(MAFactorizeParams) == 32);
 static_assert(sizeof(MAFactorizeNormParams) == 16);
 static_assert(sizeof(MAGroupCsrParams) == 40);
 static_assert(sizeof(MAGroupPayloadParams) == 48);
+static_assert(sizeof(MAHashMultiColDesc) == 16);
+static_assert(sizeof(MAHashMultiAggDesc) == 16);
+static_assert(sizeof(MAHashMultiParams) == 304);
 #endif
 #endif

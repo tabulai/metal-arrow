@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #if defined(MA_ENABLE_METAL) && MA_ENABLE_METAL
@@ -56,10 +57,11 @@ struct FactorizeCsrBuffers {
     BufferPtr first_perm;      // optional uint64[uniques]: output_idx -> run_id (MA_FACTORIZE_FIRST)
     uint64_t uniques = 0;
     uint64_t active_rows = 0;
+    bool all_singleton_identity = false; // true when uniques == count, missing == 0, order == FIRST
 };
 
 FactorizeCsrBuffers factorize_to_csr(ma_context* ctx, const std::vector<const ChunkedView*>& columns, uint64_t count,
-                                     const ma_factorize_options& options);
+                                     const ma_factorize_options& options, bool allow_singleton_identity = false);
 
 // Shared state reused across multiple aggregations over the same CSR partition
 // (caches gathered per-column payloads and shared segment block descriptors).
@@ -84,6 +86,26 @@ ColumnPtr eval_group_agg_gpu_cached(ma_context* ctx, const ChunkedView* col, std
                                     uint64_t num_groups, const ma_buffer* seg_offsets, const ma_buffer* seg_positions,
                                     uint64_t active_rows, GroupAggCache& cache);
 
+// Direct multi-agg GPU hash aggregation (S2): supports single integer/code keys
+// with up to 8 COUNT_ALL/COUNT_VALID/SUM(int)/MIN/MAX aggregations in 2 CBs
+// (HLL sketch + single wait-free atomic_uint hash pass, G <= 2M). Returns nullopt
+// to fall back seamlessly to factorize_to_csr when unsupported, high-cardinality,
+// or under tight memory headroom.
+struct HashMultiAggSpec {
+    const ChunkedView* column = nullptr;
+    std::shared_ptr<const Schema> out_schema;
+    uint32_t op = 0; // MA_AGG_*
+};
+struct HashMultiResult {
+    ColumnPtr key_col;
+    std::vector<ColumnPtr> agg_cols;
+    uint64_t num_groups = 0;
+};
+std::optional<HashMultiResult> try_group_hash_multi(ma_context* ctx, const ChunkedView& key_col,
+                                                    const std::vector<HashMultiAggSpec>& aggs,
+                                                    uint64_t rows, bool sorted_order, bool drop_null_keys,
+                                                    bool checked_overflow, bool skip_nan);
+
 // Permute `G`-row GPU columns by `uint64[G]` indices (used for tiny G-row
 // `MA_FACTORIZE_FIRST` reorder after evaluating aggregations in `run_id` order).
 std::vector<ColumnPtr> permute_group_columns_gpu(ma_context* ctx, const std::vector<ColumnPtr>& columns,
@@ -104,9 +126,10 @@ inline std::pair<ColumnPtr, ColumnPtr> group_sum_i64_inline(ma_context*, const C
 struct FactorizeCsrBuffers {
     BufferPtr seg_offsets, seg_positions, representatives, first_perm;
     uint64_t uniques = 0, active_rows = 0;
+    bool all_singleton_identity = false;
 };
 inline FactorizeCsrBuffers factorize_to_csr(ma_context*, const std::vector<const ChunkedView*>&, uint64_t,
-                                            const ma_factorize_options&) {
+                                            const ma_factorize_options&, bool = false) {
     throw Error(MA_ENOTSUP, "GPU execution is disabled in this build");
 }
 struct GroupAggCache {};
@@ -114,6 +137,21 @@ inline ColumnPtr eval_group_agg_gpu_cached(ma_context*, const ChunkedView*, std:
                                            bool, bool, uint64_t, uint64_t, const ma_buffer*, const ma_buffer*, uint64_t,
                                            GroupAggCache&) {
     throw Error(MA_ENOTSUP, "GPU execution is disabled in this build");
+}
+struct HashMultiAggSpec {
+    const ChunkedView* column = nullptr;
+    std::shared_ptr<const Schema> out_schema;
+    uint32_t op = 0;
+};
+struct HashMultiResult {
+    ColumnPtr key_col;
+    std::vector<ColumnPtr> agg_cols;
+    uint64_t num_groups = 0;
+};
+inline std::optional<HashMultiResult> try_group_hash_multi(ma_context*, const ChunkedView&,
+                                                           const std::vector<HashMultiAggSpec>&,
+                                                           uint64_t, bool, bool, bool, bool) {
+    return std::nullopt;
 }
 inline std::vector<ColumnPtr> permute_group_columns_gpu(ma_context*, const std::vector<ColumnPtr>&, const ma_buffer*,
                                                         uint64_t) {

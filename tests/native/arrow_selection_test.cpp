@@ -539,7 +539,27 @@ static void selection_scratch_follows_its_form() {
     ma_column* output = nullptr;
     CHECK(ma_column_take(ctx, pair_column, index_column, MA_EXECUTION_CPU, &output) == MA_OK);
     const auto held = memory(ctx).peak_bytes - before.total_bytes - info(output).owned_capacity_bytes;
-    CHECK(held == 1000 * 24); // one shared list of 1000 single-row runs
+    CHECK(held == 0); // binary gathers directly from in-place int64 picks without building Run lists
+    // struct<list<int32>, list<int32>> (empty lists) still converts picks once into one shared Run list.
+    std::vector<int32_t> empty_list_offsets(4097, 0);
+    Fixture lchild_a("i", 0, {nullptr, nullptr}), lchild_b("i", 0, {nullptr, nullptr});
+    Fixture lleft("+l", 4096, {nullptr, empty_list_offsets.data()});
+    Fixture lright("+l", 4096, {nullptr, empty_list_offsets.data()});
+    lleft.children({&lchild_a});
+    lright.children({&lchild_b});
+    Fixture lpair("+s", 4096, {nullptr});
+    lpair.children({&lleft, &lright});
+    Fixture lindices("l", 1000, {nullptr, scattered.data()});
+    auto* lctx = context();
+    auto* lpair_column = import(lctx, lpair);
+    auto* lindex_column = import(lctx, lindices);
+    const auto lbefore = memory(lctx);
+    ma_column* loutput = nullptr;
+    CHECK(ma_column_take(lctx, lpair_column, lindex_column, MA_EXECUTION_CPU, &loutput) == MA_OK);
+    const auto lheld = memory(lctx).peak_bytes - lbefore.total_bytes - info(loutput).owned_capacity_bytes;
+    CHECK(lheld == 1000 * 24); // one shared list of 1000 single-row runs
+    for (auto* column : {loutput, lpair_column, lindex_column}) ma_column_release(column);
+    ma_context_release(lctx);
     for (auto* column : {output, pair_column, index_column}) ma_column_release(column);
     ma_context_release(ctx);
     // A take over three chunks: a dense one (picks at least a quarter of the

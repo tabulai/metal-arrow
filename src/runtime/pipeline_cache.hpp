@@ -13,8 +13,8 @@ struct PipelineDeleter {
 template<class Pipeline>
 using PipelinePtr = std::unique_ptr<Pipeline, PipelineDeleter<Pipeline>>;
 
-template<class Cache, class Pipeline>
-Pipeline* cache_pipeline(Cache& cache, std::mutex& mutex, const char* name, PipelinePtr<Pipeline> result) {
+template<class Cache, class Mutex, class Pipeline>
+Pipeline* cache_pipeline(Cache& cache, Mutex& mutex, const char* name, PipelinePtr<Pipeline> result) {
     std::lock_guard lock(mutex);
     const auto [entry, inserted] = cache.emplace(name, result.get());
     // Transfer only after insertion succeeds. A duplicate or an exception

@@ -1,5 +1,8 @@
 #include "selection_internal.hpp"
 #include "../runtime/gpu_group_detail.hpp"
+#if defined(MA_ENABLE_METAL) && MA_ENABLE_METAL
+#include "../runtime/gpu_scan_u32.hpp"
+#endif
 #include "ma/detail/correlation.hpp"
 #include "ma/detail/gpu.hpp"
 #include "ma/detail/keys.hpp"
@@ -1133,13 +1136,219 @@ uint64_t read_unsigned_u64(const selection::Rows& r, uint64_t idx, const Schema&
     return v;
 }
 
+#if defined(MA_ENABLE_METAL) && MA_ENABLE_METAL
+bool has_any_dict_schema(const Schema& sc) {
+    if (sc.dictionary) return true;
+    for (const auto& ch : sc.children) {
+        if (has_any_dict_schema(*ch)) return true;
+    }
+    return false;
+}
+
+bool can_gather_unchecked_views(const std::vector<ChunkedView>& views) {
+    for (const auto& v : views) {
+        if (v.chunks->size() > 1 && has_any_dict_schema(*v.schema)) return false;
+    }
+    return true;
+}
+#endif
+
+std::vector<std::shared_ptr<const ArrayData>> gather_gpu_unchecked_or_take(
+    ma_context* ctx, const std::vector<ChunkedView>& views, uint64_t source_rows,
+    const std::shared_ptr<const ArrayData>& idx_arr, bool nullable_indices) {
+#if defined(MA_ENABLE_METAL) && MA_ENABLE_METAL
+    if (can_gather_unchecked_views(views)) {
+        const ma_buffer* idx_buf = (idx_arr->buffers.size() > 1) ? idx_arr->buffers[1].get() : nullptr;
+        const bool may_null = nullable_indices && idx_arr->null_count != 0;
+        return gpu::gather_unchecked(ctx, views, source_rows, idx_buf, 0,
+                                     static_cast<uint64_t>(idx_arr->length), may_null);
+    }
+#endif
+    OneChunk idx_one(idx_arr);
+    auto taken = gpu::take(ctx, views, source_rows, idx_one.view(), nullable_indices);
+    std::vector<std::shared_ptr<const ArrayData>> out;
+    out.reserve(taken.size());
+    for (auto& col : taken) out.push_back(std::move(col[0]));
+    return out;
+}
+
+bool can_eval_singleton_agg(const TableView& source, const ma_agg_spec& spec) {
+    if (spec.op == MA_AGG_COUNT_ALL) return true;
+    if (spec.column < 0) return false;
+    const auto& col = source.columns[static_cast<size_t>(spec.column)];
+    if (col.chunks->size() != 1 || col.schema->dictionary) return false;
+    const auto& arr = *(*col.chunks)[0];
+    if (arr.null_count != 0) return false;
+    const auto& fmt = col.schema->format;
+    if (spec.op == MA_AGG_COUNT_VALID) return fmt == "g" || fmt == "f" || fmt == "i" || fmt == "l";
+    if (spec.op == MA_AGG_SUM || spec.op == MA_AGG_MEAN) {
+        return fmt == "g" || fmt == "f" || fmt == "i" || fmt == "l";
+    }
+    return false;
+}
+
+ColumnPtr eval_singleton_identity_agg(ma_context* ctx, const TableView& source, const ma_agg_spec& spec,
+                                      const std::string& out_name, const ma_group_aggregate_options& opts,
+                                      uint64_t rows) {
+    const Schema* col_sc = spec.column >= 0 ? source.columns[static_cast<size_t>(spec.column)].schema.get() : nullptr;
+    auto out_sc = make_agg_schema(spec.op, col_sc, out_name);
+    const bool skip_nan = opts.float_equivalence == MA_FLOAT_EQUIVALENCE_NUMERIC;
+    if (spec.op == MA_AGG_COUNT_ALL) {
+        const uint64_t bytes = cpu::multiply(rows, 8, "count output size overflow");
+        auto res = reserve(ctx, padded_capacity(bytes, ctx));
+        auto vals = allocate_reserved(ctx, res, bytes, Fill::unfilled);
+        auto* dst = reinterpret_cast<int64_t*>(mutable_data(vals.get()));
+        parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t i = b; i < e; ++i) dst[i] = 1;
+        });
+        return make_column(ctx, result_array(ctx, out_sc, static_cast<int64_t>(rows), 0, nullptr, std::move(vals)));
+    }
+    const auto& arr = *(*source.columns[static_cast<size_t>(spec.column)].chunks)[0];
+    const uint8_t* src_bytes = read(arr.buffers[1].get(), ctx).data;
+    const auto& fmt = col_sc->format;
+    if (spec.op == MA_AGG_COUNT_VALID) {
+        const uint64_t bytes = cpu::multiply(rows, 8, "count output size overflow");
+        auto res = reserve(ctx, padded_capacity(bytes, ctx));
+        auto vals = allocate_reserved(ctx, res, bytes, Fill::unfilled);
+        auto* dst = reinterpret_cast<int64_t*>(mutable_data(vals.get()));
+        if (skip_nan && fmt == "g") {
+            const auto* s = reinterpret_cast<const double*>(src_bytes);
+            parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) dst[i] = std::isnan(s[i]) ? 0 : 1;
+            });
+        } else if (skip_nan && fmt == "f") {
+            const auto* s = reinterpret_cast<const float*>(src_bytes);
+            parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) dst[i] = std::isnan(s[i]) ? 0 : 1;
+            });
+        } else {
+            parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) dst[i] = 1;
+            });
+        }
+        return make_column(ctx, result_array(ctx, out_sc, static_cast<int64_t>(rows), 0, nullptr, std::move(vals)));
+    }
+    if (spec.op == MA_AGG_SUM && fmt == "g") {
+        const uint64_t bytes = cpu::multiply(rows, 8, "sum output size overflow");
+        auto res = reserve(ctx, padded_capacity(bytes, ctx));
+        auto vals = allocate_reserved(ctx, res, bytes, Fill::unfilled);
+        const auto* s = reinterpret_cast<const double*>(src_bytes);
+        auto* dst = reinterpret_cast<double*>(mutable_data(vals.get()));
+        const double nan_val = skip_nan ? 0.0 : quiet_nan;
+        parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t i = b; i < e; ++i) {
+                const double v = s[i];
+                dst[i] = std::isnan(v) ? nan_val : v;
+            }
+        });
+        return make_column(ctx, result_array(ctx, out_sc, static_cast<int64_t>(rows), 0, nullptr, std::move(vals)));
+    }
+    if (spec.op == MA_AGG_SUM && fmt == "f") {
+        const uint64_t bytes = cpu::multiply(rows, 4, "sum output size overflow");
+        auto res = reserve(ctx, padded_capacity(bytes, ctx));
+        auto vals = allocate_reserved(ctx, res, bytes, Fill::unfilled);
+        const auto* s = reinterpret_cast<const float*>(src_bytes);
+        auto* dst = reinterpret_cast<float*>(mutable_data(vals.get()));
+        const float nan_val = skip_nan ? 0.0f : std::bit_cast<float>(uint32_t{0x7fc00000u});
+        parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t i = b; i < e; ++i) {
+                const float v = s[i];
+                dst[i] = std::isnan(v) ? nan_val : v;
+            }
+        });
+        return make_column(ctx, result_array(ctx, out_sc, static_cast<int64_t>(rows), 0, nullptr, std::move(vals)));
+    }
+    if (spec.op == MA_AGG_SUM && (fmt == "i" || fmt == "l")) {
+        const uint64_t bytes = cpu::multiply(rows, 8, "sum output size overflow");
+        auto res = reserve(ctx, padded_capacity(bytes, ctx));
+        auto vals = allocate_reserved(ctx, res, bytes, Fill::unfilled);
+        auto* dst = reinterpret_cast<int64_t*>(mutable_data(vals.get()));
+        if (fmt == "i") {
+            const auto* s = reinterpret_cast<const int32_t*>(src_bytes);
+            parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) dst[i] = static_cast<int64_t>(s[i]);
+            });
+        } else {
+            parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                std::memcpy(dst + b, src_bytes + b * 8, static_cast<size_t>((e - b) * 8));
+            });
+        }
+        return make_column(ctx, result_array(ctx, out_sc, static_cast<int64_t>(rows), 0, nullptr, std::move(vals)));
+    }
+    // MA_AGG_MEAN on non-null f64/f32/i32/i64
+    const uint64_t bytes = cpu::multiply(rows, 8, "mean output size overflow");
+    const bool may_null = skip_nan && (fmt == "g" || fmt == "f");
+    const uint64_t bmp = may_null ? cpu::bitmap_bytes(rows) : 0;
+    auto res = reserve(ctx, padded_capacity(bytes, ctx) + (bmp ? padded_capacity(bmp, ctx) : 0));
+    auto vals = allocate_reserved(ctx, res, bytes, Fill::unfilled);
+    auto val_bits = bmp ? allocate_reserved(ctx, res, bmp, Fill::zero) : nullptr;
+    auto* dst = reinterpret_cast<double*>(mutable_data(vals.get()));
+    uint8_t* bits = val_bits ? mutable_data(val_bits.get()) : nullptr;
+    std::array<uint64_t, parallel::max_lanes> lane_nulls{};
+    if (fmt == "g" || fmt == "f") {
+        parallel::parallel_ranges(rows, 32768, 64, [&](unsigned lane, uint64_t b, uint64_t e) {
+            uint64_t ln = 0;
+            for (uint64_t i = b; i < e; ++i) {
+                const double v = (fmt == "g") ? reinterpret_cast<const double*>(src_bytes)[i]
+                                              : static_cast<double>(reinterpret_cast<const float*>(src_bytes)[i]);
+                if (std::isnan(v)) {
+                    if (skip_nan) {
+                        dst[i] = 0.0;
+                        ++ln;
+                    } else {
+                        dst[i] = quiet_nan;
+                    }
+                } else {
+                    dst[i] = v;
+                    if (bits) cpu::set_bit(bits, i);
+                }
+            }
+            lane_nulls[lane] = ln;
+        });
+    } else if (fmt == "i") {
+        const auto* s = reinterpret_cast<const int32_t*>(src_bytes);
+        parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t i = b; i < e; ++i) dst[i] = static_cast<double>(s[i]);
+        });
+    } else {
+        const auto* s = reinterpret_cast<const int64_t*>(src_bytes);
+        parallel::parallel_for(rows, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t i = b; i < e; ++i) dst[i] = static_cast<double>(s[i]);
+        });
+    }
+    uint64_t nulls = 0;
+    for (uint64_t n : lane_nulls) nulls += n;
+    if (!nulls) val_bits.reset();
+    return make_column(ctx, result_array(ctx, out_sc, static_cast<int64_t>(rows),
+                                         static_cast<int64_t>(nulls), std::move(val_bits), std::move(vals)));
+}
+
 template<class T> T tree_float_sum(std::vector<T>& vals) {
-    if (vals.empty()) return T(0);
-    const size_t n_blocks = (vals.size() + 63) / 64;
-    std::vector<T> blocks(n_blocks, T(-0.0));
+    const size_t len = vals.size();
+    if (len == 0) return T(0);
+    auto canon = [](T v) -> T {
+        if (std::isnan(v)) {
+            if constexpr (sizeof(T) == 8) return static_cast<T>(quiet_nan);
+            return std::bit_cast<float>(uint32_t{0x7fc00000u});
+        }
+        return v;
+    };
+    if (len <= 64) {
+        T acc = T(-0.0);
+        for (size_t i = 0; i < len; ++i) acc += vals[i];
+        return canon(acc);
+    }
+    const size_t n_blocks = (len + 63) / 64;
+    T stack_blocks[64];
+    std::vector<T> heap_blocks;
+    T* blocks = stack_blocks;
+    if (n_blocks > 64) {
+        heap_blocks.resize(n_blocks);
+        blocks = heap_blocks.data();
+    }
     for (size_t b = 0; b < n_blocks; ++b) {
         const size_t lo = b * 64;
-        const size_t hi = std::min(vals.size(), lo + 64);
+        const size_t hi = std::min(len, lo + 64);
         T acc = T(-0.0);
         for (size_t i = lo; i < hi; ++i) acc += vals[i];
         blocks[b] = acc;
@@ -1150,11 +1359,7 @@ template<class T> T tree_float_sum(std::vector<T>& vals) {
         if (n % 2) blocks[n / 2] = blocks[n - 1];
         n = n / 2 + n % 2;
     }
-    if (std::isnan(blocks[0])) {
-        if constexpr (sizeof(T) == 8) return static_cast<T>(quiet_nan);
-        return std::bit_cast<float>(uint32_t{0x7fc00000u});
-    }
-    return blocks[0];
+    return canon(blocks[0]);
 }
 
 double median_vec(std::vector<double>& vals) {
@@ -1411,9 +1616,8 @@ ColumnPtr eval_general_agg(ma_context* ctx, const TableView& source, const ma_ag
                                         static_cast<int64_t>(num_groups), static_cast<int64_t>(nulls),
                                         std::move(idx_val), std::move(idx_buf));
             if (on_gpu && gpu_selectable(*col.schema)) {
-                OneChunk idx_one(idx_arr);
-                auto taken = gpu::take(ctx, {col}, static_cast<uint64_t>(source.rows), idx_one.view(), true);
-                auto arr = std::make_shared<ArrayData>(*taken[0][0]);
+                auto taken = gather_gpu_unchecked_or_take(ctx, {col}, static_cast<uint64_t>(source.rows), idx_arr, true);
+                auto arr = std::make_shared<ArrayData>(*taken[0]);
                 arr->schema = out_sc;
                 return make_column(ctx, std::move(arr));
             }
@@ -1470,9 +1674,8 @@ ColumnPtr eval_general_agg(ma_context* ctx, const TableView& source, const ma_ag
                                     static_cast<int64_t>(num_groups), static_cast<int64_t>(nulls),
                                     std::move(idx_val), std::move(idx_buf));
         if (on_gpu && gpu_selectable(*col.schema)) {
-            OneChunk idx_one(idx_arr);
-            auto taken = gpu::take(ctx, {col}, static_cast<uint64_t>(source.rows), idx_one.view(), true);
-            auto arr = std::make_shared<ArrayData>(*taken[0][0]);
+            auto taken = gather_gpu_unchecked_or_take(ctx, {col}, static_cast<uint64_t>(source.rows), idx_arr, true);
+            auto arr = std::make_shared<ArrayData>(*taken[0]);
             arr->schema = out_sc;
             return make_column(ctx, std::move(arr));
         }
@@ -2782,6 +2985,10 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             int max_idx = -1, min_idx = -1;
             for (int64_t j = 0; j < num_aggs; ++j) {
                 const auto& sp = checked_aggs[static_cast<size_t>(j)];
+                if ((sp.op != MA_AGG_MAX && sp.op != MA_AGG_MIN) || sp.column < 0) {
+                    all_extrema_i32 = false;
+                    break;
+                }
                 const auto& vc = source.columns[static_cast<size_t>(sp.column)];
                 if (vc.schema->format != "i" || vc.schema->dictionary || extension(*vc.schema)) {
                     all_extrema_i32 = false;
@@ -3288,6 +3495,38 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             }
         }
 
+        // ---- Fast Route 7 (S2): Direct GPU multi-agg hash table (1 int/code key, G <= 2M) ----
+        if (on_gpu && num_keys == 1 && num_aggs >= 1 && num_aggs <= 8 &&
+            rows >= 4096 && rows < UINT32_MAX && opts.max_cardinality == 0) {
+            const auto& raw_ksc = *source.columns[static_cast<size_t>(keys[0])].schema;
+            const bool order_ok = (opts.order == MA_FACTORIZE_FIRST) ||
+                (!dict_keys[0].has_value() && !extension(raw_ksc)) ||
+                (dict_keys[0].has_value() && (raw_ksc.flags & ARROW_FLAG_DICTIONARY_ORDERED));
+            if (order_ok && (dict_keys[0].has_value() || !extension(raw_ksc))) {
+                const auto kv = key_code_view(0);
+                std::vector<gpu::HashMultiAggSpec> hspecs;
+                hspecs.reserve(static_cast<size_t>(num_aggs));
+                for (int64_t j = 0; j < num_aggs; ++j) {
+                    const auto& sp = checked_aggs[static_cast<size_t>(j)];
+                    const ChunkedView* vc = sp.column >= 0 ? &source.columns[static_cast<size_t>(sp.column)] : nullptr;
+                    hspecs.push_back({vc, make_agg_schema(sp.op, vc ? vc->schema.get() : nullptr, agg_names[j]), sp.op});
+                }
+                if (auto hm = gpu::try_group_hash_multi(
+                        context, kv, hspecs, rows, opts.order == MA_FACTORIZE_SORTED,
+                        (opts.flags & MA_GROUP_DROP_NULL_KEYS) != 0,
+                        opts.overflow_mode == MA_OVERFLOW_CHECKED,
+                        opts.float_equivalence == MA_FLOAT_EQUIVALENCE_NUMERIC)) {
+                    std::vector<ColumnPtr> cols;
+                    cols.reserve(1 + hm->agg_cols.size());
+                    cols.push_back(wrap_key_out(0, std::move(hm->key_col)));
+                    for (auto& ac : hm->agg_cols) cols.push_back(std::move(ac));
+                    *out = finish_output_table(context, source, std::move(cols),
+                                               static_cast<int64_t>(hm->num_groups)).release();
+                    return;
+                }
+            }
+        }
+
         // ---- General Multi-Key / Multi-Agg Route ----
         if (opts.max_cardinality > 0 && rows > 0) {
             (void)check_explicit_domain(context, source.columns[static_cast<size_t>(keys[0])], opts.max_cardinality);
@@ -3390,11 +3629,58 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
             // Fused factorize_to_csr (C2): keeps sorted_rows and eliminates the
             // 2nd coo_to_csr radix sort! Runs aggs in run_id order and permutes
             // only tiny G-row outputs when MA_FACTORIZE_FIRST or float-resort.
+            bool allow_singleton = (opts.order == MA_FACTORIZE_FIRST && rows > 0);
+            for (int64_t i = 0; i < num_keys && allow_singleton; ++i) {
+                const auto ki = static_cast<size_t>(i);
+                if (dict_keys[ki].has_value()) {
+                    const auto cv = chunked_data(dict_keys[ki]->codes_col.get(), context);
+                    if (cv.chunks->size() != 1) allow_singleton = false;
+                } else if (source.columns[static_cast<size_t>(keys[i])].chunks->size() != 1) {
+                    allow_singleton = false;
+                }
+            }
+            for (int64_t j = 0; j < num_aggs && allow_singleton; ++j) {
+                if (!can_eval_singleton_agg(source, checked_aggs[static_cast<size_t>(j)]))
+                    allow_singleton = false;
+            }
             std::vector<const ChunkedView*> f_keys;
             f_keys.reserve(f_view.columns.size());
             for (const auto& cv : f_view.columns) f_keys.push_back(&cv);
-            auto fcsr = gpu::factorize_to_csr(context, f_keys, rows, fopts);
+            auto fcsr = gpu::factorize_to_csr(context, f_keys, rows, fopts, allow_singleton);
             num_groups = fcsr.uniques;
+            if (fcsr.all_singleton_identity) {
+                f_table.reset();
+                std::vector<ColumnPtr> out_cols;
+                out_cols.reserve(static_cast<size_t>(num_keys + num_aggs));
+                for (int64_t i = 0; i < num_keys; ++i) {
+                    const auto ki = static_cast<size_t>(i);
+                    if (dict_keys[ki].has_value()) {
+                        const auto cv = chunked_data(dict_keys[ki]->codes_col.get(), context);
+                        auto arr = std::make_shared<ArrayData>(*(*cv.chunks)[0]);
+                        arr->copied_bytes = 0;
+                        arr->owned_capacity_bytes = 0;
+                        arr->normalized_empty_arrays = 0;
+                        auto col = make_column(context, std::move(arr));
+                        out_cols.push_back(attach_dictionary(context, std::move(col),
+                                                             dict_keys[ki]->out_schema, dict_keys[ki]->dictionary));
+                    } else {
+                        const auto& orig_col = source.columns[static_cast<size_t>(keys[i])];
+                        auto arr = std::make_shared<ArrayData>(*(*orig_col.chunks)[0]);
+                        arr->schema = std::make_shared<Schema>(*orig_col.schema);
+                        arr->copied_bytes = 0;
+                        arr->owned_capacity_bytes = 0;
+                        arr->normalized_empty_arrays = 0;
+                        out_cols.push_back(make_column(context, std::move(arr)));
+                    }
+                }
+                for (int64_t j = 0; j < num_aggs; ++j) {
+                    out_cols.push_back(eval_singleton_identity_agg(
+                        context, source, checked_aggs[static_cast<size_t>(j)], agg_names[j], opts, rows));
+                }
+                flush_async_gpu(context);
+                *out = finish_output_table(context, source, std::move(out_cols), static_cast<int64_t>(num_groups)).release();
+                return;
+            }
             gpu_csr = {std::move(fcsr.seg_offsets), std::move(fcsr.seg_positions), fcsr.active_rows};
             first_perm_u64 = std::move(fcsr.first_perm);
             Schema pos_type;
@@ -3671,10 +3957,10 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                 }
             }
             if (!gpu_key_views.empty()) {
-                auto taken = gpu::take(context, gpu_key_views, rows, reps_one->view(), false);
+                auto taken = gather_gpu_unchecked_or_take(context, gpu_key_views, rows, *reps_arr_ptr, false);
                 for (size_t b = 0; b < gpu_key_slots.size(); ++b) {
                     const size_t ki = gpu_key_slots[b];
-                    auto arr = std::make_shared<ArrayData>(*taken[b][0]);
+                    auto arr = std::make_shared<ArrayData>(*taken[b]);
                     arr->schema = std::move(gpu_key_schemas[b]);
                     auto col = make_column(context, std::move(arr));
                     if (dict_keys[ki].has_value()) {

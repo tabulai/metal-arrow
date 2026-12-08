@@ -149,8 +149,9 @@ python3 tests/mutation/run.py --suite tests/mutation/x0.json
 `include/ma_runtime.h` provides synchronous immutable storage, explicit import
 copy policies, memory counters and checked operations. Forced GPU execution of
 the raw primitives runs Metal kernels on Metal-storage contexts, matches the
-native CPU route exactly and fails with an unsupported status anywhere else; AUTO
-selects the CPU until measured routing constants exist. See the
+native CPU route exactly and fails with an unsupported status anywhere else; `AUTO`
+routes large or GPU-resident workloads to Metal and keeps small host-ready inputs on
+the multicore CPU (see `src/runtime/policy.cpp`). See the
 [GPU execution contract](docs/s1/gpu-execution.md); ctest also runs the GPU tests
 under Metal API and shader validation. Metal-storage contexts cache released
 buffers for reuse by later allocations of the same capacity; cached bytes stay
@@ -207,7 +208,7 @@ python3 -B -m examples.pandas_gpu --rows 1000000 --repeat 5 --backend arrow
 python3 -B -m unittest discover -s tests/s1 -p test_pandas_gpu_examples.py -v
 ```
 
-These use the experimental C ABI from this checkout. AUTO continues to select CPU.
+These use the C ABI v1 from this checkout (`AUTO` uses calibrated CPU/GPU routing).
 
 ### Explicit relational operations
 

@@ -1,4 +1,5 @@
 #include "gpu_internal.hpp"
+#include "gpu_scan_u32.hpp"
 #include "../kernels/ma_relational_join.h"
 #include "ma/detail/relational_join.hpp"
 #include "ma/detail/parallel.hpp"
@@ -317,7 +318,7 @@ constexpr uint64_t apple9_gather_cap_bytes = uint64_t{12} << 20;
 InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                                      uint32_t key_width, uint64_t dense_slots,
                                      const std::vector<ChunkedView>& payloads,
-                                     const uint32_t* sides, bool match_nulls) {
+                                     const uint32_t* sides, bool match_nulls, bool invert_match = false) {
     const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();
     require_gpu(context, std::max(probe_rows, build_rows));
     InnerGatherBuffers result;
@@ -336,26 +337,29 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
     const auto probe_table = make_table(context, arrays_of(*probe.chunks), probe.offsets->data(), key_width, resources);
     params.probe_chunks = probe_table.count;
     const uint64_t words = groups(probe_rows, 32);
-    auto selected = scratch(context, words * sizeof(uint32_t), Fill::device_unfilled);
-    auto offsets = scratch(context, (words + 1) * sizeof(uint64_t), Fill::device_unfilled);
+    auto selected = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto offsets = scratch(context, (words + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
 
     // Save sequential u32 matched_row[P] when the dense index exceeds Apple9's
     // 12 MiB gather cache cap (J5!) or when probing a sorted index (avoids 2nd O(log B) search).
+    // SEMI/ANTI joins have zero right-side payloads and never need a re-probe or saved matches.
+    const bool any_right = !invert_match &&
+        std::any_of(sides, sides + payloads.size(), [](uint32_t s) { return s != 0u; });
     BufferPtr matched_rows;
-    const bool want_save = !payloads.empty() &&
+    const bool want_save = any_right &&
         (params.sorted != 0 || dense_slots * sizeof(uint32_t) > apple9_gather_cap_bytes);
     if (want_save) {
         try {
             matched_rows = scratch(context, cpu::multiply(probe_rows, sizeof(uint32_t), "inner gather match size overflow"),
-                                   Fill::device_unfilled);
+                                   Fill::scratch_uninitialized);
         } catch (const Error& error) {
             if (error.status != MA_EOOM) throw;
         }
     }
     {
-        auto counts = scratch(context, words * sizeof(uint64_t), Fill::device_unfilled);
+        auto counts = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
         auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
-        const auto scan = prepare_scan(context, words);
+        const auto scan = prepare_scan_u32(context, words, true);
         Batch batch(context);
         batch.use(resources);
         if (matched_rows) {
@@ -365,18 +369,19 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
                             bind_new(matched_rows, context)},
                            groups(probe_rows, MA_GPU_THREADS));
         } else {
-            batch.dispatch("ma_inner_gather_count", params,
+            batch.dispatch(invert_match ? "ma_inner_gather_count_anti" : "ma_inner_gather_count", params,
                            {bind_new(probe_table.entries, context), bind_new(build_table.entries, context),
                             bind_new(index, context), bind_new(selected, context), bind_new(counts, context)},
                            groups(probe_rows, MA_GPU_THREADS));
         }
-        encode_scan(batch, context, scan, bind_new(counts, context), bind_new(offsets, context), bind_new(flags, context));
+        encode_scan_u32(batch, context, scan, bind_new(counts, context), bind_new(offsets, context),
+                        bind_new(flags, context));
         batch.commit_and_wait();
         if (word(flags, context)) throw Error(MA_EBACKEND, "fused inner gather scan overflow");
-        std::memcpy(&result.rows, read(offsets.get(), context).data + words * sizeof(uint64_t), sizeof(result.rows));
+        result.rows = word(offsets, context, words);
         if (result.rows > probe_rows) throw Error(MA_EBACKEND, "fused inner gather selected count exceeds probe rows");
     }
-    if (matched_rows) index.reset();
+    if (matched_rows || !any_right) index.reset();
     if (!result.rows || payloads.empty()) {
         record_gpu(context, 1, 0, 0, 0);
         return result;
@@ -457,8 +462,9 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
         } else {
             batch.dispatch("ma_inner_gather_payloads", gather,
                            {bind_new(probe_table.entries, context), bind_new(build_table.entries, context),
-                            bind_new(index, context), bind_new(selected, context), bind_new(offsets, context),
-                            bind_new(columns, context)}, groups(probe_rows, MA_GPU_THREADS));
+                            bind_new(index ? index : selected, context), bind_new(selected, context),
+                            bind_new(offsets, context), bind_new(columns, context)},
+                           groups(probe_rows, MA_GPU_THREADS));
         }
         batch.commit_async(async_outputs);
     }
@@ -470,13 +476,20 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
 InnerGatherBuffers inner_gather_i32(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                                     uint32_t cardinality, const std::vector<ChunkedView>& payloads,
                                     const uint32_t* sides, bool match_nulls) {
-    return inner_gather_impl(context, probe, build, 4, cardinality, payloads, sides, match_nulls);
+    return inner_gather_impl(context, probe, build, 4, cardinality, payloads, sides, match_nulls, false);
+}
+
+InnerGatherBuffers anti_gather_i32(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
+                                   uint32_t cardinality, const std::vector<ChunkedView>& payloads,
+                                   const uint32_t* sides, bool match_nulls) {
+    return inner_gather_impl(context, probe, build, 4, cardinality, payloads, sides, match_nulls, true);
 }
 
 InnerGatherBuffers inner_gather_i64(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                                     const std::vector<ChunkedView>& payloads,
-                                    const uint32_t* sides, bool match_nulls) {
-    return inner_gather_impl(context, probe, build, 8, build.offsets->back(), payloads, sides, match_nulls);
+                                    const uint32_t* sides, bool match_nulls, bool invert_match) {
+    return inner_gather_impl(context, probe, build, 8, build.offsets->back(), payloads, sides, match_nulls,
+                             invert_match);
 }
 
 BufferPtr iota_i64(ma_context* context, uint64_t rows) {
@@ -505,11 +518,11 @@ CompactIndexersBuffers compact_unique_lookup(ma_context* context, const ma_buffe
         return result;
     }
     const uint64_t words = groups(probe_rows, 32);
-    auto selected = scratch(context, words * sizeof(uint32_t), Fill::device_unfilled);
-    auto counts = scratch(context, words * sizeof(uint64_t), Fill::device_unfilled);
-    auto offsets = scratch(context, (words + 1) * sizeof(uint64_t), Fill::device_unfilled);
+    auto selected = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto counts = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto offsets = scratch(context, (words + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
     auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
-    const auto scan = prepare_scan(context, words);
+    const auto scan = prepare_scan_u32(context, words, true);
 
     const uint64_t idx_bytes = cpu::multiply(out_rows, sizeof(int64_t), "join indexer size overflow");
     uint64_t cap = padded_capacity(idx_bytes, context);
@@ -526,7 +539,8 @@ CompactIndexersBuffers compact_unique_lookup(ma_context* context, const ma_buffe
         batch.dispatch("ma_lookup_compact_count", params,
                        {bind_new(positions, context), bind_new(selected, context), bind_new(counts, context)},
                        groups(probe_rows, MA_GPU_THREADS));
-        encode_scan(batch, context, scan, bind_new(counts, context), bind_new(offsets, context), bind_new(flags, context));
+        encode_scan_u32(batch, context, scan, bind_new(counts, context), bind_new(offsets, context),
+                        bind_new(flags, context));
         batch.dispatch("ma_lookup_compact_scatter", params,
                        {bind_new(positions, context), bind_new(selected, context), bind_new(offsets, context),
                         bind_new(result.left_indices, context),
@@ -599,13 +613,13 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
     MAMultimapParams params{probe_rows, build_rows, 0, slots, probe_table.count, build_table.count,
                             width, kind, match_nulls ? 1u : 0u, write_slots ? 1u : 0u, 0u, 0u};
 
-    // SEMI / ANTI: 32-bit ballot words instead of u64[P] emit_counts + out_offsets (-31.4P B).
+    // SEMI / ANTI: 32-bit ballot words + native u32 exclusive scan.
     if (!write_slots) {
         const uint64_t words = groups(probe_rows, 32);
-        auto selected = scratch(context, words * sizeof(uint32_t), Fill::device_unfilled);
-        auto word_counts = scratch(context, words * sizeof(uint64_t), Fill::device_unfilled);
-        auto word_offsets = scratch(context, (words + 1) * sizeof(uint64_t), Fill::device_unfilled);
-        const auto word_scan = prepare_scan(context, words);
+        auto selected = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+        auto word_counts = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+        auto word_offsets = scratch(context, (words + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+        const auto word_scan = prepare_scan_u32(context, words, true);
         {
             Batch batch(context);
             batch.use(resources);
@@ -617,14 +631,13 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
                            {bind_new(probe_table.entries, context), bind_new(table, context),
                             bind_new(selected, context), bind_new(word_counts, context)},
                            groups(probe_rows, MA_GPU_THREADS));
-            encode_scan(batch, context, word_scan, bind_new(word_counts, context),
-                        bind_new(word_offsets, context), bind_new(scan_flags, context));
+            encode_scan_u32(batch, context, word_scan, bind_new(word_counts, context),
+                            bind_new(word_offsets, context), bind_new(scan_flags, context));
             batch.commit_and_wait();
         }
         if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW)
             throw Error(MA_EOVERFLOW, "join output row count overflow");
-        uint64_t out_rows = 0;
-        std::memcpy(&out_rows, read(word_offsets.get(), context).data + words * sizeof(uint64_t), sizeof(out_rows));
+        const uint64_t out_rows = word(word_offsets, context, words);
         if (max_output_rows > 0 && out_rows > max_output_rows)
             throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
         if (out_rows > UINT32_MAX)
@@ -652,11 +665,11 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
     }
 
     auto unmatched_buf = scratch(context, sizeof(uint32_t), Fill::device_zero);
-    auto build_slot = scratch(context, build_rows * sizeof(uint32_t), Fill::device_unfilled);
-    auto match_slot = scratch(context, probe_rows * sizeof(uint32_t), Fill::device_unfilled);
-    auto emit_counts = scratch(context, probe_rows * sizeof(uint64_t), Fill::device_unfilled);
-    auto out_offsets = scratch(context, (probe_rows + 1) * sizeof(uint64_t), Fill::device_unfilled);
-    const auto out_scan = prepare_scan(context, probe_rows);
+    auto build_slot = scratch(context, build_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto match_slot = scratch(context, probe_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto emit_counts = scratch(context, probe_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto out_offsets = scratch(context, (probe_rows + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+    const auto out_scan = prepare_scan_u32(context, probe_rows, true);
     {
         Batch batch(context);
         batch.use(resources);
@@ -669,21 +682,27 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
                         bind_new(match_slot, context), bind_new(emit_counts, context),
                         bind_new(unmatched_buf, context)},
                        groups(probe_rows, MA_GPU_THREADS));
-        encode_scan(batch, context, out_scan, bind_new(emit_counts, context),
-                    bind_new(out_offsets, context), bind_new(scan_flags, context));
+        encode_scan_u32(batch, context, out_scan, bind_new(emit_counts, context),
+                        bind_new(out_offsets, context), bind_new(scan_flags, context));
         batch.commit_and_wait();
     }
 
-    if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW)
-        throw Error(MA_EOVERFLOW, "join output row count overflow");
-    uint64_t out_rows = 0;
-    std::memcpy(&out_rows, read(out_offsets.get(), context).data + probe_rows * sizeof(uint64_t), sizeof(out_rows));
-    if (out_rows > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
-        throw Error(MA_EOVERFLOW, "join output exceeds INT64_MAX rows");
+    if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW) {
+        if (max_output_rows > 0 && max_output_rows <= UINT32_MAX)
+            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+        // Exact 64-bit total on >2^32 row overflow (each per-row count <= build_rows <= 2^30).
+        const auto* ec = reinterpret_cast<const uint32_t*>(read(emit_counts.get(), context).data);
+        unsigned __int128 exact = 0;
+        for (uint64_t r = 0; r < probe_rows; ++r) exact += ec[r];
+        if (exact > static_cast<unsigned __int128>(std::numeric_limits<int64_t>::max()))
+            throw Error(MA_EOVERFLOW, "join output exceeds INT64_MAX rows");
+        if (max_output_rows > 0 && exact > max_output_rows)
+            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+        throw Error(MA_ENOTSUP, "GPU join supports fewer than 2^32 output rows");
+    }
+    const uint64_t out_rows = word(out_offsets, context, probe_rows);
     if (max_output_rows > 0 && out_rows > max_output_rows)
         throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
-    if (out_rows > UINT32_MAX)
-        throw Error(MA_ENOTSUP, "GPU join supports fewer than 2^32 output rows");
     const uint64_t unmatched_left = (kind == MA_JOIN_LEFT) ? word(unmatched_buf, context) : 0;
     const uint32_t max_bucket = word(max_count_buf, context);
 
@@ -717,9 +736,10 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
 
     const bool all_unmatched = (kind == MA_JOIN_LEFT && unmatched_left == out_rows);
     if (all_unmatched || max_bucket <= 1u) {
-        // Tier 1 (max_bucket <= 1): read table[slot].owner - 1 directly (0 B CSR, skips radix_order!).
+        // Tier 1 (max_bucket <= 1): when slots < 2^31, match_slot already carries
+        // bit-31-tagged (owner - 1), so release `table` before reserving outputs.
         build_slot.reset();
-        if (all_unmatched) table.reset();
+        if (all_unmatched || slots < 0x80000000ull) table.reset();
         auto res = reserve(context, cap);
         auto async_outs = allocate_outputs(res);
         params.unique_buckets = 1u;
@@ -738,15 +758,15 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
         return result;
     }
 
-    auto counts_u64 = scratch(context, (slots + 1) * sizeof(uint64_t), Fill::device_unfilled);
-    auto bucket_offsets = scratch(context, (slots + 2) * sizeof(uint64_t), Fill::device_unfilled);
-    auto bucket_scan = prepare_scan(context, slots + 1);
+    auto counts_u32 = scratch(context, (slots + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto bucket_offsets = scratch(context, (slots + 2) * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto bucket_scan = prepare_scan_u32(context, slots + 1, true);
     BufferPtr sorted_build_rows;
 
     if (max_bucket <= 1024u) {
         // Tier 2 (2..1024): 1-pass atomic cursor scatter + per-bucket ascending sort (skew-safe, exact stability).
         auto cursors = scratch(context, (slots + 1) * sizeof(uint32_t), Fill::device_zero);
-        sorted_build_rows = scratch(context, build_rows * sizeof(uint32_t), Fill::device_unfilled);
+        sorted_build_rows = scratch(context, build_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
 
         std::optional<Reservation> fused_res;
         try {
@@ -759,10 +779,10 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
             params.unique_buckets = 0u;
             Batch batch(context);
             batch.dispatch("ma_join_multimap_widen_counts", params,
-                           {bind_new(table, context), bind_new(counts_u64, context)},
+                           {bind_new(table, context), bind_new(counts_u32, context)},
                            groups(slots + 1, MA_GPU_THREADS));
-            encode_scan(batch, context, bucket_scan, bind_new(counts_u64, context),
-                        bind_new(bucket_offsets, context), bind_new(scan_flags, context));
+            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
+                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
             batch.dispatch("ma_join_multimap_scatter_csr", params,
                            {bind_new(build_slot, context), bind_new(bucket_offsets, context),
                             bind_new(cursors, context), bind_new(sorted_build_rows, context)},
@@ -788,10 +808,10 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
         {
             Batch batch(context);
             batch.dispatch("ma_join_multimap_widen_counts", params,
-                           {bind_new(table, context), bind_new(counts_u64, context)},
+                           {bind_new(table, context), bind_new(counts_u32, context)},
                            groups(slots + 1, MA_GPU_THREADS));
-            encode_scan(batch, context, bucket_scan, bind_new(counts_u64, context),
-                        bind_new(bucket_offsets, context), bind_new(scan_flags, context));
+            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
+                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
             batch.dispatch("ma_join_multimap_scatter_csr", params,
                            {bind_new(build_slot, context), bind_new(bucket_offsets, context),
                             bind_new(cursors, context), bind_new(sorted_build_rows, context)},
@@ -803,7 +823,7 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
             batch.commit_and_wait();
         }
         table.reset();
-        counts_u64.reset();
+        counts_u32.reset();
         cursors.reset();
         build_slot.reset();
     } else {
@@ -811,14 +831,14 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
         {
             Batch batch(context);
             batch.dispatch("ma_join_multimap_widen_counts", params,
-                           {bind_new(table, context), bind_new(counts_u64, context)},
+                           {bind_new(table, context), bind_new(counts_u32, context)},
                            groups(slots + 1, MA_GPU_THREADS));
-            encode_scan(batch, context, bucket_scan, bind_new(counts_u64, context),
-                        bind_new(bucket_offsets, context), bind_new(scan_flags, context));
+            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
+                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
             batch.commit_and_wait();
         }
         table.reset();
-        counts_u64.reset();
+        counts_u32.reset();
         const uint32_t key_bits = std::max<uint32_t>(1, static_cast<uint32_t>(std::bit_width(slots + 1)));
         sorted_build_rows = radix_order(context, bind_new(build_slot, context), 0, 4, key_bits, 0, 4, build_rows);
         build_slot.reset();

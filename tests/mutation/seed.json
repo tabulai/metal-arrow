@@ -22,9 +22,9 @@
     },
     {
       "id": "column-filter-null-rule",
-      "file": "src/kernels/columns.metal",
-      "find": "return null_row ? p.emit_nulls != 0 : ma_bit(chunk.values, local);",
-      "replace": "return null_row ? p.emit_nulls == 0 : ma_bit(chunk.values, local);",
+      "file": "src/kernels/select.metal",
+      "find": "uint bits = (value & valid) | (p.emit_nulls ? ~valid : 0u);",
+      "replace": "uint bits = (value & valid) | (p.emit_nulls ? 0u : ~valid);",
       "tests": ["^gpu_columns$"],
       "note": "GPU filter null-selection rule inverted: DROP emits a null row for every null mask slot and EMIT_NULL drops them."
     },

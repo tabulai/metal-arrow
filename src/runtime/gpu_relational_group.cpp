@@ -1,5 +1,6 @@
 #include "gpu_group_detail.hpp"
 #include "gpu_internal.hpp"
+#include "gpu_scan_u32.hpp"
 #include "ma/detail/keys.hpp"
 #include "ma/detail/parallel.hpp"
 #include "ma/detail/relational_group.hpp"
@@ -522,7 +523,8 @@ relational::CodePairOutput group_sum_codes2_i32(ma_context* context, const Chunk
 }
 
 FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<const ChunkedView*>& columns,
-                                     uint64_t count, const ma_factorize_options& options) {
+                                     uint64_t count, const ma_factorize_options& options,
+                                     bool allow_singleton_identity) {
     require_gpu(context, count);
     for (const auto* col : columns) {
         if (!can_factorize_schema(*col->schema))
@@ -531,7 +533,7 @@ FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<cons
     if (count == 0) {
         auto offsets = allocate(context, sizeof(uint64_t), Fill::zero);
         record_gpu(context, 1, 0, 0, 0);
-        return {std::move(offsets), nullptr, nullptr, nullptr, 0, 0};
+        return {std::move(offsets), nullptr, nullptr, nullptr, 0, 0, false};
     }
 
     const bool encode_nulls = options.null_policy == MA_FACTORIZE_NULLS_ENCODE;
@@ -540,26 +542,26 @@ FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<cons
 
     const uint64_t num_words = (count + 31u) / 32u;
     auto run_words = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
-                             Fill::device_unfilled);
+                             Fill::scratch_uninitialized);
     auto excl_words = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
-                              Fill::device_unfilled);
-    auto run_word_counts = scratch(context, multiply(num_words, sizeof(uint64_t), "factorize scratch overflow"),
-                                   Fill::device_unfilled);
-    auto active_word_counts = scratch(context, multiply(num_words, sizeof(uint64_t), "factorize scratch overflow"),
-                                      Fill::device_unfilled);
-    auto run_word_offsets = scratch(context, multiply(num_words + 1, sizeof(uint64_t), "factorize scratch overflow"),
-                                    Fill::device_unfilled);
+                              Fill::scratch_uninitialized);
+    auto run_word_counts = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
+                                   Fill::scratch_uninitialized);
+    auto active_word_counts = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
+                                      Fill::scratch_uninitialized);
+    auto run_word_offsets = scratch(context, multiply(num_words + 1, sizeof(uint32_t), "factorize scratch overflow"),
+                                    Fill::scratch_uninitialized);
     BufferPtr active_word_offsets;
     if (!encode_nulls) {
-        active_word_offsets = scratch(context, multiply(num_words + 1, sizeof(uint64_t), "factorize scratch overflow"),
-                                      Fill::device_unfilled);
+        active_word_offsets = scratch(context, multiply(num_words + 1, sizeof(uint32_t), "factorize scratch overflow"),
+                                      Fill::scratch_uninitialized);
     }
     auto missing_total = scratch(context, sizeof(uint32_t), Fill::device_zero);
     auto scan_flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
     {
-        const Scan run_scan = prepare_scan(context, num_words);
-        std::optional<Scan> act_scan;
-        if (!encode_nulls) act_scan.emplace(prepare_scan(context, num_words));
+        const ScanU32 run_scan = prepare_scan_u32(context, num_words, true);
+        std::optional<ScanU32> act_scan;
+        if (!encode_nulls) act_scan.emplace(prepare_scan_u32(context, num_words, true));
         const MAFactorizeParams mp{static_cast<uint32_t>(count), static_cast<uint32_t>(columns.size()),
                                    encode_nulls ? 1u : 0u, numeric_floats ? 1u : 0u,
                                    options.null_policy, 0u, 0u, 0u};
@@ -571,16 +573,16 @@ FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<cons
                         bind_new(excl_words, context), bind_new(run_word_counts, context),
                         bind_new(active_word_counts, context), bind_new(missing_total, context)},
                        groups(count, MA_GPU_THREADS));
-        encode_scan(batch, context, run_scan, bind_new(run_word_counts, context),
-                    bind_new(run_word_offsets, context), bind_new(scan_flags, context));
+        encode_scan_u32(batch, context, run_scan, bind_new(run_word_counts, context),
+                        bind_new(run_word_offsets, context), bind_new(scan_flags, context));
         if (!encode_nulls) {
-            encode_scan(batch, context, *act_scan, bind_new(active_word_counts, context),
-                        bind_new(active_word_offsets, context), bind_new(scan_flags, context));
+            encode_scan_u32(batch, context, *act_scan, bind_new(active_word_counts, context),
+                            bind_new(active_word_offsets, context), bind_new(scan_flags, context));
         }
         batch.commit_and_wait();
     }
 
-    const uint64_t G = read_u64(run_word_offsets, context, num_words);
+    const uint64_t G = word(run_word_offsets, context, num_words);
     const uint64_t missing = word(missing_total, context, 0);
     const uint64_t active_rows = count - missing;
     prep.key_descs_buf.reset();
@@ -593,7 +595,16 @@ FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<cons
     if (G == 0) {
         auto offsets = allocate(context, sizeof(uint64_t), Fill::zero);
         record_gpu(context, 1, 0, 0, 0);
-        return {std::move(offsets), nullptr, nullptr, nullptr, 0, 0};
+        return {std::move(offsets), nullptr, nullptr, nullptr, 0, 0, false};
+    }
+
+    // Mathematical identity: when every input row is an active singleton group
+    // (G == count, missing == 0), MA_FACTORIZE_FIRST order IS the identity
+    // sequence 0..count-1. Skip collect_csr, the 2nd G-row radix_order, and
+    // output permutation completely.
+    if (allow_singleton_identity && G == count && missing == 0 && options.order == MA_FACTORIZE_FIRST) {
+        record_gpu(context, 1, 0, 0, 0);
+        return {nullptr, nullptr, nullptr, nullptr, G, active_rows, true};
     }
 
     auto seg_offsets = scratch(context, multiply(G + 1, sizeof(uint64_t), "CSR offsets size overflow"),
@@ -677,32 +688,20 @@ FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<cons
         std::vector<ChunkedView> key_views;
         key_views.reserve(columns.size());
         for (const auto* col : columns) key_views.push_back(*col);
-        Schema pos_type;
-        pos_type.format = "L";
-        pos_type.layout = {LayoutKind::Fixed, 8};
-        auto pos_schema = result_schema(pos_type, 0);
 
         BufferPtr ord;
         {
-            auto tmp_idx = std::make_shared<ArrayData>();
-            tmp_idx->schema = pos_schema;
-            tmp_idx->length = static_cast<int64_t>(G);
-            tmp_idx->null_count = 0;
-            tmp_idx->buffers.push_back(nullptr);
-            ma_buffer_retain(first_ordered_reps.get());
-            tmp_idx->buffers.emplace_back(first_ordered_reps.get(), BufferDeleter{});
-            OneChunkView idx_one(std::move(tmp_idx));
-            auto taken = take(context, key_views, count, idx_one.view, false);
+            auto taken = gather_unchecked(context, key_views, count, first_ordered_reps.get(), 0, G, false);
 
             std::vector<std::unique_ptr<SingleRows>> rep_holders;
             std::vector<Key> order_keys;
             rep_holders.reserve(columns.size());
             order_keys.reserve(columns.size());
             for (size_t k = 0; k < columns.size(); ++k) {
-                rep_holders.push_back(std::make_unique<SingleRows>(std::move(taken[k][0])));
+                rep_holders.push_back(std::make_unique<SingleRows>(std::move(taken[k])));
                 order_keys.push_back({rep_holders.back()->rows(), spec_of(*columns[k]->schema), columns[k]->schema.get()});
             }
-            ord = sort_indices(context, order_keys, G, MA_NULLS_AT_END);
+            ord = sort_indices_u32(context, order_keys, G, MA_NULLS_AT_END);
         }
 
         final_reps = scratch(context, multiply(G, sizeof(uint64_t), "position output size overflow"),
@@ -734,18 +733,6 @@ std::vector<ColumnPtr> permute_group_columns_gpu(ma_context* context, const std:
         }
         return same;
     }
-    Schema pos_type;
-    pos_type.format = "L";
-    pos_type.layout = {LayoutKind::Fixed, 8};
-    auto idx_arr = std::make_shared<ArrayData>();
-    idx_arr->schema = result_schema(pos_type, 0);
-    idx_arr->length = static_cast<int64_t>(num_groups);
-    idx_arr->null_count = 0;
-    idx_arr->buffers.push_back(nullptr);
-    ma_buffer_retain(const_cast<ma_buffer*>(perm_u64));
-    idx_arr->buffers.emplace_back(const_cast<ma_buffer*>(perm_u64), BufferDeleter{});
-    OneChunkView idx_one(std::move(idx_arr));
-
     std::vector<std::unique_ptr<OneChunkView>> holders;
     std::vector<ChunkedView> views;
     std::vector<std::shared_ptr<const Schema>> orig_schemas;
@@ -759,11 +746,11 @@ std::vector<ColumnPtr> permute_group_columns_gpu(ma_context* context, const std:
         views.push_back(holders.back()->view);
     }
 
-    auto taken = take(context, views, num_groups, idx_one.view, false);
+    auto taken = gather_unchecked(context, views, num_groups, perm_u64, 0, num_groups, false);
     std::vector<ColumnPtr> out;
     out.reserve(columns.size());
     for (size_t i = 0; i < columns.size(); ++i) {
-        auto arr = std::make_shared<ArrayData>(*taken[i][0]);
+        auto arr = std::make_shared<ArrayData>(*taken[i]);
         arr->schema = std::move(orig_schemas[i]);
         out.push_back(make_column(context, std::move(arr)));
     }
@@ -802,38 +789,49 @@ FactorizeBuffers factorize_table(ma_context* context, const std::vector<const Ch
     auto prep = prepare_and_sort_factorize_keys(context, columns, count, encode_nulls, numeric_floats);
     const bool has_float = prep.has_float;
 
-    auto excluded_flags = scratch(context, count, Fill::device_unfilled);
-    auto run_flags = scratch(context, multiply(count, sizeof(uint64_t), "factorize scratch overflow"), Fill::device_unfilled);
-    auto scan_out = scratch(context, multiply(count + 1, sizeof(uint64_t), "factorize scratch overflow"), Fill::device_unfilled);
+    const uint64_t num_words = (count + 31u) / 32u;
+    auto run_words = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
+                             Fill::scratch_uninitialized);
+    auto excl_words = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
+                              Fill::scratch_uninitialized);
+    auto run_word_counts = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
+                                   Fill::scratch_uninitialized);
+    auto active_word_counts = scratch(context, multiply(num_words, sizeof(uint32_t), "factorize scratch overflow"),
+                                      Fill::scratch_uninitialized);
+    auto run_word_offsets = scratch(context, multiply(num_words + 1, sizeof(uint32_t), "factorize scratch overflow"),
+                                    Fill::scratch_uninitialized);
     auto missing_total = scratch(context, sizeof(uint32_t), Fill::device_zero);
     auto scan_flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
     {
-        const Scan scan = prepare_scan(context, count);
+        const ScanU32 scan = prepare_scan_u32(context, num_words, true);
         const MAFactorizeParams mp{static_cast<uint32_t>(count), static_cast<uint32_t>(columns.size()),
                                    encode_nulls ? 1u : 0u, numeric_floats ? 1u : 0u,
                                    options.null_policy, 0u, 0u, 0u};
         Batch batch(context);
         batch.use(prep.resources);
-        batch.dispatch("ma_factorize_mark_runs", mp,
+        batch.dispatch("ma_factorize_mark_runs_ballot", mp,
                        {bind_new(prep.key_descs_buf, context), bind_new(prep.all_chunks_buf, context),
-                        bind_new(prep.sorted_rows, context), bind_new(excluded_flags, context),
-                        bind_new(run_flags, context), bind_new(missing_total, context)},
+                        bind_new(prep.sorted_rows, context), bind_new(run_words, context),
+                        bind_new(excl_words, context), bind_new(run_word_counts, context),
+                        bind_new(active_word_counts, context), bind_new(missing_total, context)},
                        groups(count, MA_GPU_THREADS));
-        encode_scan(batch, context, scan, bind_new(run_flags, context), bind_new(scan_out, context),
-                    bind_new(scan_flags, context));
+        encode_scan_u32(batch, context, scan, bind_new(run_word_counts, context),
+                        bind_new(run_word_offsets, context), bind_new(scan_flags, context));
         batch.commit_and_wait();
     }
-    const uint64_t G = read_u64(scan_out, context, count);
+    const uint64_t G = word(run_word_offsets, context, num_words);
     const uint64_t missing = word(missing_total, context, 0);
     prep.key_descs_buf.reset();
     prep.all_chunks_buf.reset();
+    run_word_counts.reset();
+    active_word_counts.reset();
     missing_total.reset();
     scan_flags.reset();
 
     if (G == 0) {
-        excluded_flags.reset();
-        run_flags.reset();
-        scan_out.reset();
+        excl_words.reset();
+        run_words.reset();
+        run_word_offsets.reset();
         prep.sorted_rows.reset();
 
         const bool masked = options.null_policy == MA_FACTORIZE_NULLS_MASK;
@@ -871,8 +869,8 @@ FactorizeBuffers factorize_table(ma_context* context, const std::vector<const Ch
         const MAFactorizeParams cp{static_cast<uint32_t>(count), 0, 0, 0, 0, 0, 0, static_cast<uint32_t>(G)};
         Batch batch(context);
         batch.dispatch("ma_factorize_collect_reps", cp,
-                       {bind_new(prep.sorted_rows, context), bind_new(run_flags, context),
-                        bind_new(scan_out, context), bind_new(rep_values, context)},
+                       {bind_new(prep.sorted_rows, context), bind_new(run_words, context),
+                        bind_new(run_word_offsets, context), bind_new(rep_values, context)},
                        groups(count, MA_GPU_THREADS));
         batch.commit_and_wait();
     } else if (options.order == MA_FACTORIZE_FIRST) {
@@ -881,8 +879,8 @@ FactorizeBuffers factorize_table(ma_context* context, const std::vector<const Ch
             const MAFactorizeParams cp{static_cast<uint32_t>(count), 0, 0, 0, 0, 0, 0, static_cast<uint32_t>(G)};
             Batch batch(context);
             batch.dispatch("ma_factorize_collect_reps", cp,
-                           {bind_new(prep.sorted_rows, context), bind_new(run_flags, context),
-                            bind_new(scan_out, context), bind_new(first_reps, context)},
+                           {bind_new(prep.sorted_rows, context), bind_new(run_words, context),
+                            bind_new(run_word_offsets, context), bind_new(first_reps, context)},
                            groups(count, MA_GPU_THREADS));
             batch.commit_and_wait();
         }
@@ -907,8 +905,8 @@ FactorizeBuffers factorize_table(ma_context* context, const std::vector<const Ch
             const MAFactorizeParams cp{static_cast<uint32_t>(count), 0, 0, 0, 0, 0, 0, static_cast<uint32_t>(G)};
             Batch batch(context);
             batch.dispatch("ma_factorize_collect_reps", cp,
-                           {bind_new(prep.sorted_rows, context), bind_new(run_flags, context),
-                            bind_new(scan_out, context), bind_new(first_reps, context)},
+                           {bind_new(prep.sorted_rows, context), bind_new(run_words, context),
+                            bind_new(run_word_offsets, context), bind_new(first_reps, context)},
                            groups(count, MA_GPU_THREADS));
             batch.commit_and_wait();
         }
@@ -935,25 +933,17 @@ FactorizeBuffers factorize_table(ma_context* context, const std::vector<const Ch
 
         BufferPtr ord;
         {
-            auto tmp_idx = std::make_shared<ArrayData>();
-            tmp_idx->schema = pos_schema;
-            tmp_idx->length = static_cast<int64_t>(G);
-            tmp_idx->null_count = 0;
-            tmp_idx->buffers.push_back(nullptr);
-            ma_buffer_retain(first_ordered_reps.get());
-            tmp_idx->buffers.emplace_back(first_ordered_reps.get(), BufferDeleter{});
-            OneChunkView idx_one(std::move(tmp_idx));
-            auto taken = take(context, key_views, count, idx_one.view, false);
+            auto taken = gather_unchecked(context, key_views, count, first_ordered_reps.get(), 0, G, false);
 
             std::vector<std::unique_ptr<SingleRows>> rep_holders;
             std::vector<Key> order_keys;
             rep_holders.reserve(columns.size());
             order_keys.reserve(columns.size());
             for (size_t k = 0; k < columns.size(); ++k) {
-                rep_holders.push_back(std::make_unique<SingleRows>(std::move(taken[k][0])));
+                rep_holders.push_back(std::make_unique<SingleRows>(std::move(taken[k])));
                 order_keys.push_back({rep_holders.back()->rows(), spec_of(*columns[k]->schema), columns[k]->schema.get()});
             }
-            ord = sort_indices(context, order_keys, G, MA_NULLS_AT_END);
+            ord = sort_indices_u32(context, order_keys, G, MA_NULLS_AT_END);
         }
 
         rep_values = allocate(context, multiply(G, sizeof(uint64_t), "position output size overflow"), Fill::device_unfilled);
@@ -979,11 +969,11 @@ FactorizeBuffers factorize_table(ma_context* context, const std::vector<const Ch
         const uint32_t vb32 = static_cast<uint32_t>(valid_bytes);
         const MAFactorizeParams sp{static_cast<uint32_t>(count), 0, 0, 0, options.null_policy,
                                    has_remap ? 1u : 0u, vb32, static_cast<uint32_t>(G)};
-        const Binding remap_bind = has_remap ? bind_new(remap, context) : bind_new(scan_out, context);
+        const Binding remap_bind = has_remap ? bind_new(remap, context) : bind_new(run_word_offsets, context);
         Batch batch(context);
         batch.dispatch("ma_factorize_scatter_codes", sp,
-                       {bind_new(prep.sorted_rows, context), bind_new(excluded_flags, context),
-                        bind_new(run_flags, context), bind_new(scan_out, context),
+                       {bind_new(prep.sorted_rows, context), bind_new(excl_words, context),
+                        bind_new(run_words, context), bind_new(run_word_offsets, context),
                         remap_bind, bind_new(codes_values, context)},
                        groups(count, MA_GPU_THREADS));
         if (masked) {
@@ -1555,5 +1545,577 @@ ColumnPtr eval_group_agg_gpu(ma_context* context, const ChunkedView* col, std::s
     GroupAggCache local_cache;
     return eval_group_agg_gpu_cached(context, col, std::move(out_schema), op, checked, skip_nan,
                                      source_rows, num_groups, seg_offsets, seg_positions, active_rows, local_cache);
+}
+
+namespace {
+bool classify_hash_key_schema(const Schema& sc, uint32_t& width, bool& is_signed) noexcept {
+    if (sc.dictionary || sc.layout.kind != LayoutKind::Fixed) return false;
+    if (sc.format.size() != 1) return false;
+    switch (sc.format[0]) {
+    case 'c': width = 1; is_signed = true;  return true;
+    case 's': width = 2; is_signed = true;  return true;
+    case 'i': width = 4; is_signed = true;  return true;
+    case 'l': width = 8; is_signed = true;  return true;
+    case 'C': width = 1; is_signed = false; return true;
+    case 'S': width = 2; is_signed = false; return true;
+    case 'I': width = 4; is_signed = false; return true;
+    case 'L': width = 8; is_signed = false; return true;
+    default: return false;
+    }
+}
+
+bool classify_hash_val_schema(const Schema& sc, uint32_t& width, uint32_t& kind) noexcept {
+    if (sc.dictionary) return false;
+    if (sc.layout.kind == LayoutKind::Boolean) {
+        width = 1;
+        kind = MA_HASH_TYPE_BOOL;
+        return true;
+    }
+    if (sc.layout.kind != LayoutKind::Fixed || sc.format.size() != 1) return false;
+    switch (sc.format[0]) {
+    case 'c': width = 1; kind = MA_HASH_TYPE_SIGNED;   return true;
+    case 's': width = 2; kind = MA_HASH_TYPE_SIGNED;   return true;
+    case 'i': width = 4; kind = MA_HASH_TYPE_SIGNED;   return true;
+    case 'l': width = 8; kind = MA_HASH_TYPE_SIGNED;   return true;
+    case 'C': width = 1; kind = MA_HASH_TYPE_UNSIGNED; return true;
+    case 'S': width = 2; kind = MA_HASH_TYPE_UNSIGNED; return true;
+    case 'I': width = 4; kind = MA_HASH_TYPE_UNSIGNED; return true;
+    case 'L': width = 8; kind = MA_HASH_TYPE_UNSIGNED; return true;
+    case 'f': width = 4; kind = MA_HASH_TYPE_F32;      return true;
+    case 'g': width = 8; kind = MA_HASH_TYPE_F64;      return true;
+    default: return false;
+    }
+}
+
+struct HostU64Chunks {
+    std::vector<const uint64_t*> ptrs;
+    std::vector<uint64_t> starts;
+    std::vector<uint64_t> ends;
+    uint64_t load(uint64_t row) const noexcept {
+        if (ptrs.size() == 1) return ptrs[0][row];
+        const auto it = std::upper_bound(ends.begin(), ends.end(), row);
+        const size_t i = static_cast<size_t>(it - ends.begin());
+        return ptrs[i][row - starts[i]];
+    }
+};
+
+HostU64Chunks resolve_host_u64_chunks(ma_context* context, const ChunkedView& col) {
+    HostU64Chunks out;
+    out.ptrs.reserve(col.chunks->size());
+    out.starts.reserve(col.chunks->size());
+    out.ends.reserve(col.chunks->size());
+    for (size_t i = 0; i < col.chunks->size(); ++i) {
+        const auto& arr = *(*col.chunks)[i];
+        if (!arr.length) continue;
+        out.ptrs.push_back(reinterpret_cast<const uint64_t*>(read(arr.buffers[1].get(), context).data));
+        out.starts.push_back(static_cast<uint64_t>((*col.offsets)[i]));
+        out.ends.push_back(static_cast<uint64_t>((*col.offsets)[i + 1]));
+    }
+    return out;
+}
+} // namespace
+
+std::optional<HashMultiResult> try_group_hash_multi(ma_context* context, const ChunkedView& key_col,
+                                                    const std::vector<HashMultiAggSpec>& aggs,
+                                                    uint64_t rows, bool sorted_order, bool drop_null_keys,
+                                                    bool checked_overflow, bool skip_nan) {
+    if (rows < 4096 || rows >= UINT32_MAX || aggs.empty() || aggs.size() > MA_HASH_MULTI_MAX_AGGS)
+        return std::nullopt;
+    uint32_t key_width = 0;
+    bool key_signed = false;
+    if (!classify_hash_key_schema(*key_col.schema, key_width, key_signed)) return std::nullopt;
+
+    struct PlannedCol {
+        const ChunkedView* view = nullptr;
+        uint32_t width = 0;
+        uint32_t kind = 0;
+    };
+    struct PlannedAgg {
+        size_t orig_idx = 0;
+        uint32_t hash_op = 0;
+        uint32_t col_idx = 0;
+        uint32_t word_offset = 0;
+        uint32_t width = 0;
+        uint32_t kind = 0;
+        uint32_t exec_idx = 0;
+    };
+
+    std::vector<PlannedCol> pcols;
+    std::vector<PlannedAgg> paggs;
+    paggs.reserve(aggs.size());
+    bool need_count = false;
+
+    for (size_t i = 0; i < aggs.size(); ++i) {
+        const auto& sp = aggs[i];
+        PlannedAgg pa{};
+        pa.orig_idx = i;
+        if (sp.op == MA_AGG_COUNT_ALL) {
+            pa.hash_op = MA_HASH_OP_COUNT_ALL;
+            need_count = true;
+            paggs.push_back(pa);
+            continue;
+        }
+        if (!sp.column) return std::nullopt;
+        uint32_t vw = 0, vk = 0;
+        if (!classify_hash_val_schema(*sp.column->schema, vw, vk)) return std::nullopt;
+        if (sp.op == MA_AGG_COUNT_VALID) {
+            pa.hash_op = MA_HASH_OP_COUNT_VALID;
+        } else if (sp.op == MA_AGG_SUM) {
+            if (vk == MA_HASH_TYPE_SIGNED) pa.hash_op = MA_HASH_OP_SUM_SIGNED;
+            else if (vk == MA_HASH_TYPE_UNSIGNED) pa.hash_op = MA_HASH_OP_SUM_UNSIGNED;
+            else return std::nullopt;
+        } else if (sp.op == MA_AGG_MIN || sp.op == MA_AGG_MAX) {
+            if (vk == MA_HASH_TYPE_BOOL) return std::nullopt;
+            pa.hash_op = (sp.op == MA_AGG_MIN) ? MA_HASH_OP_MIN : MA_HASH_OP_MAX;
+        } else {
+            return std::nullopt;
+        }
+        uint32_t cidx = UINT32_MAX;
+        for (uint32_t c = 0; c < pcols.size(); ++c) {
+            if (pcols[c].view->chunks == sp.column->chunks) {
+                cidx = c;
+                break;
+            }
+        }
+        if (cidx == UINT32_MAX) {
+            if (pcols.size() >= MA_HASH_MULTI_MAX_COLS) return std::nullopt;
+            cidx = static_cast<uint32_t>(pcols.size());
+            pcols.push_back({sp.column, vw, vk});
+        }
+        pa.col_idx = cidx;
+        pa.width = vw;
+        pa.kind = vk;
+        paggs.push_back(pa);
+    }
+
+    // Group aggs sharing the same source column adjacently so the GPU kernel
+    // loads each input column once per row into a scalar register.
+    std::stable_sort(paggs.begin(), paggs.end(), [](const PlannedAgg& a, const PlannedAgg& b) {
+        const uint32_t ca = (a.hash_op == MA_HASH_OP_COUNT_ALL) ? UINT32_MAX : a.col_idx;
+        const uint32_t cb = (b.hash_op == MA_HASH_OP_COUNT_ALL) ? UINT32_MAX : b.col_idx;
+        return ca < cb;
+    });
+
+    uint32_t word_cursor = MA_HASH_MULTI_HDR_WORDS;
+    for (uint32_t a = 0; a < paggs.size(); ++a) {
+        paggs[a].exec_idx = a;
+        paggs[a].word_offset = word_cursor;
+        switch (paggs[a].hash_op) {
+        case MA_HASH_OP_COUNT_ALL: break;
+        case MA_HASH_OP_COUNT_VALID: word_cursor += 1u; break;
+        case MA_HASH_OP_SUM_SIGNED:
+        case MA_HASH_OP_SUM_UNSIGNED: word_cursor += 3u; break;
+        case MA_HASH_OP_MIN:
+        case MA_HASH_OP_MAX: word_cursor += (paggs[a].width == 8u) ? 2u : 1u; break;
+        }
+    }
+    // Round slot size to 16 B (or 64 B when 13..16 words) so slots stay cache-line-friendly.
+    const uint32_t slot_words = (word_cursor + 3u) & ~3u;
+    const uint64_t slot_bytes = uint64_t(slot_words) * sizeof(uint32_t);
+
+    BufferPtr table;
+    uint32_t slots = 0;
+    try {
+        require_gpu(context, rows);
+        std::vector<MTL::Buffer*> resources;
+        auto key_table = make_table(context, arrays_of(*key_col.chunks), key_col.offsets->data(), key_width, resources);
+        std::vector<Table> val_tables(pcols.size());
+        std::vector<MAChunk> host_chunks;
+        MAHashMultiParams params{};
+        params.rows = static_cast<uint32_t>(rows);
+        params.key_chunks = key_table.count;
+        params.key_width = key_width;
+        params.key_signed = key_signed ? 1u : 0u;
+        params.keep_null_keys = drop_null_keys ? 0u : 1u;
+        params.slot_words = slot_words;
+        params.num_cols = static_cast<uint32_t>(pcols.size());
+        params.num_aggs = static_cast<uint32_t>(paggs.size());
+        params.need_count = need_count ? 1u : 0u;
+        for (size_t c = 0; c < pcols.size(); ++c) {
+            const uint64_t align = (pcols[c].kind == MA_HASH_TYPE_BOOL) ? 1u : pcols[c].width;
+            val_tables[c] = make_table(context, arrays_of(*pcols[c].view->chunks), pcols[c].view->offsets->data(),
+                                       align, resources);
+            params.cols[c] = {static_cast<uint32_t>(host_chunks.size()), val_tables[c].count,
+                              pcols[c].width, pcols[c].kind};
+            if (val_tables[c].count > 0) {
+                const auto* raw = reinterpret_cast<const MAChunk*>(read(val_tables[c].entries.get(), context).data);
+                host_chunks.insert(host_chunks.end(), raw, raw + val_tables[c].count);
+            }
+        }
+        if (host_chunks.empty()) host_chunks.push_back(MAChunk{});
+        for (uint32_t a = 0; a < paggs.size(); ++a) {
+            params.aggs[a] = {paggs[a].hash_op, paggs[a].col_idx, paggs[a].word_offset, skip_nan ? 1u : 0u};
+        }
+
+        // CB1: TG-privatized 1,024-register HLL sketch over keys only (4 KiB TG).
+        auto hll = scratch(context, MA_GROUP_HLL_REGS * sizeof(uint32_t), Fill::device_zero);
+        {
+            const uint64_t sketch_grid = std::min<uint64_t>(groups(rows, MA_GPU_THREADS), 1024u);
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch("ma_group_hll_sketch", params,
+                           {bind_new(key_table.entries, context), bind_new(hll, context)}, sketch_grid);
+            batch.commit_and_wait();
+        }
+        const auto* regs = reinterpret_cast<const uint32_t*>(read(hll.get(), context).data);
+        constexpr double m = static_cast<double>(MA_GROUP_HLL_REGS);
+        constexpr double alpha_m = 0.7213 / (1.0 + 1.079 / m);
+        double inv_sum = 0.0;
+        uint32_t zeros = 0;
+        for (uint32_t i = 0; i < MA_GROUP_HLL_REGS; ++i) {
+            if (regs[i] == 0) ++zeros;
+            inv_sum += std::ldexp(1.0, -static_cast<int>(regs[i]));
+        }
+        double est = (alpha_m * m * m) / inv_sum;
+        if (est <= 2.5 * m && zeros > 0) est = m * std::log(m / static_cast<double>(zeros));
+        hll.reset();
+
+        constexpr double kMaxHashGroups = 2000000.0;
+        if (est > kMaxHashGroups) return std::nullopt;
+
+        const uint64_t max_bytes = std::min<uint64_t>(available_headroom_bytes(context) / 2u, 256ull << 20);
+        constexpr uint64_t kMaxSlots = 4ull << 20;
+        uint64_t target = std::bit_ceil(std::max<uint64_t>(256u, static_cast<uint64_t>(std::ceil(est * 2.5 + 32.0))));
+        if (target > kMaxSlots || (target + 1u) * slot_bytes > max_bytes) return std::nullopt;
+
+        auto all_chunks_buf = allocate_scratch(context, host_chunks.size() * sizeof(MAChunk), Fill::unfilled);
+        std::memcpy(mutable_data(all_chunks_buf.get()), host_chunks.data(), host_chunks.size() * sizeof(MAChunk));
+        auto retry = scratch(context, sizeof(uint32_t), Fill::device_zero);
+
+        bool succeeded = false;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (target > kMaxSlots || (target + 1u) * slot_bytes > max_bytes) break;
+            slots = static_cast<uint32_t>(target);
+            table = scratch(context, (uint64_t(slots) + 1u) * slot_bytes, Fill::device_zero);
+            if (attempt > 0) {
+                Batch zb(context);
+                zb.fill(retry.get(), 0, sizeof(uint32_t), 0);
+                zb.commit_and_wait();
+            }
+            params.slots = slots;
+            params.probe_limit = std::min<uint32_t>(slots, 4096u);
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch("ma_group_hash_multi", params,
+                           {bind_new(key_table.entries, context), bind_new(all_chunks_buf, context),
+                            bind_new(table, context), bind_new(retry, context)},
+                           groups(rows, MA_GPU_THREADS));
+            batch.commit_and_wait();
+            if (!word(retry, context)) {
+                succeeded = true;
+                break;
+            }
+            table.reset();
+            target *= 2u;
+        }
+        if (!succeeded) return std::nullopt;
+    } catch (const Error& err) {
+        if (err.status == MA_EOOM) return std::nullopt;
+        throw;
+    }
+
+    // Parallel host compaction of observed slots.
+    const auto* raw_slots = reinterpret_cast<const uint32_t*>(read(table.get(), context).data);
+    const bool has_null = !drop_null_keys && raw_slots[uint64_t(slots) * slot_words + 3u] != 0u;
+    const unsigned lanes = parallel::choose_lanes(slots, 32768);
+    std::array<uint32_t, parallel::max_lanes> lane_counts{};
+    parallel::run_lanes(lanes, [&](unsigned lane) {
+        const uint32_t b = static_cast<uint32_t>((uint64_t(lane) * slots) / lanes);
+        const uint32_t e = static_cast<uint32_t>((uint64_t(lane + 1) * slots) / lanes);
+        uint32_t c = 0;
+        for (uint32_t s = b; s < e; ++s) c += raw_slots[uint64_t(s) * slot_words + 3u] != 0u;
+        lane_counts[lane] = c;
+    });
+    std::array<uint32_t, parallel::max_lanes> lane_off{};
+    uint32_t nonnull_count = 0;
+    for (unsigned l = 0; l < lanes; ++l) {
+        lane_off[l] = nonnull_count;
+        nonnull_count += lane_counts[l];
+    }
+    const uint64_t total_count = uint64_t(nonnull_count) + (has_null ? 1u : 0u);
+
+    if (total_count == 0) {
+        HashMultiResult empty;
+        empty.key_col = make_column(context, result_array(context, key_col.schema, 0, 0, nullptr, nullptr));
+        empty.agg_cols.reserve(aggs.size());
+        for (const auto& sp : aggs) {
+            empty.agg_cols.push_back(make_column(context, result_array(context, sp.out_schema, 0, 0, nullptr, nullptr)));
+        }
+        record_gpu(context, 1, 0, 0, 0);
+        return empty;
+    }
+
+    struct SlotOrder {
+        uint64_t sort_key;
+        uint32_t slot;
+        uint32_t is_null;
+    };
+    UninitializedScratch<SlotOrder> order_a(context, total_count);
+    SlotOrder* ord = order_a.data();
+    parallel::run_lanes(lanes, [&](unsigned lane) {
+        const uint32_t b = static_cast<uint32_t>((uint64_t(lane) * slots) / lanes);
+        const uint32_t e = static_cast<uint32_t>((uint64_t(lane + 1) * slots) / lanes);
+        uint32_t dst = lane_off[lane];
+        for (uint32_t s = b; s < e; ++s) {
+            const uint32_t* sl = raw_slots + uint64_t(s) * slot_words;
+            if (!sl[3]) continue;
+            if (sorted_order) {
+                const uint64_t kbits = uint64_t(sl[0] & 0x3fffffu) |
+                                       (uint64_t(sl[1] & 0x3fffffu) << 22) |
+                                       (uint64_t(sl[2] & 0xfffffu) << 44);
+                ord[dst++] = {kbits, s, 0u};
+            } else {
+                ord[dst++] = {uint64_t(~sl[3]), s, 0u};
+            }
+        }
+    });
+    if (has_null) {
+        const uint32_t* nsl = raw_slots + uint64_t(slots) * slot_words;
+        ord[nonnull_count] = {sorted_order ? 0ull : uint64_t(~nsl[3]), slots, 1u};
+    }
+
+    if (total_count > 1) {
+        if (!sorted_order && total_count >= 4096) {
+            // Parallel 8-bit LSD radix sort on 32-bit `first` row.
+            UninitializedScratch<SlotOrder> order_b(context, total_count);
+            SlotOrder* src = order_a.data();
+            SlotOrder* dst = order_b.data();
+            const unsigned rlanes = parallel::choose_lanes(total_count, 32768);
+            for (uint32_t shift = 0; shift < 32; shift += 8) {
+                std::vector<std::array<uint32_t, 256>> lhist(rlanes);
+                parallel::run_lanes(rlanes, [&](unsigned lane) {
+                    auto& h = lhist[lane];
+                    h.fill(0);
+                    const uint64_t b = (uint64_t(lane) * total_count) / rlanes;
+                    const uint64_t e = (uint64_t(lane + 1) * total_count) / rlanes;
+                    for (uint64_t i = b; i < e; ++i) ++h[(src[i].sort_key >> shift) & 0xffu];
+                });
+                bool constant = false;
+                for (uint32_t bk = 0; bk < 256; ++bk) {
+                    uint32_t sum = 0;
+                    for (unsigned l = 0; l < rlanes; ++l) sum += lhist[l][bk];
+                    if (sum == total_count) {
+                        constant = true;
+                        break;
+                    }
+                }
+                if (constant) continue;
+                uint32_t running = 0;
+                for (uint32_t bk = 0; bk < 256; ++bk) {
+                    for (unsigned l = 0; l < rlanes; ++l) {
+                        const uint32_t c = lhist[l][bk];
+                        lhist[l][bk] = running;
+                        running += c;
+                    }
+                }
+                parallel::run_lanes(rlanes, [&](unsigned lane) {
+                    auto& h = lhist[lane];
+                    const uint64_t b = (uint64_t(lane) * total_count) / rlanes;
+                    const uint64_t e = (uint64_t(lane + 1) * total_count) / rlanes;
+                    for (uint64_t i = b; i < e; ++i) dst[h[(src[i].sort_key >> shift) & 0xffu]++] = src[i];
+                });
+                std::swap(src, dst);
+            }
+            if (src != order_a.data()) {
+                std::memcpy(order_a.data(), src, static_cast<size_t>(total_count * sizeof(SlotOrder)));
+            }
+            ord = order_a.data();
+        } else if (!sorted_order) {
+            std::sort(ord, ord + total_count,
+                      [](const SlotOrder& a, const SlotOrder& b) { return a.sort_key < b.sort_key; });
+        } else {
+            // Null group (if any) stays strictly last at ord[nonnull_count].
+            std::sort(ord, ord + nonnull_count, [&](const SlotOrder& a, const SlotOrder& b) {
+                return key_signed ? (std::bit_cast<int64_t>(a.sort_key) < std::bit_cast<int64_t>(b.sort_key))
+                                  : (a.sort_key < b.sort_key);
+            });
+        }
+    }
+
+    // Check checked-SUM overflow before materializing outputs.
+    if (checked_overflow) {
+        for (const auto& pa : paggs) {
+            if (pa.hash_op != MA_HASH_OP_SUM_SIGNED && pa.hash_op != MA_HASH_OP_SUM_UNSIGNED) continue;
+            const bool is_u = (pa.hash_op == MA_HASH_OP_SUM_UNSIGNED);
+            const uint32_t wo = pa.word_offset;
+            std::atomic<bool> ovf{false};
+            parallel::parallel_for(total_count, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) {
+                    if (ovf.load(std::memory_order_relaxed)) return;
+                    const uint32_t* sl = raw_slots + uint64_t(ord[i].slot) * slot_words;
+                    const uint32_t mid = sl[wo + 1u], hi = sl[wo + 2u];
+                    const bool bad = is_u ? (hi != 0u)
+                                          : !((hi == 0u && (mid >> 31) == 0u) ||
+                                              (hi == 0xffffffffu && (mid >> 31) == 1u));
+                    if (bad) {
+                        ovf.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            });
+            if (ovf.load(std::memory_order_relaxed)) {
+                throw Error(MA_EOVERFLOW, is_u ? "uint64 grouped sum overflow" : "int64 grouped sum overflow");
+            }
+        }
+    }
+
+    // Materialize key output column.
+    const uint64_t k_bytes = multiply(total_count, key_width, "key output size overflow");
+    const uint64_t k_bmp = has_null ? cpu::bitmap_bytes(total_count) : 0;
+    auto k_res = reserve(context, padded_capacity(k_bytes, context) + (k_bmp ? padded_capacity(k_bmp, context) : 0));
+    auto k_vals = allocate_reserved(context, k_res, k_bytes, Fill::unfilled);
+    auto k_bits = k_bmp ? allocate_reserved(context, k_res, k_bmp, Fill::zero) : nullptr;
+    uint8_t* kdst = mutable_data(k_vals.get());
+    uint8_t* kb = k_bits ? mutable_data(k_bits.get()) : nullptr;
+    parallel::parallel_ranges(total_count, 32768, 64, [&](unsigned, uint64_t b, uint64_t e) {
+        for (uint64_t i = b; i < e; ++i) {
+            if (ord[i].is_null) {
+                std::memset(kdst + i * key_width, 0, key_width);
+            } else {
+                const uint32_t* sl = raw_slots + uint64_t(ord[i].slot) * slot_words;
+                const uint64_t kbits = uint64_t(sl[0] & 0x3fffffu) |
+                                       (uint64_t(sl[1] & 0x3fffffu) << 22) |
+                                       (uint64_t(sl[2] & 0xfffffu) << 44);
+                std::memcpy(kdst + i * key_width, &kbits, key_width);
+                if (kb) cpu::set_bit(kb, i);
+            }
+        }
+    });
+    auto k_sc = std::make_shared<Schema>(*key_col.schema);
+    if (has_null) k_sc->flags |= ARROW_FLAG_NULLABLE;
+
+    HashMultiResult res;
+    res.num_groups = total_count;
+    res.key_col = make_column(context, result_array(context, std::move(k_sc), static_cast<int64_t>(total_count),
+                                                    has_null ? 1 : 0, std::move(k_bits), std::move(k_vals)));
+    res.agg_cols.resize(aggs.size());
+
+    // Pre-resolve host pointers only for 8-byte columns referenced by MIN/MAX.
+    std::vector<std::optional<HostU64Chunks>> host_u64(pcols.size());
+    for (const auto& pa : paggs) {
+        if ((pa.hash_op == MA_HASH_OP_MIN || pa.hash_op == MA_HASH_OP_MAX) && pa.width == 8u &&
+            !host_u64[pa.col_idx].has_value()) {
+            host_u64[pa.col_idx] = resolve_host_u64_chunks(context, *pcols[pa.col_idx].view);
+        }
+    }
+
+    constexpr uint64_t kQNaN64 = 0x7ff8000000000000ull;
+    constexpr uint32_t kQNaN32 = 0x7fc00000u;
+
+    for (const auto& pa : paggs) {
+        const auto& out_sc = aggs[pa.orig_idx].out_schema;
+        const uint32_t wo = pa.word_offset;
+        if (pa.hash_op == MA_HASH_OP_COUNT_ALL || pa.hash_op == MA_HASH_OP_COUNT_VALID) {
+            const uint64_t ab = multiply(total_count, sizeof(int64_t), "agg output size overflow");
+            auto ares = reserve(context, padded_capacity(ab, context));
+            auto avals = allocate_reserved(context, ares, ab, Fill::unfilled);
+            auto* dst = reinterpret_cast<int64_t*>(mutable_data(avals.get()));
+            const uint32_t widx = (pa.hash_op == MA_HASH_OP_COUNT_ALL) ? 4u : wo;
+            parallel::parallel_for(total_count, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i)
+                    dst[i] = static_cast<int64_t>(raw_slots[uint64_t(ord[i].slot) * slot_words + widx]);
+            });
+            res.agg_cols[pa.orig_idx] = make_column(
+                context, result_array(context, out_sc, static_cast<int64_t>(total_count), 0, nullptr, std::move(avals)));
+        } else if (pa.hash_op == MA_HASH_OP_SUM_SIGNED || pa.hash_op == MA_HASH_OP_SUM_UNSIGNED) {
+            const uint64_t ab = multiply(total_count, sizeof(uint64_t), "agg output size overflow");
+            auto ares = reserve(context, padded_capacity(ab, context));
+            auto avals = allocate_reserved(context, ares, ab, Fill::unfilled);
+            auto* dst = reinterpret_cast<uint64_t*>(mutable_data(avals.get()));
+            parallel::parallel_for(total_count, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) {
+                    const uint32_t* sl = raw_slots + uint64_t(ord[i].slot) * slot_words;
+                    dst[i] = uint64_t(sl[wo]) | (uint64_t(sl[wo + 1u]) << 32);
+                }
+            });
+            res.agg_cols[pa.orig_idx] = make_column(
+                context, result_array(context, out_sc, static_cast<int64_t>(total_count), 0, nullptr, std::move(avals)));
+        } else {
+            // MIN / MAX
+            const bool want_max = (pa.hash_op == MA_HASH_OP_MAX);
+            const uint32_t out_w = pa.width;
+            const uint32_t zero_bit = 1u << pa.exec_idx;
+            const uint32_t nan_bit = 1u << (8u + pa.exec_idx);
+            const uint64_t ab = multiply(total_count, out_w, "agg output size overflow");
+            const uint64_t bmp = cpu::bitmap_bytes(total_count);
+            auto ares = reserve(context, padded_capacity(ab, context) + padded_capacity(bmp, context));
+            auto avals = allocate_reserved(context, ares, ab, Fill::zero);
+            auto abits = allocate_reserved(context, ares, bmp, Fill::zero);
+            uint8_t* dst = mutable_data(avals.get());
+            uint8_t* bits = mutable_data(abits.get());
+            const HostU64Chunks* u64c = (out_w == 8u) ? &(*host_u64[pa.col_idx]) : nullptr;
+            std::array<uint64_t, parallel::max_lanes> lnulls{};
+            parallel::parallel_ranges(total_count, 32768, 64, [&](unsigned lane, uint64_t b, uint64_t e) {
+                uint64_t ln = 0;
+                for (uint64_t i = b; i < e; ++i) {
+                    const uint32_t* sl = raw_slots + uint64_t(ord[i].slot) * slot_words;
+                    const uint32_t vmask = sl[5];
+                    const uint32_t fast32 = sl[wo];
+                    if (pa.kind == MA_HASH_TYPE_SIGNED) {
+                        const bool has_n = (fast32 != 0u) || ((vmask & zero_bit) != 0u);
+                        const uint32_t wrow = (out_w == 8u) ? sl[wo + 1u] : 0u;
+                        if (!has_n && !wrow) { ++ln; continue; }
+                        int64_t best = 0;
+                        if (has_n) {
+                            const uint32_t ord32 = want_max ? fast32 : ~fast32;
+                            best = static_cast<int64_t>(static_cast<int32_t>(ord32 ^ 0x80000000u));
+                        }
+                        if (wrow) {
+                            const int64_t wv = std::bit_cast<int64_t>(u64c->load(wrow - 1u));
+                            if (!has_n || (want_max ? (wv > best) : (wv < best))) best = wv;
+                        }
+                        std::memcpy(dst + i * out_w, &best, out_w);
+                        cpu::set_bit(bits, i);
+                    } else if (pa.kind == MA_HASH_TYPE_UNSIGNED) {
+                        const bool has_n = (fast32 != 0u) || ((vmask & zero_bit) != 0u);
+                        const uint32_t wrow = (out_w == 8u) ? sl[wo + 1u] : 0u;
+                        if (!has_n && !wrow) { ++ln; continue; }
+                        uint64_t best = 0;
+                        if (has_n) best = static_cast<uint64_t>(want_max ? fast32 : ~fast32);
+                        if (wrow) {
+                            const uint64_t wv = u64c->load(wrow - 1u);
+                            if (!has_n || (want_max ? (wv > best) : (wv < best))) best = wv;
+                        }
+                        std::memcpy(dst + i * out_w, &best, out_w);
+                        cpu::set_bit(bits, i);
+                    } else if (pa.kind == MA_HASH_TYPE_F32) {
+                        if (vmask & nan_bit) {
+                            std::memcpy(dst + i * 4, &kQNaN32, 4);
+                            cpu::set_bit(bits, i);
+                        } else if (fast32 != 0u || (vmask & zero_bit) != 0u) {
+                            const uint32_t ord32 = want_max ? fast32 : ~fast32;
+                            const uint32_t fb = (ord32 & 0x80000000u) ? (ord32 ^ 0x80000000u) : ~ord32;
+                            std::memcpy(dst + i * 4, &fb, 4);
+                            cpu::set_bit(bits, i);
+                        } else {
+                            ++ln;
+                        }
+                    } else { // MA_HASH_TYPE_F64
+                        const uint32_t wrow = sl[wo + 1u];
+                        if (vmask & nan_bit) {
+                            std::memcpy(dst + i * 8, &kQNaN64, 8);
+                            cpu::set_bit(bits, i);
+                        } else if (wrow) {
+                            const uint64_t db = u64c->load(wrow - 1u);
+                            std::memcpy(dst + i * 8, &db, 8);
+                            cpu::set_bit(bits, i);
+                        } else {
+                            ++ln;
+                        }
+                    }
+                }
+                lnulls[lane] = ln;
+            });
+            uint64_t nulls = 0;
+            for (uint64_t n : lnulls) nulls += n;
+            if (!nulls) abits.reset();
+            res.agg_cols[pa.orig_idx] = make_column(
+                context, result_array(context, out_sc, static_cast<int64_t>(total_count),
+                                      static_cast<int64_t>(nulls), std::move(abits), std::move(avals)));
+        }
+    }
+
+    record_gpu(context, 1, 0, 0, 0);
+    return res;
 }
 } // namespace ma::detail::gpu

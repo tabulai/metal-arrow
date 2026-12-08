@@ -608,7 +608,9 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
 
 PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, uint32_t mode, bool nullable_root,
                                             const ExprFilterPlan& expr, const BufferPtr& selected_words,
-                                            const BufferPtr& flags, const BufferPtr& mask_validity, Batch& batch) {
+                                            const BufferPtr& flags, const BufferPtr& mask_validity, Batch& batch,
+                                            const BufferPtr* inline_null_cols, const BufferPtr* inline_null_counts,
+                                            uint32_t inline_null_col_count) {
     PreparedExprFilter prep;
     std::vector<SlotStorage> slots(expr.total_slots);
     std::vector<MAChunk> chunk_vec;
@@ -636,6 +638,9 @@ PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, 
                    (check_null_emit ? MA_PROJECT_STATUS_NULL_EMIT : 0u);
     p.grid_groups = static_cast<uint32_t>(groups(rows, MA_GPU_THREADS));
     p.num_regs = compute_num_regs(expr.insts, nullptr, expr.pred_reg);
+    const bool use_inline_nulls = inline_null_col_count > 0 && inline_null_cols && *inline_null_cols &&
+                                  inline_null_counts && *inline_null_counts;
+    p.inline_null_cols = use_inline_nulls ? inline_null_col_count : 0u;
     for (size_t i = 0; i < expr.inputs.size(); ++i)
         p.inputs[i] = append_input_chunks(context, rows, expr.inputs[i], slots, chunk_vec, read_resources);
     for (size_t i = 0; i < expr.insts.size(); ++i)
@@ -666,9 +671,12 @@ PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, 
     }
 
     const Binding mask_bind = mask_validity ? bind_new(mask_validity, context) : bind_new(selected_words, context);
+    const Binding null_cols_bind = use_inline_nulls ? bind_new(*inline_null_cols, context) : chunks_bind;
+    const Binding null_counts_bind = use_inline_nulls ? bind_new(*inline_null_counts, context) : status_bind;
     const bool filt_err = (p.has_status & MA_PROJECT_STATUS_ERRORS) != 0u && (expr.overflow_mode == 0u);
     batch.dispatch(expr_filter_kernel_name(p.num_regs, filt_err), p,
-                   {chunks_bind, bind_new(selected_words, context), bind_new(flags, context), mask_bind, status_bind},
+                   {chunks_bind, bind_new(selected_words, context), bind_new(flags, context), mask_bind, status_bind,
+                    null_cols_bind, null_counts_bind},
                    grid);
     return prep;
 }

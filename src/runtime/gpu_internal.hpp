@@ -184,6 +184,9 @@ struct PreparedExprFilter {
 };
 PreparedExprFilter encode_expr_filter_words(ma_context* context, uint64_t rows, uint32_t mode, bool nullable_root,
                                             const ExprFilterPlan& expr, const BufferPtr& selected_words,
-                                            const BufferPtr& flags, const BufferPtr& mask_validity, Batch& batch);
+                                            const BufferPtr& flags, const BufferPtr& mask_validity, Batch& batch,
+                                            const BufferPtr* inline_null_cols = nullptr,
+                                            const BufferPtr* inline_null_counts = nullptr,
+                                            uint32_t inline_null_col_count = 0);
 void check_expr_filter_status(ma_context* context, const PreparedExprFilter& prepared);
 } // namespace ma::detail::gpu

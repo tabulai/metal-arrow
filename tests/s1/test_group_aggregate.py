@@ -122,3 +122,158 @@ class GroupAggregateTest(unittest.TestCase):
                 self.assertEqual(answer.shape, (0, 2))
                 self.assertEqual(answer["key"].cat.categories.tolist(), ["later"])
                 self.assertEqual(answer["total"].dtype, np.dtype("int64"))
+
+    def test_single_key_size_only_and_with_max(self):
+        # Regression: Fast Route 3 (1 key, 1-2 aggs) must guard COUNT_ALL (column == -1).
+        table = pa.table({"id1": np.arange(500, dtype=np.int32) % 25})
+        for route in routes():
+            r1 = ma.group_aggregate(table, "id1", {"c": ("id1", "size")},
+                                    max_cardinality=25, execution=route)
+            self.assertEqual(r1.num_rows, 25)
+            self.assertEqual(r1["c"].to_pylist(), [20] * 25)
+            r2 = ma.group_aggregate(table, "id1", {"c": ("id1", "size"), "mx": ("id1", "max")},
+                                    execution=route)
+            self.assertEqual(r2.num_rows, 25)
+            self.assertEqual(r2["c"].to_pylist(), [20] * 25)
+
+    def test_hash_multi_agg_boundaries(self):
+        if "gpu" not in routes():
+            self.skipTest("GPU route unavailable")
+        n = 4096
+        keys = np.arange(n, dtype=np.int64) % 16
+        i64 = np.zeros(n, dtype=np.int64)
+        mask = np.zeros(n, dtype=bool)
+        i64[keys == 0] = -2147483648  # enc32 == 0 boundary
+        i64[keys == 1] = -2147483649  # just wide negative
+        i64[keys == 2] = 2147483648   # just wide positive
+        idx3 = np.where(keys == 3)[0]
+        i64[idx3[0]] = -(1 << 63)
+        i64[idx3[1]] = (1 << 63) - 1
+        mask[keys == 4] = True        # all-null group
+        u64 = np.zeros(n, dtype=np.uint64)
+        u64[keys == 1] = 0xFFFFFFFF
+        u64[keys == 2] = 0x100000000
+        u64[idx3[0]] = 0xFFFFFFFFFFFFFFFF
+        f64 = np.zeros(n, dtype=np.float64)
+        f64[keys == 0] = -0.0
+        idx1 = np.where(keys == 1)[0]
+        f64[idx1] = 0.0
+        f64[idx1[-1]] = -0.0
+        f64[keys == 2] = np.nan
+        f64[idx3[0]] = np.nan
+        f64[idx3[1]] = -np.inf
+        f64[idx3[2]] = np.inf
+        tbl = pa.table({
+            "k": pa.array(keys, type=pa.int64()),
+            "i64": pa.array(i64, mask=mask, type=pa.int64()),
+            "u64": pa.array(u64, mask=mask, type=pa.uint64()),
+            "f64": pa.array(f64, mask=mask, type=pa.float64()),
+        })
+        aggs = {
+            "ca": ("i64", "size"), "ci": ("i64", "count"),
+            "si": ("i64", "sum"), "mni": ("i64", "min"), "mxi": ("i64", "max"),
+            "mnf": ("f64", "min"), "mxf": ("f64", "max"), "mxu": ("u64", "max"),
+        }
+        for order in ("first", "sorted"):
+            for feq in ("numeric", "bitwise"):
+                g = ma.group_aggregate(tbl, "k", aggs, order=order, float_equivalence=feq, execution="gpu")
+                c = ma.group_aggregate(tbl, "k", aggs, order=order, float_equivalence=feq, execution="cpu")
+                for nm in g.schema.names:
+                    gc, cc = g[nm].combine_chunks(), c[nm].combine_chunks()
+                    if pa.types.is_floating(gc.type):
+                        gv = gc.is_valid().to_numpy(zero_copy_only=False)
+                        cv = cc.is_valid().to_numpy(zero_copy_only=False)
+                        np.testing.assert_array_equal(gv, cv)
+                        np.testing.assert_array_equal(
+                            gc.to_numpy(zero_copy_only=False).view(np.uint64)[gv],
+                            cc.to_numpy(zero_copy_only=False).view(np.uint64)[cv],
+                        )
+                    else:
+                        self.assertTrue(gc.equals(cc), f"{order}/{feq}/{nm}")
+        # Checked overflow must raise; wrap must match CPU.
+        ovf_tbl = pa.table({
+            "k": np.zeros(n, dtype=np.int64),
+            "v": np.array([-(1 << 63), -1] + [0] * (n - 2), dtype=np.int64),
+        })
+        with self.assertRaises(ma.NativeError):
+            ma.group_aggregate(ovf_tbl, "k", {"s": ("v", "sum"), "mn": ("v", "min")},
+                               overflow="checked", execution="gpu")
+        gw = ma.group_aggregate(ovf_tbl, "k", {"s": ("v", "sum"), "mn": ("v", "min")},
+                                overflow="wrap", execution="gpu")
+        cw = ma.group_aggregate(ovf_tbl, "k", {"s": ("v", "sum"), "mn": ("v", "min")},
+                                overflow="wrap", execution="cpu")
+        self.assertTrue(gw.equals(cw))
+
+    def test_small_dense_f64_host_sum_exact(self):
+        if "gpu" not in routes():
+            self.skipTest("GPU route unavailable")
+        rng = np.random.default_rng(19)
+        n = 150_000
+        k = rng.integers(0, 64, size=n, dtype=np.int32)
+        v1 = rng.integers(-100, 100, size=n, dtype=np.int32)
+        v3 = rng.standard_normal(n)
+        v3[k == 0] = -0.0
+        i1 = np.where(k == 1)[0]
+        v3[i1] = 0.0
+        v3[i1[0]] = np.inf
+        v3[i1[1]] = -np.inf
+        tbl = pa.table({"id1": k, "v1": v1, "v3": v3})
+        aggs = {"m1": ("v1", "mean"), "s3": ("v3", "sum"), "m3": ("v3", "mean"), "c3": ("v3", "count")}
+        g = ma.group_aggregate(tbl, "id1", aggs, execution="gpu")
+        r = ma.group_aggregate(ma.table(tbl), "id1", aggs, execution="gpu")
+        self.assertEqual(g.schema, r.schema)
+        for nm in ("m1", "s3", "m3"):
+            np.testing.assert_array_equal(
+                g[nm].combine_chunks().to_numpy().view(np.uint64),
+                r[nm].combine_chunks().to_numpy().view(np.uint64),
+            )
+        self.assertTrue(g["c3"].combine_chunks().equals(r["c3"].combine_chunks()))
+        # Key named __ma_h3_cnt__ with float64-only aggregate must not collide with dummy COUNT_ALL.
+        g_only = ma.group_aggregate(pa.table({"__ma_h3_cnt__": k.copy(), "v3": v3.copy()}),
+                                    "__ma_h3_cnt__", {"s3": ("v3", "sum")}, execution="gpu")
+        c_only = ma.group_aggregate(pa.table({"__ma_h3_cnt__": k.copy(), "v3": v3.copy()}),
+                                    "__ma_h3_cnt__", {"s3": ("v3", "sum")}, execution="cpu")
+        np.testing.assert_array_equal(
+            g_only["s3"].combine_chunks().to_numpy().view(np.uint64),
+            c_only["s3"].combine_chunks().to_numpy().view(np.uint64),
+        )
+        # Input NaN triggers fallback cleanly and stays bit-exact.
+        v3_nan = v3.copy()
+        v3_nan[-1] = np.nan
+        tnan = pa.table({"id1": k.copy(), "v1": v1.copy(), "v3": v3_nan})
+        gn = ma.group_aggregate(tnan, "id1", {"s3": ("v3", "sum")}, execution="gpu")
+        cn = ma.group_aggregate(tnan, "id1", {"s3": ("v3", "sum")}, execution="cpu")
+        np.testing.assert_array_equal(
+            gn["s3"].combine_chunks().to_numpy().view(np.uint64),
+            cn["s3"].combine_chunks().to_numpy().view(np.uint64),
+        )
+
+    def test_all_singleton_identity_exact(self):
+        if "gpu" not in routes():
+            self.skipTest("GPU route unavailable")
+        n = 4096
+        k1 = np.arange(n, dtype=np.int32)
+        k2 = np.arange(n, dtype=np.int64) * 5 + 1
+        vf = np.arange(n, dtype=np.float64) * 0.25
+        vf[0] = -0.0
+        vf[1] = np.nan
+        vi = np.arange(n, dtype=np.int32)
+        tbl = pa.table({"k1": k1, "k2": k2, "vf": vf, "vi": vi})
+        aggs = {"ca": ("vf", "size"), "cv": ("vf", "count"), "sf": ("vf", "sum"),
+                "mf": ("vf", "mean"), "si": ("vi", "sum")}
+        for feq in ("numeric", "bitwise"):
+            g = ma.group_aggregate(tbl, ["k1", "k2"], aggs, order="first",
+                                   float_equivalence=feq, execution="gpu")
+            c = ma.group_aggregate(tbl, ["k1", "k2"], aggs, order="first",
+                                   float_equivalence=feq, execution="cpu")
+            for nm in ("sf", "mf"):
+                gc, cc = g[nm].combine_chunks(), c[nm].combine_chunks()
+                gv = gc.is_valid().to_numpy(zero_copy_only=False)
+                cv = cc.is_valid().to_numpy(zero_copy_only=False)
+                np.testing.assert_array_equal(gv, cv)
+                np.testing.assert_array_equal(
+                    gc.to_numpy(zero_copy_only=False).view(np.uint64)[gv],
+                    cc.to_numpy(zero_copy_only=False).view(np.uint64)[cv],
+                )
+            for nm in ("k1", "k2", "ca", "cv", "si"):
+                self.assertTrue(g[nm].combine_chunks().equals(c[nm].combine_chunks()))

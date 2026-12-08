@@ -265,11 +265,27 @@ kernel void ma_inner_gather_count(constant MALeftLookupParams& p [[buffer(0)]],
                                   device const MAChunk* build [[buffer(2)]],
                                   device const uint* index [[buffer(3)]],
                                   device uint* words [[buffer(4)]],
-                                  device ulong* counts [[buffer(5)]],
+                                  device uint* counts [[buffer(5)]],
                                   uint row [[thread_position_in_grid]],
                                   ushort lane [[thread_index_in_simdgroup]]) {
     const bool matched = row < p.probe_rows && ma_lookup_match(p, probe, build, index, row) >= 0;
     const uint bits = uint(ulong(simd_ballot(matched)));
+    if (lane == 0 && row < p.probe_rows) {
+        words[row / 32] = bits;
+        counts[row / 32] = popcount(bits);
+    }
+}
+
+kernel void ma_inner_gather_count_anti(constant MALeftLookupParams& p [[buffer(0)]],
+                                       device const MAChunk* probe [[buffer(1)]],
+                                       device const MAChunk* build [[buffer(2)]],
+                                       device const uint* index [[buffer(3)]],
+                                       device uint* words [[buffer(4)]],
+                                       device uint* counts [[buffer(5)]],
+                                       uint row [[thread_position_in_grid]],
+                                       ushort lane [[thread_index_in_simdgroup]]) {
+    const bool keep = row < p.probe_rows && ma_lookup_match(p, probe, build, index, row) < 0;
+    const uint bits = uint(ulong(simd_ballot(keep)));
     if (lane == 0 && row < p.probe_rows) {
         words[row / 32] = bits;
         counts[row / 32] = popcount(bits);
@@ -305,16 +321,21 @@ kernel void ma_inner_gather_payloads(constant MAInnerGatherParams& p [[buffer(0)
                                      device const MAChunk* build [[buffer(2)]],
                                      device const uint* index [[buffer(3)]],
                                      device const uint* words [[buffer(4)]],
-                                     device const ulong* offsets [[buffer(5)]],
+                                     device const uint* offsets [[buffer(5)]],
                                      device const MAInnerGatherColumn* columns [[buffer(6)]],
                                      uint row [[thread_position_in_grid]]) {
     if (row >= p.lookup.probe_rows) return;
     const uint mask = words[row / 32], bit = 1u << (row % 32);
     if (!(mask & bit)) return;
-    const ulong target = offsets[row / 32] + popcount(mask & (bit - 1u));
-    const ulong matched = ulong(ma_lookup_match(p.lookup, probe, build, index, row));
+    const ulong target = ulong(offsets[row / 32] + popcount(mask & (bit - 1u)));
+    ulong matched = 0ul;
+    bool have_match = false;
     for (uint column = 0; column < p.columns; ++column) {
         const MAInnerGatherColumn descriptor = columns[column];
+        if (descriptor.side && !have_match) {
+            matched = ulong(ma_lookup_match(p.lookup, probe, build, index, row));
+            have_match = true;
+        }
         const ulong source = descriptor.side ? matched : ulong(row);
         device const uchar* values;
         ulong local = 0;
@@ -340,7 +361,7 @@ kernel void ma_inner_gather_count_save(constant MALeftLookupParams& p [[buffer(0
                                        device const MAChunk* build [[buffer(2)]],
                                        device const uint* index [[buffer(3)]],
                                        device uint* words [[buffer(4)]],
-                                       device ulong* counts [[buffer(5)]],
+                                       device uint* counts [[buffer(5)]],
                                        device uint* matched_rows [[buffer(6)]],
                                        uint row [[thread_position_in_grid]],
                                        ushort lane [[thread_index_in_simdgroup]]) {
@@ -358,13 +379,13 @@ kernel void ma_inner_gather_count_save(constant MALeftLookupParams& p [[buffer(0
 kernel void ma_inner_gather_payloads_saved(constant MAInnerGatherParams& p [[buffer(0)]],
                                            device const uint* matched_rows [[buffer(1)]],
                                            device const uint* words [[buffer(2)]],
-                                           device const ulong* offsets [[buffer(3)]],
+                                           device const uint* offsets [[buffer(3)]],
                                            device const MAInnerGatherColumn* columns [[buffer(4)]],
                                            uint row [[thread_position_in_grid]]) {
     if (row >= p.lookup.probe_rows) return;
     const uint mask = words[row / 32], bit = 1u << (row % 32);
     if (!(mask & bit)) return;
-    const ulong target = offsets[row / 32] + popcount(mask & (bit - 1u));
+    const ulong target = ulong(offsets[row / 32] + popcount(mask & (bit - 1u)));
     const ulong matched = ulong(matched_rows[row]);
     for (uint column = 0; column < p.columns; ++column) {
         const MAInnerGatherColumn descriptor = columns[column];
@@ -482,16 +503,16 @@ kernel void ma_join_multimap_insert(constant MAMultimapParams& p [[buffer(0)]],
 
 kernel void ma_join_multimap_widen_counts(constant MAMultimapParams& p [[buffer(0)]],
                                           device const uint* table [[buffer(1)]],
-                                          device ulong* counts_u64 [[buffer(2)]],
+                                          device uint* counts_u32 [[buffer(2)]],
                                           uint idx [[thread_position_in_grid]]) {
     if (ulong(idx) <= p.slots) {
-        counts_u64[idx] = ulong(table[ulong(idx) * 4ul + 3ul]);
+        counts_u32[idx] = table[ulong(idx) * 4ul + 3ul];
     }
 }
 
 kernel void ma_join_multimap_scatter_csr(constant MAMultimapParams& p [[buffer(0)]],
                                          device const uint* build_slot [[buffer(1)]],
-                                         device const ulong* bucket_offsets [[buffer(2)]],
+                                         device const uint* bucket_offsets [[buffer(2)]],
                                          device atomic_uint* cursors [[buffer(3)]],
                                          device uint* sorted_build_rows [[buffer(4)]],
                                          uint row [[thread_position_in_grid]]) {
@@ -499,20 +520,20 @@ kernel void ma_join_multimap_scatter_csr(constant MAMultimapParams& p [[buffer(0
     const uint s = build_slot[row];
     if (ulong(s) <= p.slots) {
         const uint pos = atomic_fetch_add_explicit(cursors + s, 1u, memory_order_relaxed);
-        sorted_build_rows[uint(bucket_offsets[s]) + pos] = row;
+        sorted_build_rows[bucket_offsets[s] + pos] = row;
     }
 }
 
 // Restore exact ascending build-row order inside each bucket (2 <= cnt <= 1024).
 kernel void ma_join_multimap_sort_buckets(constant MAMultimapParams& p [[buffer(0)]],
                                           device const uint* table [[buffer(1)]],
-                                          device const ulong* bucket_offsets [[buffer(2)]],
+                                          device const uint* bucket_offsets [[buffer(2)]],
                                           device uint* sorted_build_rows [[buffer(3)]],
                                           uint s [[thread_position_in_grid]]) {
     if (ulong(s) > p.slots) return;
     const uint cnt = table[ulong(s) * 4ul + 3ul];
     if (cnt <= 1u) return;
-    device uint* arr = sorted_build_rows + uint(bucket_offsets[s]);
+    device uint* arr = sorted_build_rows + bucket_offsets[s];
     if (cnt <= 16u) {
         for (uint i = 1u; i < cnt; ++i) {
             const uint v = arr[i];
@@ -545,12 +566,14 @@ static inline uint ma_multimap_probe_slot(constant MAMultimapParams& p,
                                           device const MAChunk* probe,
                                           device const uint* table,
                                           uint row,
-                                          thread ulong& found_slot) {
+                                          thread ulong& found_slot,
+                                          thread uint& found_owner) {
     device const MAChunk& chunk = probe[p.probe_chunks == 1 ? 0 : ma_find(probe, p.probe_chunks, row)];
     const ulong local = ulong(row) - chunk.first;
     if (chunk.validity && !ma_bit(chunk.validity, local)) {
         if (p.match_nulls) {
             found_slot = p.slots;
+            found_owner = table[found_slot * 4ul];
             return table[found_slot * 4ul + 3ul];
         }
         return 0u;
@@ -568,6 +591,7 @@ static inline uint ma_multimap_probe_slot(constant MAMultimapParams& p,
             : ((ulong(sl.y) | (ulong(sl.z) << 32)) == u);
         if (eq) {
             found_slot = s;
+            found_owner = sl.x;
             return sl.w;
         }
         s = (s + 1ul) & mask;
@@ -579,7 +603,7 @@ kernel void ma_join_multimap_probe_count(constant MAMultimapParams& p [[buffer(0
                                          device const MAChunk* probe [[buffer(1)]],
                                          device const uint* table [[buffer(2)]],
                                          device uint* match_slot [[buffer(3)]],
-                                         device ulong* emit_counts [[buffer(4)]],
+                                         device uint* emit_counts [[buffer(4)]],
                                          device atomic_uint* unmatched_count [[buffer(5)]],
                                          uint row [[thread_position_in_grid]],
                                          uint tid [[thread_index_in_threadgroup]],
@@ -588,16 +612,25 @@ kernel void ma_join_multimap_probe_count(constant MAMultimapParams& p [[buffer(0
     uint unmatched = 0u;
     if (row < p.probe_rows) {
         ulong found_slot = 0ul;
-        const uint m = ma_multimap_probe_slot(p, probe, table, row, found_slot);
-        ulong emit = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_multimap_probe_slot(p, probe, table, row, found_slot, found_owner);
+        uint emit = 0u;
         if (p.kind == MA_JOIN_KIND_INNER) {
-            emit = ulong(m);
+            emit = m;
         } else {
-            emit = m ? ulong(m) : 1ul;
+            emit = m ? m : 1u;
             unmatched = (m == 0u) ? 1u : 0u;
         }
         emit_counts[row] = emit;
-        match_slot[row] = m ? uint(found_slot) : 0xffffffffu;
+        // For unique buckets (m == 1) when slots < 2^31, inline (owner - 1) tagged
+        // with bit 31 so expand avoids a second random DRAM read of `table[slot]`.
+        if (!m) {
+            match_slot[row] = 0xffffffffu;
+        } else if (m == 1u && p.slots < 0x80000000ul && found_owner != 0u) {
+            match_slot[row] = 0x80000000u | (found_owner - 1u);
+        } else {
+            match_slot[row] = uint(found_slot);
+        }
     }
     threadgroup uint partials[MA_GPU_SIMD_GROUPS];
     if (p.kind == MA_JOIN_KIND_LEFT) {
@@ -605,18 +638,19 @@ kernel void ma_join_multimap_probe_count(constant MAMultimapParams& p [[buffer(0
     }
 }
 
-// SEMI / ANTI 32-bit ballot probe (-31.4P B vs u64[P] emit_counts + out_offsets).
+// SEMI / ANTI 32-bit ballot probe + native u32 word counts.
 kernel void ma_join_multimap_probe_semi(constant MAMultimapParams& p [[buffer(0)]],
                                         device const MAChunk* probe [[buffer(1)]],
                                         device const uint* table [[buffer(2)]],
                                         device uint* words [[buffer(3)]],
-                                        device ulong* counts [[buffer(4)]],
+                                        device uint* counts [[buffer(4)]],
                                         uint row [[thread_position_in_grid]],
                                         ushort lane [[thread_index_in_simdgroup]]) {
     bool emit = false;
     if (row < p.probe_rows) {
         ulong found_slot = 0ul;
-        const uint m = ma_multimap_probe_slot(p, probe, table, row, found_slot);
+        uint found_owner = 0u;
+        const uint m = ma_multimap_probe_slot(p, probe, table, row, found_slot, found_owner);
         emit = (p.kind == MA_JOIN_KIND_SEMI) ? (m != 0u) : (m == 0u);
     }
     const uint bits = uint(ulong(simd_ballot(emit)));
@@ -628,17 +662,17 @@ kernel void ma_join_multimap_probe_semi(constant MAMultimapParams& p [[buffer(0)
 
 kernel void ma_join_multimap_semi_scatter(constant MAMultimapParams& p [[buffer(0)]],
                                           device const uint* words [[buffer(1)]],
-                                          device const ulong* offsets [[buffer(2)]],
+                                          device const uint* offsets [[buffer(2)]],
                                           device long* left_out [[buffer(3)]],
                                           uint row [[thread_position_in_grid]]) {
     if (row >= p.probe_rows) return;
     const uint mask = words[row / 32u], bit = 1u << (row % 32u);
     if (!(mask & bit)) return;
-    const ulong dst = offsets[row / 32u] + popcount(mask & (bit - 1u));
+    const ulong dst = ulong(offsets[row / 32u] + popcount(mask & (bit - 1u)));
     left_out[dst] = long(row);
 }
 
-static inline uint ma_bsearch_offsets_global(device const ulong* out_offsets, uint low, uint high, ulong target) {
+static inline uint ma_bsearch_offsets_global(device const uint* out_offsets, uint low, uint high, uint target) {
     while (high - low > 1u) {
         const uint mid = low + (high - low) / 2u;
         if (out_offsets[mid] <= target) low = mid;
@@ -648,30 +682,31 @@ static inline uint ma_bsearch_offsets_global(device const ulong* out_offsets, ui
 }
 
 // Tile-bounded TG binary search: 2 global binary searches per 256-row tile (128x fewer).
-// Static TG memory: 4,104 + 8 = 4,112 B (<= 16,384 B cap).
+// Static TG memory: 2,052 + 8 = 2,060 B (<= 16,384 B cap; uint32 offsets).
 kernel void ma_join_multimap_expand(constant MAMultimapParams& p [[buffer(0)]],
-                                    device const ulong* out_offsets [[buffer(1)]],
+                                    device const uint* out_offsets [[buffer(1)]],
                                     device const uint* match_slot [[buffer(2)]],
                                     device const uint* sorted_or_table [[buffer(3)]],
                                     device long* left_indices [[buffer(4)]],
                                     device long* right_indices [[buffer(5)]],
                                     device uchar* right_validity [[buffer(6)]],
-                                    device const ulong* bucket_offsets [[buffer(7)]],
+                                    device const uint* bucket_offsets [[buffer(7)]],
                                     uint out_idx [[thread_position_in_grid]],
                                     uint tid [[thread_index_in_threadgroup]],
                                     uint tg_id [[threadgroup_position_in_grid]],
                                     ushort lane [[thread_index_in_simdgroup]]) {
     const ulong tile_first = ulong(tg_id) * MA_GPU_THREADS;
     if (tile_first >= p.out_rows) return; // uniform across the entire threadgroup
-    const ulong tile_last = min(tile_first + MA_GPU_THREADS, p.out_rows) - 1ul;
+    const uint tile_first_u = uint(tile_first);
+    const uint tile_last_u = uint(min(tile_first + MA_GPU_THREADS, p.out_rows) - 1ul);
     threadgroup uint tile_bounds[2];
-    threadgroup ulong tile_off[513];
+    threadgroup uint tile_off[513];
     if (tid == 0u) {
-        const uint lo = ma_bsearch_offsets_global(out_offsets, 0u, uint(p.probe_rows), tile_first);
+        const uint lo = ma_bsearch_offsets_global(out_offsets, 0u, uint(p.probe_rows), tile_first_u);
         tile_bounds[0] = lo;
         tile_off[0] = out_offsets[lo];
     } else if (tid == 1u) {
-        tile_bounds[1] = ma_bsearch_offsets_global(out_offsets, 0u, uint(p.probe_rows), tile_last);
+        tile_bounds[1] = ma_bsearch_offsets_global(out_offsets, 0u, uint(p.probe_rows), tile_last_u);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint lo = tile_bounds[0];
@@ -686,7 +721,7 @@ kernel void ma_join_multimap_expand(constant MAMultimapParams& p [[buffer(0)]],
     bool valid = false;
     if (out_idx < p.out_rows) {
         uint probe_row;
-        ulong row_off;
+        uint row_off;
         if (span == 0u) {
             probe_row = lo;
             row_off = tile_off[0];
@@ -694,24 +729,26 @@ kernel void ma_join_multimap_expand(constant MAMultimapParams& p [[buffer(0)]],
             uint l = 0u, h = span + 1u;
             while (h - l > 1u) {
                 const uint mid = l + (h - l) / 2u;
-                if (tile_off[mid] <= ulong(out_idx)) l = mid;
+                if (tile_off[mid] <= out_idx) l = mid;
                 else h = mid;
             }
             probe_row = lo + l;
             row_off = tile_off[l];
         } else {
-            probe_row = ma_bsearch_offsets_global(out_offsets, lo, hi + 1u, ulong(out_idx));
+            probe_row = ma_bsearch_offsets_global(out_offsets, lo, hi + 1u, out_idx);
             row_off = out_offsets[probe_row];
         }
         left_indices[out_idx] = long(probe_row);
         if (p.write_slots) {
             const uint slot = match_slot[probe_row];
             if (slot != 0xffffffffu) {
-                if (p.unique_buckets) {
+                if ((slot & 0x80000000u) != 0u) {
+                    right_indices[out_idx] = long(slot & 0x7fffffffu);
+                } else if (p.unique_buckets) {
                     right_indices[out_idx] = long(sorted_or_table[ulong(slot) * 4ul] - 1u);
                 } else {
-                    const uint base = uint(bucket_offsets[slot]);
-                    const uint k = out_idx - uint(row_off);
+                    const uint base = bucket_offsets[slot];
+                    const uint k = out_idx - row_off;
                     right_indices[out_idx] = long(sorted_or_table[base + k]);
                 }
                 valid = true;
@@ -1029,7 +1066,7 @@ kernel void ma_join_scatter_codes(constant MAJoinEquivParams& p [[buffer(0)]],
 kernel void ma_lookup_compact_count(constant MALookupCompactParams& p [[buffer(0)]],
                                     device const long* positions [[buffer(1)]],
                                     device uint* words [[buffer(2)]],
-                                    device ulong* counts [[buffer(3)]],
+                                    device uint* counts [[buffer(3)]],
                                     uint row [[thread_position_in_grid]],
                                     ushort lane [[thread_index_in_simdgroup]]) {
     const bool keep = row < p.probe_rows && ((positions[row] >= 0) == (p.want_match != 0u));
@@ -1043,14 +1080,14 @@ kernel void ma_lookup_compact_count(constant MALookupCompactParams& p [[buffer(0
 kernel void ma_lookup_compact_scatter(constant MALookupCompactParams& p [[buffer(0)]],
                                       device const long* positions [[buffer(1)]],
                                       device const uint* words [[buffer(2)]],
-                                      device const ulong* offsets [[buffer(3)]],
+                                      device const uint* offsets [[buffer(3)]],
                                       device long* left_out [[buffer(4)]],
                                       device long* right_out [[buffer(5)]],
                                       uint row [[thread_position_in_grid]]) {
     if (row >= p.probe_rows) return;
     const uint mask = words[row / 32], bit = 1u << (row % 32);
     if (!(mask & bit)) return;
-    const ulong dst = offsets[row / 32] + popcount(mask & (bit - 1u));
+    const ulong dst = ulong(offsets[row / 32] + popcount(mask & (bit - 1u)));
     left_out[dst] = long(row);
     if (p.write_right) right_out[dst] = positions[row];
 }

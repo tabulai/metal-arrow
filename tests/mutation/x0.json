@@ -22,15 +22,15 @@
     {
       "id": "x0-invert-first-bitmap",
       "file": "src/runtime/gpu_columns.cpp",
-      "find": "    auto seen = allocate(context, seen_bytes, Fill::zero);",
-      "replace": "    auto seen = allocate(context, seen_bytes, Fill::unfilled);",
+      "find": "    auto seen = allocate(context, bitmap_len, Fill::zero);",
+      "replace": "    auto seen = allocate(context, bitmap_len, Fill::unfilled);",
       "tests": ["^gpu_columns$"],
       "note": "The first inversion check now relies on a zero-filled seen bitmap instead of a host memset; in a poisoned context unfilled storage starts every word at 0xA5A5A5A5, so half the targets (target 0 among them) read as already seen and a full permutation reports a repeat."
     },
     {
       "id": "x0-invert-recheck-clear",
       "file": "src/runtime/gpu_columns.cpp",
-      "find": "        if (clear) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(seen_bytes));",
+      "find": "        if (clear && bitmap_len) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(bitmap_len));",
       "replace": "        (void)clear;",
       "tests": ["^gpu_columns$"],
       "note": "When a repeat and an out-of-range row both occur, the re-check over the rows before the out-of-range one must start from an empty bitmap; stale bits from the full check report a repeat that only occurs later."
@@ -103,7 +103,7 @@
     {
       "id": "x0-fill-bytes-padding",
       "file": "src/runtime/storage.cpp",
-      "find": "    return capacity - logical;",
+      "find": "    return capacity > logical ? capacity - logical : 0;",
       "replace": "    return capacity;",
       "tests": ["^buffer_cache$", "^buffer_cache_shared_storage$"],
       "note": "Storage that producers fill completely counts only its zeroed padding in host_fill_bytes; poisoning is not counted."
@@ -119,23 +119,23 @@
     {
       "id": "x0-radix-ping-pong",
       "file": "src/runtime/gpu_primitives.cpp",
-      "find": "        const bool last = (digits.size() - 1 - pass) % 2 == 0;",
-      "replace": "        const bool last = (digits.size() - pass) % 2 == 0;",
+      "find": "        const bool use_target = ((digits.size() - 1 - pass) % 2 == 0);",
+      "replace": "        const bool use_target = ((digits.size() - pass) % 2 == 0);",
       "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
       "note": "Passes ping-pong so that the last one writes the targets; off by one, the result lands in scratch (or a single pass has no scratch)."
     },
     {
       "id": "x0-radix-offset-reset",
       "file": "src/runtime/gpu_primitives.cpp",
-      "find": "        step.key_offset = step.value_offset = 0;",
-      "replace": "        step.value_offset = 0;",
+      "find": "        step.key_offset = step.value_offset = 0;\n        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
+      "replace": "        step.value_offset = 0;\n        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
       "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
       "note": "After the first pass the keys live in new buffers bound at their start; keeping the input's element offset reads past the sorted keys."
     },
     {
       "id": "x0-radix-iota-reset",
       "file": "src/runtime/gpu_primitives.cpp",
-      "find": "        step.iota_values = 0;",
+      "find": "        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
       "replace": "",
       "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
       "note": "Only the first pass writes source positions; later passes must move the values the previous pass wrote."

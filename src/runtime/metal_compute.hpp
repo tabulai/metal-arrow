@@ -41,7 +41,7 @@ MTL::Buffer* resource(const ma_buffer*, ma_context*);
 
 class Batch {
 public:
-    explicit Batch(ma_context*);
+    explicit Batch(ma_context*, bool concurrent = false);
     ~Batch();
     Batch(const Batch&) = delete;
     Batch& operator=(const Batch&) = delete;
@@ -70,6 +70,10 @@ public:
     // tables) resident for later dispatches; duplicates are declared once.
     // Buffers that kernels write through addresses need ResourceUsageWrite.
     void use(const std::vector<MTL::Buffer*>&, MTL::ResourceUsage usage = MTL::ResourceUsageRead);
+    // In concurrent batches, inserts a buffer memory barrier so subsequent
+    // dispatches observe writes (including indirect MAChunk writes) from prior ones.
+    // A no-op in default serial batches.
+    void barrier();
     // Commits and waits; command errors become MA_EBACKEND. Records counters.
     void commit_and_wait();
     // Commits without waiting, signaling the runtime MTLSharedEvent and marking
@@ -85,7 +89,7 @@ private:
         static_assert(sizeof(Params) <= max_params_bytes, "setBytes takes at most 4 KiB");
     }
     struct RecordedDispatch {
-        MTL::ComputePipelineState* state = nullptr;
+        MTL::ComputePipelineState* state = nullptr; // nullptr marks an explicit buffer barrier
         size_t param_offset = 0;
         size_t param_bytes = 0;
         size_t binding_offset = 0;
@@ -96,8 +100,13 @@ private:
         std::vector<MTL::Buffer*> buffers;
         MTL::ResourceUsage usage = MTL::ResourceUsageRead;
     };
+    struct BatchResourceLists {
+        std::vector<const ma_buffer*> bound;
+        std::vector<void*> indirect;
+    };
+    BatchResourceLists collect_resources(const ma_buffer* const* outputs, size_t output_count) const;
     void encode_use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage);
-    PreparedGpuBatch encode_batch(const ma_buffer* const* outputs, size_t output_count);
+    PreparedGpuBatch encode_batch(const BatchResourceLists& lists);
     void commit_async_impl(const ma_buffer* const* outputs, size_t count);
 
     ma_context* context_;
@@ -114,6 +123,7 @@ private:
     uint64_t end_encoding_ns_ = 0;
 #endif
     uint64_t dispatches_ = 0;
+    bool concurrent_ = false;
     bool committed_ = false;
 };
 } // namespace ma::detail::gpu

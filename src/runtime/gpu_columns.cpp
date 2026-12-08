@@ -877,7 +877,7 @@ Filtered scatter_valid_chunks(ma_context* context, const std::vector<ChunkedView
     result.rows = selected;
     result.columns.resize(columns.size());
     std::vector<const ma_buffer*> async_outputs;
-    Batch batch(context);
+    Batch batch(context, true); // disjoint chunk output buffers overlap concurrently
     batch.use(resources);
     for (size_t column = 0; column < columns.size(); ++column) {
         const auto& values = columns[column];
@@ -987,9 +987,10 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
         }
     }
     const size_t M = nullable_cols.size();
-    const bool inline_nulls = !expr && M >= 1 && M <= 4 && chosen.count <= 1 &&
+    const bool inline_nulls = M >= 1 && M <= 4 && chosen.count <= 1 &&
         std::all_of(nullable_cols.begin(), nullable_cols.end(),
                     [&](size_t c) { return nodes[c].table.count <= 1; });
+    const bool expr_inline_nulls = expr != nullptr && inline_nulls;
     const uint64_t null_tiles = groups(scan_count, MA_GPU_THREADS);
     BufferPtr fused_columns, fused_null_counts;
     std::vector<MTL::Buffer*> null_tile_resources;
@@ -999,9 +1000,14 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
                                             ? multiply(M, sizeof(MAChunk), "filter scratch size overflow")
                                             : multiply(M, sizeof(MAFilterNullColumn), "filter scratch size overflow");
             fused_columns = allocate_scratch(context, desc_bytes, Fill::unfilled);
-            fused_null_counts = scratch(context, multiply(multiply(null_tiles, M, "filter scratch size overflow"),
-                                                          sizeof(uint32_t), "filter scratch size overflow"),
-                                        Fill::unfilled);
+            if (expr_inline_nulls) {
+                fused_null_counts = scratch(context, multiply(M, sizeof(uint32_t), "filter scratch size overflow"),
+                                            Fill::device_zero);
+            } else {
+                fused_null_counts = scratch(context, multiply(multiply(null_tiles, M, "filter scratch size overflow"),
+                                                              sizeof(uint32_t), "filter scratch size overflow"),
+                                            Fill::unfilled);
+            }
             auto* entries = mutable_data(fused_columns.get());
             if (inline_nulls) {
                 for (size_t m = 0; m < M; ++m) {
@@ -1037,8 +1043,11 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
         const Binding table = bind_new(chosen.entries, context), flag_values = bind_new(flags, context);
         if (expr) {
             if (rows)
-                expr_prep = encode_expr_filter_words(context, rows, mode, nullable_root, *expr, selected_words, flags,
-                                                     mask_valid_buf, batch);
+                expr_prep = encode_expr_filter_words(
+                    context, rows, mode, nullable_root, *expr, selected_words, flags, mask_valid_buf, batch,
+                    (fused && expr_inline_nulls) ? &fused_columns : nullptr,
+                    (fused && expr_inline_nulls) ? &fused_null_counts : nullptr,
+                    (fused && expr_inline_nulls) ? static_cast<uint32_t>(M) : 0u);
         } else if (predicate && rows) {
             const uint32_t inline_m = (fused && inline_nulls) ? static_cast<uint32_t>(M) : 0u;
             const MAPredicateParams step{rows, predicate->scalar, chosen.count, inline_m, predicate->op, 0};
@@ -1114,11 +1123,19 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
         }
         if (M > 0) {
             const auto* null_counts = read(fused_null_counts.get(), context).data;
-            for (uint64_t tile = 0; tile < null_tiles; ++tile) {
+            if (expr_inline_nulls) {
                 for (size_t m = 0; m < M; ++m) {
                     uint32_t value;
-                    std::memcpy(&value, null_counts + (tile * M + m) * sizeof(value), sizeof(value));
+                    std::memcpy(&value, null_counts + m * sizeof(value), sizeof(value));
                     outs[nullable_cols[m]][0].nulls += value;
+                }
+            } else {
+                for (uint64_t tile = 0; tile < null_tiles; ++tile) {
+                    for (size_t m = 0; m < M; ++m) {
+                        uint32_t value;
+                        std::memcpy(&value, null_counts + (tile * M + m) * sizeof(value), sizeof(value));
+                        outs[nullable_cols[m]][0].nulls += value;
+                    }
                 }
             }
             for (size_t m = 0; m < M; ++m) {

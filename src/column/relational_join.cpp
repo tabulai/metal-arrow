@@ -38,10 +38,14 @@ struct ma_writable_buffer {
 };
 
 #if defined(MA_ENABLE_METAL)
+#include "../runtime/gpu_scan_u32.hpp"
 namespace ma::detail::gpu {
+InnerGatherBuffers anti_gather_i32(ma_context*, const ChunkedView& probe, const ChunkedView& build,
+                                   uint32_t cardinality, const std::vector<ChunkedView>& payloads,
+                                   const uint32_t* sides, bool match_nulls);
 InnerGatherBuffers inner_gather_i64(ma_context*, const ChunkedView& probe, const ChunkedView& build,
                                     const std::vector<ChunkedView>& payloads,
-                                    const uint32_t* sides, bool match_nulls);
+                                    const uint32_t* sides, bool match_nulls, bool invert_match = false);
 void left_lookup_gather_multi(ma_context*, const ChunkedView& probe, const ChunkedView& build,
                               uint32_t key_width, uint64_t dense_slots,
                               const std::vector<ChunkedView>& payloads,
@@ -2133,6 +2137,32 @@ std::vector<ChunkedPtr> gather_columns(ma_context* ctx, const std::vector<Chunke
     }
 
     if (on_gpu) {
+#if defined(MA_ENABLE_METAL)
+        auto has_dict = [](auto&& self, const Schema& sc) -> bool {
+            if (sc.dictionary) return true;
+            for (const auto& ch : sc.children) {
+                if (self(self, *ch)) return true;
+            }
+            return false;
+        };
+        bool unchecked_ok = true;
+        for (const auto& v : renamed_views) {
+            if (v.chunks->size() > 1 && has_dict(has_dict, *v.schema)) {
+                unchecked_ok = false;
+                break;
+            }
+        }
+        if (unchecked_ok) {
+            const ma_buffer* idx_buf = (idx_arr->buffers.size() > 1) ? idx_arr->buffers[1].get() : nullptr;
+            const bool may_null = nullable_indices && idx_arr->null_count != 0;
+            auto taken = gpu::gather_unchecked(ctx, renamed_views, source_rows, idx_buf, 0,
+                                               static_cast<uint64_t>(idx_arr->length), may_null);
+            for (size_t i = 0; i < cols.size(); ++i) {
+                result.push_back(make_chunked(ctx, target_schemas[i], {std::move(taken[i])}));
+            }
+            return result;
+        }
+#endif
         auto taken = gpu::take(ctx, renamed_views, source_rows, idx_view, nullable_indices);
         for (size_t i = 0; i < cols.size(); ++i) {
             result.push_back(make_chunked(ctx, target_schemas[i], std::move(taken[i])));
@@ -2154,10 +2184,15 @@ struct FusedInnerPlan {
     std::vector<uint32_t> sides;
     uint32_t cardinality = 1;
     bool is_i64 = false;
+    bool is_anti = false;
 };
 
-std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPlan& plan) {
-    if (!plan.on_gpu || plan.opts.kind != MA_JOIN_INNER ||
+std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPlan& plan,
+                                                   bool allow_semi_anti = false) {
+    const bool is_inner = plan.opts.kind == MA_JOIN_INNER;
+    const bool is_semi = allow_semi_anti && plan.opts.kind == MA_JOIN_SEMI;
+    const bool is_anti = allow_semi_anti && plan.opts.kind == MA_JOIN_ANTI;
+    if (!plan.on_gpu || (!is_inner && !is_semi && !is_anti) ||
         plan.opts.uniqueness != MA_JOIN_BUILD_UNIQUE || plan.left_keys.size() != 1)
         return std::nullopt;
     const uint64_t total_cols = plan.left.columns.size() + plan.right_payloads.size();
@@ -2165,6 +2200,9 @@ std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPl
     const auto lrows = static_cast<uint64_t>(plan.left.rows);
     const auto rrows = static_cast<uint64_t>(plan.right.rows);
     if (lrows > UINT32_MAX || rrows > UINT32_MAX) return std::nullopt;
+    if (is_anti && rrows == 0) return std::nullopt;
+    if ((is_semi || is_anti) && plan.opts.max_output_rows > 0 && lrows > plan.opts.max_output_rows)
+        return std::nullopt;
 
     const auto lk_idx = plan.left_keys[0], rk_idx = plan.right_keys[0];
     const auto& lk_col = plan.left.columns[lk_idx];
@@ -2187,7 +2225,7 @@ std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPl
             (w != 1 && w != 2 && w != 4 && w != 8))
             return std::nullopt;
         if (total_nulls(col) > 0) {
-            const bool key_cannot_match_null = (i == lk_idx) &&
+            const bool key_cannot_match_null = !is_anti && (i == lk_idx) &&
                 (plan.opts.null_keys == MA_NULL_KEYS_NEVER || !right_key_has_nulls);
             if (!key_cannot_match_null) return std::nullopt;
         }
@@ -2210,11 +2248,11 @@ std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPl
     if (fast->left_view.schema->format == "i") {
         const auto card = dense_i32_cardinality_of(ctx, fast->right_view, fast->dense_i32_cardinality);
         if (!card) return std::nullopt;
-        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), *card, false};
+        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), *card, false, is_anti};
     }
 #if defined(MA_ENABLE_METAL)
     if (fast->left_view.schema->format == "l") {
-        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), 0, true};
+        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), 0, true, is_anti};
     }
 #endif
     return std::nullopt;
@@ -2418,16 +2456,20 @@ ma_status ma_table_join(ma_context* context, const ma_table* left, const ma_tabl
             GpuOperationScope gpu_scope(context, p.on_gpu);
             [&] {
                 const bool match_nulls = p.opts.null_keys == MA_NULL_KEYS_MATCH;
-                // Fast GPU Route A: fused inner_gather (i32 dense or i64 dense/sorted).
-                if (auto fused = try_plan_fused_inner(context, p)) {
+                // Fast GPU Route A: fused inner/semi/anti gather (i32 dense or i64 dense/sorted).
+                if (auto fused = try_plan_fused_inner(context, p, true)) {
                     try {
 #if defined(MA_ENABLE_METAL)
                         auto gathered = fused->is_i64
                             ? gpu::inner_gather_i64(context, fused->keys.left_view, fused->keys.right_view,
-                                                    fused->payloads, fused->sides.data(), match_nulls)
-                            : gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
-                                                    fused->cardinality, fused->payloads, fused->sides.data(),
-                                                    match_nulls);
+                                                    fused->payloads, fused->sides.data(), match_nulls, fused->is_anti)
+                            : (fused->is_anti
+                                   ? gpu::anti_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
+                                                          fused->cardinality, fused->payloads, fused->sides.data(),
+                                                          match_nulls)
+                                   : gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
+                                                           fused->cardinality, fused->payloads, fused->sides.data(),
+                                                           match_nulls));
 #else
                         auto gathered = gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
                                                               fused->cardinality, fused->payloads, fused->sides.data(),

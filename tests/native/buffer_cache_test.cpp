@@ -578,8 +578,12 @@ void arena_slab_scratch_suballocation() {
           counters(ctx.handle).cached_reuses == mid.cached_reuses + 1);
     s4.reset();
 
-    // Allocations above the 32 KiB slice cap bypass ArenaSlab.
-    auto large = ma::detail::allocate_scratch(ctx.handle, 40000, ma::detail::Fill::zero);
+    // Mid-size slices (32 KiB < size <= 256 KiB) use the 2 MiB ArenaSlab tier when headroom >= 48 MiB,
+    // while allocations above the 256 KiB slice cap bypass ArenaSlab.
+    auto mid_large = ma::detail::allocate_scratch(ctx.handle, 40000, ma::detail::Fill::zero);
+    CHECK(ma::detail::is_scratch_slice(mid_large.get()));
+    mid_large.reset();
+    auto large = ma::detail::allocate_scratch(ctx.handle, 300000, ma::detail::Fill::zero);
     CHECK(!ma::detail::is_scratch_slice(large.get()));
     large.reset();
 
@@ -636,17 +640,30 @@ void bounded_overfit_reuse() {
     CHECK(backing(exact_100).capacity == cap_100);
     ma_buffer_release(exact_100);
 
-    // < 1 MiB allocations remain exact-capacity only (768 KiB does not serve 512 KiB).
+    // >= 64 KiB allocations participate in <= 1.5x bounded over-fit (768 KiB serves 512 KiB).
     CHECK(ma_context_trim(ctx.handle) == MA_OK);
     const uint64_t cap_768k = 3 * (1u << 18), cap_512k = 2 * (1u << 18);
     ma_buffer_release(zeros(ctx.handle, cap_768k - 64));
+    const auto before_mid = counters(ctx.handle);
+    auto* fit_512k = zeros(ctx.handle, cap_512k - 64);
+    const auto after_mid = counters(ctx.handle);
+    CHECK(after_mid.native_allocations == before_mid.native_allocations &&
+          after_mid.cached_reuses == before_mid.cached_reuses + 1);
+    CHECK(backing(fit_512k).capacity == cap_768k);
+    CHECK(ma::detail::owned_capacity(fit_512k) == cap_512k);
+    ma_buffer_release(fit_512k);
+
+    // < 64 KiB allocations remain exact-capacity only (48 KiB does not serve 32 KiB).
+    CHECK(ma_context_trim(ctx.handle) == MA_OK);
+    const uint64_t cap_48k = 3 * (1u << 14), cap_32k = 2 * (1u << 14);
+    ma_buffer_release(zeros(ctx.handle, cap_48k - 64));
     const auto before_small = counters(ctx.handle);
-    auto* exact_512k = zeros(ctx.handle, cap_512k - 64);
+    auto* exact_32k = zeros(ctx.handle, cap_32k - 64);
     const auto after_small = counters(ctx.handle);
     CHECK(after_small.native_allocations == before_small.native_allocations + 1 &&
           after_small.cached_reuses == before_small.cached_reuses);
-    CHECK(backing(exact_512k).capacity == cap_512k);
-    ma_buffer_release(exact_512k);
+    CHECK(backing(exact_32k).capacity == cap_32k);
+    ma_buffer_release(exact_32k);
 }
 
 void metal_export_and_import_with_completion_event() {

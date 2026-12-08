@@ -397,6 +397,10 @@ struct Node {
     std::unique_ptr<RunParts> run_parts;
     Reservation valid_charge;              // picks: output validity words, kept while nulls > 0
     std::unique_ptr<uint64_t[]> valid_words;
+    unsigned binary_lanes = 0;
+    std::array<uint64_t, parallel::max_lanes> binary_row_begin{};
+    std::array<uint64_t, parallel::max_lanes> binary_row_end{};
+    std::array<uint64_t, parallel::max_lanes + 1> binary_byte_offsets{};
     uint64_t length = 0, nulls = 0;
     std::vector<uint64_t> bytes; // logical size per Arrow buffer slot; zero is a NULL slot
     std::vector<std::unique_ptr<Node>> children;
@@ -428,7 +432,8 @@ bool identical(ma_context* context, const ArrayData& left, const ArrayData& righ
 }
 
 bool has_payload(const Layout& layout) {
-    return layout.kind == LayoutKind::Boolean || (layout.kind == LayoutKind::Fixed && layout.byte_width);
+    return layout.kind == LayoutKind::Boolean || (layout.kind == LayoutKind::Fixed && layout.byte_width) ||
+           layout.kind == LayoutKind::Binary;
 }
 
 class Planner {
@@ -440,9 +445,8 @@ public:
         auto node = std::make_unique<Node>();
         node->schema = std::move(schema);
         const auto& layout = node->schema->layout;
-        // Variable-width layouts gather runs; picks become runs once per selection.
-        if (selection.picks && (layout.kind == LayoutKind::Binary || layout.kind == LayoutKind::List ||
-                                layout.kind == LayoutKind::FixedList)) {
+        // List / FixedList gather runs; Binary stays on picks for parallel take without Run allocation.
+        if (selection.picks && (layout.kind == LayoutKind::List || layout.kind == LayoutKind::FixedList)) {
             selection.runs = runs_of(context_, *selection.picks);
             selection.picks.reset();
         }
@@ -587,6 +591,7 @@ private:
         if (flat) return &flat->part;
         if (picks.count < chunks.rows() / 4) return nullptr;
         const auto& layout = node.schema->layout;
+        if (layout.kind != LayoutKind::Fixed && layout.kind != LayoutKind::Boolean) return nullptr;
         const uint64_t rows = chunks.rows();
         const bool nulls = std::any_of(table, table + chunks.count, [](const Part& part) { return part.rows.validity; });
         const uint64_t value_bytes = layout.kind == LayoutKind::Fixed
@@ -654,10 +659,77 @@ private:
     }
     void plan_segments(Node& node, const ArrayData* fallback) {
         const auto& layout = node.schema->layout;
+        const uint32_t width = layout.offset_width;
         uint64_t total = 0;
-        segments(node, [&](const ArrayData&, uint64_t, uint64_t length) {
-            total = add(total, length, "selected segment size overflow");
-        });
+        if (const auto* picks = node.selection.picks.get()) {
+            const uint64_t* valid = node.valid_words.get();
+            if (can_parallel_picks(*picks, *node.pick_parts)) {
+                const PickParts& const_parts = *node.pick_parts;
+                std::array<uint64_t, parallel::max_lanes> lane_totals{};
+                std::atomic<bool> overflowed{false};
+                const bool single_nonnull = picks->space->chunks().count == 1 && !picks->validity && !valid;
+                const Part* single_part = single_nonnull ? const_parts.table() : nullptr;
+                const unsigned lanes = parallel::parallel_ranges(
+                    picks->count, 16384, 64, [&](unsigned lane, uint64_t begin, uint64_t end) {
+                        node.binary_row_begin[lane] = begin;
+                        node.binary_row_end[lane] = end;
+                        uint64_t sum = 0;
+                        bool ovf = false;
+                        if (single_nonnull && width == 4) {
+                            const uint8_t* off_bytes = single_part->rows.values;
+                            const uint8_t* pick_bytes = picks->rows;
+                            constexpr uint64_t ahead = 32;
+                            for (uint64_t i = begin; i < end; ++i) {
+                                if (i + ahead < end) {
+                                    uint64_t pf_row;
+                                    std::memcpy(&pf_row, pick_bytes + (i + ahead) * 8, 8);
+                                    __builtin_prefetch(off_bytes + pf_row * 4);
+                                }
+                                uint64_t r;
+                                std::memcpy(&r, pick_bytes + i * 8, 8);
+                                int32_t s0, s1;
+                                std::memcpy(&s0, off_bytes + r * 4, 4);
+                                std::memcpy(&s1, off_bytes + (r + 1) * 4, 4);
+                                const uint64_t len = static_cast<uint64_t>(s1 - s0);
+                                if (len > UINT64_MAX - sum) { ovf = true; break; }
+                                sum += len;
+                            }
+                        } else {
+                            each_pick_dense_range(*picks, const_parts, begin, end,
+                                                  [&](uint64_t index, const Part* part, uint64_t local) {
+                                if (ovf || !part) return;
+                                if (valid && (((valid[index / 64] >> (index % 64)) & 1ull) == 0)) return;
+                                const uint64_t len = offset_at(part->rows.values, local + 1, width) -
+                                                     offset_at(part->rows.values, local, width);
+                                if (len > UINT64_MAX - sum) ovf = true;
+                                else sum += len;
+                            });
+                        }
+                        if (ovf) overflowed.store(true, std::memory_order_relaxed);
+                        lane_totals[lane] = sum;
+                    });
+                if (overflowed.load(std::memory_order_relaxed))
+                    throw Error(MA_EOVERFLOW, "selected segment size overflow");
+                node.binary_lanes = lanes;
+                node.binary_byte_offsets[0] = 0;
+                for (unsigned lane = 0; lane < lanes; ++lane) {
+                    total = add(total, lane_totals[lane], "selected segment size overflow");
+                    node.binary_byte_offsets[lane + 1] = total;
+                }
+            } else {
+                each_pick(*picks, *node.pick_parts, [&](uint64_t index, const Part* part, uint64_t local) {
+                    if (!part) return;
+                    if (valid && (((valid[index / 64] >> (index % 64)) & 1ull) == 0)) return;
+                    const uint64_t len = offset_at(part->rows.values, local + 1, width) -
+                                         offset_at(part->rows.values, local, width);
+                    total = add(total, len, "selected segment size overflow");
+                });
+            }
+        } else {
+            segments(node, [&](const ArrayData&, uint64_t, uint64_t length) {
+                total = add(total, length, "selected segment size overflow");
+            });
+        }
         if (layout.offset_width == 4 && total > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
             throw Error(MA_EOVERFLOW, "selected values exceed 32-bit Arrow offsets");
         if (total > max_rows) throw Error(MA_EOVERFLOW, "selected values exceed 64-bit Arrow offsets");
@@ -750,9 +822,9 @@ public:
         std::vector<BufferPtr> outputs(node.bytes.size());
         for (size_t index = 0; index < node.bytes.size(); ++index) {
             if (!node.bytes[index]) continue;
-            // Bitmaps and fixed values are written in full; offsets and data
-            // rely on zeroed memory for their first offset and empty segments.
-            const bool written = index == 0 || kind == LayoutKind::Boolean || kind == LayoutKind::Fixed;
+            // Bitmaps, fixed values, and pick-based binary offsets/data are written in full.
+            const bool written = index == 0 || kind == LayoutKind::Boolean || kind == LayoutKind::Fixed ||
+                                 (kind == LayoutKind::Binary && node.selection.picks != nullptr);
             outputs[index] = allocate_reserved(context_, reservation_, node.bytes[index],
                                                written ? Fill::unfilled : Fill::zero);
         }
@@ -983,8 +1055,90 @@ private:
                 std::memcpy(target + (index + static_cast<uint64_t>(std::countr_zero(missing))) * sizeof(T), &zero, sizeof(T));
         }
     }
+    static inline void copy_bytes_fast(uint8_t* dst, const uint8_t* src, size_t len) noexcept {
+        if (len == 8) {
+            std::memcpy(dst, src, 8);
+        } else if (len == 4) {
+            std::memcpy(dst, src, 4);
+        } else if (len <= 16) {
+            for (size_t k = 0; k < len; ++k) dst[k] = src[k];
+        } else {
+            std::memcpy(dst, src, len);
+        }
+    }
     void segments(const Node& node, uint8_t* offsets, uint8_t* data) {
         const uint32_t width = node.schema->layout.offset_width;
+        if (const auto* picks = node.selection.picks.get()) {
+            write_offset(offsets, 0, width, 0);
+            const uint64_t* valid = node.valid_words.get();
+            if (node.binary_lanes > 1) {
+                const PickParts& const_parts = *node.pick_parts;
+                const bool single_nonnull = picks->space->chunks().count == 1 && !picks->validity && !valid;
+                const Part* single_part = single_nonnull ? const_parts.table() : nullptr;
+                parallel::run_lanes(node.binary_lanes, [&](unsigned lane) {
+                    const uint64_t begin = node.binary_row_begin[lane];
+                    const uint64_t end_row = node.binary_row_end[lane];
+                    uint64_t end = node.binary_byte_offsets[lane];
+                    if (single_nonnull && width == 4) {
+                        const uint8_t* src_off = single_part->rows.values;
+                        const uint8_t* src_data = single_part->rows.data;
+                        const uint8_t* pick_bytes = picks->rows;
+                        constexpr uint64_t off_ahead = 32;
+                        constexpr uint64_t data_ahead = 16;
+                        for (uint64_t i = begin; i < end_row; ++i) {
+                            if (i + off_ahead < end_row) {
+                                uint64_t pf_row;
+                                std::memcpy(&pf_row, pick_bytes + (i + off_ahead) * 8, 8);
+                                __builtin_prefetch(src_off + pf_row * 4);
+                            }
+                            if (data && i + data_ahead < end_row) {
+                                uint64_t pf_row;
+                                std::memcpy(&pf_row, pick_bytes + (i + data_ahead) * 8, 8);
+                                int32_t pf_off;
+                                std::memcpy(&pf_off, src_off + pf_row * 4, 4);
+                                __builtin_prefetch(src_data + pf_off);
+                            }
+                            uint64_t r;
+                            std::memcpy(&r, pick_bytes + i * 8, 8);
+                            int32_t s0, s1;
+                            std::memcpy(&s0, src_off + r * 4, 4);
+                            std::memcpy(&s1, src_off + (r + 1) * 4, 4);
+                            const uint64_t len = static_cast<uint64_t>(s1 - s0);
+                            if (data && len) copy_bytes_fast(data + end, src_data + s0, static_cast<size_t>(len));
+                            end += len;
+                            const auto out_off = static_cast<int32_t>(end);
+                            std::memcpy(offsets + (i + 1) * 4, &out_off, 4);
+                        }
+                    } else {
+                        each_pick_dense_range(*picks, const_parts, begin, end_row,
+                                              [&](uint64_t index, const Part* part, uint64_t local) {
+                            if (part && (!valid || word_bit(valid, index))) {
+                                const auto s0 = offset_at(part->rows.values, local, width);
+                                const auto s1 = offset_at(part->rows.values, local + 1, width);
+                                const uint64_t len = s1 - s0;
+                                if (data && len)
+                                    copy_bytes_fast(data + end, part->rows.data + s0, static_cast<size_t>(len));
+                                end += len;
+                            }
+                            write_offset(offsets, index + 1, width, end);
+                        });
+                    }
+                });
+                return;
+            }
+            uint64_t end = 0;
+            each_pick(*picks, *node.pick_parts, [&](uint64_t index, const Part* part, uint64_t local) {
+                if (part && (!valid || word_bit(valid, index))) {
+                    const auto s0 = offset_at(part->rows.values, local, width);
+                    const auto s1 = offset_at(part->rows.values, local + 1, width);
+                    const uint64_t len = s1 - s0;
+                    if (data && len) copy_bytes_fast(data + end, part->rows.data + s0, static_cast<size_t>(len));
+                    end += len;
+                }
+                write_offset(offsets, index + 1, width, end);
+            });
+            return;
+        }
         uint64_t row = 0, end = 0; // offsets[0] is already zero
         auto copy = [&](const Rows& rows, uint64_t begin, uint64_t stop) {
             if (data && stop > begin) std::memcpy(data + end, rows.data + begin, static_cast<size_t>(stop - begin));

@@ -1,5 +1,6 @@
 #include "dense_group_float.hpp"
 #include "gpu_internal.hpp"
+#include "gpu_scan_u32.hpp"
 #include "ma/detail/parallel.hpp"
 #include "ma/detail/relational_group.hpp"
 #include "ma/detail/views.hpp"
@@ -48,13 +49,13 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
     }
     {
         BufferPtr counts;
-        std::optional<Scan> scan;
+        std::optional<ScanU32> scan;
         if (!small && has_v) {
-            counts = scratch(ctx, entries * 8, Fill::device_unfilled);
-            offsets = scratch(ctx, (entries + 1) * 8, Fill::device_unfilled);
-            bucket_keys = scratch(ctx, k.length * 4, Fill::device_unfilled);
-            bucket_values = scratch(ctx, k.length * 8, Fill::device_unfilled);
-            scan.emplace(prepare_scan(ctx, entries));
+            counts = scratch(ctx, entries * sizeof(uint32_t), Fill::scratch_uninitialized);
+            offsets = scratch(ctx, (entries + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+            bucket_keys = scratch(ctx, k.length * 4, Fill::scratch_uninitialized);
+            bucket_values = scratch(ctx, k.length * 8, Fill::scratch_uninitialized);
+            scan.emplace(prepare_scan_u32(ctx, entries, true));
         }
         Batch batch(ctx);
         if (small) {
@@ -71,9 +72,10 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
             batch.dispatch("ma_dense_reduce_large", p,
                            {bind(k.values, ctx), bind(a.values, ctx), bind(b.values, ctx),
                             out, bind_new(counts, ctx), flag}, tiles);
-            encode_scan(batch, ctx, *scan, bind_new(counts, ctx), bind_new(offsets, ctx), flag);
-            const MARadixParams radix{k.length, p.keys_offset, p.v_offset, tiles, shift, 8, 1, 0, 0};
-            batch.dispatch("ma_radix_scatter_k4_v8", radix,
+            encode_scan_u32(batch, ctx, *scan, bind_new(counts, ctx), bind_new(offsets, ctx), flag);
+            const MARadixExtParams radix{k.length, p.keys_offset, p.v_offset, 0ull, tiles, shift, 8, 1,
+                                         MA_RADIX_FLAG_WRITE_KEYS, 0u};
+            batch.dispatch("ma_radix_scatter_u32_k4_v8", radix,
                            {bind(k.values, ctx), bind(v.values, ctx), bind_new(offsets, ctx),
                             bind_new(bucket_keys, ctx), bind_new(bucket_values, ctx)}, tiles);
         } else {
@@ -100,8 +102,8 @@ BufferPtr dense_reduce(ma_context* ctx, const ma_fixed_width_view& k, const ma_f
                                       slices, tiles_per_slice * MA_RADIX_TILE);
     } else {
         std::array<uint32_t, MA_RADIX_BUCKETS + 1> starts;
-        const auto* prefixes = reinterpret_cast<const uint64_t*>(read(offsets.get(), ctx).data);
-        for (size_t j = 0; j < starts.size(); ++j) starts[j] = static_cast<uint32_t>(prefixes[j * tiles]);
+        const auto* prefixes = reinterpret_cast<const uint32_t*>(read(offsets.get(), ctx).data);
+        for (size_t j = 0; j < starts.size(); ++j) starts[j] = prefixes[j * tiles];
         offsets.reset();
         finish_dense_float_sums(ctx, reinterpret_cast<const int32_t*>(read(bucket_keys.get(), ctx).data),
                                 reinterpret_cast<const double*>(read(bucket_values.get(), ctx).data),

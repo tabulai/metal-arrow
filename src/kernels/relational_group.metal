@@ -756,8 +756,8 @@ kernel void ma_factorize_mark_runs_ballot(constant MAFactorizeParams& p [[buffer
                                           device const ulong* sorted_rows [[buffer(3)]],
                                           device uint* run_words [[buffer(4)]],
                                           device uint* excl_words [[buffer(5)]],
-                                          device ulong* run_word_counts [[buffer(6)]],
-                                          device ulong* active_word_counts [[buffer(7)]],
+                                          device uint* run_word_counts [[buffer(6)]],
+                                          device uint* active_word_counts [[buffer(7)]],
                                           device atomic_uint* missing_total [[buffer(8)]],
                                           uint idx [[thread_position_in_grid]],
                                           uint tid [[thread_index_in_threadgroup]],
@@ -776,8 +776,8 @@ kernel void ma_factorize_mark_runs_ballot(constant MAFactorizeParams& p [[buffer
     if (lane == 0u && (ulong(w) * 32ul) < ulong(p.rows)) {
         run_words[w] = rword;
         excl_words[w] = eword;
-        run_word_counts[w] = ulong(popcount(rword));
-        active_word_counts[w] = ulong(popcount(aword));
+        run_word_counts[w] = popcount(rword);
+        active_word_counts[w] = popcount(aword);
     }
     ma_add_count(excluded ? 1u : 0u, partials, missing_total, tid, lane, group);
 }
@@ -787,7 +787,7 @@ kernel void ma_factorize_mark_runs_ballot(constant MAFactorizeParams& p [[buffer
 kernel void ma_factorize_collect_csr_direct(constant MAFactorizeParams& p [[buffer(0)]],
                                             device const ulong* sorted_rows [[buffer(1)]],
                                             device const uint* run_words [[buffer(2)]],
-                                            device const ulong* run_word_offsets [[buffer(3)]],
+                                            device const uint* run_word_offsets [[buffer(3)]],
                                             device ulong* first_reps [[buffer(4)]],
                                             device ulong* seg_offsets [[buffer(5)]],
                                             uint idx [[thread_position_in_grid]],
@@ -798,7 +798,7 @@ kernel void ma_factorize_collect_csr_direct(constant MAFactorizeParams& p [[buff
     const uint rword = run_words[w];
     if ((rword >> lane) & 1u) {
         const uint low_mask = (lane == 0u) ? 0u : ((1u << lane) - 1u);
-        const ulong run_id = run_word_offsets[w] + ulong(popcount(rword & low_mask));
+        const ulong run_id = ulong(run_word_offsets[w] + popcount(rword & low_mask));
         first_reps[run_id] = sorted_rows[idx];
         seg_offsets[run_id] = ulong(idx);
     }
@@ -811,25 +811,25 @@ kernel void ma_factorize_compact_csr(constant MAFactorizeParams& p [[buffer(0)]]
                                      device const ulong* sorted_rows [[buffer(1)]],
                                      device const uint* run_words [[buffer(2)]],
                                      device const uint* excl_words [[buffer(3)]],
-                                     device const ulong* run_word_offsets [[buffer(4)]],
-                                     device const ulong* active_word_offsets [[buffer(5)]],
+                                     device const uint* run_word_offsets [[buffer(4)]],
+                                     device const uint* active_word_offsets [[buffer(5)]],
                                      device ulong* first_reps [[buffer(6)]],
                                      device ulong* seg_offsets [[buffer(7)]],
                                      device ulong* seg_positions [[buffer(8)]],
                                      uint idx [[thread_position_in_grid]],
                                      ushort lane [[thread_index_in_simdgroup]]) {
-    if (idx == 0u) seg_offsets[p.groups] = active_word_offsets[(ulong(p.rows) + 31ul) >> 5];
+    if (idx == 0u) seg_offsets[p.groups] = ulong(active_word_offsets[(ulong(p.rows) + 31ul) >> 5]);
     if (idx >= p.rows) return;
     const uint w = idx >> 5;
     const uint eword = excl_words[w];
     if ((eword >> lane) & 1u) return;
     const uint low_mask = (lane == 0u) ? 0u : ((1u << lane) - 1u);
-    const ulong out_pos = active_word_offsets[w] + ulong(popcount((~eword) & low_mask));
+    const ulong out_pos = ulong(active_word_offsets[w] + popcount((~eword) & low_mask));
     const ulong src_row = sorted_rows[idx];
     seg_positions[out_pos] = src_row;
     const uint rword = run_words[w];
     if ((rword >> lane) & 1u) {
-        const ulong run_id = run_word_offsets[w] + ulong(popcount(rword & low_mask));
+        const ulong run_id = ulong(run_word_offsets[w] + popcount(rword & low_mask));
         first_reps[run_id] = src_row;
         seg_offsets[run_id] = out_pos;
     }
@@ -852,12 +852,12 @@ kernel void ma_factorize_widen_perm(constant MAFactorizeParams& p [[buffer(0)]],
 kernel void ma_factorize_compose_perm_u64(constant MAFactorizeParams& p [[buffer(0)]],
                                           device const ulong* first_ordered_reps [[buffer(1)]],
                                           device const uint* first_ordered_runs [[buffer(2)]],
-                                          device const ulong* ord [[buffer(3)]],
+                                          device const uint* ord [[buffer(3)]],
                                           device ulong* final_reps [[buffer(4)]],
                                           device ulong* out_perm_u64 [[buffer(5)]],
                                           uint c [[thread_position_in_grid]]) {
     if (c >= p.groups) return;
-    const uint src = uint(ord[c]);
+    const uint src = ord[c];
     final_reps[c] = first_ordered_reps[src];
     out_perm_u64[c] = ulong(first_ordered_runs[src]);
 }
@@ -865,11 +865,18 @@ kernel void ma_factorize_compose_perm_u64(constant MAFactorizeParams& p [[buffer
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_factorize_collect_reps(constant MAFactorizeParams& p [[buffer(0)]],
                                       device const ulong* sorted_rows [[buffer(1)]],
-                                      device const ulong* run_flags [[buffer(2)]],
-                                      device const ulong* scan_out [[buffer(3)]],
+                                      device const uint* run_words [[buffer(2)]],
+                                      device const uint* run_word_offsets [[buffer(3)]],
                                       device ulong* first_reps [[buffer(4)]],
-                                      uint idx [[thread_position_in_grid]]) {
-    if (idx < p.rows && run_flags[idx]) first_reps[scan_out[idx]] = sorted_rows[idx];
+                                      uint idx [[thread_position_in_grid]],
+                                      ushort lane [[thread_index_in_simdgroup]]) {
+    if (idx >= p.rows) return;
+    const uint w = idx >> 5;
+    const uint rword = run_words[w];
+    if ((rword >> lane) & 1u) {
+        const uint low_mask = (lane == 0u) ? 0u : ((1u << lane) - 1u);
+        first_reps[run_word_offsets[w] + popcount(rword & low_mask)] = sorted_rows[idx];
+    }
 }
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
@@ -890,12 +897,12 @@ kernel void ma_factorize_apply_perm_u32(constant MAFactorizeParams& p [[buffer(0
 kernel void ma_factorize_apply_perm_u64(constant MAFactorizeParams& p [[buffer(0)]],
                                         device const ulong* first_ordered_reps [[buffer(1)]],
                                         device const uint* first_ordered_runs [[buffer(2)]],
-                                        device const ulong* ord [[buffer(3)]],
+                                        device const uint* ord [[buffer(3)]],
                                         device ulong* final_reps [[buffer(4)]],
                                         device uint* remap [[buffer(5)]],
                                         uint c [[thread_position_in_grid]]) {
     if (c >= p.groups) return;
-    const uint src = uint(ord[c]);
+    const uint src = ord[c];
     final_reps[c] = first_ordered_reps[src];
     remap[first_ordered_runs[src]] = c;
 }
@@ -903,19 +910,22 @@ kernel void ma_factorize_apply_perm_u64(constant MAFactorizeParams& p [[buffer(0
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_factorize_scatter_codes(constant MAFactorizeParams& p [[buffer(0)]],
                                        device const ulong* sorted_rows [[buffer(1)]],
-                                       device const uchar* excluded_flags [[buffer(2)]],
-                                       device const ulong* run_flags [[buffer(3)]],
-                                       device const ulong* scan_out [[buffer(4)]],
+                                       device const uint* excl_words [[buffer(2)]],
+                                       device const uint* run_words [[buffer(3)]],
+                                       device const uint* run_word_offsets [[buffer(4)]],
                                        device const uint* remap [[buffer(5)]],
                                        device long* codes_values [[buffer(6)]],
-                                       uint idx [[thread_position_in_grid]]) {
+                                       uint idx [[thread_position_in_grid]],
+                                       ushort lane [[thread_index_in_simdgroup]]) {
     if (idx >= p.rows) return;
     const ulong r = sorted_rows[idx];
-    if (excluded_flags[idx]) {
+    const uint w = idx >> 5;
+    if ((excl_words[w] >> lane) & 1u) {
         codes_values[r] = -1l;
         return;
     }
-    const ulong run_id = scan_out[idx] + run_flags[idx] - 1ul;
+    const uint incl_mask = 0xffffffffu >> (31u - lane);
+    const uint run_id = run_word_offsets[w] + popcount(run_words[w] & incl_mask) - 1u;
     codes_values[r] = p.has_remap ? long(remap[run_id]) : long(run_id);
 }
 
@@ -1566,4 +1576,222 @@ kernel void ma_group_f32_write(constant MAGroupCsrParams& p [[buffer(0)]],
     }
     const float v = partials[base];
     out[g] = (as_type<uint>(v) & 0x7fffffffu) > 0x7f800000u ? as_type<float>(0x7fc00000u) : v;
+}
+
+// ---- S2: Direct Multi-Agg GPU Hash Aggregation (Apple7+ atomic_uint only) ---
+
+static inline bool ma_hash_read_typed(device const MAChunk* chunks, uint count, uint width, uint kind,
+                                      uint row, thread ulong& out_val) {
+    device const MAChunk& chunk = chunks[count == 1u ? 0u : ma_find(chunks, count, row)];
+    const ulong local = ulong(row) - chunk.first;
+    if (chunk.validity && !ma_bit(chunk.validity, local)) return false;
+    if (kind == MA_HASH_TYPE_BOOL) {
+        out_val = ma_bit(chunk.values, local) ? 1ul : 0ul;
+        return true;
+    }
+    if (kind == MA_HASH_TYPE_SIGNED) {
+        if (width == 8u) out_val = ((device const ulong*)chunk.values)[local];
+        else if (width == 4u) out_val = as_type<ulong>(long(((device const int*)chunk.values)[local]));
+        else if (width == 2u) out_val = as_type<ulong>(long(((device const short*)chunk.values)[local]));
+        else out_val = as_type<ulong>(long(((device const char*)chunk.values)[local]));
+    } else {
+        if (width == 8u) out_val = ((device const ulong*)chunk.values)[local];
+        else if (width == 4u) out_val = ulong(((device const uint*)chunk.values)[local]);
+        else if (width == 2u) out_val = ulong(((device const ushort*)chunk.values)[local]);
+        else out_val = ulong(chunk.values[local]);
+    }
+    return true;
+}
+
+static inline ulong ma_hash_load_rank_u64(device const MAChunk* chunks, MAHashMultiColDesc cd,
+                                          bool want_max, uint row) {
+    device const MAChunk* base = chunks + cd.chunk_offset;
+    device const MAChunk& chunk = base[cd.chunk_count == 1u ? 0u : ma_find(base, cd.chunk_count, row)];
+    const ulong raw = ((device const ulong*)chunk.values)[ulong(row) - chunk.first];
+    ulong ord = raw;
+    if (cd.kind == MA_HASH_TYPE_SIGNED) {
+        ord = raw ^ 0x8000000000000000ul;
+    } else if (cd.kind == MA_HASH_TYPE_F64) {
+        ord = (raw & 0x8000000000000000ul) ? ~raw : (raw ^ 0x8000000000000000ul);
+    }
+    return want_max ? ord : ~ord;
+}
+
+static inline void ma_hash_atomic_max_row_u64(device atomic_uint* winner_cell,
+                                              device const MAChunk* all_chunks,
+                                              MAHashMultiColDesc cd, bool want_max,
+                                              uint row, ulong rank) {
+    uint cur = atomic_load_explicit(winner_cell, memory_order_relaxed);
+    for (;;) {
+        if (cur != 0u) {
+            const ulong cur_rank = ma_hash_load_rank_u64(all_chunks, cd, want_max, cur - 1u);
+            if (rank <= cur_rank) return;
+        }
+        if (atomic_compare_exchange_weak_explicit(winner_cell, &cur, row + 1u,
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
+static inline void ma_hash_set_mask_bit(device atomic_uint* mask_cell, uint bit) {
+    if ((atomic_load_explicit(mask_cell, memory_order_relaxed) & bit) == 0u) {
+        atomic_fetch_or_explicit(mask_cell, bit, memory_order_relaxed);
+    }
+}
+
+static inline void ma_hash_multi_update_slot(constant MAHashMultiParams& p,
+                                             device const MAChunk* all_chunks,
+                                             device atomic_uint* slot,
+                                             uint row) {
+    ma_guard_max(slot + 3u, ~row);
+    if (p.need_count) atomic_fetch_add_explicit(slot + 4u, 1u, memory_order_relaxed);
+
+    uint last_col = 0xffffffffu;
+    ulong val = 0ul;
+    bool valid = false;
+    for (uint a = 0u; a < p.num_aggs; ++a) {
+        const MAHashMultiAggDesc ad = p.aggs[a];
+        if (ad.op == MA_HASH_OP_COUNT_ALL) continue;
+        const MAHashMultiColDesc cd = p.cols[ad.col_idx];
+        if (ad.col_idx != last_col) {
+            last_col = ad.col_idx;
+            valid = ma_hash_read_typed(all_chunks + cd.chunk_offset, cd.chunk_count, cd.width, cd.kind, row, val);
+        }
+        if (!valid) continue;
+        const bool skip_nan = (ad.flags & 1u) != 0u;
+        const uint wo = ad.word_offset;
+        if (ad.op == MA_HASH_OP_COUNT_VALID) {
+            if (skip_nan) {
+                if (cd.kind == MA_HASH_TYPE_F32 && ((uint(val) & 0x7fffffffu) > 0x7f800000u)) continue;
+                if (cd.kind == MA_HASH_TYPE_F64 && ((val & 0x7ffffffffffffffful) > 0x7ff0000000000000ul)) continue;
+            }
+            atomic_fetch_add_explicit(slot + wo, 1u, memory_order_relaxed);
+        } else if (ad.op == MA_HASH_OP_SUM_SIGNED) {
+            const uint high = uint(val >> 32);
+            ma_group_add(slot + wo, slot + wo + 1u, slot + wo + 2u, uint(val), high, 0u - (high >> 31));
+        } else if (ad.op == MA_HASH_OP_SUM_UNSIGNED) {
+            ma_group_add(slot + wo, slot + wo + 1u, slot + wo + 2u, uint(val), uint(val >> 32), 0u);
+        } else {
+            const bool want_max = (ad.op == MA_HASH_OP_MAX);
+            if (cd.kind == MA_HASH_TYPE_SIGNED) {
+                const long sv = as_type<long>(val);
+                if (cd.width <= 4u || sv == long(int(sv))) {
+                    const uint ord32 = uint(int(sv)) ^ 0x80000000u;
+                    const uint enc32 = want_max ? ord32 : ~ord32;
+                    if (enc32 == 0u) ma_hash_set_mask_bit(slot + 5u, 1u << a);
+                    else ma_guard_max(slot + wo, enc32);
+                } else {
+                    const ulong ord64 = val ^ 0x8000000000000000ul;
+                    ma_hash_atomic_max_row_u64(slot + wo + 1u, all_chunks, cd, want_max, row,
+                                               want_max ? ord64 : ~ord64);
+                }
+            } else if (cd.kind == MA_HASH_TYPE_UNSIGNED) {
+                if (cd.width <= 4u || val <= 0xfffffffful) {
+                    const uint ord32 = uint(val);
+                    const uint enc32 = want_max ? ord32 : ~ord32;
+                    if (enc32 == 0u) ma_hash_set_mask_bit(slot + 5u, 1u << a);
+                    else ma_guard_max(slot + wo, enc32);
+                } else {
+                    ma_hash_atomic_max_row_u64(slot + wo + 1u, all_chunks, cd, want_max, row,
+                                               want_max ? val : ~val);
+                }
+            } else if (cd.kind == MA_HASH_TYPE_F32) {
+                const uint b = uint(val);
+                if ((b & 0x7fffffffu) > 0x7f800000u) {
+                    if (!skip_nan) ma_hash_set_mask_bit(slot + 5u, 1u << (8u + a));
+                } else {
+                    const uint ord32 = (b & 0x80000000u) ? ~b : (b ^ 0x80000000u);
+                    const uint enc32 = want_max ? ord32 : ~ord32;
+                    if (enc32 == 0u) ma_hash_set_mask_bit(slot + 5u, 1u << a);
+                    else ma_guard_max(slot + wo, enc32);
+                }
+            } else if (cd.kind == MA_HASH_TYPE_F64) {
+                if ((val & 0x7ffffffffffffffful) > 0x7ff0000000000000ul) {
+                    if (!skip_nan) ma_hash_set_mask_bit(slot + 5u, 1u << (8u + a));
+                } else {
+                    const ulong ord64 = (val & 0x8000000000000000ul) ? ~val : (val ^ 0x8000000000000000ul);
+                    const ulong rank = want_max ? ord64 : ~ord64;
+                    const uint rhi = uint(rank >> 32);
+                    if (rhi >= atomic_load_explicit(slot + wo, memory_order_relaxed)) {
+                        ma_hash_atomic_max_row_u64(slot + wo + 1u, all_chunks, cd, want_max, row, rank);
+                        ma_guard_max(slot + wo, rhi);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Threadgroup-privatized 1,024-register HLL sketch (4,096 B static TG mem).
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
+kernel void ma_group_hll_sketch(constant MAHashMultiParams& p [[buffer(0)]],
+                                device const MAChunk* keys [[buffer(1)]],
+                                device atomic_uint* hll [[buffer(2)]],
+                                uint tid [[thread_index_in_threadgroup]],
+                                uint tgid [[threadgroup_position_in_grid]],
+                                uint grid [[threadgroups_per_grid]]) {
+    threadgroup atomic_uint local_hll[MA_GROUP_HLL_REGS];
+    for (uint i = tid; i < MA_GROUP_HLL_REGS; i += MA_GPU_THREADS) {
+        atomic_store_explicit(&local_hll[i], 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint key_kind = p.key_signed ? MA_HASH_TYPE_SIGNED : MA_HASH_TYPE_UNSIGNED;
+    const ulong stride = ulong(grid) * MA_GPU_THREADS;
+    for (ulong row = ulong(tgid) * MA_GPU_THREADS + tid; row < ulong(p.rows); row += stride) {
+        ulong key;
+        if (ma_hash_read_typed(keys, p.key_chunks, p.key_width, key_kind, uint(row), key)) {
+            const ulong h = ma_mix64(key);
+            const uint reg = uint(h & (MA_GROUP_HLL_REGS - 1u));
+            const ulong rem = h >> 10;
+            const uint rho = (rem == 0ul) ? 55u : (uint(clz(rem)) - 9u);
+            if (rho > atomic_load_explicit(&local_hll[reg], memory_order_relaxed)) {
+                atomic_fetch_max_explicit(&local_hll[reg], rho, memory_order_relaxed);
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint i = tid; i < MA_GROUP_HLL_REGS; i += MA_GPU_THREADS) {
+        const uint rho = atomic_load_explicit(&local_hll[i], memory_order_relaxed);
+        if (rho > atomic_load_explicit(&hll[i], memory_order_relaxed)) {
+            atomic_fetch_max_explicit(&hll[i], rho, memory_order_relaxed);
+        }
+    }
+}
+
+// Single-pass wait-free multi-agg open-addressed hash table (0 B static TG mem).
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
+kernel void ma_group_hash_multi(constant MAHashMultiParams& p [[buffer(0)]],
+                                device const MAChunk* keys [[buffer(1)]],
+                                device const MAChunk* all_chunks [[buffer(2)]],
+                                device atomic_uint* table [[buffer(3)]],
+                                device atomic_uint* retry [[buffer(4)]],
+                                uint row [[thread_position_in_grid]]) {
+    if (row >= p.rows || atomic_load_explicit(retry, memory_order_relaxed)) return;
+    const uint key_kind = p.key_signed ? MA_HASH_TYPE_SIGNED : MA_HASH_TYPE_UNSIGNED;
+    ulong key;
+    if (!ma_hash_read_typed(keys, p.key_chunks, p.key_width, key_kind, row, key)) {
+        if (p.keep_null_keys) {
+            ma_hash_multi_update_slot(p, all_chunks, table + ulong(p.slots) * ulong(p.slot_words), row);
+        }
+        return;
+    }
+    const uint mask = p.slots - 1u;
+    uint slot_idx = uint(ma_mix64(key)) & mask;
+    const uint t0 = uint(key & 0x3ffffful) | 0x80000000u;
+    const uint t1 = uint((key >> 22) & 0x3ffffful) | 0x80000000u;
+    const uint t2 = uint((key >> 44) & 0xffffful) | 0x80000000u;
+    for (uint examined = 0u; examined < p.probe_limit; ++examined) {
+        device atomic_uint* slot = table + ulong(slot_idx) * ulong(p.slot_words);
+        if (ma_claim_owner(slot + 0u, t0) == t0 &&
+            ma_claim_owner(slot + 1u, t1) == t1 &&
+            ma_claim_owner(slot + 2u, t2) == t2) {
+            ma_hash_multi_update_slot(p, all_chunks, slot, row);
+            return;
+        }
+        slot_idx = (slot_idx + 1u) & mask;
+    }
+    atomic_store_explicit(retry, 1u, memory_order_relaxed);
 }

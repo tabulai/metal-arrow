@@ -39,7 +39,7 @@ kernel void ma_dense_reduce_large(constant MADenseReduceParams& p [[buffer(0)]],
                                   device const int* a [[buffer(2)]],
                                   device const int* b [[buffer(3)]],
                                   device MADenseSlot* slots [[buffer(4)]],
-                                  device ulong* counts [[buffer(5)]],
+                                  device uint* counts [[buffer(5)]],
                                   device atomic_uint* flags [[buffer(6)]],
                                   uint tile [[threadgroup_position_in_grid]],
                                   uint tid [[thread_index_in_threadgroup]]) {

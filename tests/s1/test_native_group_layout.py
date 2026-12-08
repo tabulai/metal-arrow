@@ -76,8 +76,8 @@ class GroupLayoutTests(NativeTableCase):
         gpu_res = self.run_stats(a, b, payload, GPU)
         self.ok(self.lib.ma_context_execution_info(self.context, c.byref(info)))
         after = (info.gpu_operations, info.gpu_command_buffers, info.gpu_dispatches)
-        # GPU ordered_layout executes 4 command buffers and 13 dispatches inside 1 GPU operation.
-        self.assertEqual(tuple(y - x for x, y in zip(before, after)), (1, 4, 13))
+        # GPU ordered_layout fuses pack+hist+tile_d0 and drops starts: 2 CBs, 11 dispatches, 1 GPU op.
+        self.assertEqual(tuple(y - x for x, y in zip(before, after)), (1, 2, 11))
 
         cpu_res = self.run_stats(a, b, payload, CPU)
         self.assertEqual(gpu_res["a"].to_pylist(), cpu_res["a"].to_pylist())
