@@ -249,6 +249,114 @@ void regions_hidden_from_the_estimate(ma_context* ctx, std::mt19937_64& rng) {
     });
     CHECK(check_star(ctx, "regions hidden from the estimate", hidden, 0) > 3);
 }
+
+// Sparse int64 dimension keys hitting Slot A (ma_lookup_build_hash64 + ma_star_build_hash)
+// with 1-hop bit-31 inline regions [0, 2^30), row+1 fallback regions (< 0 or >= 2^30),
+// gated dim-side HLL sketch (<= 65,536), null dim keys, duplicate key -> MA_ENOTSUP,
+// and tight-budget MA_EOOM fallback to sort_indices.
+void sparse_dimension_hash(ma_context* ctx, std::mt19937_64& rng) {
+    auto make_sparse = [&](size_t rows, size_t customers, auto region_of) {
+        Star star;
+        std::vector<int64_t> keys;
+        keys.reserve(customers);
+        for (size_t i = 0; i < customers; ++i) {
+            int64_t k = static_cast<int64_t>(mix(i + 1) ^ 0x5a5a5a5a5a5a5a5aull);
+            if (i == 0) k = 0;
+            else if (i == 1) k = -1;
+            else if (i == 2) k = std::numeric_limits<int64_t>::min();
+            else if (i == 3) k = std::numeric_limits<int64_t>::max();
+            keys.push_back(k);
+        }
+        std::shuffle(keys.begin(), keys.end(), rng);
+        for (size_t i = 0; i < customers; ++i) {
+            // Multiple NULL dim keys are ignored and must not raise duplicate error.
+            if (i == 7 || i == 19) {
+                star.dim_keys.push_back(std::nullopt);
+                star.regions.push_back(999999999ll);
+            } else {
+                star.dim_keys.push_back(keys[i]);
+                star.regions.push_back(region_of(i));
+            }
+        }
+        for (size_t r = 0; r < rows; ++r) {
+            std::optional<int64_t> fk;
+            if (r % 97 != 0) {
+                if (r % 9 == 0) fk = static_cast<int64_t>(mix(customers + r + 100)); // unmatched sparse key
+                else fk = keys[rng() % customers];
+            }
+            const auto amount = static_cast<int64_t>(rng() % (1ull << 60)) - 500;
+            star.fact_keys.push_back(fk);
+            star.amounts.push_back(r % 101 ? std::optional<int64_t>(amount) : std::nullopt);
+        }
+        return star;
+    };
+
+    // 1. Dense regions [0, 512) with sparse keys: build_dense (RANGE) + build_hash64 + star_build_hash + star_dense = 4.
+    const auto sdense = make_sparse(12000, 1500, [](size_t i) -> std::optional<int64_t> {
+        return i % 29 ? std::optional<int64_t>(static_cast<int64_t>(i % 256)) : std::nullopt;
+    });
+    CHECK(check_star(ctx, "sparse dim, dense regions", sdense, 0) == 4);
+
+    // 2. Mixed inline [512, 2^30) and fallback (< 0, >= 2^30) with <= 65,536 distinct regions:
+    // dim-side HLL skips discarded dense pass -> 4 dispatches.
+    const auto smixed = make_sparse(36000, 4000, [](size_t i) -> std::optional<int64_t> {
+        if (i % 41 == 0) return std::nullopt;
+        if (i % 3 == 0) return static_cast<int64_t>((i % 300) * 1000 + 600);           // inline [512, 2^30)
+        if (i % 3 == 1) return -static_cast<int64_t>(i % 200) - 1;                     // fallback < 0
+        return (int64_t{1} << 30) + static_cast<int64_t>(i % 150);                     // fallback >= 2^30
+    });
+    CHECK(check_star(ctx, "sparse dim, inline+fallback", smixed, 0) == 4);
+
+    // 3. > 65,536 distinct regions: dim HLL gate bypassed -> discarded dense + 1 hash pass = 5 dispatches.
+    const auto smany = make_sparse(240000, 100000, [](size_t i) -> std::optional<int64_t> {
+        return i % 73 ? std::optional<int64_t>(static_cast<int64_t>(i * 7919) - (1ll << 40)) : std::nullopt;
+    });
+    CHECK(check_star(ctx, "sparse dim, >65k regions", smany, 0) == 5);
+
+    // 4. Duplicate sparse dim key -> MA_ENOTSUP ("left lookup requires unique build keys"), even on empty facts.
+    {
+        Values dk{1000000000000ll, -500000000000ll, std::nullopt, std::nullopt, 1000000000000ll};
+        Values reg{1, 2, 3, 4, 5};
+        Values fk{}, amt{};
+        auto* fc = int64_chunks(ctx, fk, 1);
+        auto* ac = int64_chunks(ctx, amt, 1);
+        auto* dc = int64_chunks(ctx, dk, 2);
+        auto* rc = int64_chunks(ctx, reg, 2);
+        ma_column* outs[4] = {};
+        const ma_status st = ma_chunked_fused_star_i64(ctx, fc, ac, dc, rc, 0, &outs[0], &outs[1], &outs[2], &outs[3]);
+        CHECK(st == MA_ENOTSUP);
+        char msg[256]{};
+        CHECK(ma_context_error_copy(ctx, msg, sizeof(msg)) == MA_OK);
+        CHECK(std::string(msg) == "left lookup requires unique build keys");
+        for (auto* c : {fc, ac, dc, rc}) ma_chunked_release(c);
+    }
+
+    // 5. Tight-budget MA_EOOM fallback from Slot A (8 MiB for B = 131,073 -> 524,288 slots) to sort_indices.
+    {
+        const size_t dims = (1u << 17) + 1u; // bit_ceil(2 * dims) = 2^19 -> Slot A = 8 MiB
+        Values dk(dims), reg(dims);
+        for (size_t i = 0; i < dims; ++i) {
+            dk[i] = static_cast<int64_t>(i) * 1000003ll - 5000000000ll;
+            reg[i] = static_cast<int64_t>(i % 64);
+        }
+        Values fk{dk[0], dk[dims - 1], dk[12345], 42ll, std::nullopt};
+        Values amt{10, 20, 30, 40, 50};
+        ma_context* tight = gpu_context();
+        auto* fc = int64_chunks(tight, fk, 1);
+        auto* ac = int64_chunks(tight, amt, 1);
+        auto* dc = int64_chunks(tight, dk, 1);
+        auto* rc = int64_chunks(tight, reg, 1);
+        const uint64_t owned = memory(tight).owned_bytes;
+        for (auto* c : {fc, ac, dc, rc}) ma_chunked_release(c);
+        ma_context_release(tight);
+
+        // 7 MiB headroom: fits dense (0.5 MiB) and sort_indices, rejects Slot A (8 MiB).
+        ma_context* oom_ctx = gpu_context(owned + (7ull << 20));
+        const uint64_t used = check_star(oom_ctx, "sparse dim, OOM->sort", fk, amt, dk, reg, 0, 1);
+        CHECK(used > 4); // sort_indices fallback executes strictly more dispatches than Slot A (4)
+        ma_context_release(oom_ctx);
+    }
+}
 } // namespace
 
 int main() {
@@ -257,6 +365,7 @@ int main() {
     dense_slots(ctx, rng);
     sized_hash_table(ctx, rng);
     regions_hidden_from_the_estimate(ctx, rng);
+    sparse_dimension_hash(ctx, rng);
     ma_context_release(ctx);
     std::printf("Fused star aggregation matched the scalar reference\n");
 }

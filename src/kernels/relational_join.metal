@@ -7,8 +7,148 @@ static inline long ma_lookup_load(ma_address values, ulong row, uint width) {
 }
 
 static inline long ma_lookup_value(device const MAChunk* chunks, uint count, ulong row, uint width) {
-    device const MAChunk& chunk = chunks[ma_find(chunks, count, row)];
+    device const MAChunk& chunk = chunks[count == 1u ? 0u : ma_find(chunks, count, row)];
     return ma_lookup_load(chunk.values, row - chunk.first, width);
+}
+
+static inline uint ma_join_hash32(uint x) {
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return x;
+}
+
+static inline ulong ma_join_hash64(ulong x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdul;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ul;
+    x ^= x >> 33;
+    return x;
+}
+
+static inline ulong ma_join_hash_key(ulong u, uint key_width) {
+    return key_width == 4u ? ulong(ma_join_hash32(uint(u))) : ma_join_hash64(u);
+}
+
+// Monotone 0 -> non-zero owner claim (row + 1). Retrying weak CAS while cur == 0u
+// eliminates spurious failures, and returning `desired` on CAS success ensures
+// a single atomic word owns the slot without multi-word key tearing.
+static inline uint ma_join_claim_owner(device atomic_uint* word, uint desired) {
+    uint cur = atomic_load_explicit(word, memory_order_relaxed);
+    while (cur == 0u) {
+        if (atomic_compare_exchange_weak_explicit(word, &cur, desired,
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+            return desired;
+        }
+    }
+    return cur;
+}
+
+// Slot A (16 B = uint4) unique 64-bit hash build.
+// Claims val_or_row (row + 1) with a single-word monotone CAS so there is zero
+// multi-word tearing and zero spinning under MSL 3.1 memory_order_relaxed.
+// Static TG memory: 0 B.
+kernel void ma_lookup_build_hash64(constant MALeftLookupParams& p [[buffer(0)]],
+                                   device const MAChunk* keys [[buffer(1)]],
+                                   device MAUniqueHashSlot64* table [[buffer(2)]],
+                                   device atomic_uint* state [[buffer(3)]],
+                                   uint row [[thread_position_in_grid]],
+                                   ushort lane [[thread_index_in_simdgroup]]) {
+    uint flags = 0u;
+    if (row < p.build_rows) {
+        device const MAChunk& chunk = keys[p.build_chunks == 1u ? 0u : ma_find(keys, p.build_chunks, row)];
+        const ulong local = ulong(row) - chunk.first;
+        if (chunk.validity && !ma_bit(chunk.validity, local)) {
+            if (p.match_nulls && atomic_exchange_explicit(state + 1, row + 1u, memory_order_relaxed))
+                flags = MA_GPU_ERROR_REPEAT;
+        } else {
+            const ulong key = ((device const ulong*)chunk.values)[local];
+            const uint t0 = (uint(key) & 0x3fffffu) | 0x80000000u;
+            const uint t1 = (uint(key >> 22) & 0x3fffffu) | 0x80000000u;
+            const uint t2 = (uint(key >> 44) & 0xfffffu) | 0x80000000u;
+            const uint desired = row + 1u;
+            const ulong mask = p.dense_slots - 1ul;
+            ulong s = ma_join_hash64(key) & mask;
+            for (ulong step = 0; step < p.dense_slots; ++step) {
+                device MAUniqueHashSlot64* slot = table + s;
+                const uint winner = ma_join_claim_owner(&slot->val_or_row, desired);
+                if (winner == desired) {
+                    atomic_store_explicit(&slot->tag0, t0, memory_order_relaxed);
+                    atomic_store_explicit(&slot->tag1, t1, memory_order_relaxed);
+                    atomic_store_explicit(&slot->tag2, t2, memory_order_relaxed);
+                    break;
+                }
+                const uint st0 = atomic_load_explicit(&slot->tag0, memory_order_relaxed);
+                const uint st1 = atomic_load_explicit(&slot->tag1, memory_order_relaxed);
+                const uint st2 = atomic_load_explicit(&slot->tag2, memory_order_relaxed);
+                if ((st0 != 0u && st0 != t0) || (st1 != 0u && st1 != t1) || (st2 != 0u && st2 != t2)) {
+                    s = (s + 1ul) & mask;
+                    continue;
+                }
+                if (st0 == t0 && st1 == t1 && st2 == t2) {
+                    flags = MA_GPU_ERROR_REPEAT;
+                    break;
+                }
+                // In-flight race: owner claimed val_or_row but has not published all 3 tags yet.
+                const ulong wkey = ulong(ma_lookup_value(keys, p.build_chunks, ulong(winner - 1u), 8u));
+                if (wkey == key) {
+                    flags = MA_GPU_ERROR_REPEAT;
+                    break;
+                }
+                s = (s + 1ul) & mask;
+            }
+        }
+    }
+    const uint group_flags = simd_or(flags);
+    if (lane == 0u && group_flags) atomic_fetch_or_explicit(state, group_flags, memory_order_relaxed);
+}
+
+// Slot A32 (8 B = uint2) unique 32-bit hash build.
+// MANDATORY GUARD: on build collision, always compare immutable build[owner-1]
+// because key_bits == 0 is ambiguous vs unwritten under memory_order_relaxed;
+// inline key_bits is trusted only post-barrier on probe.
+// Static TG memory: 0 B.
+kernel void ma_lookup_build_hash32(constant MALeftLookupParams& p [[buffer(0)]],
+                                   device const MAChunk* keys [[buffer(1)]],
+                                   device MAUniqueHashSlot32* table [[buffer(2)]],
+                                   device atomic_uint* state [[buffer(3)]],
+                                   uint row [[thread_position_in_grid]],
+                                   ushort lane [[thread_index_in_simdgroup]]) {
+    uint flags = 0u;
+    if (row < p.build_rows) {
+        device const MAChunk& chunk = keys[p.build_chunks == 1u ? 0u : ma_find(keys, p.build_chunks, row)];
+        const ulong local = ulong(row) - chunk.first;
+        if (chunk.validity && !ma_bit(chunk.validity, local)) {
+            if (p.match_nulls && atomic_exchange_explicit(state + 1, row + 1u, memory_order_relaxed))
+                flags = MA_GPU_ERROR_REPEAT;
+        } else {
+            const uint kbits = ((device const uint*)chunk.values)[local];
+            const uint desired = row + 1u;
+            const ulong mask = p.dense_slots - 1ul;
+            ulong s = ulong(ma_join_hash32(kbits)) & mask;
+            for (ulong step = 0; step < p.dense_slots; ++step) {
+                device MAUniqueHashSlot32* slot = table + s;
+                const uint winner = ma_join_claim_owner(&slot->owner_plus_1, desired);
+                if (winner == desired) {
+                    atomic_store_explicit(&slot->key_bits, kbits, memory_order_relaxed);
+                    break;
+                }
+                const uint wrow = winner - 1u;
+                device const MAChunk& wchunk = keys[p.build_chunks == 1u ? 0u : ma_find(keys, p.build_chunks, wrow)];
+                const uint wk = ((device const uint*)wchunk.values)[ulong(wrow) - wchunk.first];
+                if (wk == kbits) {
+                    flags = MA_GPU_ERROR_REPEAT;
+                    break;
+                }
+                s = (s + 1ul) & mask;
+            }
+        }
+    }
+    const uint group_flags = simd_or(flags);
+    if (lane == 0u && group_flags) atomic_fetch_or_explicit(state, group_flags, memory_order_relaxed);
 }
 
 // An in-range int64 key owns one slot. Any second claim is a duplicate,
@@ -62,13 +202,52 @@ static inline long ma_lookup_sorted(constant MALeftLookupParams& p, device const
     return -1;
 }
 
+static inline uint ma_lookup_hash64_entry(constant MALeftLookupParams& p,
+                                          device const uint4* table, ulong key) {
+    const uint t0 = (uint(key) & 0x3fffffu) | 0x80000000u;
+    const uint t1 = (uint(key >> 22) & 0x3fffffu) | 0x80000000u;
+    const uint t2 = (uint(key >> 44) & 0xfffffu) | 0x80000000u;
+    const ulong mask = p.dense_slots - 1ul;
+    ulong s = ma_join_hash64(key) & mask;
+    for (ulong step = 0; step < p.dense_slots; ++step) {
+        const uint4 sl = table[s];
+        if (sl.w == 0u) return 0u;
+        if (sl.x == t0 && sl.y == t1 && sl.z == t2) return sl.w;
+        s = (s + 1ul) & mask;
+    }
+    return 0u;
+}
+
+static inline long ma_lookup_hash32(constant MALeftLookupParams& p,
+                                    device const uint2* table, uint kbits) {
+    const ulong mask = p.dense_slots - 1ul;
+    ulong s = ulong(ma_join_hash32(kbits)) & mask;
+    for (ulong step = 0; step < p.dense_slots; ++step) {
+        const uint2 sl = table[s];
+        if (sl.x == 0u) return -1L;
+        if (sl.y == kbits) return long(sl.x) - 1L;
+        s = (s + 1ul) & mask;
+    }
+    return -1L;
+}
+
 static inline long ma_lookup_match(constant MALeftLookupParams& p, device const MAChunk* probe,
                                    device const MAChunk* build, device const uint* index, uint row) {
-    device const MAChunk& chunk = probe[ma_find(probe, p.probe_chunks, row)];
-    const ulong local = row - chunk.first;
+    device const MAChunk& chunk = probe[p.probe_chunks == 1u ? 0u : ma_find(probe, p.probe_chunks, row)];
+    const ulong local = ulong(row) - chunk.first;
     if (chunk.validity && !ma_bit(chunk.validity, local)) return long(p.null_row_plus_one) - 1;
+    if (p.index_mode == MA_LOOKUP_INDEX_HASH32) {
+        const uint kbits = ((device const uint*)chunk.values)[local];
+        return ma_lookup_hash32(p, (device const uint2*)index, kbits);
+    }
     const long key = ma_lookup_load(chunk.values, local, p.key_width);
-    if (p.sorted) return ma_lookup_sorted(p, build, (device const ulong*)index, key);
+    if (p.index_mode == MA_LOOKUP_INDEX_HASH64) {
+        const uint entry = ma_lookup_hash64_entry(p, (device const uint4*)index, ulong(key));
+        return entry ? long(entry) - 1L : -1L;
+    }
+    if (p.index_mode == MA_LOOKUP_INDEX_SORTED) {
+        return ma_lookup_sorted(p, build, (device const ulong*)index, key);
+    }
     return key >= 0 && ulong(key) < p.dense_slots ? long(index[key]) - 1 : -1;
 }
 
@@ -411,42 +590,6 @@ kernel void ma_inner_gather_payloads_saved(constant MAInnerGatherParams& p [[buf
 
 // ---- General GPU Hash-Bucket CSR Multimap Join ------------------------------
 
-static inline uint ma_join_hash32(uint x) {
-    x ^= x >> 16;
-    x *= 0x85ebca6bu;
-    x ^= x >> 13;
-    x *= 0xc2b2ae35u;
-    x ^= x >> 16;
-    return x;
-}
-
-static inline ulong ma_join_hash64(ulong x) {
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdul;
-    x ^= x >> 33;
-    x *= 0xc4ceb9fe1a85ec53ul;
-    x ^= x >> 33;
-    return x;
-}
-
-static inline ulong ma_join_hash_key(ulong u, uint key_width) {
-    return key_width == 4u ? ulong(ma_join_hash32(uint(u))) : ma_join_hash64(u);
-}
-
-// Monotone 0 -> non-zero owner claim (row + 1). Retrying weak CAS while cur == 0u
-// eliminates spurious failures, and returning `desired` on CAS success ensures
-// a single atomic word owns the slot without multi-word key tearing.
-static inline uint ma_join_claim_owner(device atomic_uint* word, uint desired) {
-    uint cur = atomic_load_explicit(word, memory_order_relaxed);
-    while (cur == 0u) {
-        if (atomic_compare_exchange_weak_explicit(word, &cur, desired,
-                                                  memory_order_relaxed, memory_order_relaxed)) {
-            return desired;
-        }
-    }
-    return cur;
-}
-
 kernel void ma_join_multimap_insert(constant MAMultimapParams& p [[buffer(0)]],
                                     device const MAChunk* build [[buffer(1)]],
                                     device atomic_uint* table [[buffer(2)]],
@@ -524,16 +667,7 @@ kernel void ma_join_multimap_scatter_csr(constant MAMultimapParams& p [[buffer(0
     }
 }
 
-// Restore exact ascending build-row order inside each bucket (2 <= cnt <= 1024).
-kernel void ma_join_multimap_sort_buckets(constant MAMultimapParams& p [[buffer(0)]],
-                                          device const uint* table [[buffer(1)]],
-                                          device const uint* bucket_offsets [[buffer(2)]],
-                                          device uint* sorted_build_rows [[buffer(3)]],
-                                          uint s [[thread_position_in_grid]]) {
-    if (ulong(s) > p.slots) return;
-    const uint cnt = table[ulong(s) * 4ul + 3ul];
-    if (cnt <= 1u) return;
-    device uint* arr = sorted_build_rows + bucket_offsets[s];
+static inline void ma_sort_bucket_u32(device uint* arr, uint cnt) {
     if (cnt <= 16u) {
         for (uint i = 1u; i < cnt; ++i) {
             const uint v = arr[i];
@@ -560,6 +694,38 @@ kernel void ma_join_multimap_sort_buckets(constant MAMultimapParams& p [[buffer(
             arr[j] = v;
         }
     }
+}
+
+// Restore exact ascending build-row order inside each bucket (2 <= cnt <= 1024).
+kernel void ma_join_multimap_sort_buckets(constant MAMultimapParams& p [[buffer(0)]],
+                                          device const uint* table [[buffer(1)]],
+                                          device const uint* bucket_offsets [[buffer(2)]],
+                                          device uint* sorted_build_rows [[buffer(3)]],
+                                          uint s [[thread_position_in_grid]]) {
+    if (ulong(s) > p.slots) return;
+    const uint cnt = table[ulong(s) * 4ul + 3ul];
+    if (cnt <= 1u) return;
+    ma_sort_bucket_u32(sorted_build_rows + bucket_offsets[s], cnt);
+}
+
+kernel void ma_join_mk_widen_counts_128(constant MAMultimapParams& p [[buffer(0)]],
+                                        device const uint* table [[buffer(1)]],
+                                        device uint* counts_u32 [[buffer(2)]],
+                                        uint idx [[thread_position_in_grid]]) {
+    if (ulong(idx) <= p.slots) {
+        counts_u32[idx] = table[ulong(idx) * 8ul + 2ul];
+    }
+}
+
+kernel void ma_join_mk_sort_buckets_128(constant MAMultimapParams& p [[buffer(0)]],
+                                        device const uint* table [[buffer(1)]],
+                                        device const uint* bucket_offsets [[buffer(2)]],
+                                        device uint* sorted_build_rows [[buffer(3)]],
+                                        uint s [[thread_position_in_grid]]) {
+    if (ulong(s) > p.slots) return;
+    const uint cnt = table[ulong(s) * 8ul + 2ul];
+    if (cnt <= 1u) return;
+    ma_sort_bucket_u32(sorted_build_rows + bucket_offsets[s], cnt);
 }
 
 static inline uint ma_multimap_probe_slot(constant MAMultimapParams& p,
@@ -895,19 +1061,568 @@ static inline ulong ma_join_canon_float(device const uchar* values, ulong local,
     return ((b64 & 0x7ffffffffffffffful) == 0ul) ? 0ul : b64;
 }
 
+// ---- Open-Addressed Multi-Key (>64b) GPU Hash Join (Slot C 32B & Slot B 16B)
+
+static inline ulong ma_mk_load_u64(device const uchar* values, ulong local, uint width) {
+    switch (width) {
+    case 1u: return ulong(values[local]);
+    case 2u: return ulong(((device const ushort*)values)[local]);
+    case 4u: return ulong(((device const uint*)values)[local]);
+    default: return ((device const ulong*)values)[local];
+    }
+}
+
+static inline bool ma_mk_load_col64(const MAJoinKeyField f, uint match_nulls, uint row,
+                                    thread ulong& out_val, thread bool& out_null) {
+    if (f.transform == MA_JOIN_KEY_NULL) {
+        if (!match_nulls) return false;
+        out_val = 0ul;
+        out_null = true;
+        return true;
+    }
+    device const MAChunk* chunks = (device const MAChunk*)f.chunks;
+    const MAChunk ch = chunks[f.count == 1u ? 0u : ma_find(chunks, f.count, row)];
+    const ulong local = ulong(row) - ch.first;
+    if (ch.validity && !ma_bit(ch.validity, local)) {
+        if (!match_nulls) return false;
+        out_val = 0ul;
+        out_null = true;
+        return true;
+    }
+    out_null = false;
+    if (f.transform == MA_JOIN_KEY_BOOLEAN) {
+        out_val = ma_bit(ch.values, local) ? 1ul : 0ul;
+        return true;
+    }
+    if (f.transform == MA_JOIN_KEY_FLOAT) {
+        bool is_nan = false;
+        out_val = ma_join_canon_float(ch.values, local, f.width, is_nan);
+        if (is_nan && !match_nulls) return false;
+        return true;
+    }
+    out_val = ma_mk_load_u64(ch.values, local, f.width);
+    return true;
+}
+
+static inline bool ma_mk_extract_128(device const MAJoinKeyField* fields, uint num_keys,
+                                     uint match_nulls, uint row,
+                                     thread ulong& k0, thread ulong& k1, thread uint& null_mask) {
+    k0 = 0ul;
+    k1 = 0ul;
+    null_mask = 0u;
+    if (num_keys == 1u) {
+        const MAJoinKeyField f = fields[0];
+        if (f.transform == MA_JOIN_KEY_NULL) {
+            if (!match_nulls) return false;
+            null_mask = 1u;
+            return true;
+        }
+        device const MAChunk* chunks = (device const MAChunk*)f.chunks;
+        const MAChunk ch = chunks[f.count == 1u ? 0u : ma_find(chunks, f.count, row)];
+        const ulong local = ulong(row) - ch.first;
+        if (ch.validity && !ma_bit(ch.validity, local)) {
+            if (!match_nulls) return false;
+            null_mask = 1u;
+            return true;
+        }
+        if (f.width == 16u) {
+            device const ulong* wp = (device const ulong*)ch.values + local * 2ul;
+            k0 = wp[0];
+            k1 = wp[1];
+            return true;
+        }
+        bool n0 = false;
+        if (!ma_mk_load_col64(f, match_nulls, row, k0, n0)) return false;
+        if (n0) null_mask = 1u;
+        return true;
+    }
+    bool n0 = false, n1 = false;
+    if (!ma_mk_load_col64(fields[0], match_nulls, row, k0, n0)) return false;
+    if (!ma_mk_load_col64(fields[1], match_nulls, row, k1, n1)) return false;
+    null_mask = (n0 ? 1u : 0u) | (n1 ? 2u : 0u);
+    return true;
+}
+
+static inline void ma_mk_hash128(ulong k0, ulong k1, uint null_mask,
+                                 thread ulong& h_slot, thread uint& fp0_tag) {
+    const ulong a = ma_join_hash64(k0 ^ (ulong(null_mask) * 0x9e3779b97f4a7c15ul));
+    const ulong b = ma_join_hash64(k1 ^ 0xbf58476d1ce4e5b9ul);
+    h_slot = ma_join_hash64(a ^ (b * 0x94d049bb133111ebul + 0x517cc1b727220a95ul));
+    const ulong hf = ma_join_hash64(b ^ ((a << 17) | (a >> 47)) ^ (ulong(null_mask) * 0x2545f4914f6cdd1dul));
+    fp0_tag = (uint(hf) & 0x7fffffffu) | 0x80000000u;
+}
+
+// Slot C (32 B = 2x uint4) build for both BUILD_UNIQUE and BUILD_ANY.
+// On collision, rejects via monotone nonzero fp0_tag; when fp0_tag is 0 (in-flight)
+// or matches, verifies against immutable build columns (never trusts inline k0/k1/null_mask during build).
+// Static TG memory: 0 B.
+kernel void ma_join_mk_build_128(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                 device const MAJoinKeyField* build_fields [[buffer(1)]],
+                                 device MAHashSlot128* table [[buffer(2)]],
+                                 device uint* build_slot [[buffer(3)]],
+                                 device atomic_uint* state_or_max [[buffer(4)]],
+                                 uint row [[thread_position_in_grid]],
+                                 ushort lane [[thread_index_in_simdgroup]]) {
+    uint flags = 0u;
+    uint new_cnt = 0u;
+    if (row < p.build_rows) {
+        ulong k0 = 0ul, k1 = 0ul;
+        uint null_mask = 0u;
+        if (ma_mk_extract_128(build_fields, p.num_keys, p.match_nulls, row, k0, k1, null_mask)) {
+            ulong h_slot = 0ul;
+            uint fp0 = 0u;
+            ma_mk_hash128(k0, k1, null_mask, h_slot, fp0);
+            const uint desired = row + 1u;
+            const ulong mask = p.slots - 1ul;
+            ulong s = h_slot & mask;
+            for (ulong step = 0; step < p.slots; ++step) {
+                device MAHashSlot128* slot = table + s;
+                const uint winner = ma_join_claim_owner(&slot->owner_plus_1, desired);
+                if (winner == desired) {
+                    atomic_store_explicit(&slot->fp0_tag, fp0, memory_order_relaxed);
+                    atomic_store_explicit(&slot->null_mask, null_mask, memory_order_relaxed);
+                    atomic_store_explicit(&slot->k0_lo, uint(k0), memory_order_relaxed);
+                    atomic_store_explicit(&slot->k0_hi, uint(k0 >> 32), memory_order_relaxed);
+                    atomic_store_explicit(&slot->k1_lo, uint(k1), memory_order_relaxed);
+                    atomic_store_explicit(&slot->k1_hi, uint(k1 >> 32), memory_order_relaxed);
+                    if (!p.unique_build) {
+                        new_cnt = atomic_fetch_add_explicit(&slot->count, 1u, memory_order_relaxed) + 1u;
+                        if (p.write_slots) build_slot[row] = uint(s);
+                    }
+                    break;
+                }
+                const uint sfp = atomic_load_explicit(&slot->fp0_tag, memory_order_relaxed);
+                if (sfp != 0u && sfp != fp0) {
+                    s = (s + 1ul) & mask;
+                    continue;
+                }
+                ulong wk0 = 0ul, wk1 = 0ul;
+                uint wmask = 0u;
+                ma_mk_extract_128(build_fields, p.num_keys, p.match_nulls, winner - 1u, wk0, wk1, wmask);
+                if (wmask == null_mask && wk0 == k0 && wk1 == k1) {
+                    if (p.unique_build) {
+                        flags = MA_GPU_ERROR_REPEAT;
+                    } else {
+                        new_cnt = atomic_fetch_add_explicit(&slot->count, 1u, memory_order_relaxed) + 1u;
+                        if (p.write_slots) build_slot[row] = uint(s);
+                    }
+                    break;
+                }
+                s = (s + 1ul) & mask;
+            }
+        } else if (!p.unique_build && p.write_slots) {
+            build_slot[row] = uint(p.slots + 1ul);
+        }
+    }
+    if (p.unique_build) {
+        const uint gf = simd_or(flags);
+        if (lane == 0u && gf) atomic_fetch_or_explicit(state_or_max, gf, memory_order_relaxed);
+    } else {
+        const uint sm = simd_max(new_cnt);
+        if (lane == 0u && sm > atomic_load_explicit(state_or_max, memory_order_relaxed)) {
+            atomic_fetch_max_explicit(state_or_max, sm, memory_order_relaxed);
+        }
+    }
+}
+
+static inline uint ma_mk_probe_slot_128(constant MAMultiKeyHashParams& p,
+                                        device const MAJoinKeyField* probe_fields,
+                                        device const uint4* table4, uint row,
+                                        thread ulong& found_slot, thread uint& found_owner) {
+    ulong k0 = 0ul, k1 = 0ul;
+    uint null_mask = 0u;
+    if (!ma_mk_extract_128(probe_fields, p.num_keys, p.match_nulls, row, k0, k1, null_mask)) return 0u;
+    ulong h_slot = 0ul;
+    uint fp0 = 0u;
+    ma_mk_hash128(k0, k1, null_mask, h_slot, fp0);
+    const uint k0_lo = uint(k0), k0_hi = uint(k0 >> 32);
+    const uint k1_lo = uint(k1), k1_hi = uint(k1 >> 32);
+    const ulong mask = p.slots - 1ul;
+    ulong s = h_slot & mask;
+    for (ulong step = 0; step < p.slots; ++step) {
+        const uint4 w0 = table4[s * 2ul];
+        if (w0.x == 0u) return 0u;
+        if (w0.y == fp0 && w0.w == null_mask) {
+            const uint4 w1 = table4[s * 2ul + 1ul];
+            if (w1.x == k0_lo && w1.y == k0_hi && w1.z == k1_lo && w1.w == k1_hi) {
+                found_slot = s;
+                found_owner = w0.x;
+                return p.unique_build ? 1u : w0.z;
+            }
+        }
+        s = (s + 1ul) & mask;
+    }
+    return 0u;
+}
+
+kernel void ma_join_mk_probe_unique_128(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                        device const MAJoinKeyField* probe_fields [[buffer(1)]],
+                                        device const uint4* table4 [[buffer(2)]],
+                                        device long* positions [[buffer(3)]],
+                                        device atomic_uint* nulls [[buffer(4)]],
+                                        uint row [[thread_position_in_grid]],
+                                        uint tid [[thread_index_in_threadgroup]],
+                                        ushort lane [[thread_index_in_simdgroup]],
+                                        ushort group [[simdgroup_index_in_threadgroup]]) {
+    uint missing = 0u;
+    if (row < p.probe_rows) {
+        ulong found_slot = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_mk_probe_slot_128(p, probe_fields, table4, row, found_slot, found_owner);
+        const long pos = m ? long(found_owner) - 1L : -1L;
+        positions[row] = pos;
+        missing = (m == 0u) ? 1u : 0u;
+    }
+    threadgroup uint partials[MA_GPU_SIMD_GROUPS];
+    ma_add_count(missing, partials, nulls, tid, lane, group);
+}
+
+kernel void ma_join_mk_probe_count_128(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                       device const MAJoinKeyField* probe_fields [[buffer(1)]],
+                                       device const uint4* table4 [[buffer(2)]],
+                                       device uint* match_slot [[buffer(3)]],
+                                       device uint* emit_counts [[buffer(4)]],
+                                       device atomic_uint* unmatched_count [[buffer(5)]],
+                                       uint row [[thread_position_in_grid]],
+                                       uint tid [[thread_index_in_threadgroup]],
+                                       ushort lane [[thread_index_in_simdgroup]],
+                                       ushort group [[simdgroup_index_in_threadgroup]]) {
+    uint unmatched = 0u;
+    if (row < p.probe_rows) {
+        ulong found_slot = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_mk_probe_slot_128(p, probe_fields, table4, row, found_slot, found_owner);
+        uint emit = 0u;
+        if (p.kind == MA_JOIN_KIND_INNER) {
+            emit = m;
+        } else {
+            emit = m ? m : 1u;
+            unmatched = (m == 0u) ? 1u : 0u;
+        }
+        emit_counts[row] = emit;
+        if (!m) {
+            match_slot[row] = 0xffffffffu;
+        } else if (m == 1u && p.slots < 0x80000000ul && found_owner != 0u) {
+            match_slot[row] = 0x80000000u | (found_owner - 1u);
+        } else {
+            match_slot[row] = uint(found_slot);
+        }
+    }
+    threadgroup uint partials[MA_GPU_SIMD_GROUPS];
+    if (p.kind == MA_JOIN_KIND_LEFT) {
+        ma_add_count(unmatched, partials, unmatched_count, tid, lane, group);
+    }
+}
+
+kernel void ma_join_mk_probe_semi_128(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                      device const MAJoinKeyField* probe_fields [[buffer(1)]],
+                                      device const uint4* table4 [[buffer(2)]],
+                                      device uint* words [[buffer(3)]],
+                                      device uint* counts [[buffer(4)]],
+                                      uint row [[thread_position_in_grid]],
+                                      ushort lane [[thread_index_in_simdgroup]]) {
+    bool emit = false;
+    if (row < p.probe_rows) {
+        ulong found_slot = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_mk_probe_slot_128(p, probe_fields, table4, row, found_slot, found_owner);
+        emit = (p.kind == MA_JOIN_KIND_SEMI) ? (m != 0u) : (m == 0u);
+    }
+    const uint bits = uint(ulong(simd_ballot(emit)));
+    if (lane == 0u && row < p.probe_rows) {
+        words[row / 32u] = bits;
+        counts[row / 32u] = popcount(bits);
+    }
+}
+
+// Slot B (16 B = uint4) general K-key hashing & exact comparison against immutable rows.
+static inline bool ma_mk_hash_row(device const MAJoinKeyField* fields, uint num_keys,
+                                  uint match_nulls, uint row,
+                                  thread ulong& h_slot, thread uint& fp0_tag, thread uint& fp1_tag) {
+    ulong hs = 0x243f6a8885a308d3ul ^ (ulong(num_keys) * 0x9e3779b97f4a7c15ul);
+    ulong hf = 0x13198a2e03707344ul ^ (ulong(num_keys) * 0xbf58476d1ce4e5b9ul);
+    for (uint k = 0u; k < num_keys; ++k) {
+        const MAJoinKeyField f = fields[k];
+        const ulong ktag = ulong(k + 1u) * 0x9e3779b97f4a7c15ul;
+        if (f.transform == MA_JOIN_KEY_NULL) {
+            if (!match_nulls) return false;
+            hs = ma_join_hash64(hs ^ (ktag ^ 0xd1b54a32d192ed03ul));
+            hf = ma_join_hash64(hf ^ (ktag ^ 0x94d049bb133111ebul));
+            continue;
+        }
+        device const MAChunk* chunks = (device const MAChunk*)f.chunks;
+        const MAChunk ch = chunks[f.count == 1u ? 0u : ma_find(chunks, f.count, row)];
+        const ulong local = ulong(row) - ch.first;
+        if (ch.validity && !ma_bit(ch.validity, local)) {
+            if (!match_nulls) return false;
+            hs = ma_join_hash64(hs ^ (ktag ^ 0xd1b54a32d192ed03ul));
+            hf = ma_join_hash64(hf ^ (ktag ^ 0x94d049bb133111ebul));
+            continue;
+        }
+        const ulong m = ktag ^ 0x517cc1b727220a95ul;
+        if (f.transform == MA_JOIN_KEY_BOOLEAN) {
+            const ulong v = ma_bit(ch.values, local) ? 1ul : 0ul;
+            hs = ma_join_hash64(hs ^ m ^ v);
+            hf = ma_join_hash64(((hf << 13) | (hf >> 51)) ^ m ^ (v * 0xff51afd7ed558ccdul));
+        } else if (f.transform == MA_JOIN_KEY_FLOAT) {
+            bool is_nan = false;
+            const ulong v = ma_join_canon_float(ch.values, local, f.width, is_nan);
+            if (is_nan && !match_nulls) return false;
+            hs = ma_join_hash64(hs ^ m ^ v);
+            hf = ma_join_hash64(((hf << 13) | (hf >> 51)) ^ m ^ ma_join_hash64(v));
+        } else if (f.width <= 8u) {
+            const ulong v = ma_mk_load_u64(ch.values, local, f.width);
+            hs = ma_join_hash64(hs ^ m ^ v);
+            hf = ma_join_hash64(((hf << 13) | (hf >> 51)) ^ m ^ ma_join_hash64(v));
+        } else if (f.width == 16u || f.width == 32u) {
+            const uint nwords = f.width / 8u;
+            device const ulong* wp = (device const ulong*)ch.values + local * ulong(nwords);
+            for (uint wi = 0u; wi < nwords; ++wi) {
+                const ulong v = wp[wi];
+                hs = ma_join_hash64(hs ^ (m + ulong(wi) * 0x94d049bb133111ebul) ^ v);
+                hf = ma_join_hash64(((hf << 13) | (hf >> 51)) ^ m ^ ma_join_hash64(v + ulong(wi)));
+            }
+        } else {
+            device const uchar* bp = ch.values + local * ulong(f.width);
+            for (uint bi = 0u; bi < f.width; ++bi) {
+                hs = ma_join_hash64(hs ^ (m + ulong(bi)) ^ ulong(bp[bi]));
+                hf = ma_join_hash64(((hf << 7) | (hf >> 57)) ^ ulong(bp[bi]));
+            }
+        }
+    }
+    h_slot = hs;
+    fp0_tag = (uint(hf) & 0x7fffffffu) | 0x80000000u;
+    fp1_tag = (uint(hf >> 31) & 0x7fffffffu) | 0x80000000u;
+    return true;
+}
+
+static inline bool ma_mk_equal_rows(device const MAJoinKeyField* fields_a, uint row_a,
+                                    device const MAJoinKeyField* fields_b, uint row_b,
+                                    uint num_keys) {
+    for (uint k = 0u; k < num_keys; ++k) {
+        const MAJoinKeyField fa = fields_a[k];
+        if (fa.transform == MA_JOIN_KEY_NULL) continue;
+        const MAJoinKeyField fb = fields_b[k];
+        device const MAChunk* csa = (device const MAChunk*)fa.chunks;
+        device const MAChunk* csb = (device const MAChunk*)fb.chunks;
+        const MAChunk ca = csa[fa.count == 1u ? 0u : ma_find(csa, fa.count, row_a)];
+        const MAChunk cb = csb[fb.count == 1u ? 0u : ma_find(csb, fb.count, row_b)];
+        const ulong la = ulong(row_a) - ca.first;
+        const ulong lb = ulong(row_b) - cb.first;
+        const bool va = !ca.validity || ma_bit(ca.validity, la);
+        const bool vb = !cb.validity || ma_bit(cb.validity, lb);
+        if (va != vb) return false;
+        if (!va) continue;
+        if (fa.transform == MA_JOIN_KEY_BOOLEAN) {
+            if (ma_bit(ca.values, la) != ma_bit(cb.values, lb)) return false;
+        } else if (fa.transform == MA_JOIN_KEY_FLOAT) {
+            bool nan_a = false, nan_b = false;
+            if (ma_join_canon_float(ca.values, la, fa.width, nan_a) !=
+                ma_join_canon_float(cb.values, lb, fb.width, nan_b)) return false;
+        } else if (fa.width <= 8u) {
+            if (ma_mk_load_u64(ca.values, la, fa.width) != ma_mk_load_u64(cb.values, lb, fb.width)) return false;
+        } else if (fa.width == 16u) {
+            device const ulong* wa = (device const ulong*)ca.values + la * 2ul;
+            device const ulong* wb = (device const ulong*)cb.values + lb * 2ul;
+            if (wa[0] != wb[0] || wa[1] != wb[1]) return false;
+        } else if (fa.width == 32u) {
+            device const ulong* wa = (device const ulong*)ca.values + la * 4ul;
+            device const ulong* wb = (device const ulong*)cb.values + lb * 4ul;
+            if (wa[0] != wb[0] || wa[1] != wb[1] || wa[2] != wb[2] || wa[3] != wb[3]) return false;
+        } else {
+            device const uchar* ba = ca.values + la * ulong(fa.width);
+            device const uchar* bb = cb.values + lb * ulong(fb.width);
+            for (uint bi = 0u; bi < fa.width; ++bi) {
+                if (ba[bi] != bb[bi]) return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Slot B (16 B = uint4) general K-key build for both BUILD_UNIQUE and BUILD_ANY.
+// Static TG memory: 0 B.
+kernel void ma_join_mk_build_general(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                     device const MAJoinKeyField* build_fields [[buffer(1)]],
+                                     device MAMultiKeyHashSlot* table [[buffer(2)]],
+                                     device uint* build_slot [[buffer(3)]],
+                                     device atomic_uint* state_or_max [[buffer(4)]],
+                                     uint row [[thread_position_in_grid]],
+                                     ushort lane [[thread_index_in_simdgroup]]) {
+    uint flags = 0u;
+    uint new_cnt = 0u;
+    if (row < p.build_rows) {
+        ulong h_slot = 0ul;
+        uint fp0 = 0u, fp1 = 0u;
+        if (ma_mk_hash_row(build_fields, p.num_keys, p.match_nulls, row, h_slot, fp0, fp1)) {
+            const uint desired = row + 1u;
+            const ulong mask = p.slots - 1ul;
+            ulong s = h_slot & mask;
+            for (ulong step = 0; step < p.slots; ++step) {
+                device MAMultiKeyHashSlot* slot = table + s;
+                const uint winner = ma_join_claim_owner(&slot->owner_plus_1, desired);
+                if (winner == desired) {
+                    atomic_store_explicit(&slot->fp0_tag, fp0, memory_order_relaxed);
+                    atomic_store_explicit(&slot->fp1_tag, fp1, memory_order_relaxed);
+                    if (!p.unique_build) {
+                        new_cnt = atomic_fetch_add_explicit(&slot->count, 1u, memory_order_relaxed) + 1u;
+                        if (p.write_slots) build_slot[row] = uint(s);
+                    }
+                    break;
+                }
+                const uint sf0 = atomic_load_explicit(&slot->fp0_tag, memory_order_relaxed);
+                const uint sf1 = atomic_load_explicit(&slot->fp1_tag, memory_order_relaxed);
+                if ((sf0 != 0u && sf0 != fp0) || (sf1 != 0u && sf1 != fp1)) {
+                    s = (s + 1ul) & mask;
+                    continue;
+                }
+                if (ma_mk_equal_rows(build_fields, row, build_fields, winner - 1u, p.num_keys)) {
+                    if (p.unique_build) {
+                        flags = MA_GPU_ERROR_REPEAT;
+                    } else {
+                        new_cnt = atomic_fetch_add_explicit(&slot->count, 1u, memory_order_relaxed) + 1u;
+                        if (p.write_slots) build_slot[row] = uint(s);
+                    }
+                    break;
+                }
+                s = (s + 1ul) & mask;
+            }
+        } else if (!p.unique_build && p.write_slots) {
+            build_slot[row] = uint(p.slots + 1ul);
+        }
+    }
+    if (p.unique_build) {
+        const uint gf = simd_or(flags);
+        if (lane == 0u && gf) atomic_fetch_or_explicit(state_or_max, gf, memory_order_relaxed);
+    } else {
+        const uint sm = simd_max(new_cnt);
+        if (lane == 0u && sm > atomic_load_explicit(state_or_max, memory_order_relaxed)) {
+            atomic_fetch_max_explicit(state_or_max, sm, memory_order_relaxed);
+        }
+    }
+}
+
+static inline uint ma_mk_probe_slot_general(constant MAMultiKeyHashParams& p,
+                                            device const MAJoinKeyField* probe_fields,
+                                            device const MAJoinKeyField* build_fields,
+                                            device const uint4* table4, uint row,
+                                            thread ulong& found_slot, thread uint& found_owner) {
+    ulong h_slot = 0ul;
+    uint fp0 = 0u, fp1 = 0u;
+    if (!ma_mk_hash_row(probe_fields, p.num_keys, p.match_nulls, row, h_slot, fp0, fp1)) return 0u;
+    const ulong mask = p.slots - 1ul;
+    ulong s = h_slot & mask;
+    for (ulong step = 0; step < p.slots; ++step) {
+        const uint4 sl = table4[s];
+        if (sl.x == 0u) return 0u;
+        if (sl.y == fp0 && sl.z == fp1 &&
+            ma_mk_equal_rows(probe_fields, row, build_fields, sl.x - 1u, p.num_keys)) {
+            found_slot = s;
+            found_owner = sl.x;
+            return p.unique_build ? 1u : sl.w;
+        }
+        s = (s + 1ul) & mask;
+    }
+    return 0u;
+}
+
+kernel void ma_join_mk_probe_unique_general(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                            device const MAJoinKeyField* probe_fields [[buffer(1)]],
+                                            device const MAJoinKeyField* build_fields [[buffer(2)]],
+                                            device const uint4* table4 [[buffer(3)]],
+                                            device long* positions [[buffer(4)]],
+                                            device atomic_uint* nulls [[buffer(5)]],
+                                            uint row [[thread_position_in_grid]],
+                                            uint tid [[thread_index_in_threadgroup]],
+                                            ushort lane [[thread_index_in_simdgroup]],
+                                            ushort group [[simdgroup_index_in_threadgroup]]) {
+    uint missing = 0u;
+    if (row < p.probe_rows) {
+        ulong found_slot = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_mk_probe_slot_general(p, probe_fields, build_fields, table4, row, found_slot, found_owner);
+        positions[row] = m ? long(found_owner) - 1L : -1L;
+        missing = (m == 0u) ? 1u : 0u;
+    }
+    threadgroup uint partials[MA_GPU_SIMD_GROUPS];
+    ma_add_count(missing, partials, nulls, tid, lane, group);
+}
+
+kernel void ma_join_mk_probe_count_general(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                           device const MAJoinKeyField* probe_fields [[buffer(1)]],
+                                           device const MAJoinKeyField* build_fields [[buffer(2)]],
+                                           device const uint4* table4 [[buffer(3)]],
+                                           device uint* match_slot [[buffer(4)]],
+                                           device uint* emit_counts [[buffer(5)]],
+                                           device atomic_uint* unmatched_count [[buffer(6)]],
+                                           uint row [[thread_position_in_grid]],
+                                           uint tid [[thread_index_in_threadgroup]],
+                                           ushort lane [[thread_index_in_simdgroup]],
+                                           ushort group [[simdgroup_index_in_threadgroup]]) {
+    uint unmatched = 0u;
+    if (row < p.probe_rows) {
+        ulong found_slot = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_mk_probe_slot_general(p, probe_fields, build_fields, table4, row, found_slot, found_owner);
+        uint emit = 0u;
+        if (p.kind == MA_JOIN_KIND_INNER) {
+            emit = m;
+        } else {
+            emit = m ? m : 1u;
+            unmatched = (m == 0u) ? 1u : 0u;
+        }
+        emit_counts[row] = emit;
+        if (!m) {
+            match_slot[row] = 0xffffffffu;
+        } else if (m == 1u && p.slots < 0x80000000ul && found_owner != 0u) {
+            match_slot[row] = 0x80000000u | (found_owner - 1u);
+        } else {
+            match_slot[row] = uint(found_slot);
+        }
+    }
+    threadgroup uint partials[MA_GPU_SIMD_GROUPS];
+    if (p.kind == MA_JOIN_KIND_LEFT) {
+        ma_add_count(unmatched, partials, unmatched_count, tid, lane, group);
+    }
+}
+
+kernel void ma_join_mk_probe_semi_general(constant MAMultiKeyHashParams& p [[buffer(0)]],
+                                          device const MAJoinKeyField* probe_fields [[buffer(1)]],
+                                          device const MAJoinKeyField* build_fields [[buffer(2)]],
+                                          device const uint4* table4 [[buffer(3)]],
+                                          device uint* words [[buffer(4)]],
+                                          device uint* counts [[buffer(5)]],
+                                          uint row [[thread_position_in_grid]],
+                                          ushort lane [[thread_index_in_simdgroup]]) {
+    bool emit = false;
+    if (row < p.probe_rows) {
+        ulong found_slot = 0ul;
+        uint found_owner = 0u;
+        const uint m = ma_mk_probe_slot_general(p, probe_fields, build_fields, table4, row, found_slot, found_owner);
+        emit = (p.kind == MA_JOIN_KIND_SEMI) ? (m != 0u) : (m == 0u);
+    }
+    const uint bits = uint(ulong(simd_ballot(emit)));
+    if (lane == 0u && row < p.probe_rows) {
+        words[row / 32u] = bits;
+        counts[row / 32u] = popcount(bits);
+    }
+}
+
 // Adjacent change detection using simd_shuffle_up (-48.4% random key reads).
+// Upgraded to uint32 perm & starts (matches sort_indices_u32 + encode_scan_u32).
 // All 32 SIMD lanes stay alive across every shuffle and simd_all check.
 kernel void ma_join_mark_changes(constant MAJoinEquivParams& p [[buffer(0)]],
                                  device const MAJoinKeyField* fields [[buffer(1)]],
-                                 device const ulong* perm [[buffer(2)]],
-                                 device ulong* starts [[buffer(3)]],
+                                 device const uint* perm [[buffer(2)]],
+                                 device uint* starts [[buffer(3)]],
                                  device uchar* missing [[buffer(4)]],
                                  uint idx [[thread_position_in_grid]],
                                  ushort lane [[thread_index_in_simdgroup]]) {
     const bool active = idx < p.total_rows;
-    const ulong r = active ? perm[idx] : 0ul;
-    const ulong shuffled_r = ma_shuffle_up(r, 1);
-    const ulong r_prev = (active && idx > 0u) ? (lane == 0u ? perm[idx - 1u] : shuffled_r) : 0ul;
+    const uint r_u32 = active ? perm[idx] : 0u;
+    const uint shuffled_r = simd_shuffle_up(r_u32, 1);
+    const ulong r = ulong(r_u32);
+    const ulong r_prev = (active && idx > 0u) ? ulong(lane == 0u ? perm[idx - 1u] : shuffled_r) : 0ul;
     bool is_missing = false;
     bool changed = (idx == 0u);
     for (uint k = 0; k < p.num_keys; ++k) {
@@ -1026,14 +1741,14 @@ kernel void ma_join_mark_changes(constant MAJoinEquivParams& p [[buffer(0)]],
         }
     }
     if (active) {
-        starts[idx] = changed ? 1ul : 0ul;
+        starts[idx] = changed ? 1u : 0u;
         missing[idx] = is_missing ? uchar(1) : uchar(0);
     }
 }
 
 kernel void ma_join_scatter_codes(constant MAJoinEquivParams& p [[buffer(0)]],
-                                  device const ulong* perm [[buffer(1)]],
-                                  device const ulong* prefix [[buffer(2)]],
+                                  device const uint* perm [[buffer(1)]],
+                                  device const uint* prefix [[buffer(2)]],
                                   device const uchar* missing [[buffer(3)]],
                                   device long* left_codes [[buffer(4)]],
                                   device long* right_codes [[buffer(5)]],
@@ -1044,9 +1759,9 @@ kernel void ma_join_scatter_codes(constant MAJoinEquivParams& p [[buffer(0)]],
                                   ushort group [[simdgroup_index_in_threadgroup]]) {
     uint l_miss = 0u, r_miss = 0u;
     if (idx < p.total_rows) {
-        const ulong r = perm[idx];
+        const ulong r = ulong(perm[idx]);
         const bool miss = (missing[idx] != 0);
-        const long code = miss ? -1L : long(prefix[idx + 1] - 1ul);
+        const long code = miss ? -1L : long(prefix[ulong(idx) + 1ul] - 1u);
         if (r < p.left_rows) {
             left_codes[r] = code;
             l_miss = miss ? 1u : 0u;
@@ -1191,10 +1906,53 @@ kernel void ma_star_build_dense(constant MAFusedStarParams& p [[buffer(0)]],
     }
 }
 
+// Post-insert Slot A tagging + dim-side HLL sketch for sparse fused_star
+// (requires ma_lookup_build_hash64 to have run earlier in the same serial Batch).
+// Keeps 1-hop bit-31 inline regions [0, 2^30) and row + 1 fallback (bit 31 = 0).
+// Static TG memory: 0 B.
+kernel void ma_star_build_hash(constant MAFusedStarParams& p [[buffer(0)]],
+                               device const MAChunk* regions [[buffer(1)]],
+                               device MAUniqueHashSlot64* table [[buffer(2)]],
+                               device atomic_uint* state [[buffer(3)]],
+                               uint s [[thread_position_in_grid]],
+                               ushort lane [[thread_index_in_simdgroup]]) {
+    if (atomic_load_explicit(state, memory_order_relaxed) & MA_GPU_ERROR_REPEAT) return;
+    uint flags = 0u;
+    if (ulong(s) < p.lookup.dense_slots) {
+        const uint w = atomic_load_explicit(&table[s].val_or_row, memory_order_relaxed);
+        if (w != 0u) {
+            const uint row = w - 1u;
+            ulong reg = 0ul;
+            uint entry = MA_STAR_TAG_INLINE; // matched row with null region
+            if (ma_read_i64_bits(regions, p.region_chunks, row, reg)) {
+                if (reg < 0x40000000ul) {
+                    entry = MA_STAR_TAG_INLINE | MA_STAR_TAG_VALID | uint(reg);
+                } else {
+                    entry = w; // row + 1u, bit 31 = 0 since build_rows <= 2^30 < 2^31
+                }
+                if (reg >= MA_STAR_DENSE_SLOTS) {
+                    flags |= MA_STAR_DIM_HAS_OUTSIDE;
+                    ma_star_sketch(state + 2, reg);
+                } else {
+                    flags |= MA_STAR_DIM_HAS_DENSE;
+                }
+            }
+            if (entry != w) {
+                atomic_store_explicit(&table[s].val_or_row, entry, memory_order_relaxed);
+            }
+        }
+    }
+    const uint group_flags = simd_or(flags);
+    if (lane == 0u && group_flags) {
+        if ((atomic_load_explicit(state, memory_order_relaxed) & group_flags) != group_flags)
+            atomic_fetch_or_explicit(state, group_flags, memory_order_relaxed);
+    }
+}
+
 // Null amounts fail the predicate. Surviving rows each contribute one row,
 // one valid amount, and its signed value (modulo 2^64) to the joined region.
-// When !p.lookup.sorted && p.lookup.payload_chunks != 0, `index` holds per-entry
-// bit-31 tagged entries for 1-hop inline regions in [0, 2^30).
+// When index_mode != SORTED && payload_chunks != 0, `index` holds per-entry
+// bit-31 tagged entries for 1-hop inline regions in [0, 2^30) (dense or Slot A).
 static inline bool ma_star_select(constant MAFusedStarParams& p, device const MAChunk* fact_keys,
                            device const MAChunk* amounts, device const MAChunk* dim_keys,
                            device const MAChunk* regions, device const uint* index, uint row,
@@ -1202,12 +1960,16 @@ static inline bool ma_star_select(constant MAFusedStarParams& p, device const MA
     if (!ma_read_i64_bits(amounts, p.amount_chunks, row, amount) ||
         as_type<long>(amount) <= as_type<long>(p.threshold_bits)) return false;
     region_owner = 0u;
-    if (!p.lookup.sorted && p.lookup.payload_chunks != 0u) {
+    if (p.lookup.index_mode != MA_LOOKUP_INDEX_SORTED && p.lookup.payload_chunks != 0u) {
         ulong key_bits = 0ul;
         if (!ma_read_i64_bits(fact_keys, p.lookup.probe_chunks, row, key_bits)) return true;
-        const long key = as_type<long>(key_bits);
-        if (key < 0 || ulong(key) >= p.lookup.dense_slots) return true;
-        const uint entry = index[key];
+        uint entry = 0u;
+        if (p.lookup.index_mode == MA_LOOKUP_INDEX_HASH64) {
+            entry = ma_lookup_hash64_entry(p.lookup, (device const uint4*)index, key_bits);
+        } else {
+            const long key = as_type<long>(key_bits);
+            if (key >= 0 && ulong(key) < p.lookup.dense_slots) entry = index[key];
+        }
         if (entry == 0u) return true;
         if (entry & MA_STAR_TAG_INLINE) {
             if (entry & MA_STAR_TAG_VALID) {
@@ -1297,7 +2059,7 @@ kernel void ma_star_i64_sparse(constant MAFusedStarParams& p [[buffer(0)]],
     if (!ma_star_select(p, fact_keys, amounts, dim_keys, regions, index, row, amount, region, witness)) return;
     uint slot = p.slots; // extra null slot shared by unmatched rows and null regions
     if (witness) {
-        const bool tagged = (!p.lookup.sorted && p.lookup.payload_chunks != 0u);
+        const bool tagged = (p.lookup.index_mode != MA_LOOKUP_INDEX_SORTED && p.lookup.payload_chunks != 0u);
         slot = uint(ma_join_hash64(region)) & (p.slots - 1);
         for (uint examined = 0; ; ++examined, slot = (slot + 1) & (p.slots - 1)) {
             if (examined == p.probe_limit) {
