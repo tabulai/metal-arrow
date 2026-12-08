@@ -240,7 +240,7 @@ SortedFactorizeKeys prepare_and_sort_factorize_keys(ma_context* context,
         }
     }
 
-    out.sorted_rows = sort_indices(context, id_keys, count, MA_NULLS_AT_END);
+    out.sorted_rows = sort_indices_u32(context, id_keys, count, MA_NULLS_AT_END);
 
     out.key_descs_buf = allocate_scratch(
         context, multiply(std::max<size_t>(host_descs.size(), 1), sizeof(MAFactorizeKeyDesc), "factorize scratch overflow"),
@@ -616,13 +616,15 @@ FactorizeCsrBuffers factorize_to_csr(ma_context* context, const std::vector<cons
         const MAFactorizeParams cp{static_cast<uint32_t>(count), 0, 0, 0, 0, 0, 0, static_cast<uint32_t>(G)};
         Batch batch(context);
         if (missing == 0) {
-            // Zero-copy: sorted_rows IS already seg_positions!
+            // sorted_rows is u32 (-400 MB @ 100M during sort & ballot scan); widen to u64
+            // seg_positions here so FactorizeCsr's u64 contract stays unchanged.
+            seg_positions = scratch(context, multiply(count, sizeof(uint64_t), "CSR positions size overflow"),
+                                    Fill::device_unfilled);
             batch.dispatch("ma_factorize_collect_csr_direct", cp,
                            {bind_new(prep.sorted_rows, context), bind_new(run_words, context),
                             bind_new(run_word_offsets, context), bind_new(first_reps, context),
-                            bind_new(seg_offsets, context)},
+                            bind_new(seg_offsets, context), bind_new(seg_positions, context)},
                            groups(count, MA_GPU_THREADS));
-            seg_positions = std::move(prep.sorted_rows);
         } else {
             seg_positions = scratch(context, multiply(active_rows, sizeof(uint64_t), "CSR positions size overflow"),
                                     Fill::device_unfilled);

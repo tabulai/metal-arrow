@@ -139,6 +139,15 @@ if(MA_ENABLE_METAL)
       file(REMOVE "${_ma_archive_header_tmp}")
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json")
+      # S5b-strip: feed metal-tt a stripped hot-only metallib linked solely from
+      # relational_join.air so the 14 fat GPU slices don't each embed the full 404-kernel MTLB.
+      set(_ma_archive_metallib ${CMAKE_CURRENT_BINARY_DIR}/kernels/metal_arrow_archive.metallib)
+      set(_ma_archive_air ${CMAKE_CURRENT_BINARY_DIR}/kernels/relational_join.air)
+      add_custom_command(OUTPUT ${_ma_archive_metallib}
+        COMMAND ${XCRUN} -sdk macosx metallib ${_ma_archive_air} -o ${_ma_archive_metallib}
+        DEPENDS ${_ma_archive_air}
+        COMMENT "Linking stripped metal_arrow_archive.metallib"
+        VERBATIM)
       add_custom_command(OUTPUT ${_ma_archive_stamp}
         BYPRODUCTS ${MA_PIPELINE_ARCHIVE}
         COMMAND ${CMAKE_COMMAND} -DXCRUN=${XCRUN} -DTARGET_VERSION=${_ma_archive_target}
@@ -146,7 +155,7 @@ if(MA_ENABLE_METAL)
                 -DDESCRIPTORS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json
                 -DARCHIVE=${MA_PIPELINE_ARCHIVE} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PipelineArchive.cmake
         COMMAND ${CMAKE_COMMAND} -E touch ${_ma_archive_stamp}
-        DEPENDS ${MA_METALLIB} cmake/RelationalPipelines.mtlp-json cmake/PipelineArchive.cmake
+        DEPENDS ${_ma_archive_metallib} cmake/RelationalPipelines.mtlp-json cmake/PipelineArchive.cmake
         COMMENT "Precompiling relational Metal pipelines"
         VERBATIM)
       add_custom_target(ma_pipeline_archive DEPENDS ${_ma_archive_stamp})

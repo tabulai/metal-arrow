@@ -1613,6 +1613,178 @@ def _group_sum_categories(table, by, value, overflow, execution, output, direct)
     return result.to_pandas() if output == "pandas" else result
 
 
+_HOST_CODE_PA_TO_NP = {
+    pa.int8(): (np.dtype("int8"), 1),
+    pa.int16(): (np.dtype("int16"), 2),
+    pa.int32(): (np.dtype("int32"), 4),
+}
+
+
+def _try_host_single_code_group_sum(table, by_name, value_name, execution, output):
+    """S1d: ADR-0022 parallel host single-code group_sum for non-resident mutable foreign arrays.
+
+    Activates strictly under `execution="auto"` (including default `None` when resolved to AUTO).
+    Resident Metal tables and explicit `execution="gpu"` / `"cpu"` keep the native snapshot route.
+    """
+    if isinstance(table, _resident_table_cls()):
+        return None
+    context = get_context()
+    if execution_route(context, execution) != f.AUTO:
+        return None
+    if context._native is None or not hasattr(context._native.raw, "host_group_sum_codes_i32"):
+        return None
+
+    pd = sys.modules.get("pandas")
+    if (pd is not None and type(table) is pd.DataFrame and table.columns.nlevels == 1 and
+            table.columns.is_unique and by_name in table.columns and value_name in table.columns):
+        if table[value_name].dtype != np.dtype("int32"):
+            return None
+        key = table[by_name].array
+        if not isinstance(key, pd.Categorical):
+            return None
+        if key.categories.dtype != np.dtype("O") and not isinstance(key.categories.dtype, pd.StringDtype):
+            return None
+        n_rows = len(table)
+        if n_rows >= 1 << 32:
+            raise NativeError(f.ENOTSUP, "categorical group sum supports fewer than 2**32 rows")
+        raw = key.codes
+        vals = table[value_name].to_numpy(copy=False)
+        if raw.dtype not in (np.dtype("int8"), np.dtype("int16"), np.dtype("int32")):
+            return None
+        if not (raw.flags.c_contiguous and vals.flags.c_contiguous):
+            return None
+        card = len(key.categories)
+        if card > 65536 or (card > 4096 and n_rows < card):
+            return None
+        if card == 0:
+            dictionary = (pd.CategoricalDtype(pd.Index([], dtype=object), ordered=key.ordered)
+                          if output == "pandas" else pa.array(key.categories))
+        else:
+            dictionary = _label_snapshot(pd, key.categories, key.ordered, output)
+            if dictionary is None:
+                return None
+        if n_rows == 0:
+            codes_np = np.empty(0, dtype=raw.dtype)
+            sums_np = np.empty(0, dtype=np.int64)
+        else:
+            st, codes_b, sums_b = context._native.raw.host_group_sum_codes_i32(
+                int(raw.ctypes.data), int(vals.ctypes.data), n_rows, card, int(raw.itemsize),
+                1, 0, 0, 0, 0,
+            )
+            if st == f.EINVAL:
+                msg = "categorical code outside empty dictionary" if card == 0 else "categorical code outside declared domain"
+                raise NativeError(f.EINVAL, msg)
+            if st != f.OK:
+                return None
+            codes_np = np.frombuffer(codes_b, dtype=raw.dtype).copy()
+            sums_np = np.frombuffer(sums_b, dtype=np.int64).copy()
+        if output == "pandas":
+            cols = {
+                by_name: pd.Categorical.from_codes(codes_np, dtype=dictionary),
+                value_name: sums_np,
+            }
+            return pd.DataFrame(cols, copy=False)
+        idx_arr = pa.array(codes_np)
+        dict_arr = pa.DictionaryArray.from_arrays(idx_arr, dictionary, ordered=key.ordered)
+        sum_arr = pa.array(sums_np, type=pa.int64())
+        fields = [
+            pa.field(by_name, dict_arr.type, nullable=False),
+            pa.field(value_name, sum_arr.type, nullable=False),
+        ]
+        return pa.Table.from_arrays([dict_arr, sum_arr], schema=pa.schema(fields))
+
+    if isinstance(table, pa.Table):
+        k_idx = table.schema.get_field_index(by_name)
+        v_idx = table.schema.get_field_index(value_name)
+        if k_idx < 0 or v_idx < 0:
+            return None
+        kcol = table.column(k_idx)
+        vcol = table.column(v_idx)
+        if not pa.types.is_dictionary(kcol.type) or vcol.type != pa.int32():
+            return None
+        dt_info = _HOST_CODE_PA_TO_NP.get(kcol.type.index_type)
+        if dt_info is None or kcol.num_chunks != 1 or vcol.num_chunks != 1:
+            return None
+        n_rows = table.num_rows
+        if n_rows >= 1 << 32:
+            raise NativeError(f.ENOTSUP, "categorical group sum supports fewer than 2^32 rows")
+        kc = kcol.chunk(0)
+        vc = vcol.chunk(0)
+        idx_arr = kc.indices
+        # Keep resident Metal-exported tables on the GPU r8_w1 route.
+        if (_lookup_live_resident(context, kcol) is not None or
+                _lookup_live_resident(context, vcol) is not None or
+                _lookup_live_resident(context, pa.chunked_array([idx_arr])) is not None):
+            return None
+        labels = kc.dictionary
+        card = len(labels)
+        if card > 65536 or (card > 4096 and n_rows < card):
+            return None
+        if labels.null_count or len(labels.unique()) != card:
+            raise ValueError("category labels must be distinct and non-null")
+        np_dt, code_width = dt_info
+        if n_rows == 0:
+            codes_np = np.empty(0, dtype=np_dt)
+            sums_np = np.empty(0, dtype=np.int64)
+        else:
+            k_bufs = idx_arr.buffers()
+            v_bufs = vc.buffers()
+            k_data = k_bufs[1] if len(k_bufs) > 1 else None
+            v_data = v_bufs[1] if len(v_bufs) > 1 else None
+            if (k_data is None or v_data is None or not k_data.address or not v_data.address or
+                    not getattr(k_data, "is_cpu", True) or not getattr(v_data, "is_cpu", True)):
+                return None
+            if (k_data.size < (idx_arr.offset + n_rows) * code_width or
+                    v_data.size < (vc.offset + n_rows) * 4):
+                return None
+            k_valid_addr = 0
+            k_bit_off = 0
+            if idx_arr.null_count > 0:
+                kv = k_bufs[0]
+                if (kv is None or not kv.address or not getattr(kv, "is_cpu", True) or
+                        kv.size < (idx_arr.offset + n_rows + 7) // 8):
+                    return None
+                k_valid_addr = int(kv.address)
+                k_bit_off = int(idx_arr.offset)
+            v_valid_addr = 0
+            v_bit_off = 0
+            if vc.null_count > 0:
+                vv = v_bufs[0]
+                if (vv is None or not vv.address or not getattr(vv, "is_cpu", True) or
+                        vv.size < (vc.offset + n_rows + 7) // 8):
+                    return None
+                v_valid_addr = int(vv.address)
+                v_bit_off = int(vc.offset)
+            st, codes_b, sums_b = context._native.raw.host_group_sum_codes_i32(
+                int(k_data.address + idx_arr.offset * code_width),
+                int(v_data.address + vc.offset * 4),
+                n_rows, card, code_width, 0,
+                k_valid_addr, k_bit_off, v_valid_addr, v_bit_off,
+            )
+            if st == f.EINVAL:
+                msg = "categorical code outside empty dictionary" if card == 0 else "categorical code outside declared domain"
+                raise NativeError(f.EINVAL, msg)
+            if st != f.OK:
+                return None
+            codes_np = np.frombuffer(codes_b, dtype=np_dt).copy()
+            sums_np = np.frombuffer(sums_b, dtype=np.int64).copy()
+        labels_copy = pa.concat_arrays([labels])
+        out_dict = pa.DictionaryArray.from_arrays(
+            pa.array(codes_np, type=kcol.type.index_type), labels_copy, ordered=kcol.type.ordered
+        )
+        out_sums = pa.array(sums_np, type=pa.int64())
+        fields = [
+            table.schema.field(k_idx).with_type(out_dict.type).with_nullable(False),
+            table.schema.field(v_idx).with_type(out_sums.type).with_nullable(False),
+        ]
+        metadata = dict(table.schema.metadata or {})
+        metadata.pop(b"pandas", None)
+        result = pa.Table.from_arrays([out_dict, out_sums], schema=pa.schema(fields, metadata=metadata or None))
+        return result.to_pandas() if output == "pandas" else result
+
+    return None
+
+
 def group_sum(table, by, value, *, overflow="checked", execution=None, output="arrow"):
     """Sum by an int64 key or one or two categorical keys, in first-observed order."""
     if output not in ("arrow", "pandas"):
@@ -1627,6 +1799,10 @@ def group_sum(table, by, value, *, overflow="checked", execution=None, output="a
         raise TypeError("column names must be strings")
     if len(set([*names, value])) != len(names) + 1:
         raise ValueError("group keys and value must have different names")
+    if not pair:
+        fast = _try_host_single_code_group_sum(table, by, value, execution, output)
+        if fast is not None:
+            return fast
     direct = _pandas_sum_inputs(table, names, value, output)
     if direct is not None:
         return _group_sum_categories(table, names, value, overflow, execution, output, direct)

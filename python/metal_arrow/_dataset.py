@@ -113,10 +113,12 @@ def _expr_referenced_columns(expr) -> set[str]:
     return out
 
 
-_SAFE_UNARY_OPS = frozenset(("not", "~", "is_null", "is_valid", "cast_bool", "cast_int64", "cast_float32", "cast_float64"))
+_SAFE_UNARY_OPS = frozenset(("not", "~", "is_null", "is_valid", "cast_bool", "cast_float32", "cast_float64"))
 _SAFE_BINARY_OPS = frozenset(("==", "eq", "!=", "ne", "<", "lt", "<=", "le", ">", "gt", ">=", "ge", "&", "and", "|", "or"))
-_WRAP_SAFE_BINARY_OPS = _SAFE_BINARY_OPS | frozenset(("+", "add", "-", "sub", "*", "mul"))
-_WRAP_SAFE_UNARY_OPS = _SAFE_UNARY_OPS | frozenset(("neg", "-"))
+_WRAP_SAFE_BINARY_OPS = _SAFE_BINARY_OPS | frozenset(("+", "add", "-", "sub", "*", "mul", "/", "div"))
+_WRAP_SAFE_UNARY_OPS = _SAFE_UNARY_OPS | frozenset(("neg", "-", "cast_int32", "cast_int64"))
+_KNOWN_BOOL_UNARY_OPS = frozenset(("not", "~", "is_null", "is_valid", "cast_bool"))
+_KNOWN_BOOL_BINARY_OPS = _SAFE_BINARY_OPS
 _MAX_MERGED_AST_NODES = 256
 
 
@@ -290,11 +292,118 @@ def _optimize_ops(ops, resolve_exec):
     return out
 
 
-def _compute_live_before(ops) -> list[set[str] | None]:
-    """Backward column liveness per op index (None means all columns may be required)."""
-    live = [None] * len(ops)
-    needed = None
-    for i in range(len(ops) - 1, -1, -1):
+def _ast_is_known_bool(expr, schema: pa.Schema) -> bool:
+    """Return True when `expr` is guaranteed to plan as a Boolean predicate."""
+    node = _to_ast(expr)
+    if node is None:
+        return False
+    tag = node[0]
+    if tag == "col" and len(node) == 2 and isinstance(node[1], str):
+        idx = schema.get_field_index(node[1])
+        return idx >= 0 and pa.types.is_boolean(schema.field(idx).type)
+    if tag == "lit" and len(node) == 2:
+        return isinstance(node[1], bool)
+    if isinstance(tag, str) and tag in _KNOWN_BOOL_UNARY_OPS and len(node) == 2:
+        return True
+    if isinstance(tag, str) and tag in _KNOWN_BOOL_BINARY_OPS and len(node) == 3:
+        return True
+    if len(node) == 3 and isinstance(node[1], str) and node[1] in _KNOWN_BOOL_BINARY_OPS:
+        return True
+    if tag == "if_else" and len(node) == 4:
+        return _ast_is_known_bool(node[2], schema) and _ast_is_known_bool(node[3], schema)
+    if tag == "coalesce" and len(node) == 3:
+        return _ast_is_known_bool(node[1], schema) and _ast_is_known_bool(node[2], schema)
+    return False
+
+
+def _cheap_right_column_names(other) -> list[str] | None:
+    """Return column names of a join RHS without triggering I/O or collection, if available."""
+    if isinstance(other, (Table, pa.Table)):
+        return list(other.column_names)
+    if isinstance(other, Dataset):
+        if not other._ops and other._base_col_names is not None:
+            return list(other._base_col_names)
+        return None
+    pd = sys.modules.get("pandas")
+    if pd is not None and isinstance(other, pd.DataFrame):
+        if other.columns.nlevels == 1 and all(isinstance(nm, str) for nm in other.columns):
+            return list(other.columns)
+        return None
+    pl = sys.modules.get("polars")
+    if pl is not None and isinstance(other, pl.DataFrame):
+        return list(other.columns)
+    return None
+
+
+def _join_left_liveness(op, req: set[str], opt: set[str]) -> tuple[set[str], set[str]] | None:
+    """Propagate (required, preserve_if_present) left-column sets backward across a join."""
+    _, other, on, kw = op
+    how = kw.get("how", "inner")
+    if isinstance(on, str):
+        lhs_keys = [on]
+    elif isinstance(on, (list, tuple)) and on and all(isinstance(k, str) for k in on):
+        lhs_keys = list(on)
+    else:
+        return None
+    lhs_key_set = set(lhs_keys)
+    if how in ("semi", "anti"):
+        return req | lhs_key_set, set(opt)
+    if how not in ("inner", "left"):
+        return None
+    suffixes = kw.get("suffixes", ("_x", "_y"))
+    if (not isinstance(suffixes, (list, tuple)) or len(suffixes) != 2
+            or any(s is not None and not isinstance(s, str) for s in suffixes)):
+        return None
+    sx = suffixes[0] or ""
+    sy = suffixes[1] or ""
+    if not sx or not sy or sx == sy:
+        return None
+    rhs_cols = _cheap_right_column_names(other)
+    if rhs_cols is None or len(set(rhs_cols)) != len(rhs_cols):
+        return None
+    rhs_set = set(rhs_cols)
+    # Keep any left column that could collide with RHS names or suffixed RHS names
+    # so suffixing and duplicate-output-name errors stay bit-for-bit identical.
+    preserve = set(rhs_set)
+    for r in rhs_set:
+        preserve.add(r + sx)
+        preserve.add(r + sy)
+    new_req = set(lhs_key_set)
+    for nm in req:
+        if nm in lhs_key_set:
+            continue
+        if nm in rhs_set:
+            # Satisfied by RHS (and `nm` is already in `preserve` if LHS also has it).
+            continue
+        if nm.endswith(sy) and nm[:-len(sy)] in rhs_set:
+            # Suffixed RHS column; collision witness `nm[:-len(sy)]` is in `preserve`.
+            continue
+        if nm.endswith(sx) and nm[:-len(sx)] in rhs_set:
+            # Suffixed LHS column; base name is required on LHS.
+            new_req.add(nm[:-len(sx)])
+            continue
+        new_req.add(nm)
+    for nm in opt:
+        preserve.add(nm)
+        if nm.endswith(sx) and nm[:-len(sx)] in rhs_set:
+            preserve.add(nm[:-len(sx)])
+    return new_req, preserve
+
+
+def _compute_liveness(ops) -> tuple[list[tuple[set[str], set[str]] | None], list[tuple[set[str], set[str]] | None]]:
+    """Backward column liveness returning (live_before, live_after) per op index.
+
+    Each entry is None (all columns may be required) or `(required, preserve_if_present)`.
+    Predicate-only columns of a filter appear in `live_before[i]` so upstream reads keep
+    them, while `live_after[i]` omits them so the filter can avoid scattering dead columns.
+    """
+    n = len(ops)
+    live_before: list[tuple[set[str], set[str]] | None] = [None] * n
+    live_after: list[tuple[set[str], set[str]] | None] = [None] * n
+    needed: set[str] | None = None
+    preserve: set[str] = set()
+    for i in range(n - 1, -1, -1):
+        live_after[i] = None if needed is None else (set(needed), set(preserve))
         op = ops[i]
         kind = op[0]
         if kind == "project":
@@ -302,20 +411,25 @@ def _compute_live_before(ops) -> list[set[str] | None]:
             for expr_val in op[1].values():
                 refs |= _expr_referenced_columns(expr_val)
             needed = refs
+            preserve = set()
         elif kind == "with_columns":
             if needed is not None:
                 refs = set()
                 for expr_val in op[1].values():
                     if _is_expr_like(expr_val) or isinstance(expr_val, str):
                         refs |= _expr_referenced_columns(expr_val)
-                needed = (needed - set(op[1].keys())) | refs
+                defined = set(op[1].keys())
+                needed = (needed - defined) | refs
+                preserve = preserve - defined
         elif kind == "groupby_agg":
             _, keys, _, _, measures, checked_only, _ = op
             needed = set(keys) | set(measures) | set(checked_only)
+            preserve = set()
         elif kind == "filter_expr":
             _, pred, null_sel, _, _ = op
             if null_sel == "emit_null":
                 needed = None
+                preserve = set()
             elif needed is not None:
                 needed = needed | _expr_referenced_columns(pred)
         elif kind == "filter_where":
@@ -324,6 +438,7 @@ def _compute_live_before(ops) -> list[set[str] | None]:
         elif kind == "filter_mask":
             if op[2] == "emit_null":
                 needed = None
+                preserve = set()
         elif kind == "sort_by":
             if needed is not None:
                 needed = needed | _extract_order_col_names(op[1])
@@ -333,9 +448,21 @@ def _compute_live_before(ops) -> list[set[str] | None]:
                 by_cols = set() if by is None else ({by} if isinstance(by, str) else set(by))
                 needed = needed | _extract_order_col_names(op[2]) | by_cols
         elif kind == "join":
-            needed = None
-        live[i] = None if needed is None else set(needed)
-    return live
+            if needed is not None:
+                propagated = _join_left_liveness(op, needed, preserve)
+                if propagated is None:
+                    needed = None
+                    preserve = set()
+                else:
+                    needed, preserve = propagated
+        live_before[i] = None if needed is None else (set(needed), set(preserve))
+    return live_before, live_after
+
+
+def _compute_live_before(ops) -> list[set[str] | None]:
+    """Backward column liveness per op index (None means all columns may be required)."""
+    live_before, _ = _compute_liveness(ops)
+    return [None if entry is None else (entry[0] | entry[1]) for entry in live_before]
 
 
 def _match_gt_int64_filter(op):
@@ -1174,9 +1301,10 @@ class Dataset:
         if schema_only:
             ops = raw_ops
             live_before = None
+            live_after = None
         else:
             ops = _optimize_ops(raw_ops, lambda ex: self._resolve_exec(ex, execution))
-            live_before = _compute_live_before(ops)
+            live_before, live_after = _compute_liveness(ops)
         i = 0
         n_ops = len(ops)
         while i < n_ops:
@@ -1194,21 +1322,47 @@ class Dataset:
             kind = op[0]
             # S3: Zero-copy dead-column pruning before row-moving operators.
             if (live_before is not None and live_before[i] is not None
-                    and kind in ("filter_expr", "filter_where", "filter_mask", "sort_by", "top_k")):
+                    and kind in ("filter_expr", "filter_where", "filter_mask", "sort_by", "top_k", "join")):
                 if not (kind in ("filter_expr", "filter_mask") and op[2] == "emit_null"):
                     cur_names = tbl.column_names
-                    needed = live_before[i]
-                    if (len(needed) < len(cur_names) and needed
-                            and len(set(cur_names)) == len(cur_names)
-                            and needed.issubset(cur_names)):
-                        keep = [nm for nm in cur_names if nm in needed]
-                        if len(keep) < len(cur_names):
+                    req_before, opt_before = live_before[i]
+                    if (len(set(cur_names)) == len(cur_names)
+                            and req_before.issubset(cur_names)):
+                        keep = [nm for nm in cur_names if nm in req_before or nm in opt_before]
+                        if keep and len(keep) < len(cur_names):
                             tbl = tbl.select(*keep)
             if kind == "filter_expr":
                 _, pred, null_sel, overflow, ex = op
-                tbl = tbl._filter_expr(
-                    pred, null_selection=null_sel, overflow=overflow, execution=self._resolve_exec(ex, execution)
-                )
+                res_ex = self._resolve_exec(ex, execution)
+                used_dead_pred_path = False
+                if null_sel == "drop" and live_after is not None and live_after[i] is not None:
+                    cur_names = tbl.column_names
+                    req_after, opt_after = live_after[i]
+                    pred_cols = _expr_referenced_columns(pred)
+                    if (len(set(cur_names)) == len(cur_names)
+                            and req_after.issubset(cur_names)
+                            and pred_cols.issubset(cur_names)):
+                        keep_after = [nm for nm in cur_names if nm in req_after or nm in opt_after]
+                        if not keep_after and _ast_is_known_bool(pred, tbl.schema):
+                            cnt = tbl._count_expr(pred, overflow=overflow, execution=res_ex)
+                            tbl = Table._empty_columns_table(tbl._context, cnt)
+                            used_dead_pred_path = True
+                        elif (keep_after and pred_cols and len(keep_after) < len(cur_names)
+                              and _ast_is_known_bool(pred, tbl.schema)):
+                            pred_order = [nm for nm in cur_names if nm in pred_cols]
+                            mask_tbl = tbl.select(*pred_order).project(
+                                {"__ma_pred__": pred}, overflow=overflow, execution=res_ex
+                            )
+                            mask_col = mask_tbl.column(0)
+                            if pa.types.is_boolean(mask_col.type):
+                                tbl = tbl.select(*keep_after).filter(
+                                    mask_col, null_selection="drop", execution=res_ex
+                                )
+                                used_dead_pred_path = True
+                if not used_dead_pred_path:
+                    tbl = tbl._filter_expr(
+                        pred, null_selection=null_sel, overflow=overflow, execution=res_ex
+                    )
             elif kind == "filter_mask":
                 _, mask, null_sel, ex = op
                 if schema_only:
