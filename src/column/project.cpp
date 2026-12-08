@@ -2357,6 +2357,11 @@ extern "C" ma_status ma_table_project(ma_context* context, const ma_table* table
                 }
             }
         }
+        if (execution == MA_EXECUTION_AUTO && !finals.empty() &&
+            workload.saw_f32_input && !workload.saw_non_f32_input && workload.complexity >= 4) {
+            workload.has_fast_f32_gpu_path =
+                gpu::project_has_fast_f32_path(context, rows, opts.overflow_mode, stages);
+        }
         bool on_gpu = policy::resolve_execution(context, execution, workload);
         if (execution == MA_EXECUTION_AUTO && (finals.empty() || has_f64_math(plans))) on_gpu = false;
 

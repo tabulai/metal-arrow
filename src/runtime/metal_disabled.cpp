@@ -136,6 +136,7 @@ FilterProjectSinkResult expr_filter_project(ma_context*, uint64_t, const FilterP
 std::optional<AggSinkResult> expr_global_agg(ma_context*, uint64_t, const GlobalAggSinkPlan&) { disabled(); }
 std::optional<AggSinkResult> expr_group_agg(ma_context*, uint64_t, const GroupAggSinkPlan&) { disabled(); }
 std::optional<AggSinkResult> star_expr_agg(ma_context*, uint64_t, uint64_t, const StarExprAggSinkPlan&) { disabled(); }
+bool project_has_fast_f32_path(ma_context*, uint64_t, uint32_t, const std::vector<ProjectStageSpec>&) { return false; }
 std::vector<ArrayPtr> combine(ma_context*, const std::vector<ChunkedView>&) { disabled(); }
 BufferPtr sort_indices(ma_context*, std::vector<Key>&, uint64_t, uint32_t) { disabled(); }
 Inverted invert_permutation(ma_context*, const Rows&, const Schema&) { disabled(); }

@@ -289,7 +289,7 @@ struct HostRowEvaluator {
 
     // Optional star dim probe state when uses_dim_payload == true.
     bool probe_dim = false;
-    bool dim_sorted = false;
+    uint32_t dim_index_mode = MA_LOOKUP_INDEX_DENSE;
     bool dim_unsigned = false;
     uint64_t dim_dense_slots = 0;
     uint64_t dim_nonnull_count = 0;
@@ -297,7 +297,26 @@ struct HostRowEvaluator {
     HostChunkList fact_keys;
     HostChunkList dim_keys;
     const uint32_t* dense_index = nullptr;
+    const void* hash_index = nullptr;
     const uint64_t* sorted_order = nullptr;
+
+    static uint32_t mix32(uint32_t x) noexcept {
+        x ^= x >> 16;
+        x *= 0x85ebca6bu;
+        x ^= x >> 13;
+        x *= 0xc2b2ae35u;
+        x ^= x >> 16;
+        return x;
+    }
+
+    static uint64_t mix64(uint64_t x) noexcept {
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdull;
+        x ^= x >> 33;
+        x *= 0xc4ceb9fe1a85ec53ull;
+        x ^= x >> 33;
+        return x;
+    }
 
     void resolve_dim(uint32_t row, uint64_t& dim_row, bool& dim_matched) const noexcept {
         dim_row = 0;
@@ -311,13 +330,49 @@ struct HostRowEvaluator {
             }
             return;
         }
-        if (!dim_sorted) {
+        if (dim_index_mode == MA_LOOKUP_INDEX_DENSE) {
             if (!dim_unsigned && std::bit_cast<int64_t>(fk) < 0) return;
             if (fk >= dim_dense_slots) return;
             const uint32_t entry = dense_index[fk];
             if (entry != 0u) {
                 dim_row = entry - 1u;
                 dim_matched = true;
+            }
+            return;
+        }
+        if (dim_index_mode == MA_LOOKUP_INDEX_HASH32) {
+            const auto* table = static_cast<const MAUniqueHashSlot32*>(hash_index);
+            const uint32_t kbits = static_cast<uint32_t>(fk);
+            const uint64_t mask = dim_dense_slots - 1ull;
+            uint64_t s = static_cast<uint64_t>(mix32(kbits)) & mask;
+            for (uint64_t step = 0; step < dim_dense_slots; ++step) {
+                const auto& sl = table[s];
+                if (sl.owner_plus_1 == 0u) return;
+                if (sl.key_bits == kbits) {
+                    dim_row = sl.owner_plus_1 - 1u;
+                    dim_matched = true;
+                    return;
+                }
+                s = (s + 1ull) & mask;
+            }
+            return;
+        }
+        if (dim_index_mode == MA_LOOKUP_INDEX_HASH64) {
+            const auto* table = static_cast<const MAUniqueHashSlot64*>(hash_index);
+            const uint32_t t0 = (static_cast<uint32_t>(fk) & 0x3fffffu) | 0x80000000u;
+            const uint32_t t1 = (static_cast<uint32_t>(fk >> 22) & 0x3fffffu) | 0x80000000u;
+            const uint32_t t2 = (static_cast<uint32_t>(fk >> 44) & 0xfffffu) | 0x80000000u;
+            const uint64_t mask = dim_dense_slots - 1ull;
+            uint64_t s = mix64(fk) & mask;
+            for (uint64_t step = 0; step < dim_dense_slots; ++step) {
+                const auto& sl = table[s];
+                if (sl.val_or_row == 0u) return;
+                if (sl.tag0 == t0 && sl.tag1 == t1 && sl.tag2 == t2) {
+                    dim_row = sl.val_or_row - 1u;
+                    dim_matched = true;
+                    return;
+                }
+                s = (s + 1ull) & mask;
             }
             return;
         }
@@ -1641,8 +1696,45 @@ std::optional<AggSinkResult> star_expr_agg(ma_context* context, uint64_t fact_ro
                 need_sorted = true;
             }
         }
+        if (need_sorted && dim_rows <= (uint64_t{1} << 30) &&
+            (p.lookup.key_width == 4u || p.lookup.key_width == 8u)) {
+            const uint64_t hslots = std::max<uint64_t>(16u, std::bit_ceil(dim_rows * 2u));
+            const size_t slot_sz = (p.lookup.key_width == 4u) ? sizeof(MAUniqueHashSlot32)
+                                                              : sizeof(MAUniqueHashSlot64);
+            try {
+                index = scratch(context, cpu::multiply(hslots, slot_sz, "star expr hash index overflow"),
+                                Fill::device_zero);
+                auto hstate = scratch(context, 2u * sizeof(uint32_t), Fill::device_zero);
+                p.lookup.dense_slots = hslots;
+                p.lookup.index_mode = (p.lookup.key_width == 4u) ? MA_LOOKUP_INDEX_HASH32
+                                                                 : MA_LOOKUP_INDEX_HASH64;
+                {
+                    Batch b(context);
+                    b.use(resources);
+                    b.dispatch(p.lookup.key_width == 4u ? "ma_lookup_build_hash32" : "ma_lookup_build_hash64",
+                               p.lookup,
+                               {bind_new(dim_table.entries, context), bind_new(index, context),
+                                bind_new(hstate, context)},
+                               groups(dim_rows, MA_GPU_THREADS));
+                    b.commit_and_wait();
+                }
+                const auto* hwords = reinterpret_cast<const uint32_t*>(read(hstate.get(), context).data);
+                if (hwords[0] & MA_GPU_ERROR_REPEAT) {
+                    throw Error(MA_ENOTSUP, "duplicate right join key for unique build");
+                }
+                p.lookup.null_row_plus_one = plan.match_nulls ? hwords[1] : 0u;
+                tagged_inline = false;
+                need_sorted = false;
+            } catch (const Error& err) {
+                if (err.status != MA_EOOM) throw;
+                index.reset();
+                p.lookup.dense_slots = dim_rows;
+                p.lookup.index_mode = MA_LOOKUP_INDEX_DENSE;
+            }
+        }
         if (need_sorted) {
-            p.lookup.sorted = 1u;
+            p.lookup.dense_slots = dim_rows;
+            p.lookup.index_mode = MA_LOOKUP_INDEX_SORTED;
             std::vector<Key> keys{{rows_of(*plan.dim_key), spec_of(*plan.dim_key->schema), plan.dim_key->schema.get()}};
             index = sort_indices(context, keys, dim_rows, MA_NULLS_AT_END);
             auto cstate = scratch(context, sizeof(uint32_t), Fill::device_zero);
@@ -1788,15 +1880,18 @@ std::optional<AggSinkResult> star_expr_agg(ma_context* context, uint64_t fact_ro
         }
         if (plan.uses_dim_payload && dim_rows > 0) {
             eval.probe_dim = true;
-            eval.dim_sorted = (p.lookup.sorted != 0u);
+            eval.dim_index_mode = p.lookup.index_mode;
             eval.dim_unsigned = ptype_is_unsigned(plan.dim_key_ptype);
             eval.dim_dense_slots = p.lookup.dense_slots;
             eval.dim_nonnull_count = dim_rows - dim_nulls;
             eval.dim_null_row_plus_one = p.lookup.null_row_plus_one;
             eval.fact_keys = resolve_host_chunks(context, *plan.fact_key, plan.fact_key_ptype, false);
-            if (eval.dim_sorted) {
+            if (eval.dim_index_mode == MA_LOOKUP_INDEX_SORTED) {
                 eval.dim_keys = resolve_host_chunks(context, *plan.dim_key, plan.dim_key_ptype, true);
                 eval.sorted_order = reinterpret_cast<const uint64_t*>(read(index.get(), context).data);
+            } else if (eval.dim_index_mode == MA_LOOKUP_INDEX_HASH32 ||
+                       eval.dim_index_mode == MA_LOOKUP_INDEX_HASH64) {
+                eval.hash_index = read(index.get(), context).data;
             } else {
                 eval.dense_index = reinterpret_cast<const uint32_t*>(read(index.get(), context).data);
             }

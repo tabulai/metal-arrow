@@ -217,10 +217,10 @@ def _execute_star_expr_plan(plan: StarExprPlan) -> pl.DataFrame:
             c.byref(jopts), c.byref(eopts), c.byref(aopts),
             _ffi.GPU, c.byref(out_tbl),
         ))
-        resources.callback(context.release, "table", out_tbl)
+        resources.callback(context.release, "table", out_tbl.value)
 
         stream = _ffi.ArrowArrayStream()
-        context.check(context.lib.ma_table_export_stream(out_tbl, c.byref(stream)))
+        context.check(context.lib.ma_table_export_stream(out_tbl.value, c.byref(stream)))
         pa_table = pa.RecordBatchReader._import_from_c(c.addressof(stream)).read_all()
 
     df = pl.from_arrow(pa_table)
@@ -262,9 +262,11 @@ class MetalEngine(getattr(pl, "InMemoryEngine", object)):
                                    post_opt_callback=post_opt_callback)
 
         self._reports.last = None
-        if post_opt_callback is not None or optimizations._pyoptflags.eager or monitoring_enabled_globally():
-            # Keep external plan hooks and Polars' per-operator monitoring on
-            # the actual inputs; the Metal path uses synthetic join inputs.
+        pyopt = optimizations._pyoptflags
+        if (post_opt_callback is not None or pyopt.eager or monitoring_enabled_globally()
+                or not pyopt.predicate_pushdown or not pyopt.projection_pushdown):
+            # Keep external plan hooks, per-operator monitoring, and unoptimized
+            # stock plans (e.g. QueryOptFlags.none()) on Polars.
             frame = super().collect(lf, optimizations=optimizations, post_opt_callback=post_opt_callback)
             self._reports.last = {"backend": "polars", "reason": "Polars execution or observation requested"}
             return frame

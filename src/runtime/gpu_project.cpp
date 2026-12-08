@@ -436,7 +436,7 @@ bool match_fast_bin_stage(ma_context* context, uint64_t rows, uint32_t overflow_
 // buffers fitting in <= 8 float4 registers (r4 or r8 kernel).
 bool match_fused_f32_v4_stage(ma_context* context, uint64_t rows, const ProjectStageSpec& st,
                               const std::vector<FoldedInst>& insts, const std::vector<SlotStorage>& slots,
-                              FusedF32V4Stage& match) {
+                              FusedF32V4Stage& match, bool probe_only = false) {
     if (st.can_error || st.outputs.empty() || st.outputs.size() > MA_F32V4_MAX_OUTPUTS) return false;
     if (insts.empty() || insts.size() > MA_F32V4_MAX_INSTS) return false;
     for (const auto& out : st.outputs) {
@@ -464,12 +464,18 @@ bool match_fused_f32_v4_stage(ma_context* context, uint64_t rows, const ProjectS
             if (st.inputs[src_idx].ptype != MA_PTYPE_F32) return false;
             if (input_remap[src_idx] < 0) {
                 if (match.input_bufs.size() >= MA_F32V4_MAX_INPUTS) return false;
-                const ma_buffer* b = single_nonnull_aligned16_buffer(context, st.inputs[src_idx], slots, rows);
-                if (!b) return false;
+                const ma_buffer* b = nullptr;
+                if (probe_only && st.inputs[src_idx].prior_slot >= 0) {
+                    // Prior-stage non-null f32 scratch slots are allocated 256B-aligned on Metal.
+                    b = nullptr;
+                } else {
+                    b = single_nonnull_aligned16_buffer(context, st.inputs[src_idx], slots, rows);
+                    if (!b) return false;
+                }
                 const auto new_idx = static_cast<uint32_t>(match.input_bufs.size());
                 input_remap[src_idx] = static_cast<int32_t>(new_idx);
                 match.input_bufs.push_back(b);
-                match.params.inputs[new_idx] = address(b, context);
+                if (!probe_only) match.params.inputs[new_idx] = address(b, context);
             }
             inst_fop[i] = MA_F32V4_OP_COLUMN;
             inst_imm[i] = static_cast<uint32_t>(input_remap[src_idx]);
@@ -1201,6 +1207,51 @@ uint64_t count_expr(ma_context* context, uint64_t rows, const ExprFilterPlan& ex
     if (any_can_error) check_error_words(words[0], words[1]);
     record_gpu(context, 1, 0, 0, 0);
     return words[2];
+}
+
+bool project_has_fast_f32_path(ma_context* context, uint64_t rows, uint32_t overflow_mode,
+                               const std::vector<ProjectStageSpec>& stages) {
+    if (!context || storage_kind(context) != MA_BUFFER_METAL || rows == 0 || rows >= UINT32_MAX || stages.empty()) {
+        return false;
+    }
+    try {
+        const std::vector<SlotStorage> empty_slots;
+        std::vector<uint8_t> slot_nonnull_f32;
+        for (const auto& st : stages) {
+            for (const auto& out : st.outputs) {
+                if (out.slot >= slot_nonnull_f32.size()) slot_nonnull_f32.resize(out.slot + 1u, 0u);
+            }
+        }
+        for (const auto& st : stages) {
+            for (const auto& in : st.inputs) {
+                if (in.prior_slot >= 0) {
+                    const auto ps = static_cast<size_t>(in.prior_slot);
+                    if (ps >= slot_nonnull_f32.size() || !slot_nonnull_f32[ps]) return false;
+                }
+            }
+            const auto folded = fold_scalar_casts(st);
+            bool stage_fast = false;
+            if (stages.size() == 1) {
+                FastBinStage fb{};
+                if (match_fast_bin_stage(context, rows, overflow_mode, st, folded, empty_slots, fb)) {
+                    stage_fast = true;
+                }
+            }
+            if (!stage_fast) {
+                FusedF32V4Stage f32s{};
+                if (match_fused_f32_v4_stage(context, rows, st, folded, empty_slots, f32s, /*probe_only=*/true)) {
+                    stage_fast = true;
+                }
+            }
+            if (!stage_fast) return false;
+            for (const auto& out : st.outputs) {
+                slot_nonnull_f32[out.slot] = (!out.can_be_null && out.out_type == MA_PTYPE_F32) ? 1u : 0u;
+            }
+        }
+        return true;
+    } catch (const Error&) {
+        return false;
+    }
 }
 } // namespace ma::detail::gpu
 

@@ -8,6 +8,15 @@
 
 // ---- Shared low-level helpers -----------------------------------------------
 
+static inline uint ma_sink_mix32(uint x) {
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return x;
+}
+
 static inline ulong ma_sink_mix64(ulong key) {
     key = (key ^ (key >> 33)) * 0xff51afd7ed558ccdUL;
     key = (key ^ (key >> 33)) * 0xc4ceb9fe1a85ec53UL;
@@ -1147,7 +1156,7 @@ static inline bool ma_star_expr_probe_dim(constant MAStarExprAggParams& p,
         return true;
     }
     const bool is_unsigned = ma_proj_is_unsigned(p.dim_key_ptype);
-    if (p.lookup.sorted == 0u) {
+    if (p.lookup.index_mode == MA_LOOKUP_INDEX_DENSE) {
         if (!is_unsigned && as_type<long>(fkey) < 0l) return false;
         if (fkey >= p.lookup.dense_slots) return false;
         const uint entry = index[uint(fkey)];
@@ -1162,6 +1171,42 @@ static inline bool ma_star_expr_probe_dim(constant MAStarExprAggParams& p,
         dim_row = entry - 1u;
         region_valid = ma_sink_read_key(regions, p.region_chunks, p.region_ptype, dim_row, region_bits);
         return true;
+    }
+    if (p.lookup.index_mode == MA_LOOKUP_INDEX_HASH32) {
+        device const uint2* table = (device const uint2*)index;
+        const uint kbits = uint(fkey);
+        const ulong mask = p.lookup.dense_slots - 1ul;
+        ulong s = ulong(ma_sink_mix32(kbits)) & mask;
+        for (ulong step = 0ul; step < p.lookup.dense_slots; ++step) {
+            const uint2 sl = table[s];
+            if (sl.x == 0u) return false;
+            if (sl.y == kbits) {
+                dim_row = sl.x - 1u;
+                region_valid = ma_sink_read_key(regions, p.region_chunks, p.region_ptype, dim_row, region_bits);
+                return true;
+            }
+            s = (s + 1ul) & mask;
+        }
+        return false;
+    }
+    if (p.lookup.index_mode == MA_LOOKUP_INDEX_HASH64) {
+        device const uint4* table = (device const uint4*)index;
+        const uint t0 = (uint(fkey) & 0x3fffffu) | 0x80000000u;
+        const uint t1 = (uint(fkey >> 22) & 0x3fffffu) | 0x80000000u;
+        const uint t2 = (uint(fkey >> 44) & 0xfffffu) | 0x80000000u;
+        const ulong mask = p.lookup.dense_slots - 1ul;
+        ulong s = ma_sink_mix64(fkey) & mask;
+        for (ulong step = 0ul; step < p.lookup.dense_slots; ++step) {
+            const uint4 sl = table[s];
+            if (sl.w == 0u) return false;
+            if (sl.x == t0 && sl.y == t1 && sl.z == t2) {
+                dim_row = sl.w - 1u;
+                region_valid = ma_sink_read_key(regions, p.region_chunks, p.region_ptype, dim_row, region_bits);
+                return true;
+            }
+            s = (s + 1ul) & mask;
+        }
+        return false;
     }
     // Sorted uint64 order binary search (handles i32/i64/u32/u64 cleanly).
     device const ulong* order = (device const ulong*)index;

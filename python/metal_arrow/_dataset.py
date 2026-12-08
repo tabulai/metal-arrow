@@ -15,11 +15,12 @@ import pyarrow.dataset as pa_ds
 
 from . import _ffi as f
 from ._aggregate import _group_keys, _parse_aggregates
-from ._context import NativeError, get_context
+from ._context import NativeError, execution_route, get_context
 from ._table import (
     Column,
     Table,
     _is_expr_like,
+    _is_pure_passthrough,
     _normalize_agg_mapping,
     _parse_select_items,
     _parse_with_columns_items,
@@ -27,7 +28,16 @@ from ._table import (
     from_polars,
     table as make_table,
 )
-from .relational import Expr, _BINARY_OPS, _COMPARISONS, _UNARY_OPS, _expr_node, _named_table
+from .relational import (
+    Expr,
+    _BINARY_OPS,
+    _COMPARISONS,
+    _UNARY_OPS,
+    _compile_expr,
+    _expr_node,
+    _named_table,
+    _project_options,
+)
 
 __all__ = ["Dataset", "DatasetGroupBy", "dataset"]
 
@@ -599,7 +609,7 @@ def _try_execute_fused_star(tbl: Table, flt_op, join_op, grp_op, resolve_exec, e
         try:
             ctx.check(star_fn(ctx_h, fk, fa, dk, dr, threshold, *(c.byref(o) for o in outs)))
         except NativeError as err:
-            if uniqueness == "build_unique" and "unique build keys" in str(err):
+            if uniqueness == "build_unique" and ("unique" in str(err) or "duplicate" in str(err)):
                 raise
             if err.status in (f.ENOTSUP, f.EOOM, f.EOVERFLOW, f.EBACKEND, f.ETIMEOUT):
                 return None
@@ -639,6 +649,417 @@ def _try_execute_fused_star(tbl: Table, flt_op, join_op, grp_op, resolve_exec, e
             ctx_h, raw_tbl, c_nodes, len(nodes), c_roots, c_names, len(roots),
             c.byref(p_opts), f.CPU, c.byref(proj_h)))
         return Table._from_handle(ctx, proj_h.value)
+
+
+def _filter_op_pred_expr(op, schema: pa.Schema):
+    """Extract (pred_expr, null_selection, overflow, exec_override) from a filter op, or None."""
+    kind = op[0]
+    if kind == "filter_expr":
+        _, pred, null_sel, overflow, ex = op
+        return pred, null_sel, overflow, ex
+    if kind == "filter_where":
+        _, col_name, cmp_op, val, ex = op
+        if not isinstance(col_name, str) or cmp_op not in _COMPARISONS or col_name not in schema.names:
+            return None
+        ft = schema.field(col_name).type
+        if pa.types.is_signed_integer(ft) and isinstance(val, Integral) and not isinstance(val, bool):
+            iv = int(val)
+            if -(1 << 63) <= iv <= (1 << 63) - 1:
+                return (cmp_op, ("col", col_name), ("lit", iv)), "drop", "checked", ex
+        elif pa.types.is_float64(ft) and isinstance(val, (Integral, Real)) and not isinstance(val, bool):
+            return (cmp_op, ("col", col_name), ("lit", float(val))), "drop", "checked", ex
+    return None
+
+
+def _build_group_agg_options(opts_kw):
+    """Build v1 GroupAggregateOptions when eligible (fp_mode == 'exact'), or None."""
+    if opts_kw.get("fp_mode", "exact") != "exact":
+        return None
+    order = opts_kw.get("order", "first")
+    overflow = opts_kw.get("overflow", "checked")
+    float_eq = opts_kw.get("float_equivalence", "numeric")
+    drop_null = opts_kw.get("drop_null_keys", True)
+    max_card = int(opts_kw.get("max_cardinality", 0))
+    if order not in ("first", "sorted") or overflow not in ("checked", "wrap"):
+        return None
+    if float_eq not in ("numeric", "bitwise") or max_card < 0:
+        return None
+    return f.GroupAggregateOptions(
+        struct_size=c.sizeof(f.GroupAggregateOptions),
+        abi_version=f.ARROW_ABI_VERSION,
+        order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
+        overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
+        float_equivalence=f.EQUIVALENCE_NUMERIC if float_eq == "numeric" else f.EQUIVALENCE_BITWISE,
+        flags=f.GROUP_DROP_NULL_KEYS if drop_null else 0,
+        max_cardinality=max_card,
+    )
+
+
+def _try_execute_filter_project(tbl: Table, flt_op, proj_op, resolve_exec, execution) -> Table | None:
+    """S3: Route filter_expr + project to ma_table_filter_project (zero intermediate table)."""
+    ctx = tbl._context
+    if not ctx.metal:
+        return None
+    fn = getattr(ctx.lib, "ma_table_filter_project", None)
+    if fn is None or proj_op[0] != "project":
+        return None
+    parsed = _filter_op_pred_expr(flt_op, tbl.schema)
+    if parsed is None:
+        return None
+    pred, null_sel, flt_ovf, flt_ex = parsed
+    _, mapping, proj_ovf, proj_ex = proj_op
+    if null_sel not in ("drop", "emit_null") or not mapping:
+        return None
+    if flt_op[0] == "filter_expr" and flt_ovf != proj_ovf:
+        return None
+    r_flt = execution_route(ctx, resolve_exec(flt_ex, execution))
+    r_proj = execution_route(ctx, resolve_exec(proj_ex, execution))
+    if r_flt != r_proj or r_flt == f.CPU:
+        return None
+    # Preserve count_expr (0 referenced output cols) and dead-pred Table.filter
+    # (pure column passthrough) when null_sel == "drop".
+    if null_sel == "drop":
+        if all(_is_pure_passthrough(e) for e in mapping.values()):
+            return None
+        if all(not _expr_referenced_columns(e) for e in mapping.values()):
+            return None
+    cur_names = tbl.column_names
+    if len(set(cur_names)) != len(cur_names):
+        return None
+    out_names = list(mapping.keys())
+    if any(not isinstance(nm, str) for nm in out_names) or len(set(out_names)) != len(out_names):
+        return None
+    name_to_idx = {nm: idx for idx, nm in enumerate(cur_names)}
+    nodes, roots, memo = [], [], {}
+    try:
+        pred_root = _compile_expr(pred, lambda nm: name_to_idx[nm], nodes, memo)
+        for nm in out_names:
+            roots.append(_compile_expr(mapping[nm], lambda col_nm: name_to_idx[col_nm], nodes, memo))
+        p_opts = _project_options(proj_ovf)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    c_nodes = (f.ExprNode * len(nodes))(*nodes)
+    c_roots = (c.c_int64 * len(roots))(*roots)
+    enc_names = [nm.encode("utf-8") for nm in out_names]
+    c_names = (c.c_char_p * len(enc_names))(*enc_names)
+    mode = f.DROP if null_sel == "drop" else f.EMIT_NULL
+    out_h = c.c_void_p()
+    with ctx.borrow() as ctx_h:
+        ctx.check(fn(
+            ctx_h, tbl._handle, c_nodes, len(nodes), pred_root, mode,
+            c_roots, c_names, len(roots), c.byref(p_opts), r_flt, c.byref(out_h),
+        ))
+    return Table._from_handle(ctx, out_h.value)
+
+
+def _try_execute_filter_aggregate(tbl: Table, flt_op, proj_op, grp_op, resolve_exec, execution) -> Table | None:
+    """S3: Route [filter].[project].groupby().agg() / .agg() to ma_table_filter_aggregate."""
+    if flt_op is None and proj_op is None:
+        return None
+    ctx = tbl._context
+    if not ctx.metal:
+        return None
+    fn = getattr(ctx.lib, "ma_table_filter_aggregate", None)
+    if fn is None:
+        return None
+    _, keys, _, specs, _, checked_only, opts_kw = grp_op
+    if not keys and not specs:
+        return None
+    a_opts = _build_group_agg_options(opts_kw)
+    if a_opts is None:
+        return None
+
+    routes = [execution_route(ctx, resolve_exec(opts_kw.get("execution"), execution))]
+    pred = None
+    expr_ovf = "checked"
+    if flt_op is not None:
+        parsed = _filter_op_pred_expr(flt_op, tbl.schema)
+        if parsed is None:
+            return None
+        pred, null_sel, flt_ovf, flt_ex = parsed
+        if null_sel != "drop":
+            return None
+        expr_ovf = flt_ovf
+        routes.append(execution_route(ctx, resolve_exec(flt_ex, execution)))
+    mapping = None
+    if proj_op is not None:
+        if proj_op[0] != "project":
+            return None
+        _, mapping, proj_ovf, proj_ex = proj_op
+        if not mapping:
+            return None
+        if flt_op is not None and flt_op[0] == "filter_expr" and flt_ovf != proj_ovf:
+            return None
+        expr_ovf = proj_ovf
+        routes.append(execution_route(ctx, resolve_exec(proj_ex, execution)))
+
+    route = routes[0]
+    if route == f.CPU or any(r != route for r in routes):
+        return None
+    cur_names = tbl.column_names
+    if len(set(cur_names)) != len(cur_names):
+        return None
+    name_to_idx = {nm: idx for idx, nm in enumerate(cur_names)}
+
+    if mapping is not None:
+        if any(nm not in mapping for nm in checked_only):
+            return None
+        used = set(keys)
+        for _, _, col_x, col_y in specs:
+            if col_x is not None:
+                used.add(col_x)
+            if col_y is not None:
+                used.add(col_y)
+        # Never drop an unreferenced projected expression that can error in checked mode.
+        for nm, expr in mapping.items():
+            if nm not in used and _expr_can_error(expr, expr_ovf):
+                return None
+    else:
+        if any(nm not in name_to_idx for nm in checked_only):
+            return None
+
+    key_names = list(keys)
+    agg_names = [out_name for out_name, _, _, _ in specs]
+    if len(set(key_names) | set(agg_names)) != len(key_names) + len(agg_names):
+        return None
+
+    nodes, memo = [], {}
+    try:
+        pred_root = _compile_expr(pred, lambda nm: name_to_idx[nm], nodes, memo) if pred is not None else -1
+
+        def compile_ref(col_name: str) -> int:
+            expr = mapping[col_name] if mapping is not None else ("col", col_name)
+            return _compile_expr(expr, lambda nm: name_to_idx[nm], nodes, memo)
+
+        key_roots = [compile_ref(k) for k in key_names]
+        agg_specs = []
+        for _, op_code, col_x, col_y in specs:
+            cx = -1 if col_x is None else compile_ref(col_x)
+            cy = -1 if col_y is None else compile_ref(col_y)
+            agg_specs.append(f.AggSpec(
+                struct_size=c.sizeof(f.AggSpec),
+                abi_version=f.ARROW_ABI_VERSION,
+                op=op_code, flags=0, column=cx, aux_column=cy,
+            ))
+        e_opts = _project_options(expr_ovf)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    c_nodes = (f.ExprNode * len(nodes))(*nodes) if nodes else None
+    c_keys = (c.c_int64 * len(key_roots))(*key_roots) if key_roots else None
+    enc_knames = [nm.encode("utf-8") for nm in key_names]
+    c_knames = (c.c_char_p * len(enc_knames))(*enc_knames) if enc_knames else None
+    c_aggs = (f.AggSpec * len(agg_specs))(*agg_specs) if agg_specs else None
+    enc_anames = [nm.encode("utf-8") for nm in agg_names]
+    c_anames = (c.c_char_p * len(enc_anames))(*enc_anames) if enc_anames else None
+    out_h = c.c_void_p()
+    with ctx.borrow() as ctx_h:
+        ctx.check(fn(
+            ctx_h, tbl._handle, c_nodes, len(nodes), pred_root,
+            c_keys, c_knames, len(key_roots),
+            c_aggs, c_anames, len(agg_specs),
+            c.byref(e_opts), c.byref(a_opts), route, c.byref(out_h),
+        ))
+    return Table._from_handle(ctx, out_h.value)
+
+
+def _try_execute_star_expr(tbl: Table, flt_op, join_op, proj_op, grp_op,
+                           resolve_exec, execution, collected_rhs: dict) -> Table | None:
+    """S3: Generalized [filter].join(dim).[project].groupby(region).agg(...) via ma_table_star_expr_aggregate."""
+    ctx = tbl._context
+    if not ctx.metal:
+        return None
+    fn = getattr(ctx.lib, "ma_table_star_expr_aggregate", None)
+    if fn is None:
+        return None
+    _, other, on, join_kw = join_op
+    if not isinstance(on, str):
+        return None
+    right_on = join_kw.get("right_on")
+    r_on = on if right_on is None else right_on
+    if not isinstance(r_on, str):
+        return None
+    how = join_kw.get("how", "inner")
+    null_keys = join_kw.get("null_keys", "never")
+    uniqueness = join_kw.get("uniqueness", "any")
+    if (how not in ("inner", "left")
+            or null_keys not in ("never", "match")
+            or uniqueness not in ("any", "build_unique")
+            or join_kw.get("max_output_rows", 0) != 0):
+        return None
+    suffixes = join_kw.get("suffixes", ("_x", "_y"))
+    if not isinstance(suffixes, (tuple, list)) or len(suffixes) != 2:
+        return None
+    lsuf, rsuf = suffixes
+    if not isinstance(lsuf, str) or not isinstance(rsuf, str):
+        return None
+
+    _, keys, _, specs, _, checked_only, opts_kw = grp_op
+    if len(keys) != 1 or not specs:
+        return None
+    a_opts = _build_group_agg_options(opts_kw)
+    if a_opts is None:
+        return None
+
+    routes = [
+        execution_route(ctx, resolve_exec(join_kw.get("execution"), execution)),
+        execution_route(ctx, resolve_exec(opts_kw.get("execution"), execution)),
+    ]
+    pred = None
+    expr_ovf = "checked"
+    if flt_op is not None:
+        parsed = _filter_op_pred_expr(flt_op, tbl.schema)
+        if parsed is None:
+            return None
+        pred, null_sel, flt_ovf, flt_ex = parsed
+        if null_sel != "drop":
+            return None
+        expr_ovf = flt_ovf
+        routes.append(execution_route(ctx, resolve_exec(flt_ex, execution)))
+    mapping = None
+    if proj_op is not None:
+        if proj_op[0] != "project":
+            return None
+        _, mapping, proj_ovf, proj_ex = proj_op
+        if not mapping:
+            return None
+        if flt_op is not None and flt_op[0] == "filter_expr" and flt_ovf != proj_ovf:
+            return None
+        expr_ovf = proj_ovf
+        routes.append(execution_route(ctx, resolve_exec(proj_ex, execution)))
+
+    route = routes[0]
+    if route == f.CPU or any(r != route for r in routes):
+        return None
+
+    l_names = tbl.column_names
+    if len(set(l_names)) != len(l_names) or on not in l_names:
+        return None
+    fk_idx = l_names.index(on)
+    n_fact = len(l_names)
+    fact_slot = {nm: idx for idx, nm in enumerate(l_names)}
+
+    if isinstance(other, Dataset):
+        cache_key = id(join_op)
+        rhs = collected_rhs.get(cache_key)
+        if rhs is None:
+            rhs = other.collect(execution=execution)
+            collected_rhs[cache_key] = rhs
+    else:
+        rhs = other
+    if not isinstance(rhs, Table) or rhs._context is not ctx:
+        return None
+    r_names = rhs.column_names
+    if len(set(r_names)) != len(r_names) or r_on not in r_names:
+        return None
+    dk_idx = r_names.index(r_on)
+
+    # Build post-join output name -> combined column slot ([0, F) fact, [F, F+D) dim).
+    r_payload_set = set(r_names) - {r_on}
+    l_set = set(l_names)
+    if on != r_on and (on in r_payload_set or r_on in l_set):
+        return None
+    joined_slot = {}
+    for idx, nm in enumerate(l_names):
+        out_nm = (nm + lsuf) if (nm != on and nm in r_payload_set) else nm
+        if out_nm in joined_slot:
+            return None
+        joined_slot[out_nm] = idx
+    for idx, nm in enumerate(r_names):
+        if nm == r_on:
+            continue
+        out_nm = (nm + rsuf) if nm in l_set else nm
+        if out_nm in joined_slot:
+            return None
+        joined_slot[out_nm] = n_fact + idx
+
+    region_out_name = keys[0]
+    if mapping is not None:
+        if region_out_name not in mapping:
+            return None
+        reg_ast = _to_ast(mapping[region_out_name])
+        if reg_ast is None or len(reg_ast) != 2 or reg_ast[0] != "col":
+            return None
+        reg_joined_name = reg_ast[1]
+        if any(nm not in mapping for nm in checked_only):
+            return None
+        used = {region_out_name}
+        for _, _, col_x, col_y in specs:
+            if col_x is not None:
+                used.add(col_x)
+            if col_y is not None:
+                used.add(col_y)
+        for nm, expr in mapping.items():
+            if nm not in used and _expr_can_error(expr, expr_ovf):
+                return None
+    else:
+        reg_joined_name = region_out_name
+        if any(nm not in joined_slot for nm in checked_only):
+            return None
+
+    reg_slot = joined_slot.get(reg_joined_name)
+    if reg_slot is None or reg_slot < n_fact:
+        return None
+    dr_idx = reg_slot - n_fact
+
+    agg_names = [out_name for out_name, _, _, _ in specs]
+    if region_out_name in agg_names or len(set(agg_names)) != len(agg_names):
+        return None
+
+    nodes, memo = [], {}
+    try:
+        pred_root = _compile_expr(pred, lambda nm: fact_slot[nm], nodes, memo) if pred is not None else -1
+
+        def compile_agg_ref(col_name: str) -> int:
+            expr = mapping[col_name] if mapping is not None else ("col", col_name)
+            return _compile_expr(expr, lambda nm: joined_slot[nm], nodes, memo)
+
+        agg_specs = []
+        for _, op_code, col_x, col_y in specs:
+            cx = -1 if col_x is None else compile_agg_ref(col_x)
+            cy = -1 if col_y is None else compile_agg_ref(col_y)
+            agg_specs.append(f.AggSpec(
+                struct_size=c.sizeof(f.AggSpec),
+                abi_version=f.ARROW_ABI_VERSION,
+                op=op_code, flags=0, column=cx, aux_column=cy,
+            ))
+        e_opts = _project_options(expr_ovf)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    j_opts = f.JoinOptions(
+        struct_size=c.sizeof(f.JoinOptions),
+        abi_version=f.ARROW_ABI_VERSION,
+        kind=f.JOIN_LEFT if how == "left" else f.JOIN_INNER,
+        null_keys=f.NULL_KEYS_MATCH if null_keys == "match" else f.NULL_KEYS_NEVER,
+        uniqueness=f.JOIN_BUILD_UNIQUE,
+        flags=0,
+        max_output_rows=0,
+    )
+    c_nodes = (f.ExprNode * len(nodes))(*nodes) if nodes else None
+    c_aggs = (f.AggSpec * len(agg_specs))(*agg_specs)
+    enc_anames = [nm.encode("utf-8") for nm in agg_names]
+    c_anames = (c.c_char_p * len(enc_anames))(*enc_anames)
+    out_h = c.c_void_p()
+    with ctx.borrow() as ctx_h:
+        try:
+            ctx.check(fn(
+                ctx_h, tbl._handle, rhs._handle,
+                fk_idx, dk_idx, dr_idx, region_out_name.encode("utf-8"),
+                c_nodes, len(nodes), pred_root,
+                c_aggs, c_anames, len(agg_specs),
+                c.byref(j_opts), c.byref(e_opts), c.byref(a_opts),
+                route, c.byref(out_h),
+            ))
+        except NativeError as err:
+            if err.status == f.ENOTSUP:
+                if uniqueness == "build_unique" and ("unique" in str(err) or "duplicate" in str(err)):
+                    raise
+                if uniqueness == "any":
+                    return None
+            raise
+    return Table._from_handle(ctx, out_h.value)
 
 
 def _extract_col_or_lit(node):
@@ -1307,17 +1728,105 @@ class Dataset:
             live_before, live_after = _compute_liveness(ops)
         i = 0
         n_ops = len(ops)
+        collected_rhs: dict[int, Table] = {}
         while i < n_ops:
-            # S3: Try routing matching filter + left join + groupby agg straight to fused_star_i64.
-            if (not schema_only and i + 2 < n_ops
-                    and ops[i][0] in ("filter_where", "filter_expr")
-                    and ops[i + 1][0] == "join"
-                    and ops[i + 2][0] == "groupby_agg"):
-                star_tbl = _try_execute_fused_star(tbl, ops[i], ops[i + 1], ops[i + 2], self._resolve_exec, execution)
-                if star_tbl is not None:
-                    tbl = star_tbl
-                    i += 3
-                    continue
+            # S3: Try routing star join + agg chains to fused_star_i64 (fast path) or
+            # generalized ma_table_star_expr_aggregate (supports inner/left, drop_null_keys,
+            # checked/wrap overflow, sorted/first order, optional filter, optional project).
+            if not schema_only:
+                if (i + 3 < n_ops
+                        and ops[i][0] in ("filter_where", "filter_expr")
+                        and ops[i + 1][0] == "join"
+                        and ops[i + 2][0] == "project"
+                        and ops[i + 3][0] == "groupby_agg"):
+                    star_tbl = _try_execute_star_expr(
+                        tbl, ops[i], ops[i + 1], ops[i + 2], ops[i + 3],
+                        self._resolve_exec, execution, collected_rhs,
+                    )
+                    if star_tbl is not None:
+                        tbl = star_tbl
+                        i += 4
+                        continue
+                if (i + 2 < n_ops
+                        and ops[i][0] in ("filter_where", "filter_expr")
+                        and ops[i + 1][0] == "join"
+                        and ops[i + 2][0] == "groupby_agg"):
+                    star_tbl = _try_execute_fused_star(tbl, ops[i], ops[i + 1], ops[i + 2], self._resolve_exec, execution)
+                    if star_tbl is None:
+                        star_tbl = _try_execute_star_expr(
+                            tbl, ops[i], ops[i + 1], None, ops[i + 2],
+                            self._resolve_exec, execution, collected_rhs,
+                        )
+                    if star_tbl is not None:
+                        tbl = star_tbl
+                        i += 3
+                        continue
+                if (i + 2 < n_ops
+                        and ops[i][0] == "join"
+                        and ops[i + 1][0] == "project"
+                        and ops[i + 2][0] == "groupby_agg"):
+                    star_tbl = _try_execute_star_expr(
+                        tbl, None, ops[i], ops[i + 1], ops[i + 2],
+                        self._resolve_exec, execution, collected_rhs,
+                    )
+                    if star_tbl is not None:
+                        tbl = star_tbl
+                        i += 3
+                        continue
+                if (i + 1 < n_ops
+                        and ops[i][0] == "join"
+                        and ops[i + 1][0] == "groupby_agg"):
+                    star_tbl = _try_execute_star_expr(
+                        tbl, None, ops[i], None, ops[i + 1],
+                        self._resolve_exec, execution, collected_rhs,
+                    )
+                    if star_tbl is not None:
+                        tbl = star_tbl
+                        i += 2
+                        continue
+                # S3: Fused [filter].[project].groupby().agg() / .agg().
+                if (i + 2 < n_ops
+                        and ops[i][0] in ("filter_where", "filter_expr")
+                        and ops[i + 1][0] == "project"
+                        and ops[i + 2][0] == "groupby_agg"):
+                    agg_tbl = _try_execute_filter_aggregate(
+                        tbl, ops[i], ops[i + 1], ops[i + 2], self._resolve_exec, execution,
+                    )
+                    if agg_tbl is not None:
+                        tbl = agg_tbl
+                        i += 3
+                        continue
+                if (i + 1 < n_ops
+                        and ops[i][0] in ("filter_where", "filter_expr")
+                        and ops[i + 1][0] == "groupby_agg"):
+                    agg_tbl = _try_execute_filter_aggregate(
+                        tbl, ops[i], None, ops[i + 1], self._resolve_exec, execution,
+                    )
+                    if agg_tbl is not None:
+                        tbl = agg_tbl
+                        i += 2
+                        continue
+                if (i + 1 < n_ops
+                        and ops[i][0] == "project"
+                        and ops[i + 1][0] == "groupby_agg"):
+                    agg_tbl = _try_execute_filter_aggregate(
+                        tbl, None, ops[i], ops[i + 1], self._resolve_exec, execution,
+                    )
+                    if agg_tbl is not None:
+                        tbl = agg_tbl
+                        i += 2
+                        continue
+                # S3: Fused filter.project() (computed outputs or emit_null).
+                if (i + 1 < n_ops
+                        and ops[i][0] in ("filter_where", "filter_expr")
+                        and ops[i + 1][0] == "project"):
+                    fp_tbl = _try_execute_filter_project(
+                        tbl, ops[i], ops[i + 1], self._resolve_exec, execution,
+                    )
+                    if fp_tbl is not None:
+                        tbl = fp_tbl
+                        i += 2
+                        continue
             op = ops[i]
             kind = op[0]
             # S3: Zero-copy dead-column pruning before row-moving operators.
@@ -1391,7 +1900,12 @@ class Dataset:
                 tbl = tbl.with_columns(mapping, overflow=overflow, execution=self._resolve_exec(ex, execution))
             elif kind == "join":
                 _, other, on, kw = op
-                rhs = other.collect(execution=execution) if isinstance(other, Dataset) else other
+                if isinstance(other, Dataset):
+                    rhs = collected_rhs.pop(id(op), None)
+                    if rhs is None:
+                        rhs = other.collect(execution=execution)
+                else:
+                    rhs = other
                 if schema_only and isinstance(rhs, Table):
                     rhs = rhs.slice(0, 0)
                 join_kw = dict(kw)

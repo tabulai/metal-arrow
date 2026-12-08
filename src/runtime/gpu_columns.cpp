@@ -644,6 +644,8 @@ void fill_tree(const Out& out, const Segment& segment, const SegStateMap* seg_st
                 copy_kernel = off_w == 4 ? "ma_binary_copy_o4" : "ma_binary_copy_o8";
                 copy_grid = groups(out.length, MA_GPU_SIMD_GROUPS);
             }
+            // Concurrent materialize() batches must order scan apply -> out_off read.
+            batch.barrier();
             batch.dispatch(copy_kernel, cp, {indices, table, out_off, bind_new(out.buffers[2], context)}, copy_grid);
         }
     } else if (layout.kind == LayoutKind::List) {
@@ -751,7 +753,7 @@ std::vector<std::vector<ArrayPtr>> materialize(ma_context* context, std::vector<
             collect_out_buffers(outs[column][segment], async_outputs);
         }
     {
-        Batch batch(context);
+        Batch batch(context, true); // independent column/chunk outputs overlap concurrently
         batch.use(resources);
         std::vector<BufferPtr> desc_temps;
         // Fuse >= 2 typed fixed-width columns sharing the same segment into one
@@ -1192,7 +1194,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
             }
         }
         {
-            Batch batch(context);
+            Batch batch(context, true);
             batch.use(resources);
             if (scatter) {
                 if (scatter_columns) {
@@ -1229,6 +1231,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
                 batch.dispatch("ma_filter_word_compact", params,
                                {bind_new(chosen.entries, context), bind_new(selected_words, context),
                                 bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
+                batch.barrier();
                 for (size_t column = 0; column < columns.size(); ++column)
                     fill(outs[column][0], segments[column][0], batch, context);
             }
@@ -1243,7 +1246,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
         return result;
     }
     {
-        Batch batch(context);
+        Batch batch(context, true);
         batch.use(resources);
         if (packed)
             batch.dispatch("ma_filter_word_compact", params,
@@ -1253,6 +1256,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
             batch.dispatch("ma_filter_compact", params,
                            {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
                            groups(rows, MA_GPU_THREADS));
+        batch.barrier();
         for (size_t column = 0; column < columns.size(); ++column) {
             const auto& offsets = *columns[column].offsets;
             const size_t chunks = columns[column].chunks->size();

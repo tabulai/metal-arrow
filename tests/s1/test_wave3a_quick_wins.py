@@ -389,19 +389,40 @@ class AutoPolicyF32GateTests(unittest.TestCase):
         self.assertGreater(ctx.counters()["gpu_operations"], before)
         del r1
 
-        # Multi-op pure-f32 (5 ops -> complexity = 6 >= 4) routes to CPU under AUTO.
+        # Multi-op pure-f32 matched by S3-f32 (ma_project_fused_f32_v4, single-chunk non-null <= 8 regs)
+        # sets has_fast_f32_gpu_path and routes to GPU under AUTO.
         expr5 = ((ma.col("a") + ma.col("b")) * (ma.col("c") - ma.col("a")) + (ma.col("b") * ma.col("c"))) - ma.col("a")
         before = ctx.counters()["gpu_operations"]
         r_auto = tbl.project({"z": expr5}, execution="auto").to_arrow()
+        self.assertGreater(ctx.counters()["gpu_operations"], before)
+        r_cpu = tbl.project({"z": expr5}, execution="cpu").to_arrow()
+        np.testing.assert_array_equal(
+            r_auto["z"].to_numpy().view(np.uint32),
+            r_cpu["z"].to_numpy().view(np.uint32),
+        )
+
+        # Multi-op pure-f32 NOT matched by S3-f32 (nullable input falls back to scalar bytecode VM)
+        # still routes to CPU under AUTO (with MA_JIT=0 default).
+        mask = np.zeros(n, dtype=bool)
+        mask[7] = True
+        tbl_null = ma.table({
+            "a": pa.array(a, mask=mask),
+            "b": pa.array(b),
+            "c": pa.array(c),
+        })
+        before = ctx.counters()["gpu_operations"]
+        rn_auto = tbl_null.project({"z": expr5}, execution="auto").to_arrow()
         self.assertEqual(ctx.counters()["gpu_operations"], before)
 
         # Explicit GPU still executes on GPU and matches bit-for-bit.
         before = ctx.counters()["gpu_operations"]
-        r_gpu = tbl.project({"z": expr5}, execution="gpu").to_arrow()
+        rn_gpu = tbl_null.project({"z": expr5}, execution="gpu").to_arrow()
         self.assertGreater(ctx.counters()["gpu_operations"], before)
+        np.testing.assert_array_equal(rn_auto["z"].is_null().to_numpy(), rn_gpu["z"].is_null().to_numpy())
+        valid = ~mask
         np.testing.assert_array_equal(
-            r_auto["z"].to_numpy().view(np.uint32),
-            r_gpu["z"].to_numpy().view(np.uint32),
+            rn_auto["z"].to_numpy(zero_copy_only=False)[valid].view(np.uint32),
+            rn_gpu["z"].to_numpy(zero_copy_only=False)[valid].view(np.uint32),
         )
 
 

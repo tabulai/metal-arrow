@@ -121,6 +121,8 @@ std::optional<AggSinkResult> expr_global_agg(ma_context* context, uint64_t rows,
 std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, const GroupAggSinkPlan& plan);
 std::optional<AggSinkResult> star_expr_agg(ma_context* context, uint64_t fact_rows, uint64_t dim_rows,
                                            const StarExprAggSinkPlan& plan);
+bool project_has_fast_f32_path(ma_context* context, uint64_t rows, uint32_t overflow_mode,
+                               const std::vector<ProjectStageSpec>& stages);
 
 #if MA_ENABLE_METAL
 class Batch;
