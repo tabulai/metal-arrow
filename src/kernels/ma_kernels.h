@@ -406,4 +406,75 @@ struct MASortPackParams {
     MASortPackField fields[MA_SORT_PACK_MAX_FIELDS];
 };
 
+// Extended radix sort params supporting a full 64-bit flip_mask (eliminating
+// ma_sort_encode_w{4,8} on single-chunk non-null integers), optional fused
+// digit-0 uint32 tile histogram output, and final-pass key write omission.
+#define MA_RADIX_FLAG_IOTA_VALUES 1u
+#define MA_RADIX_FLAG_WRITE_KEYS 2u
+#define MA_RADIX_FLAG_WRITE_D0 4u
+struct MARadixExtParams {
+    ma_u64 count;
+    ma_u64 key_offset;
+    ma_u64 value_offset;
+    ma_u64 flip_mask;
+    ma_u32 tiles;
+    ma_u32 shift;
+    ma_u32 key_bits;
+    ma_u32 digits;
+    ma_u32 flags;
+    ma_u32 reserved;
+};
+
+// Multi-column fixed-width gather with optional inline simd_ballot validity.
+// Bindings: 1 indices (unused for identity), 2 MAGatherColumn descriptors.
+struct MAGatherColumn {
+    ma_address chunks;
+    ma_mutable_address values_out;
+    ma_mutable_address validity_out; // 0 when output column has no nulls
+    ma_u32 count;
+    ma_u32 width; // 1, 2, 4, 8 or 16
+};
+struct MAGatherMultiParams {
+    ma_u64 rows;
+    ma_u64 index_offset;
+    ma_u32 columns;
+    ma_u32 identity;
+};
+
+// Multi-column null counting over shared indices (up to 4 columns per tile group).
+// Bindings: 1 indices, 2 MAFilterNullColumn descriptors, 3 tile-major uint null counts.
+struct MAGatherNullParams {
+    ma_u64 rows;
+    ma_u64 index_offset;
+    ma_u32 tiles;
+    ma_u32 columns;
+    ma_u32 identity;
+    ma_u32 reserved;
+};
+
+// Fused CSR batch-1 preparation: endpoint range check + radix global histograms
+// + guarded row counts in a single pass over rows and columns.
+struct MACsrPrepParams {
+    ma_u64 count;
+    ma_u64 row_offset;
+    ma_u64 column_offset;
+    ma_u64 num_rows;
+    ma_u64 num_columns;
+    ma_u32 tiles;
+    ma_u32 key_bits;
+    ma_u32 digits;
+    ma_u32 count_stride; // 1 (uint32 counts) or 2 (uint64 counts)
+};
+
+// Fused COO symmetrization emit + payload values scatter.
+struct MASymmetrizeValuesParams {
+    ma_u64 count;
+    ma_u64 row_offset;
+    ma_u64 column_offset;
+    ma_u64 value_offset;
+    ma_u64 vertices;
+    ma_u32 value_width;
+    ma_u32 reserved;
+};
+
 #endif

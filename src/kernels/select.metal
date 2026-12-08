@@ -4,8 +4,22 @@
 #include "ma_msl.h"
 #include "ma_kernels.h"
 
+static inline uint ma_load_word_u32(device const uchar* ptr, ulong byte_first, ulong byte_count, uint missing) {
+    if (!ptr) return missing;
+    if (byte_first + 4ul <= byte_count && ((reinterpret_cast<ulong>(ptr) + byte_first) & 3ul) == 0ul)
+        return *((device const uint*)(ptr + byte_first));
+    uint bits = 0u;
+    for (uint byte = 0; byte < 4u; ++byte) {
+        const ulong index = byte_first + byte;
+        if (index >= byte_count) break;
+        bits |= uint(ptr[index]) << (8u * byte);
+    }
+    return bits;
+}
+
 // MAFilterCountParams: fuse validity, popcount and reduction. Every group
 // contributes at most one addition to the result, even with many chunks.
+// Interior of aligned chunks is widened to uint4 (128 bits / iteration).
 kernel void ma_filter_count(constant MAFilterCountParams& p [[buffer(0)]],
                             device const MAChunk* chunks [[buffer(1)]],
                             device atomic_uint* result [[buffer(2)]],
@@ -13,17 +27,47 @@ kernel void ma_filter_count(constant MAFilterCountParams& p [[buffer(0)]],
                             uint tid [[thread_index_in_threadgroup]],
                             ushort lane [[thread_index_in_simdgroup]],
                             ushort group [[simdgroup_index_in_threadgroup]]) {
-    uint selected = 0;
-    for (ulong word = index; word < p.words; word += ulong(p.groups) * MA_GPU_THREADS) {
-        const MAChunk chunk = chunks[p.chunks == 1 ? 0 : ma_find(chunks, p.chunks, word)];
-        if (!chunk.values) continue;
-        const ulong local = word - chunk.first;
-        const ulong bytes = (chunk.rows + 7) / 8;
-        uint bits = ma_filter_valid_word(chunk.values, local * 4, bytes) &
-                    ma_filter_valid_word(chunk.validity, local * 4, bytes);
-        const ulong remaining = chunk.rows - local * 32;
-        if (remaining < 32) bits &= (1u << uint(remaining)) - 1u;
-        selected += popcount(bits);
+    uint selected = 0u;
+    const ulong grid_stride = ulong(p.groups) * MA_GPU_THREADS;
+    if (p.chunks == 1u) {
+        const MAChunk chunk = chunks[0];
+        if (chunk.values) {
+            const ulong bytes = (chunk.rows + 7ul) >> 3;
+            const ulong full_quads = chunk.rows >> 7;
+            const bool aligned16 = (reinterpret_cast<ulong>(chunk.values) & 15ul) == 0ul &&
+                                   (!chunk.validity || (reinterpret_cast<ulong>(chunk.validity) & 15ul) == 0ul);
+            ulong start_word = 0ul;
+            if (aligned16 && full_quads > 0ul) {
+                device const uint4* vals4 = (device const uint4*)chunk.values;
+                device const uint4* valids4 = (device const uint4*)chunk.validity;
+                for (ulong q = index; q < full_quads; q += grid_stride) {
+                    uint4 v = vals4[q];
+                    if (valids4) v &= valids4[q];
+                    const uint4 pc = popcount(v);
+                    selected += pc.x + pc.y + pc.z + pc.w;
+                }
+                start_word = full_quads * 4ul;
+            }
+            for (ulong word = start_word + index; word < p.words; word += grid_stride) {
+                uint bits = ma_load_word_u32(chunk.values, word * 4ul, bytes, 0u) &
+                            ma_load_word_u32(chunk.validity, word * 4ul, bytes, 0xffffffffu);
+                const ulong remaining = chunk.rows - word * 32ul;
+                if (remaining < 32ul) bits &= (1u << uint(remaining)) - 1u;
+                selected += popcount(bits);
+            }
+        }
+    } else {
+        for (ulong word = index; word < p.words; word += grid_stride) {
+            const MAChunk chunk = chunks[ma_find(chunks, p.chunks, word)];
+            if (!chunk.values) continue;
+            const ulong local = word - chunk.first;
+            const ulong bytes = (chunk.rows + 7ul) >> 3;
+            uint bits = ma_load_word_u32(chunk.values, local * 4ul, bytes, 0u) &
+                        ma_load_word_u32(chunk.validity, local * 4ul, bytes, 0xffffffffu);
+            const ulong remaining = chunk.rows - local * 32ul;
+            if (remaining < 32ul) bits &= (1u << uint(remaining)) - 1u;
+            selected += popcount(bits);
+        }
     }
     threadgroup uint partials[MA_GPU_SIMD_GROUPS];
     ma_add_count(selected, partials, result, tid, lane, group);
@@ -49,22 +93,15 @@ kernel void ma_filter_word_counts_nulls(constant MAFilterFusedParams& p [[buffer
     uint missing[4] = {0, 0, 0, 0};
     if (first < p.rows) {
         const MAChunk mask = chunks[0];
-        mask_valid = ma_filter_valid_word(mask.validity, byte_first, byte_count);
-        uint value_bits = 0;
-        if (mask.values) {
-            for (uint byte = 0; byte < 4; ++byte) {
-                const ulong index = byte_first + byte;
-                if (index >= byte_count) break;
-                value_bits |= uint(mask.values[index]) << (8 * byte);
-            }
-        }
+        mask_valid = ma_load_word_u32(mask.validity, byte_first, byte_count, 0xffffffffu);
+        const uint value_bits = ma_load_word_u32(mask.values, byte_first, byte_count, 0u);
         bits = (value_bits & mask_valid) | (p.emit_nulls ? ~mask_valid : 0u);
         const ulong remaining = p.rows - first;
         if (remaining < 32) bits &= (1u << uint(remaining)) - 1u;
         words[word] = bits;
         counts[word] = popcount(bits);
         for (uint col = 0; col < p.columns; ++col) {
-            const uint valid = ma_filter_valid_word(columns[col].validity, byte_first, byte_count);
+            const uint valid = ma_load_word_u32(columns[col].validity, byte_first, byte_count, 0xffffffffu);
             missing[col] = popcount(bits & ~(mask_valid & valid));
         }
     }
@@ -106,7 +143,7 @@ static inline uint ma_chunk_valid_word(device const MAChunk* chunks, uint count,
         if (!chunks[0].validity) return 0xffffffffu;
         const ulong byte_first = (chunks[0].base >> 3) + (first_row >> 3);
         const ulong byte_count = (chunks[0].base + rows + 7ul) >> 3;
-        return ma_filter_valid_word(chunks[0].validity, byte_first, byte_count);
+        return ma_load_word_u32(chunks[0].validity, byte_first, byte_count, 0xffffffffu);
     }
     uint cur = count == 1 ? 0u : ma_find(chunks, count, first_row);
     device const MAChunk& first_chunk = chunks[cur];
@@ -115,7 +152,7 @@ static inline uint ma_chunk_valid_word(device const MAChunk* chunks, uint count,
         if (!first_chunk.validity) return 0xffffffffu;
         const ulong byte_first = (first_chunk.base + local0) >> 3;
         const ulong byte_count = (first_chunk.base + first_chunk.rows + 7ul) >> 3;
-        return ma_filter_valid_word(first_chunk.validity, byte_first, byte_count);
+        return ma_load_word_u32(first_chunk.validity, byte_first, byte_count, 0xffffffffu);
     }
     uint valid = 0;
     for (uint b = 0; b < limit; ++b) {
@@ -141,15 +178,9 @@ kernel void ma_filter_word_counts(constant MAFilterParams& p [[buffer(0)]],
         device const MAChunk& chunk = chunks[0];
         const ulong byte_first = (chunk.base >> 3) + ulong(word) * 4;
         const ulong byte_count = (chunk.base + p.rows + 7) / 8;
-        uint bits = 0;
-        for (uint byte = 0; byte < 4; ++byte) {
-            const ulong index = byte_first + byte;
-            if (index >= byte_count) break;
-            const uint valid = chunk.validity ? uint(chunk.validity[index]) : 0xffu;
-            const uint value = chunk.values ? uint(chunk.values[index]) : 0u;
-            const uint chosen = (value & valid) | (p.emit_nulls ? (~valid & 0xffu) : 0u);
-            bits |= chosen << (8 * byte);
-        }
+        const uint valid = ma_load_word_u32(chunk.validity, byte_first, byte_count, 0xffffffffu);
+        const uint value = ma_load_word_u32(chunk.values, byte_first, byte_count, 0u);
+        uint bits = (value & valid) | (p.emit_nulls ? ~valid : 0u);
         const ulong remaining = p.rows - first;
         if (remaining < 32) bits &= (1u << uint(remaining)) - 1u;
         words[word] = bits;

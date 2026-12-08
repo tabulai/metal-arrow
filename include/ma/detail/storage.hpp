@@ -18,7 +18,10 @@ struct ReadView { const uint8_t* data; uint64_t size; };
 // `device_zero` and `device_unfilled` defer initialization to a GPU blit
 // command encoder when first consumed by a GPU batch (or materialize on CPU
 // if read/mutated on the host before any GPU batch claims them).
-enum class Fill { zero, unfilled, device_zero, device_unfilled };
+// `scratch_uninitialized` skips both logical and padding zero-fill for internal
+// GPU scratch when context poisoning is disabled; when poisoning is enabled it
+// poisons logical bytes with 0xA5 and zeroes padding like `device_unfilled`.
+enum class Fill { zero, unfilled, device_zero, device_unfilled, scratch_uninitialized };
 
 class Reservation {
 public:
@@ -40,10 +43,10 @@ private:
 uint64_t padded_capacity(uint64_t logical, ma_context* context = nullptr);
 Reservation reserve(ma_context*, uint64_t bytes);
 // Metal storage may reuse an idle cached buffer of the same capacity (or up to
-// 1.5x capacity for allocations >= 1 MiB).
+// 1.5x capacity for allocations >= 64 KiB).
 BufferPtr allocate_reserved(ma_context*, Reservation&, uint64_t logical, Fill = Fill::zero);
-// Suballocates 256-byte-aligned scratch slices (up to 64 KiB) from persistent
-// 1 MiB shared Metal arena slabs when budget/cache headroom permits; otherwise
+// Suballocates 256-byte-aligned scratch slices (up to 256 KiB) from persistent
+// 2 MiB shared Metal arena slabs when budget/cache headroom permits; otherwise
 // falls back to regular page-rounded allocation.
 BufferPtr allocate_scratch(ma_context*, uint64_t logical, Fill = Fill::device_zero);
 bool is_scratch_slice(const ma_buffer*);

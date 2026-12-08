@@ -1,4 +1,4 @@
-#include "gpu_internal.hpp"
+#include "gpu_scan_u32.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -13,6 +13,11 @@
 namespace ma::detail::gpu {
 using cpu::add;
 using cpu::multiply;
+
+static_assert(sizeof(MARadixExtParams) == 56 && sizeof(MAGatherColumn) == 32 &&
+              sizeof(MAGatherMultiParams) == 24 && sizeof(MAGatherNullParams) == 32 &&
+              sizeof(MACsrPrepParams) == 56 && sizeof(MASymmetrizeValuesParams) == 48,
+              "extended kernel parameter sizes must match MSL");
 
 void require_gpu(ma_context* context, uint64_t rows) {
     if (storage_kind(context) != MA_BUFFER_METAL)
@@ -34,6 +39,10 @@ BufferPtr allocate(ma_context* context, uint64_t bytes, Fill fill) {
     return allocate_reserved(context, reservation, bytes, device_fill(fill));
 }
 BufferPtr scratch(ma_context* context, uint64_t bytes, Fill fill) {
+    // Internal GPU scratch is never exported; skip trailing-pad zero blits when
+    // context poisoning is off (poisoned contexts still fill 0xA5 + zero pad).
+    if (fill == Fill::unfilled || fill == Fill::device_unfilled || fill == Fill::scratch_uninitialized)
+        return allocate_scratch(context, bytes, Fill::scratch_uninitialized);
     return allocate_scratch(context, bytes, device_fill(fill));
 }
 Binding bind_new(const ma_buffer* buffer, ma_context* context) {
@@ -110,12 +119,16 @@ void take(ma_context* context, const ma_fixed_width_view& values, const ma_fixed
     if (null_count != 0) result_validity = allocate_reserved(context, reservation, validity_bytes, Fill::device_unfilled);
     {
         Batch batch(context);
-        batch.dispatch(kernel("ma_take_gather_w", width).c_str(), params,
-                       {index_values, index_validity, value_validity, source, bind_new(result_values, context)}, tiles);
-        if (result_validity)
-            batch.dispatch("ma_take_validity", params,
-                           {index_values, index_validity, value_validity, bind_new(result_validity, context)},
-                           groups(groups(rows, 32), MA_GPU_THREADS));
+        if (result_validity) {
+            batch.dispatch(kernel("ma_take_gather_valid_w", width).c_str(), params,
+                           {index_values, index_validity, value_validity, source, bind_new(result_values, context),
+                            bind_new(result_validity, context)},
+                           tiles);
+        } else {
+            batch.dispatch(kernel("ma_take_gather_w", width).c_str(), params,
+                           {index_values, index_validity, value_validity, source, bind_new(result_values, context)},
+                           tiles);
+        }
         batch.commit_and_wait();
     }
     out = {result_values.release(), result_validity.release(), rows, null_count};
@@ -157,12 +170,23 @@ BufferPtr exclusive_scan_u64(ma_context* context, const ma_buffer* values, uint6
     return result;
 }
 
-// ---- LSD radix passes (shared through gpu_internal.hpp) ---------------------------
+// ---- LSD radix passes (shared through gpu_internal.hpp & gpu_scan_u32.hpp) --
 
 void encode_global_histograms(Batch& batch, Binding keys, uint32_t key_width, const MARadixParams& params,
                               Binding histogram, Binding flags) {
     batch.dispatch(kernel("ma_radix_global_k", key_width).c_str(), params, {keys, histogram, flags},
                    std::min<uint64_t>(params.tiles, histogram_groups));
+}
+
+void encode_global_histograms_ext(Batch& batch, Binding keys, uint32_t key_width, const MARadixExtParams& params,
+                                  Binding histogram, Binding flags, const Binding* tile_d0) {
+    const uint64_t grid = std::min<uint64_t>(params.tiles, histogram_groups);
+    if (tile_d0) {
+        batch.dispatch(kernel("ma_radix_global_d0_k", key_width).c_str(), params,
+                       {keys, histogram, flags, *tile_d0}, grid);
+    } else {
+        batch.dispatch(kernel("ma_radix_global_ext_k", key_width).c_str(), params, {keys, histogram, flags}, grid);
+    }
 }
 
 std::vector<uint32_t> radix_pass_digits(const BufferPtr& histogram, ma_context* context, uint64_t count,
@@ -208,7 +232,6 @@ void encode_radix_passes(Batch& batch, ma_context* context, const MARadixParams&
         batch.dispatch("ma_scan_u64_apply", scan, {counts, sums, counts}, scan.tiles);
         batch.dispatch(scatter.c_str(), step, {source_keys, source_values, counts, target_keys, target_values},
                        params.tiles);
-        // Later passes read new buffers from their start, holding real values.
         source_keys = target_keys;
         source_values = target_values;
         step.key_offset = step.value_offset = 0;
@@ -216,7 +239,47 @@ void encode_radix_passes(Batch& batch, ma_context* context, const MARadixParams&
     }
 }
 
-// ---- sorting ----------------------------------------------------------------------
+void encode_radix_passes_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
+                             uint32_t value_width, const std::vector<uint32_t>& digits,
+                             const RadixExtBuffers& buffers) {
+    if (digits.size() > 1 && (!buffers.scratch_keys || !buffers.scratch_values))
+        throw Error(MA_EBACKEND, "internal radix sort has no ping-pong scratch");
+    if ((buffers.write_final_keys || digits.size() > 2) && !buffers.target_keys)
+        throw Error(MA_EBACKEND, "internal radix sort has no target key buffer");
+    const MAScanParams scan = radix_offset_scan(params.tiles);
+    const std::string tile_kernel = kernel("ma_radix_tile_u32_k", key_width);
+    const std::string scatter_full = kernel("ma_radix_scatter_u32_k", key_width) + kernel("_v", value_width);
+    const std::string scatter_nokey = kernel("ma_radix_scatter_u32_nokey_k", key_width) + kernel("_v", value_width);
+    const std::string scatter_widen = kernel("ma_radix_scatter_u32_widen_k", key_width);
+    const Binding counts = buffers.counts, sums = buffers.sums, scan_flags = buffers.scan_flags;
+    Binding source_keys = buffers.source_keys, source_values = buffers.source_values;
+    MARadixExtParams step = params;
+    for (size_t pass = 0; pass < digits.size(); ++pass) {
+        const bool is_final = (pass + 1 == digits.size());
+        const bool use_target = ((digits.size() - 1 - pass) % 2 == 0);
+        const bool write_keys = !is_final || buffers.write_final_keys;
+        const bool widen = is_final && buffers.widen_final_u64;
+        const Binding target_keys =
+            write_keys ? bind_new(use_target ? buffers.target_keys : buffers.scratch_keys, context) : scan_flags;
+        const Binding target_values = bind_new(use_target ? buffers.target_values : buffers.scratch_values, context);
+        step.shift = digits[pass] * 8;
+        if (!(pass == 0 && buffers.has_tile_d0 && digits[0] == 0u)) {
+            batch.dispatch(tile_kernel.c_str(), step, {source_keys, counts}, params.tiles);
+        }
+        batch.dispatch("ma_scan_u32_reduce", scan, {counts, sums, scan_flags}, scan.tiles);
+        batch.dispatch("ma_scan_u32_partials", scan, {sums, scan_flags}, 1);
+        batch.dispatch("ma_scan_u32_apply", scan, {counts, sums, counts}, scan.tiles);
+        const std::string& scatter_name = widen ? scatter_widen : (write_keys ? scatter_full : scatter_nokey);
+        batch.dispatch(scatter_name.c_str(), step, {source_keys, source_values, counts, target_keys, target_values},
+                       params.tiles);
+        source_keys = target_keys;
+        source_values = target_values;
+        step.key_offset = step.value_offset = 0;
+        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;
+    }
+}
+
+// ---- sorting ----------------------------------------------------------------
 
 void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_fixed_width_view* values,
                 uint32_t key_bits, ma_sort_pairs_result& out) {
@@ -237,33 +300,32 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
 
     const uint64_t tiles = groups(count, MA_RADIX_TILE);
     const uint32_t digits = (key_bits + 7) / 8;
-    const MARadixParams params{count,
-                               element_offset(keys.values, context, keys.values_offset, key_width),
-                               values ? element_offset(values->values, context, values->values_offset, value_width) : 0,
-                               static_cast<uint32_t>(tiles), 0, key_bits, digits, values ? 0u : 1u, 0};
-    auto histogram = scratch(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+    const uint64_t k_off = element_offset(keys.values, context, keys.values_offset, key_width);
+    const uint64_t v_off = values ? element_offset(values->values, context, values->values_offset, value_width) : 0;
+    const MARadixExtParams ext_params{
+        count, k_off, v_off, 0ull, static_cast<uint32_t>(tiles), 0, key_bits, digits,
+        (values ? 0u : MA_RADIX_FLAG_IOTA_VALUES) | MA_RADIX_FLAG_WRITE_KEYS, 0u};
+    auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
     auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
     const Binding input_keys = bind(keys.values, context);
     // Without values the first pass writes source positions and never reads this.
     const Binding input_values = values ? bind(values->values, context) : bind_new(flags, context);
     {
         Batch batch(context);
-        encode_global_histograms(batch, input_keys, static_cast<uint32_t>(key_width), params,
-                                 bind_new(histogram, context), bind_new(flags, context));
+        encode_global_histograms_ext(batch, input_keys, static_cast<uint32_t>(key_width), ext_params,
+                                     bind_new(histogram, context), bind_new(flags, context));
         batch.commit_and_wait();
     }
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, "sort key has bits above key_bits");
     const auto passes = radix_pass_digits(histogram, context, count, digits);
     histogram.reset();
 
-    // Digit-major tile counts, scanned in place into scatter offsets; a second
-    // key/value copy only when passes must ping-pong.
     const MAScanParams scan = radix_offset_scan(tiles);
     BufferPtr offsets, offset_sums, key_scratch, value_scratch;
     if (!passes.empty()) {
-        offsets = scratch(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
+        offsets = scratch(context, multiply(scan.count, sizeof(uint32_t), "sort scratch size overflow"),
                           Fill::unfilled);
-        offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+        offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint32_t), "sort scratch size overflow"),
                               Fill::unfilled);
     }
     if (passes.size() > 1) {
@@ -278,21 +340,24 @@ void sort_pairs(ma_context* context, const ma_fixed_width_view& keys, const ma_f
         Batch batch(context);
         const Binding output_keys = bind_new(sorted_keys, context), output_values = bind_new(sorted_values, context);
         if (passes.empty()) {
-            MARadixParams copy = params;
-            copy.value_offset = params.key_offset;
+            const MARadixParams legacy{count, k_off, v_off, static_cast<uint32_t>(tiles), 0, key_bits, digits,
+                                       values ? 0u : 1u, 0};
+            MARadixParams copy = legacy;
+            copy.value_offset = k_off;
             batch.dispatch(kernel("ma_copy_w", key_width).c_str(), copy, {input_keys, output_keys},
                            groups(count, MA_GPU_THREADS));
             if (values)
-                batch.dispatch(kernel("ma_copy_w", value_width).c_str(), params, {input_values, output_values},
+                batch.dispatch(kernel("ma_copy_w", value_width).c_str(), legacy, {input_values, output_values},
                                groups(count, MA_GPU_THREADS));
             else
-                batch.dispatch("ma_iota_u64", params, {output_values}, groups(count, MA_GPU_THREADS));
+                batch.dispatch("ma_iota_u64", legacy, {output_values}, groups(count, MA_GPU_THREADS));
         } else {
-            encode_radix_passes(batch, context, params, static_cast<uint32_t>(key_width),
-                                static_cast<uint32_t>(value_width), passes,
-                                {input_keys, input_values, sorted_keys.get(), sorted_values.get(), key_scratch.get(),
-                                 value_scratch.get(), bind_new(offsets, context), bind_new(offset_sums, context),
-                                 bind_new(flags, context)});
+            encode_radix_passes_u32(
+                batch, context, ext_params, static_cast<uint32_t>(key_width), static_cast<uint32_t>(value_width),
+                passes,
+                {input_keys, input_values, sorted_keys.get(), sorted_values.get(), key_scratch.get(),
+                 value_scratch.get(), bind_new(offsets, context), bind_new(offset_sums, context),
+                 bind_new(flags, context), true, false, false});
         }
         batch.commit_and_wait();
     }
@@ -305,13 +370,15 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
     if (!count) return;
     const uint64_t tiles = groups(count, MA_RADIX_TILE);
     const uint32_t digits = (key_bits + 7) / 8;
-    // With a permutation so far, sort the keys in its order.
     BufferPtr gathered;
     if (positions) gathered = scratch(context, multiply(count, key_width, "sort scratch size overflow"), Fill::unfilled);
     const ma_buffer* source = positions ? gathered.get() : keys;
-    auto histogram = scratch(context, MA_RADIX_MAX_DIGITS * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+    auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
     auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
-    MARadixParams params{count, 0, 0, static_cast<uint32_t>(tiles), 0, key_bits, digits, positions ? 0u : 1u, 0};
+    const bool from_iota = !positions;
+    const MARadixExtParams ext_params{
+        count, 0, 0, 0ull, static_cast<uint32_t>(tiles), 0, key_bits, digits,
+        from_iota ? MA_RADIX_FLAG_IOTA_VALUES : 0u, 0u};
     {
         Batch batch(context);
         if (positions) {
@@ -322,8 +389,8 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
                             bind_new(keys, context), bind_new(gathered, context)},
                            groups(count, MA_GPU_THREADS));
         }
-        encode_global_histograms(batch, bind_new(source, context), key_width, params, bind_new(histogram, context),
-                                 bind_new(flags, context));
+        encode_global_histograms_ext(batch, bind_new(source, context), key_width, ext_params,
+                                     bind_new(histogram, context), bind_new(flags, context));
         batch.commit_and_wait();
     }
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EBACKEND, "internal sort key exceeds its bits");
@@ -332,26 +399,29 @@ void sort_positions(ma_context* context, const ma_buffer* keys, uint32_t key_wid
     if (passes.empty()) return; // every digit shared: the order stands
 
     const MAScanParams scan = radix_offset_scan(tiles);
-    auto offsets = scratch(context, multiply(scan.count, sizeof(uint64_t), "sort scratch size overflow"),
+    auto offsets = scratch(context, multiply(scan.count, sizeof(uint32_t), "sort scratch size overflow"),
                            Fill::unfilled);
-    auto offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint64_t), "sort scratch size overflow"),
+    auto offset_sums = scratch(context, multiply(scan.tiles + 1, sizeof(uint32_t), "sort scratch size overflow"),
                                Fill::unfilled);
     const uint64_t key_bytes = multiply(count, key_width, "sort scratch size overflow");
+    const uint32_t internal_val_width = from_iota ? sizeof(uint32_t) : sizeof(uint64_t);
+    const uint64_t internal_val_bytes = multiply(count, internal_val_width, "sort scratch size overflow");
     const uint64_t position_bytes = multiply(count, sizeof(uint64_t), "sort output size overflow");
-    auto final_keys = scratch(context, key_bytes, Fill::unfilled);
-    BufferPtr key_scratch, value_scratch;
+    BufferPtr final_keys, key_scratch, value_scratch;
+    if (passes.size() > 2) final_keys = scratch(context, key_bytes, Fill::unfilled);
     if (passes.size() > 1) {
         key_scratch = scratch(context, key_bytes, Fill::unfilled);
-        value_scratch = scratch(context, position_bytes, Fill::unfilled);
+        value_scratch = scratch(context, internal_val_bytes, Fill::unfilled);
     }
     auto sorted = allocate(context, position_bytes, Fill::unfilled);
     {
         Batch batch(context);
         const Binding scan_flags = bind_new(flags, context);
-        encode_radix_passes(batch, context, params, key_width, sizeof(uint64_t), passes,
-                            {bind_new(source, context), positions ? bind_new(positions, context) : scan_flags, // iota: never read
-                             final_keys.get(), sorted.get(), key_scratch.get(), value_scratch.get(),
-                             bind_new(offsets, context), bind_new(offset_sums, context), scan_flags});
+        encode_radix_passes_u32(
+            batch, context, ext_params, key_width, internal_val_width, passes,
+            {bind_new(source, context), positions ? bind_new(positions, context) : scan_flags,
+             final_keys.get(), sorted.get(), key_scratch.get(), value_scratch.get(),
+             bind_new(offsets, context), bind_new(offset_sums, context), scan_flags, false, from_iota, false});
         batch.commit_and_wait();
     }
     positions = std::move(sorted);
@@ -374,7 +444,6 @@ BufferPtr invert_permutation(ma_context* context, const ma_fixed_width_view& per
     auto flags = scratch(context, 2 * sizeof(uint32_t), Fill::unfilled);
     const Binding source = bind(permutation.values, context);
     const std::string check = kernel("ma_invert_check_w", width);
-    // Returns the error bits and the first out-of-range row among `rows`.
     const auto run_check = [&](uint64_t rows) {
         MAPermuteParams step = params;
         step.rows = rows;
@@ -389,9 +458,6 @@ BufferPtr invert_permutation(ma_context* context, const ma_fixed_width_view& per
     };
     const auto [errors, first_out_of_range] = run_check(count);
     if (errors) {
-        // Report what a sequential scan meets first. Rows before the first
-        // out-of-range entry are in range, so a repeat precedes that entry
-        // exactly when checking only those rows finds one.
         bool repeat = (errors & MA_GPU_ERROR_REPEAT) != 0;
         if (repeat && (errors & MA_GPU_ERROR_RANGE))
             repeat = (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;

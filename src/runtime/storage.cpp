@@ -18,12 +18,16 @@ using ma::detail::AsyncSync;
 using ma::detail::Error;
 using ma::detail::RawAllocation;
 
-constexpr uint64_t arena_slab_bytes = 256u << 10;
+constexpr uint64_t arena_small_slab_bytes = 256u << 10;
+constexpr uint64_t arena_small_max_slice = 32u << 10;
+constexpr uint64_t arena_slab_bytes = 2u << 20;
 constexpr uint64_t arena_slice_alignment = 256;
-constexpr uint64_t arena_max_slice_bytes = 32u << 10;
+constexpr uint64_t arena_max_slice_bytes = 256u << 10;
 constexpr uint64_t arena_max_logical = arena_max_slice_bytes - 64;
-constexpr uint64_t arena_min_headroom_bytes = 4u << 20;
-constexpr uint64_t overfit_min_capacity = 1u << 20;
+constexpr uint64_t arena_small_min_headroom = 4u << 20;
+constexpr uint64_t arena_large_min_headroom = 48u << 20;
+constexpr uint64_t arena_max_async_slabs = 4;
+constexpr uint64_t overfit_min_capacity = 64u << 10;
 
 struct Key {
     uint32_t kind;
@@ -93,8 +97,9 @@ struct State {
         if (kind == MA_BUFFER_METAL && !explicit_cache_limit)
             cache_limit = std::max(cache_limit, std::min(owned + cached, (limit - external) / 2));
     }
-    // The caller holds mutex. Storage is freed before its bytes leave the budget.
-    void evict_oldest() noexcept {
+    // The caller holds mutex. Moves the oldest entry into `evicted` so the
+    // caller can destroy its MTLBuffer outside state->mutex without allocating.
+    void evict_oldest_into(std::list<CacheEntry>& evicted) noexcept {
         const auto oldest = cache.begin();
         const uint64_t capacity = oldest->capacity();
         if (oldest->slab) {
@@ -109,13 +114,21 @@ struct State {
                     break;
                 }
         }
-        cache.erase(oldest);
+        evicted.splice(evicted.end(), cache, oldest);
         cached -= capacity;
     }
-    void shrink_cache(uint64_t bytes) noexcept {
-        while (cached > bytes) evict_oldest();
+    void evict_oldest() noexcept {
+        std::list<CacheEntry> evicted;
+        evict_oldest_into(evicted);
+    }
+    void shrink_cache(uint64_t bytes, std::list<CacheEntry>& evicted) noexcept {
+        while (cached > bytes) evict_oldest_into(evicted);
     }
     // Idle cached storage gives way before admission fails.
+    void admit(uint64_t bytes, std::list<CacheEntry>& evicted) {
+        while (bytes > limit - total() && !cache.empty()) evict_oldest_into(evicted);
+        if (bytes > limit - total()) throw Error(MA_EOOM, "context memory limit exceeded");
+    }
     void admit(uint64_t bytes) {
         while (bytes > limit - total() && !cache.empty()) evict_oldest();
         if (bytes > limit - total()) throw Error(MA_EOOM, "context memory limit exceeded");
@@ -200,6 +213,7 @@ struct Allocation {
         // processes. Uncharged storage was never published: free it directly.
         foreign.reset();
         if (!charged) return;
+        std::list<CacheEntry> evicted;
         std::shared_ptr<ArenaSlab> dead_slab;
         std::shared_ptr<void> dead_owner;
         {
@@ -216,7 +230,7 @@ struct Allocation {
                     if (active_it != state->active_slabs.end()) state->active_slabs.erase(active_it);
                     arena_slab->in_active_list = false;
                     if (state->open && arena_slab->raw.capacity <= state->cache_limit) {
-                        state->shrink_cache(state->cache_limit - arena_slab->raw.capacity);
+                        state->shrink_cache(state->cache_limit - arena_slab->raw.capacity, evicted);
                         try {
                             CacheEntry item{};
                             item.slab = arena_slab;
@@ -241,9 +255,9 @@ struct Allocation {
             if (owned) state->owned -= capacity;
             else state->borrowed -= capacity;
             // Owned Metal storage returns to an open context's cache when it fits.
-            // Anything else is freed before its bytes leave the budget.
+            // Evicted and uncached MTLBuffers are released after dropping mutex.
             if (owned && raw.metal && state->open && capacity <= state->cache_limit) {
-                state->shrink_cache(state->cache_limit - capacity);
+                state->shrink_cache(state->cache_limit - capacity, evicted);
                 try {
                     CacheEntry item{};
                     item.raw = std::move(raw);
@@ -351,9 +365,10 @@ uint64_t initialize(uint8_t* host, uint64_t logical, uint64_t capacity, ma::deta
         std::memset(host, 0, static_cast<size_t>(capacity));
         return capacity;
     }
+    if (fill == ma::detail::Fill::scratch_uninitialized && !poison) return 0;
     if (poison && logical) std::memset(host, 0xa5, static_cast<size_t>(logical));
-    std::memset(host + logical, 0, static_cast<size_t>(capacity - logical));
-    return capacity - logical;
+    if (capacity > logical) std::memset(host + logical, 0, static_cast<size_t>(capacity - logical));
+    return capacity > logical ? capacity - logical : 0;
 }
 
 void wait_raw_in_flight(RawAllocation& raw, ma_context* waiter) {
@@ -571,9 +586,10 @@ uint64_t padded_capacity(uint64_t logical, ma_context* context) {
 Reservation reserve(ma_context* context, uint64_t bytes) {
     check_context(context);
     auto reservation = std::make_unique<Reservation::Impl>(context->state, bytes);
+    std::list<CacheEntry> evicted;
     {
         std::lock_guard lock(context->state->mutex);
-        context->state->admit(bytes);
+        context->state->admit(bytes, evicted);
         context->state->pending += bytes;
         context->state->mark_peak();
     }
@@ -644,16 +660,23 @@ void register_native(State& state, const std::shared_ptr<Allocation>& allocation
 void setup_allocation_fill(State& state, ma_context* context, Allocation& allocation, uint64_t offset,
                            uint64_t logical, uint64_t fill_capacity, Fill fill) {
     const bool defer = state.kind == MA_BUFFER_METAL &&
-                       (fill == Fill::device_zero || fill == Fill::device_unfilled);
+                       (fill == Fill::device_zero || fill == Fill::device_unfilled ||
+                        fill == Fill::scratch_uninitialized);
     if (defer) {
         if (!allocation.arena_slab && allocation.raw.in_flight_event && allocation.raw.in_flight_value &&
             !metal_event_complete(allocation.raw.in_flight_event, allocation.raw.in_flight_value)) {
             allocation.prior_event = allocation.raw.in_flight_event;
             allocation.prior_value = allocation.raw.in_flight_value;
         }
+        if (fill == Fill::scratch_uninitialized && !state.poison) {
+            if (allocation.prior_event && allocation.prior_value)
+                allocation.host_ready.store(false, std::memory_order_release);
+            return;
+        }
         allocation.pending_fill.active = true;
         allocation.pending_fill.zero_logical = (fill == Fill::device_zero);
-        allocation.pending_fill.poison_logical = (fill == Fill::device_unfilled && state.poison);
+        allocation.pending_fill.poison_logical =
+            (fill == Fill::device_unfilled || fill == Fill::scratch_uninitialized) && state.poison;
         allocation.pending_fill.offset = offset;
         allocation.pending_fill.logical = logical;
         allocation.pending_fill.capacity = fill_capacity;
@@ -661,7 +684,7 @@ void setup_allocation_fill(State& state, ma_context* context, Allocation& alloca
         return;
     }
     if (!allocation.arena_slab) wait_raw_in_flight(allocation.raw, context);
-    if (allocation.arena_slab && fill == Fill::unfilled) {
+    if (allocation.arena_slab && (fill == Fill::unfilled || fill == Fill::scratch_uninitialized)) {
         if (state.poison && logical)
             std::memset(static_cast<uint8_t*>(allocation.host) + offset, 0xa5, static_cast<size_t>(logical));
         return;
@@ -720,7 +743,8 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     // Initialization below restores the same fill and padding contract as new storage.
     if (reused) {
         const bool defer = state.kind == MA_BUFFER_METAL &&
-                           (fill == Fill::device_zero || fill == Fill::device_unfilled);
+                           (fill == Fill::device_zero || fill == Fill::device_unfilled ||
+                            fill == Fill::scratch_uninitialized);
         if (!defer) wait_raw_in_flight(allocation->raw, context);
         prepare_cached_metal(allocation->raw);
     }
@@ -731,7 +755,13 @@ BufferPtr allocate_reserved(ma_context* context, Reservation& reservation, uint6
     allocation->host = allocation->raw.host;
     allocation->metal = allocation->raw.metal;
     allocation->identity = {allocation.get(), export_retain, export_release};
-    setup_allocation_fill(state, context, *allocation, 0, logical, physical, fill);
+    // Never zero-fill matched `physical` bytes beyond `logical_capacity` on
+    // bounded <=1.5x over-fit cache hits; [logical, logical+64) pad is preserved
+    // inside `logical_capacity` for exported outputs.
+    const uint64_t fill_cap = (fill == Fill::scratch_uninitialized && !state.poison)
+                                  ? logical
+                                  : allocation->logical_capacity;
+    setup_allocation_fill(state, context, *allocation, 0, logical, fill_cap, fill);
     BufferPtr buffer(new ma_buffer(allocation, 0, logical));
     {
         std::lock_guard lock(state.mutex);
@@ -765,17 +795,22 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
     allocation->owned_logical_bytes = logical;
     allocation->logical_capacity = slice_bytes;
 
-    const bool defer_fill = (fill == Fill::device_zero || fill == Fill::device_unfilled);
+    const bool small_tier = slice_bytes <= arena_small_max_slice;
+    const uint64_t target_slab_bytes = small_tier ? arena_small_slab_bytes : arena_slab_bytes;
+    const uint64_t min_headroom = small_tier ? arena_small_min_headroom : arena_large_min_headroom;
+    const bool defer_fill = (fill == Fill::device_zero || fill == Fill::device_unfilled ||
+                             fill == Fill::scratch_uninitialized);
     std::shared_ptr<ArenaSlab> chosen;
     uint64_t slice_offset = 0;
     bool reused_slab = false;
     void* slice_prior_event = nullptr;
     uint64_t slice_prior_value = 0;
     RawAllocation wrap_wait;
+    std::list<CacheEntry> evicted;
 
     {
         std::unique_lock lock(state.mutex);
-        if (state.cache_limit < arena_slab_bytes) {
+        if (state.cache_limit < target_slab_bytes) {
             lock.unlock();
             auto reservation = reserve(context, padded_capacity(logical, context));
             return allocate_reserved(context, reservation, logical, fill);
@@ -795,10 +830,23 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
                 wrap_wait.in_flight_value = slab.prior_value;
             }
         };
-        // 1. Suballocate from an already-active ArenaSlab if room remains.
-        for (auto it = state.active_slabs.rbegin(); it != state.active_slabs.rend(); ++it) {
-            auto& slab = *it;
-            if (slab->bump + slice_bytes <= slab->raw.capacity) {
+        auto slab_prior_ready = [](ArenaSlab& slab) {
+            if (!slab.prior_event || !slab.prior_value) return true;
+            if (metal_event_complete(slab.prior_event, slab.prior_value)) {
+                slab.prior_event = nullptr;
+                slab.prior_value = 0;
+                return true;
+            }
+            return false;
+        };
+        // 1. Suballocate from an already-active ArenaSlab of the matching tier.
+        // For synchronous fills prefer a slab whose prior generation is complete.
+        for (int pass = defer_fill ? 1 : 0; pass < 2 && !chosen; ++pass) {
+            for (auto it = state.active_slabs.rbegin(); it != state.active_slabs.rend(); ++it) {
+                auto& slab = *it;
+                if (slab->raw.capacity != target_slab_bytes) continue;
+                if (slab->bump + slice_bytes > slab->raw.capacity) continue;
+                if (pass == 0 && !slab_prior_ready(*slab)) continue;
                 chosen = slab;
                 slice_offset = slab->bump;
                 slab->bump += slice_bytes;
@@ -808,72 +856,110 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
                 break;
             }
         }
-        // 2. Otherwise check out the most recently cached idle ArenaSlab.
+        // 2. Otherwise scan idle_slabs (MRU first) of the matching tier for a
+        // completed slab before wrapping an in-flight slab or allocating fresh.
         if (!chosen && !state.idle_slabs.empty()) {
-            chosen = state.idle_slabs.back();
-            state.idle_slabs.pop_back();
-            if (chosen->in_idle_cache) {
-                state.cache.erase(chosen->cache_it);
-                chosen->in_idle_cache = false;
-                state.cached -= chosen->raw.capacity;
-            }
-            // GPU work stays recorded on the slab until it is observed complete:
-            // prior covers every byte (earlier generations), raw.in_flight the
-            // current generation below bump. Each claimant waits on a copy, so
-            // threads suballocating this slab concurrently all see it.
-            if (metal_event_complete(chosen->prior_event, chosen->prior_value)) {
-                chosen->prior_event = nullptr;
-                chosen->prior_value = 0;
-            }
-            if (!chosen->prior_event &&
-                metal_event_complete(chosen->raw.in_flight_event, chosen->raw.in_flight_value)) {
-                chosen->raw.in_flight_event = nullptr;
-                chosen->raw.in_flight_value = 0;
-                chosen->raw.in_flight_sync.reset();
-                chosen->bump = 0;
-            } else if (chosen->bump + slice_bytes <= chosen->raw.capacity &&
-                       chosen->raw.capacity - chosen->bump >= (arena_slab_bytes / 2)) {
-                claim_slab_prior(*chosen);
-            } else {
-                // A new generation reuses every byte: the current generation's
-                // work joins prior. Slab work signals the runtime's one shared
-                // event with increasing tickets, so the later ticket covers both.
-                if (chosen->raw.in_flight_event && chosen->raw.in_flight_value &&
-                    (!chosen->prior_event || chosen->raw.in_flight_value > chosen->prior_value)) {
-                    chosen->prior_event = chosen->raw.in_flight_event;
-                    chosen->prior_value = chosen->raw.in_flight_value;
+            auto take_idle = [&](size_t idx) {
+                chosen = std::move(state.idle_slabs[idx]);
+                state.idle_slabs.erase(state.idle_slabs.begin() + static_cast<std::ptrdiff_t>(idx));
+                if (chosen->in_idle_cache) {
+                    state.cache.erase(chosen->cache_it);
+                    chosen->in_idle_cache = false;
+                    state.cached -= chosen->raw.capacity;
                 }
-                chosen->raw.in_flight_event = nullptr;
-                chosen->raw.in_flight_value = 0;
-                chosen->raw.in_flight_sync.reset();
-                chosen->bump = 0;
-                claim_slab_prior(*chosen);
+            };
+            size_t mru_match = state.idle_slabs.size();
+            // Pass 2a: completely idle slab (both prior and current generation done).
+            for (size_t i = state.idle_slabs.size(); i-- > 0;) {
+                auto& cand = *state.idle_slabs[i];
+                if (cand.raw.capacity != target_slab_bytes) continue;
+                if (mru_match == state.idle_slabs.size()) mru_match = i;
+                if (slab_prior_ready(cand) &&
+                    metal_event_complete(cand.raw.in_flight_event, cand.raw.in_flight_value)) {
+                    cand.raw.in_flight_event = nullptr;
+                    cand.raw.in_flight_value = 0;
+                    cand.raw.in_flight_sync.reset();
+                    cand.bump = 0;
+                    take_idle(i);
+                    break;
+                }
             }
-            slice_offset = chosen->bump;
-            chosen->bump += slice_bytes;
-            chosen->active_slices = 1;
-            chosen->in_active_list = true;
-            state.active_slabs.push_back(chosen);
-            state.owned += chosen->raw.capacity;
-            state.mark_peak();
-            reused_slab = true;
+            // Pass 2b: idle slab with >= 50% untouched tail room (no wrap wait).
+            if (!chosen && mru_match < state.idle_slabs.size()) {
+                for (size_t i = state.idle_slabs.size(); i-- > 0;) {
+                    auto& cand = *state.idle_slabs[i];
+                    if (cand.raw.capacity != target_slab_bytes) continue;
+                    if (cand.bump + slice_bytes <= cand.raw.capacity &&
+                        cand.raw.capacity - cand.bump >= (target_slab_bytes / 2) &&
+                        (defer_fill || slab_prior_ready(cand))) {
+                        take_idle(i);
+                        claim_slab_prior(*chosen);
+                        break;
+                    }
+                }
+            }
+            // Pass 2c: every matching idle slab must wrap an in-flight generation.
+            // Allocate a fresh slab instead of blocking when budget headroom allows.
+            if (!chosen && mru_match < state.idle_slabs.size()) {
+                const uint64_t non_cached = state.total() - state.cached;
+                uint64_t tier_slabs = 0;
+                uint64_t total_slab_bytes = 0;
+                for (const auto& s : state.active_slabs) {
+                    total_slab_bytes += s->raw.capacity;
+                    if (s->raw.capacity == target_slab_bytes) ++tier_slabs;
+                }
+                for (const auto& s : state.idle_slabs) {
+                    total_slab_bytes += s->raw.capacity;
+                    if (s->raw.capacity == target_slab_bytes) ++tier_slabs;
+                }
+                const bool can_grow_slab =
+                    state.limit - non_cached >= min_headroom &&
+                    state.limit - state.total() >= target_slab_bytes &&
+                    tier_slabs < arena_max_async_slabs &&
+                    total_slab_bytes + target_slab_bytes <= state.cache_limit;
+                if (!can_grow_slab) {
+                    take_idle(mru_match);
+                    slab_prior_ready(*chosen);
+                    if (chosen->raw.in_flight_event && chosen->raw.in_flight_value &&
+                        (!chosen->prior_event || chosen->raw.in_flight_value > chosen->prior_value)) {
+                        chosen->prior_event = chosen->raw.in_flight_event;
+                        chosen->prior_value = chosen->raw.in_flight_value;
+                    }
+                    chosen->raw.in_flight_event = nullptr;
+                    chosen->raw.in_flight_value = 0;
+                    chosen->raw.in_flight_sync.reset();
+                    chosen->bump = 0;
+                    claim_slab_prior(*chosen);
+                }
+            }
+            if (chosen) {
+                slice_offset = chosen->bump;
+                chosen->bump += slice_bytes;
+                chosen->active_slices = 1;
+                chosen->in_active_list = true;
+                state.active_slabs.push_back(chosen);
+                state.owned += chosen->raw.capacity;
+                state.mark_peak();
+                reused_slab = true;
+            }
         }
-        // 3. Otherwise allocate a new 256 KiB ArenaSlab if ample budget headroom exists.
+        // 3. Otherwise allocate a fresh tier ArenaSlab if ample headroom exists.
         if (!chosen) {
             const uint64_t non_cached = state.total() - state.cached;
-            if (state.limit - non_cached < arena_min_headroom_bytes) {
+            if (state.limit - non_cached < min_headroom) {
                 lock.unlock();
                 auto reservation = reserve(context, padded_capacity(logical, context));
                 return allocate_reserved(context, reservation, logical, fill);
             }
-            state.admit(arena_slab_bytes);
-            state.pending += arena_slab_bytes;
+            state.admit(target_slab_bytes, evicted);
+            state.pending += target_slab_bytes;
             state.mark_peak();
-            Held held{context->state, arena_slab_bytes};
+            Held held{context->state, target_slab_bytes};
             lock.unlock();
+            evicted.clear();
 
-            RawAllocation raw = native_allocation(state, arena_slab_bytes);
-            if (!raw.owner || !raw.host || raw.capacity != arena_slab_bytes ||
+            RawAllocation raw = native_allocation(state, target_slab_bytes);
+            if (!raw.owner || !raw.host || raw.capacity != target_slab_bytes ||
                 (reinterpret_cast<uintptr_t>(raw.host) & 63u) || !raw.metal || !raw.device_id)
                 throw Error(MA_EBACKEND, "storage backend returned invalid arena slab");
             auto fresh = std::make_shared<ArenaSlab>();
@@ -885,7 +971,7 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
             lock.lock();
             state.pending -= held.bytes;
             held.bytes = 0;
-            state.owned += arena_slab_bytes;
+            state.owned += target_slab_bytes;
             state.active_slabs.push_back(fresh);
             state.observe_owned_storage();
             state.mark_peak();
@@ -908,7 +994,8 @@ BufferPtr allocate_scratch(ma_context* context, uint64_t logical, Fill fill) {
         allocation->prior_event = slice_prior_event;
         allocation->prior_value = slice_prior_value;
     }
-    setup_allocation_fill(state, context, *allocation, slice_offset, logical, slice_bytes, fill);
+    const uint64_t fill_cap = (fill == Fill::scratch_uninitialized && !state.poison) ? logical : slice_bytes;
+    setup_allocation_fill(state, context, *allocation, slice_offset, logical, fill_cap, fill);
     BufferPtr buffer(new ma_buffer(allocation, slice_offset, logical));
     {
         std::lock_guard lock(state.mutex);
