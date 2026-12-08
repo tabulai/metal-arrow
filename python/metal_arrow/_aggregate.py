@@ -271,7 +271,7 @@ def _finish(result, output):
 
 def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True,
                     overflow="checked", float_equivalence="numeric", max_cardinality=0,
-                    execution=None, output="arrow"):
+                    execution=None, output="arrow", fp_mode="exact"):
     """Aggregate observed key tuples via ma_table_group_aggregate."""
     if output not in _OUTPUT_MODES:
         raise ValueError("output must be 'arrow', 'pandas', 'metal' or 'table'")
@@ -281,6 +281,7 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
         raise ValueError("overflow must be 'checked' or 'wrap'")
     if float_equivalence not in ("bitwise", "numeric"):
         raise ValueError("float_equivalence must be 'bitwise' or 'numeric'")
+    abi_version, fp_flags = f.group_aggregate_fp_options(fp_mode)
     keys = _group_keys(by)
     if by is not None and not keys:
         raise ValueError("by must contain one or more distinct column names, or None for global aggregation")
@@ -292,7 +293,7 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
             keys, specs, measures, checked_only,
             order=order, drop_null_keys=drop_null_keys, overflow=overflow,
             float_equivalence=float_equivalence, max_cardinality=max_cardinality,
-            execution=execution,
+            execution=execution, fp_mode=fp_mode,
         )
         if output in ("metal", "table"):
             return res_tbl
@@ -558,11 +559,11 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
         ))
         opts = f.GroupAggregateOptions(
             struct_size=c.sizeof(f.GroupAggregateOptions),
-            abi_version=f.ARROW_ABI_VERSION,
+            abi_version=abi_version,
             order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
             overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
             float_equivalence=f.EQUIVALENCE_NUMERIC if float_equivalence == "numeric" else f.EQUIVALENCE_BITWISE,
-            flags=f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0,
+            flags=(f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0) | fp_flags,
             max_cardinality=int(max_cardinality),
         )
         if _use_native_fn(context, "ma_table_group_aggregate"):

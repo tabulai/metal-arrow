@@ -1472,6 +1472,168 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
     std::vector<std::vector<Segment>> segments(columns.size(), std::vector<Segment>(segment_count));
     std::vector<std::vector<Out>> outs(columns.size());
     for (auto& column : outs) column.resize(segment_count);
+
+    const auto throw_if_failed = [&] {
+        // A sequential scan stops at the first failing row, whatever the failure.
+        const uint32_t null_row = word(first, context, MA_FIRST_NULL), negative = word(first, context, MA_FIRST_NEGATIVE);
+        const uint32_t outside = word(first, context, MA_FIRST_OUTSIDE);
+        const uint32_t failed = std::min({null_row, negative, outside});
+        if (failed != UINT32_MAX) {
+            if (failed == null_row) throw Error(MA_EINVAL, "null take index would add a null to a non-nullable root field");
+            if (failed == negative) throw Error(MA_EINVAL, "take index is negative");
+            throw Error(MA_EINVAL, "take index is outside the logical values range");
+        }
+    };
+
+    const bool indices_non_null = !index_table.validity &&
+        std::all_of(indices.chunks->begin(), indices.chunks->end(), [](const ArrayPtr& a) {
+            return a->null_count == 0 && (a->buffers.empty() || !a->buffers[0]);
+        });
+    bool non_null_fixed_bool = index_rows > 0 && !columns.empty() && indices_non_null;
+    for (size_t c = 0; non_null_fixed_bool && c < columns.size(); ++c) {
+        const auto& sc = *columns[c].schema;
+        const auto kind = sc.layout.kind;
+        if (sc.dictionary || (kind != LayoutKind::Fixed && kind != LayoutKind::Boolean) || nodes[c].table.validity) {
+            non_null_fixed_bool = false;
+            break;
+        }
+        for (const auto& a : *columns[c].chunks) {
+            if (a->null_count != 0 || (!a->buffers.empty() && a->buffers[0])) {
+                non_null_fixed_bool = false;
+                break;
+            }
+        }
+    }
+    if (non_null_fixed_bool) {
+        const std::string check_name = std::string("ma_column_take_check_") + indices.schema->format[0];
+        const Binding index_entries = bind_new(index_table.entries, context);
+        auto clear_outputs = [&] {
+            for (auto& col_outs : outs)
+                for (auto& o : col_outs) o.buffers.clear();
+        };
+        for (size_t chunk = 0; chunk < segment_count; ++chunk) {
+            const auto& array = *(*indices.chunks)[chunk];
+            for (size_t column = 0; column < columns.size(); ++column) {
+                auto& segment = segments[column][chunk];
+                segment.indices = global.get();
+                segment.offset = static_cast<uint64_t>((*indices.offsets)[chunk]);
+                segment.rows = static_cast<uint64_t>(array.length);
+                segment.nulls = false;
+                if (!columns[column].chunks->empty()) segment.fallback = 0;
+                Out& out = outs[column][chunk];
+                out.node = &nodes[column];
+                out.length = segment.rows;
+                out.nulls = 0;
+            }
+        }
+        try {
+            for (size_t column = 0; column < columns.size(); ++column) {
+                for (size_t chunk = 0; chunk < segment_count; ++chunk) {
+                    plan(outs[column][chunk], segments[column][chunk], context);
+                    reserve_and_allocate(outs[column][chunk], context);
+                }
+            }
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            clear_outputs();
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(first.get(), 0, MA_FIRST_COUNT * sizeof(uint32_t), 0xff);
+            batch.dispatch(check_name.c_str(), params,
+                           {index_entries, bind_new(global, context), bind_new(first, context)},
+                           groups(index_rows, MA_GPU_THREADS));
+            batch.commit_and_wait();
+            throw_if_failed();
+            throw;
+        }
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(first.get(), 0, MA_FIRST_COUNT * sizeof(uint32_t), 0xff);
+            batch.dispatch(check_name.c_str(), params,
+                           {index_entries, bind_new(global, context), bind_new(first, context)},
+                           groups(index_rows, MA_GPU_THREADS));
+            std::vector<BufferPtr> desc_temps;
+            std::vector<std::vector<uint8_t>> handled(columns.size(), std::vector<uint8_t>(segment_count, 0));
+            auto is_multi_fixed = [](const Out& o) {
+                if (!o.length || o.buffers.size() < 2 || !o.buffers[1]) return false;
+                const auto& l = o.node->schema->layout;
+                return l.kind == LayoutKind::Fixed &&
+                       (l.byte_width == 1 || l.byte_width == 2 || l.byte_width == 4 || l.byte_width == 8 ||
+                        l.byte_width == 16);
+            };
+            if (columns.size() >= 2) {
+                for (size_t s = 0; s < segment_count; ++s) {
+                    const Segment& ref_seg = segments[0][s];
+                    if (!ref_seg.rows) continue;
+                    std::vector<size_t> cols;
+                    for (size_t c = 0; c < columns.size(); ++c)
+                        if (is_multi_fixed(outs[c][s])) cols.push_back(c);
+                    if (cols.size() < 2) continue;
+                    try {
+                        uint64_t chunk_entries = 0;
+                        for (size_t c : cols)
+                            chunk_entries = add(chunk_entries, std::max<uint32_t>(outs[c][s].node->table.count, 1),
+                                                "gather scratch size overflow");
+                        const uint64_t desc_bytes =
+                            multiply(cols.size(), sizeof(MAGatherColumn), "gather scratch size overflow");
+                        const uint64_t chunk_bytes =
+                            multiply(chunk_entries, sizeof(MAChunk), "gather scratch size overflow");
+                        auto desc_buf = allocate_scratch(
+                            context, add(desc_bytes, chunk_bytes, "gather scratch size overflow"), Fill::unfilled);
+                        auto* base_ptr = mutable_data(desc_buf.get());
+                        const uint64_t base_addr = address(desc_buf.get(), context);
+                        uint64_t cur_off = desc_bytes;
+                        std::vector<MTL::Buffer*> written;
+                        written.reserve(cols.size());
+                        for (size_t i = 0; i < cols.size(); ++i) {
+                            const Out& o = outs[cols[i]][s];
+                            const uint32_t cnt = o.node->table.count;
+                            const uint64_t copy_bytes = std::max<uint32_t>(cnt, 1) * sizeof(MAChunk);
+                            std::memcpy(base_ptr + cur_off, read(o.node->table.entries.get(), context).data,
+                                        copy_bytes);
+                            const auto* val_buf = o.buffers[1].get();
+                            const MAGatherColumn d{base_addr + cur_off, address(val_buf, context), 0ull, cnt,
+                                                   static_cast<uint32_t>(o.node->schema->layout.byte_width)};
+                            std::memcpy(base_ptr + i * sizeof(d), &d, sizeof(d));
+                            written.push_back(resource(val_buf, context));
+                            cur_off += copy_bytes;
+                        }
+                        batch.use({resource(desc_buf.get(), context)}, MTL::ResourceUsageRead);
+                        batch.use(written, MTL::ResourceUsageWrite);
+                        const MAGatherMultiParams mp{ref_seg.rows, ref_seg.offset, static_cast<uint32_t>(cols.size()),
+                                                     0u};
+                        batch.dispatch("ma_gather_columns_valid", mp,
+                                       {bind_new(ref_seg.indices, context), bind_new(desc_buf, context)},
+                                       groups(ref_seg.rows, MA_GPU_THREADS));
+                        desc_temps.push_back(std::move(desc_buf));
+                        for (size_t c : cols) handled[c][s] = 1;
+                    } catch (const Error& err) {
+                        if (err.status != MA_EOOM) throw;
+                    }
+                }
+            }
+            for (size_t column = 0; column < columns.size(); ++column)
+                for (size_t chunk = 0; chunk < segment_count; ++chunk)
+                    if (!handled[column][chunk]) fill(outs[column][chunk], segments[column][chunk], batch, context);
+            batch.commit_and_wait();
+        }
+        try {
+            throw_if_failed();
+        } catch (...) {
+            clear_outputs();
+            throw;
+        }
+        std::vector<std::vector<ArrayPtr>> result(columns.size());
+        for (size_t column = 0; column < columns.size(); ++column) {
+            result[column].reserve(segment_count);
+            for (size_t chunk = 0; chunk < segment_count; ++chunk)
+                result[column].push_back(build(outs[column][chunk], context));
+        }
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
     std::vector<MultiNullJob> multi_jobs;
     {
         Batch batch(context);
@@ -1514,15 +1676,7 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
         batch.commit_and_wait();
     }
     finish_multi_null_jobs(multi_jobs, context);
-    // A sequential scan stops at the first failing row, whatever the failure.
-    const uint32_t null_row = word(first, context, MA_FIRST_NULL), negative = word(first, context, MA_FIRST_NEGATIVE);
-    const uint32_t outside = word(first, context, MA_FIRST_OUTSIDE);
-    const uint32_t failed = std::min({null_row, negative, outside});
-    if (failed != UINT32_MAX) {
-        if (failed == null_row) throw Error(MA_EINVAL, "null take index would add a null to a non-nullable root field");
-        if (failed == negative) throw Error(MA_EINVAL, "take index is negative");
-        throw Error(MA_EINVAL, "take index is outside the logical values range");
-    }
+    throw_if_failed();
     // Index chunk entries: nonempty chunks, in order.
     std::vector<std::optional<uint32_t>> entry_of(segment_count);
     for (uint32_t entry = 0; entry < index_table.count; ++entry) entry_of[index_table.chunks[entry]] = entry;
@@ -2322,29 +2476,115 @@ BufferPtr sort_indices_u32(ma_context* context, std::vector<Key>& keys, uint64_t
 Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema& schema) {
     const uint64_t count = rows.length(), width = schema.layout.byte_width;
     require_gpu(context, count);
+    if (count == 0) {
+        record_gpu(context, 1, 0, 0, 0);
+        return Inverted{};
+    }
     std::vector<MTL::Buffer*> resources;
     std::vector<const ArrayData*> arrays(rows.count);
-    for (size_t chunk = 0; chunk < rows.count; ++chunk) arrays[chunk] = rows.chunks[chunk].get();
+    // Verify unsliced chunk spans and exact normalized null_count before dropping null_counts.
+    bool exact_nulls_known = (rows.count == 0 || rows.offsets[0] == 0);
+    uint64_t known_nulls = 0;
+    for (size_t chunk = 0; chunk < rows.count; ++chunk) {
+        const ArrayData* arr = rows.chunks[chunk].get();
+        arrays[chunk] = arr;
+        const int64_t span = rows.offsets[chunk + 1] - rows.offsets[chunk];
+        if (!arr || arr->null_count < 0 || span != arr->length ||
+            (arr->null_count == 0 && !arr->buffers.empty() && arr->buffers[0])) {
+            exact_nulls_known = false;
+        } else if (exact_nulls_known) {
+            known_nulls = add(known_nulls, static_cast<uint64_t>(arr->null_count), "inversion null count overflow");
+        }
+    }
     const Table table = make_table(context, arrays, rows.offsets, width, resources);
     // Size `seen` to exact Arrow bitmap_bytes(count) so it can be stolen zero-copy
     // as `result.validity` when nulls > 0; the 64-byte zero padding covers the
     // final 32-bit atomic word safely and trailing bits >= count remain zero.
     const uint64_t bitmap_len = cpu::bitmap_bytes(count);
-    auto seen = allocate(context, bitmap_len, Fill::zero);
+    const uint64_t bytes = multiply(count, width, "inversion output size overflow");
+    auto seen = allocate(context, bitmap_len, Fill::device_zero);
     auto errors = allocate_scratch(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
+    const std::string check_kernel = std::string("ma_invert_rows_check_") + schema.format[0];
+    if (exact_nulls_known) {
+        const auto run_check_only = [&](uint64_t limit, bool clear_seen) {
+            const MAInvertParams params{count, limit, table.count, 1u}; // reserved=1 skips null_counts
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(errors.get(), 0, sizeof(uint32_t), 0x00);
+            batch.fill(errors.get(), sizeof(uint32_t), 2 * sizeof(uint32_t), 0xff);
+            if (clear_seen && bitmap_len) batch.fill(seen.get(), 0, bitmap_len, 0x00);
+            const Binding err_bind = bind_new(errors, context);
+            batch.dispatch(check_kernel.c_str(), params,
+                           {bind_new(table.entries, context), bind_new(seen, context), err_bind, err_bind},
+                           groups(limit, MA_GPU_THREADS));
+            batch.commit_and_wait();
+            return std::array<uint32_t, 3>{word(errors, context, 0), word(errors, context, MA_FIRST_NEGATIVE),
+                                           word(errors, context, MA_FIRST_OUTSIDE)};
+        };
+        const auto throw_if_invalid = [&](const std::array<uint32_t, 3>& res) {
+            const uint32_t flags = res[0], negative = res[1], outside = res[2];
+            const uint32_t failed = std::min(negative, outside);
+            if (!(flags & MA_GPU_ERROR_REPEAT) && failed == UINT32_MAX) return;
+            bool repeat = (flags & MA_GPU_ERROR_REPEAT) != 0;
+            if (repeat && failed != UINT32_MAX)
+                repeat = failed > 0 && (run_check_only(failed, true)[0] & MA_GPU_ERROR_REPEAT) != 0;
+            if (repeat) throw Error(MA_EINVAL, "permutation repeats an index");
+            throw Error(MA_EINVAL, failed == negative ? "permutation index is negative"
+                                                      : "permutation index is outside the logical rows");
+        };
+        BufferPtr values;
+        try {
+            const uint64_t capacity = bytes ? padded_capacity(bytes, context) : 0;
+            auto reservation = reserve(context, capacity);
+            if (bytes)
+                values = allocate_reserved(context, reservation, bytes,
+                                           known_nulls ? Fill::device_zero : Fill::device_unfilled);
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            values.reset();
+            throw_if_invalid(run_check_only(count, false));
+            throw;
+        }
+        {
+            const std::string cs_kernel = std::string("ma_invert_rows_check_scatter_") + schema.format[0];
+            const MAInvertParams params{count, count, table.count, 0u};
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(errors.get(), 0, sizeof(uint32_t), 0x00);
+            batch.fill(errors.get(), sizeof(uint32_t), 2 * sizeof(uint32_t), 0xff);
+            batch.dispatch(cs_kernel.c_str(), params,
+                           {bind_new(table.entries, context), bind_new(seen, context), bind_new(errors, context),
+                            bind_new(values, context)},
+                           groups(count, MA_GPU_THREADS));
+            batch.commit_and_wait();
+        }
+        const std::array<uint32_t, 3> res{word(errors, context, 0), word(errors, context, MA_FIRST_NEGATIVE),
+                                          word(errors, context, MA_FIRST_OUTSIDE)};
+        if ((res[0] & MA_GPU_ERROR_REPEAT) || std::min(res[1], res[2]) != UINT32_MAX) {
+            values.reset();
+            throw_if_invalid(res);
+        }
+        Inverted result{};
+        result.nulls = known_nulls;
+        result.values = std::move(values);
+        if (known_nulls) result.validity = std::move(seen);
+        else seen.reset();
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
     auto null_counts = scratch(context, multiply(std::max<uint64_t>(groups(count, MA_GPU_THREADS), 1),
                                                  sizeof(uint32_t), "inversion scratch size overflow"),
                                Fill::unfilled);
-    const std::string check_kernel = std::string("ma_invert_rows_check_") + schema.format[0];
     bool clear = false;
     const auto check = [&](uint64_t limit) {
-        const uint32_t initial[MA_FIRST_COUNT] = {0, UINT32_MAX, UINT32_MAX};
-        std::memcpy(mutable_data(errors.get()), initial, sizeof(initial));
-        if (clear && bitmap_len) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(bitmap_len));
-        clear = true;
         const MAInvertParams params{count, limit, table.count, 0};
         Batch batch(context);
         batch.use(resources);
+        batch.fill(errors.get(), 0, sizeof(uint32_t), 0x00);
+        batch.fill(errors.get(), sizeof(uint32_t), 2 * sizeof(uint32_t), 0xff);
+        if (clear && bitmap_len) batch.fill(seen.get(), 0, bitmap_len, 0x00);
+        clear = true;
         batch.dispatch(check_kernel.c_str(), params,
                        {bind_new(table.entries, context), bind_new(seen, context), bind_new(errors, context),
                         bind_new(null_counts, context)},
@@ -2366,13 +2606,12 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
     const uint32_t failed = std::min(negative, outside);
     if ((flags & MA_GPU_ERROR_REPEAT) || failed != UINT32_MAX) {
         bool repeat = (flags & MA_GPU_ERROR_REPEAT) != 0;
-        if (repeat && failed != UINT32_MAX) repeat = (check(failed)[0] & MA_GPU_ERROR_REPEAT) != 0;
+        if (repeat && failed != UINT32_MAX) repeat = failed > 0 && (check(failed)[0] & MA_GPU_ERROR_REPEAT) != 0;
         if (repeat) throw Error(MA_EINVAL, "permutation repeats an index");
         throw Error(MA_EINVAL, failed == negative ? "permutation index is negative"
                                                   : "permutation index is outside the logical rows");
     }
     // Unwritten rows are null with a zero payload; steal `seen` zero-copy as validity.
-    const uint64_t bytes = multiply(count, width, "inversion output size overflow");
     const uint64_t capacity = bytes ? padded_capacity(bytes, context) : 0;
     auto reservation = reserve(context, capacity);
     Inverted result{};
@@ -2381,7 +2620,7 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
         result.values = allocate_reserved(context, reservation, bytes, nulls ? Fill::device_zero : Fill::device_unfilled);
     if (nulls) result.validity = std::move(seen);
     else seen.reset();
-    if (count) {
+    {
         const MAInvertParams params{count, count, table.count, 0};
         Batch batch(context);
         batch.use(resources);

@@ -948,8 +948,45 @@ void group_aggregate_options(const Fixtures& f) {
             return ma_table_group_aggregate(f.ctx, f.table, &gkey, 1, &valid_agg, &agg_name, 1, opts, mode, out);
         });
     };
-    tag_probes(entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, opts_call);
-    changed(entry, "options.flags 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    probe(entry, "valid v1", MA_OK, [&](ma_execution mode) { return opts_call(&valid_opts, mode); });
+    probe(entry, "NULL", MA_EINVAL, [&](ma_execution mode) { return opts_call(nullptr, mode); });
+    changed(entry, "struct_size - 1", MA_EINVAL, valid_opts,
+            [](ma_group_aggregate_options& v) { v.struct_size = sizeof(ma_group_aggregate_options) - 1; }, opts_call);
+    changed(entry, "struct_size 0", MA_EINVAL, valid_opts,
+            [](ma_group_aggregate_options& v) { v.struct_size = 0; }, opts_call);
+    changed(entry, "abi_version 0", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.abi_version = 0; }, opts_call);
+    changed(entry, "abi_version 3", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.abi_version = 3; }, opts_call);
+    {
+        Padded<ma_group_aggregate_options> padded{};
+        padded.value = valid_opts;
+        padded.value.struct_size = sizeof(padded);
+        probe(entry, "struct_size + 16, zero tail", MA_OK, [&](ma_execution mode) { return opts_call(&padded.value, mode); });
+    }
+    // v1 rejects undefined flags AND v2-only FP flags (ADR 0023).
+    changed(entry, "v1 options.flags 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    changed(entry, "v1 options.flags RELAXED_FP", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_RELAXED_FP; }, opts_call);
+    changed(entry, "v1 options.flags UNORDERED_FP", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_UNORDERED_FP; }, opts_call);
+    // v2 accepts MA_GROUP_RELAXED_FP and MA_GROUP_UNORDERED_FP, rejects unknown bits.
+    ma_group_aggregate_options valid_v2 = valid_opts;
+    valid_v2.abi_version = 2;
+    probe(entry, "valid v2 flags=0", MA_OK, [&](ma_execution mode) { return opts_call(&valid_v2, mode); });
+    changed(entry, "v2 RELAXED_FP", MA_OK, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_RELAXED_FP; }, opts_call);
+    changed(entry, "v2 UNORDERED_FP", MA_OK, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_UNORDERED_FP; }, opts_call);
+    changed(entry, "v2 all valid flags", MA_OK, valid_v2,
+            [](ma_group_aggregate_options& v) {
+                v.flags = MA_GROUP_DROP_NULL_KEYS | MA_GROUP_RELAXED_FP | MA_GROUP_UNORDERED_FP;
+            },
+            opts_call);
+    changed(entry, "v2 options.flags 2", MA_ENOTSUP, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    changed(entry, "v2 options.flags 16", MA_ENOTSUP, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = 1u << 4; }, opts_call);
     changed(entry, "options.reserved[0]", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.reserved[0] = 1; }, opts_call);
     changed(entry, "options.reserved[1]", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.reserved[1] = 1; }, opts_call);
     changed(entry, "options.order 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.order = 2; }, opts_call);

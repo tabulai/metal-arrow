@@ -7,6 +7,7 @@
 #include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 
+#include <atomic>
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -55,14 +56,36 @@ struct BufferOwner {
 
 struct BorrowedPages : BufferOwner {
     // Bound background requests and held residency sets across all contexts.
-    inline static std::counting_semaphore<4> slots{4};
+    // Both slots and resident_bytes stay held from prefetch() until ~BorrowedPages(),
+    // preventing unbounded residency toggles on teardown.
+    static constexpr uint64_t max_resident_bytes = uint64_t{2} << 30; // 2 GiB
+    inline static std::counting_semaphore<16> slots{16};
+    inline static std::atomic<uint64_t> resident_bytes{0};
     MTL::ResidencySet* residency = nullptr;
     dispatch_group_t request = nullptr;
+    uint64_t reserved_bytes = 0;
+
+    static bool try_reserve_bytes(uint64_t capacity) noexcept {
+        if (capacity > max_resident_bytes) return false;
+        uint64_t current = resident_bytes.load(std::memory_order_relaxed);
+        while (capacity <= max_resident_bytes - current) {
+            if (resident_bytes.compare_exchange_weak(current, current + capacity,
+                                                     std::memory_order_acq_rel,
+                                                     std::memory_order_relaxed))
+                return true;
+        }
+        return false;
+    }
 
     void prefetch(uint64_t capacity) {
         constexpr uint64_t minimum = 8u << 20;
         if (capacity < minimum || !device->device->supportsFamily(MTL::GPUFamilyApple6) || !slots.try_acquire())
             return;
+        if (!try_reserve_bytes(capacity)) {
+            slots.release();
+            return;
+        }
+        reserved_bytes = capacity;
 
         auto* descriptor = MTL::ResidencySetDescriptor::alloc();
         if (descriptor) descriptor = descriptor->init();
@@ -76,6 +99,8 @@ struct BorrowedPages : BufferOwner {
         if (!request) {
             if (residency) residency->release();
             residency = nullptr;
+            resident_bytes.fetch_sub(reserved_bytes, std::memory_order_acq_rel);
+            reserved_bytes = 0;
             slots.release();
             return;
         }
@@ -97,6 +122,8 @@ struct BorrowedPages : BufferOwner {
         dispatch_release(request);
         residency->endResidency();
         residency->release();
+        resident_bytes.fetch_sub(reserved_bytes, std::memory_order_acq_rel);
+        reserved_bytes = 0;
         slots.release();
     }
 };

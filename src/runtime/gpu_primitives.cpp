@@ -85,13 +85,51 @@ void take(ma_context* context, const ma_fixed_width_view& values, const ma_fixed
         params.value_validity_bit = bit_offset(values.validity, context, values.validity_bit_offset);
 
     const uint64_t tiles = groups(rows, MA_GPU_THREADS);
-    auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
-    auto null_counts = scratch(context, multiply(tiles, sizeof(uint32_t), "take scratch size overflow"), Fill::unfilled);
+    auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
     const Binding none = bind_new(flags, context); // stands in for absent optional buffers; never read
     const Binding index_values = bind(indices.values, context);
+    const Binding source = values.values ? bind(values.values, context) : none;
+    if (!indices.validity && !values.validity) {
+        // S4b: exact input-sized non-null output written speculatively in 1 CB.
+        BufferPtr result_values;
+        try {
+            result_values = allocate(context, output_bytes, Fill::device_unfilled);
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            result_values.reset();
+            try {
+                auto null_counts = scratch(context, multiply(tiles, sizeof(uint32_t), "take scratch size overflow"),
+                                           Fill::unfilled);
+                Batch batch(context);
+                batch.dispatch("ma_take_check", params,
+                               {index_values, none, none, bind_new(null_counts, context), none}, tiles);
+                batch.commit_and_wait();
+                if (word(flags, context) & MA_GPU_ERROR_RANGE)
+                    throw Error(MA_EINVAL, "take index is negative or outside the logical source range");
+            } catch (const Error& check_err) {
+                if (check_err.status == MA_EOOM) throw err;
+                throw;
+            }
+            throw;
+        }
+        {
+            Batch batch(context);
+            batch.dispatch(kernel("ma_take_check_gather_w", width).c_str(), params,
+                           {index_values, source, bind_new(result_values, context), none}, tiles);
+            batch.commit_and_wait();
+        }
+        if (word(flags, context) & MA_GPU_ERROR_RANGE) {
+            result_values.reset();
+            throw Error(MA_EINVAL, "take index is negative or outside the logical source range");
+        }
+        out = {result_values.release(), nullptr, rows, 0};
+        record_gpu(context, 1, 0, 0, 0);
+        return;
+    }
+
+    auto null_counts = scratch(context, multiply(tiles, sizeof(uint32_t), "take scratch size overflow"), Fill::unfilled);
     const Binding index_validity = indices.validity ? bind(indices.validity, context) : none;
     const Binding value_validity = values.validity ? bind(values.validity, context) : none;
-    const Binding source = values.values ? bind(values.values, context) : none;
     {
         Batch batch(context);
         batch.dispatch("ma_take_check", params,
@@ -124,12 +162,13 @@ void take(ma_context* context, const ma_fixed_width_view& values, const ma_fixed
                            {index_values, index_validity, value_validity, source, bind_new(result_values, context),
                             bind_new(result_validity, context)},
                            tiles);
+            batch.commit_async({result_values.get(), result_validity.get()});
         } else {
             batch.dispatch(kernel("ma_take_gather_w", width).c_str(), params,
                            {index_values, index_validity, value_validity, source, bind_new(result_values, context)},
                            tiles);
+            batch.commit_async({result_values.get()});
         }
-        batch.commit_and_wait();
     }
     out = {result_values.release(), result_validity.release(), rows, null_count};
     record_gpu(context, 1, 0, 0, 0);
@@ -149,22 +188,34 @@ BufferPtr exclusive_scan_u64(ma_context* context, const ma_buffer* values, uint6
                               groups(length, MA_SCAN_TILE), include_total ? 1u : 0u, 0};
     auto sums = scratch(context, multiply(params.tiles + 1, sizeof(uint64_t), "scan scratch size overflow"),
                         Fill::unfilled);
-    auto flags = scratch(context, sizeof(uint32_t), Fill::zero);
+    auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
     const Binding input = bind(values, context);
-    {
+    BufferPtr result;
+    try {
+        result = allocate(context, output_bytes, Fill::device_unfilled);
+    } catch (const Error& err) {
+        if (err.status != MA_EOOM) throw;
+        result.reset();
         Batch batch(context);
         batch.dispatch("ma_scan_u64_reduce", params, {input, bind_new(sums, context), bind_new(flags, context)},
                        params.tiles);
         batch.dispatch("ma_scan_u64_partials", params, {bind_new(sums, context), bind_new(flags, context)}, 1);
         batch.commit_and_wait();
+        if (word(flags, context) & MA_GPU_ERROR_OVERFLOW) throw Error(MA_EOVERFLOW, "uint64 scan total overflow");
+        throw;
     }
-    if (word(flags, context) & MA_GPU_ERROR_OVERFLOW) throw Error(MA_EOVERFLOW, "uint64 scan total overflow");
-    auto result = allocate(context, output_bytes, Fill::unfilled);
     {
         Batch batch(context);
+        batch.dispatch("ma_scan_u64_reduce", params, {input, bind_new(sums, context), bind_new(flags, context)},
+                       params.tiles);
+        batch.dispatch("ma_scan_u64_partials", params, {bind_new(sums, context), bind_new(flags, context)}, 1);
         batch.dispatch("ma_scan_u64_apply", params, {input, bind_new(sums, context), bind_new(result, context)},
                        params.tiles);
         batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_OVERFLOW) {
+        result.reset();
+        throw Error(MA_EOVERFLOW, "uint64 scan total overflow");
     }
     record_gpu(context, 1, 0, 0, 0);
     return result;
@@ -783,20 +834,38 @@ BufferPtr invert_permutation(ma_context* context, const ma_fixed_width_view& per
         batch.commit_and_wait();
         return std::pair{word(flags, context), word(flags, context, 1)};
     };
-    const auto [errors, first_out_of_range] = run_check(count);
-    if (errors) {
+    const auto throw_if_invalid = [&](uint32_t errors, uint32_t first_out_of_range) {
+        if (!errors) return;
         bool repeat = (errors & MA_GPU_ERROR_REPEAT) != 0;
         if (repeat && (errors & MA_GPU_ERROR_RANGE))
-            repeat = (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;
+            repeat = first_out_of_range > 0 && (run_check(first_out_of_range).first & MA_GPU_ERROR_REPEAT) != 0;
         throw Error(MA_EINVAL, repeat ? "permutation repeats an entry" : "permutation entry is outside its length");
+    };
+    BufferPtr result;
+    try {
+        result = allocate(context, bytes, Fill::device_unfilled);
+    } catch (const Error& err) {
+        if (err.status != MA_EOOM) throw;
+        result.reset();
+        const auto [errors, first_out_of_range] = run_check(count);
+        throw_if_invalid(errors, first_out_of_range);
+        throw;
     }
-    seen.reset();
-    auto result = allocate(context, bytes, Fill::unfilled);
     {
         Batch batch(context);
-        batch.dispatch(kernel("ma_invert_scatter_w", width).c_str(), params, {source, bind_new(result, context)},
+        batch.fill(flags.get(), 0, sizeof(uint32_t), 0x00);
+        batch.fill(flags.get(), sizeof(uint32_t), sizeof(uint32_t), 0xff);
+        batch.fill(seen.get(), 0, seen_bytes, 0x00);
+        batch.dispatch(kernel("ma_invert_check_scatter_w", width).c_str(), params,
+                       {source, bind_new(seen, context), bind_new(flags, context), bind_new(result, context)},
                        groups(count, MA_GPU_THREADS));
         batch.commit_and_wait();
+    }
+    const uint32_t errors = word(flags, context);
+    const uint32_t first_out_of_range = word(flags, context, 1);
+    if (errors) {
+        result.reset();
+        throw_if_invalid(errors, first_out_of_range);
     }
     record_gpu(context, 1, 0, 0, 0);
     return result;

@@ -88,12 +88,14 @@ inline void ma_histogram_count_tg(constant MAHistogramParams& p, device const K*
             if (round_start >= p.count) break;
             const ulong idx = round_start + tid;
             const bool active = idx < p.count;
-            const uint active_mask = uint(ulong(simd_ballot(active)));
-            const uint k = active ? uint(keys[p.key_offset + idx]) : 0u;
-            if (active_mask == 0xffffffffu && simd_all(k == simd_broadcast_first(k))) {
-                if (lane == 0u && k < bins)
+            const K raw = active ? keys[p.key_offset + idx] : K(0);
+            const bool valid = active && ulong(raw) < p.bins;
+            const uint valid_mask = uint(ulong(simd_ballot(valid)));
+            const uint k = valid ? uint(raw) : 0u;
+            if (valid_mask == 0xffffffffu && simd_all(k == simd_broadcast_first(k))) {
+                if (lane == 0u)
                     atomic_fetch_add_explicit(&local[k], MA_GPU_SIMD_WIDTH, memory_order_relaxed);
-            } else if (active && k < bins) {
+            } else if (valid) {
                 atomic_fetch_add_explicit(&local[k], 1u, memory_order_relaxed);
             }
         }
@@ -104,7 +106,71 @@ inline void ma_histogram_count_tg(constant MAHistogramParams& p, device const K*
         if (c) atomic_fetch_add_explicit(&counts[ulong(b) * p.stride], c, memory_order_relaxed);
     }
 }
-#define MA_HISTOGRAM(CHECK, COUNT, COUNT_TG, KEY)                                                               \
+// Fused check + count (S4b): reads full K width before ulong(raw) >= p.bins check.
+template <typename K>
+inline void ma_histogram_check_count(constant MAHistogramParams& p, device const K* keys,
+                                     device atomic_uint* counts, device atomic_uint* flags,
+                                     uint index, ushort lane) {
+    const bool active = index < p.count;
+    const K raw = active ? keys[p.key_offset + index] : K(0);
+    const bool bad = active && ulong(raw) >= p.bins;
+    if (simd_any(bad) && lane == 0u)
+        atomic_fetch_or_explicit(flags, MA_GPU_ERROR_RANGE, memory_order_relaxed);
+    const bool valid = active && !bad;
+    const uint valid_mask = uint(ulong(simd_ballot(valid)));
+    if (valid_mask == 0u) return;
+    const ushort first_lane = ushort(ctz(valid_mask));
+    const uint2 kh = sizeof(K) == 4 ? uint2(uint(raw), 0u) : as_type<uint2>(ulong(raw));
+    const K leader = sizeof(K) == 4 ? K(simd_shuffle(kh.x, first_lane))
+                                    : K(as_type<ulong>(uint2(simd_shuffle(kh.x, first_lane),
+                                                             simd_shuffle(kh.y, first_lane))));
+    const bool same = valid && raw == leader;
+    const uint lanes = uint(popcount(uint(ulong(simd_ballot(same)))));
+    if (!valid) return;
+    if (!same) atomic_fetch_add_explicit(&counts[ulong(raw) * p.stride], 1u, memory_order_relaxed);
+    else if (lane == first_lane)
+        atomic_fetch_add_explicit(&counts[ulong(leader) * p.stride], lanes, memory_order_relaxed);
+}
+template <typename K>
+inline void ma_histogram_check_count_tg(constant MAHistogramParams& p, device const K* keys,
+                                        device atomic_uint* counts, device atomic_uint* flags,
+                                        threadgroup atomic_uint* local, uint first_tile, uint tile_stride,
+                                        uint tid, ushort lane) {
+    const uint bins = uint(p.bins);
+    for (uint b = tid; b < bins; b += MA_GPU_THREADS)
+        atomic_store_explicit(&local[b], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    bool any_bad = false;
+    const ulong tiles = (p.count + MA_RADIX_TILE - 1ul) / MA_RADIX_TILE;
+    for (ulong tile = first_tile; tile < tiles; tile += tile_stride) {
+        for (uint round = 0; round < MA_RADIX_ROUNDS; ++round) {
+            const ulong round_start = tile * MA_RADIX_TILE + ulong(round) * MA_GPU_THREADS;
+            if (round_start >= p.count) break;
+            const ulong idx = round_start + tid;
+            const bool active = idx < p.count;
+            const K raw = active ? keys[p.key_offset + idx] : K(0);
+            const bool bad = active && ulong(raw) >= p.bins;
+            if (bad) any_bad = true;
+            const bool valid = active && !bad;
+            const uint valid_mask = uint(ulong(simd_ballot(valid)));
+            const uint k = valid ? uint(raw) : 0u;
+            if (valid_mask == 0xffffffffu && simd_all(k == simd_broadcast_first(k))) {
+                if (lane == 0u)
+                    atomic_fetch_add_explicit(&local[k], MA_GPU_SIMD_WIDTH, memory_order_relaxed);
+            } else if (valid) {
+                atomic_fetch_add_explicit(&local[k], 1u, memory_order_relaxed);
+            }
+        }
+    }
+    if (simd_any(any_bad) && lane == 0u)
+        atomic_fetch_or_explicit(flags, MA_GPU_ERROR_RANGE, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint b = tid; b < bins; b += MA_GPU_THREADS) {
+        const uint c = atomic_load_explicit(&local[b], memory_order_relaxed);
+        if (c) atomic_fetch_add_explicit(&counts[ulong(b) * p.stride], c, memory_order_relaxed);
+    }
+}
+#define MA_HISTOGRAM(CHECK, COUNT, COUNT_TG, CHECK_COUNT, CHECK_COUNT_TG, KEY)                                  \
     kernel void CHECK(constant MAHistogramParams& p [[buffer(0)]], device const KEY* keys [[buffer(1)]],        \
                       device atomic_uint* flags [[buffer(2)]], uint index [[thread_position_in_grid]],          \
                       ushort lane [[thread_index_in_simdgroup]]) {                                              \
@@ -120,9 +186,25 @@ inline void ma_histogram_count_tg(constant MAHistogramParams& p, device const K*
                          ushort lane [[thread_index_in_simdgroup]]) {                                           \
         threadgroup atomic_uint local[MA_HISTOGRAM_TG_BINS];                                                    \
         ma_histogram_count_tg<KEY>(p, keys, counts, local, tile, groups, tid, lane);                            \
+    }                                                                                                           \
+    kernel void CHECK_COUNT(constant MAHistogramParams& p [[buffer(0)]], device const KEY* keys [[buffer(1)]],  \
+                            device atomic_uint* counts [[buffer(2)]], device atomic_uint* flags [[buffer(3)]],  \
+                            uint index [[thread_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {\
+        ma_histogram_check_count<KEY>(p, keys, counts, flags, index, lane);                                     \
+    }                                                                                                           \
+    kernel void CHECK_COUNT_TG(constant MAHistogramParams& p [[buffer(0)]],                                     \
+                               device const KEY* keys [[buffer(1)]], device atomic_uint* counts [[buffer(2)]],  \
+                               device atomic_uint* flags [[buffer(3)]],                                         \
+                               uint tile [[threadgroup_position_in_grid]],                                      \
+                               uint groups [[threadgroups_per_grid]], uint tid [[thread_index_in_threadgroup]], \
+                               ushort lane [[thread_index_in_simdgroup]]) {                                     \
+        threadgroup atomic_uint local[MA_HISTOGRAM_TG_BINS];                                                    \
+        ma_histogram_check_count_tg<KEY>(p, keys, counts, flags, local, tile, groups, tid, lane);               \
     }
-MA_HISTOGRAM(ma_histogram_check_k4, ma_histogram_count_k4, ma_histogram_count_tg_k4, uint)
-MA_HISTOGRAM(ma_histogram_check_k8, ma_histogram_count_k8, ma_histogram_count_tg_k8, ulong)
+MA_HISTOGRAM(ma_histogram_check_k4, ma_histogram_count_k4, ma_histogram_count_tg_k4,
+             ma_histogram_check_count_k4, ma_histogram_check_count_tg_k4, uint)
+MA_HISTOGRAM(ma_histogram_check_k8, ma_histogram_count_k8, ma_histogram_count_tg_k8,
+             ma_histogram_check_count_k8, ma_histogram_check_count_tg_k8, ulong)
 
 // ---- gather ----------------------------------------------------------------
 
@@ -141,22 +223,34 @@ inline void ma_gather_check(constant MAIndexGatherParams& p, device const I* ind
     }
 MA_GATHER_CHECK(ma_gather_check_i4, uint)
 MA_GATHER_CHECK(ma_gather_check_i8, ulong)
-#define MA_GATHER(NAME, INDEX, VALUE)                                                                           \
+#define MA_GATHER(NAME, CHECK_EXEC_NAME, INDEX, VALUE)                                                          \
     kernel void NAME(constant MAIndexGatherParams& p [[buffer(0)]], device const INDEX* indices [[buffer(1)]],  \
                      device const VALUE* values [[buffer(2)]], device VALUE* output [[buffer(3)]],              \
                      uint index [[thread_position_in_grid]]) {                                                  \
         if (index < p.count) output[index] = values[p.value_offset + ulong(indices[p.index_offset + index])];   \
+    }                                                                                                           \
+    kernel void CHECK_EXEC_NAME(constant MAIndexGatherParams& p [[buffer(0)]],                                  \
+                                device const INDEX* indices [[buffer(1)]],                                      \
+                                device const VALUE* values [[buffer(2)]], device VALUE* output [[buffer(3)]],   \
+                                device atomic_uint* flags [[buffer(4)]], uint index [[thread_position_in_grid]],\
+                                ushort lane [[thread_index_in_simdgroup]]) {                                    \
+        const bool active = index < p.count;                                                                    \
+        const ulong src = active ? ulong(indices[p.index_offset + index]) : 0ul;                                \
+        const bool bad = active && src >= p.source_rows;                                                        \
+        if (simd_any(bad) && lane == 0u)                                                                        \
+            atomic_fetch_or_explicit(flags, MA_GPU_ERROR_RANGE, memory_order_relaxed);                          \
+        if (active && !bad) output[index] = values[p.value_offset + src];                                       \
     }
-MA_GATHER(ma_gather_i4_w1, uint, uchar)
-MA_GATHER(ma_gather_i4_w2, uint, ushort)
-MA_GATHER(ma_gather_i4_w4, uint, uint)
-MA_GATHER(ma_gather_i4_w8, uint, ulong)
-MA_GATHER(ma_gather_i4_w16, uint, ulong2)
-MA_GATHER(ma_gather_i8_w1, ulong, uchar)
-MA_GATHER(ma_gather_i8_w2, ulong, ushort)
-MA_GATHER(ma_gather_i8_w4, ulong, uint)
-MA_GATHER(ma_gather_i8_w8, ulong, ulong)
-MA_GATHER(ma_gather_i8_w16, ulong, ulong2)
+MA_GATHER(ma_gather_i4_w1, ma_gather_check_i4_w1, uint, uchar)
+MA_GATHER(ma_gather_i4_w2, ma_gather_check_i4_w2, uint, ushort)
+MA_GATHER(ma_gather_i4_w4, ma_gather_check_i4_w4, uint, uint)
+MA_GATHER(ma_gather_i4_w8, ma_gather_check_i4_w8, uint, ulong)
+MA_GATHER(ma_gather_i4_w16, ma_gather_check_i4_w16, uint, ulong2)
+MA_GATHER(ma_gather_i8_w1, ma_gather_check_i8_w1, ulong, uchar)
+MA_GATHER(ma_gather_i8_w2, ma_gather_check_i8_w2, ulong, ushort)
+MA_GATHER(ma_gather_i8_w4, ma_gather_check_i8_w4, ulong, uint)
+MA_GATHER(ma_gather_i8_w8, ma_gather_check_i8_w8, ulong, ulong)
+MA_GATHER(ma_gather_i8_w16, ma_gather_check_i8_w16, ulong, ulong2)
 
 // ---- COO symmetrization ----------------------------------------------------
 

@@ -66,6 +66,20 @@ EQUIVALENCE_BITWISE, EQUIVALENCE_NUMERIC = 0, 1  # ma_float_equivalence
 # Shared group/top-k flags
 GROUP_DROP_NULL_KEYS = 1                      # MA_GROUP_DROP_NULL_KEYS
 TOP_K_DROP_NULL_ORDER = 2                     # MA_TOP_K_DROP_NULL_ORDER
+GROUP_RELAXED_FP = 1 << 2                     # MA_GROUP_RELAXED_FP (abi_version == 2)
+GROUP_UNORDERED_FP = 1 << 3                   # MA_GROUP_UNORDERED_FP (abi_version == 2)
+GROUP_AGGREGATE_ABI_VERSION_2 = 2
+
+
+def group_aggregate_fp_options(fp_mode="exact"):
+    """Return (abi_version, extra_flags) for ma_group_aggregate_options."""
+    if fp_mode == "exact":
+        return ARROW_ABI_VERSION, 0
+    if fp_mode == "relaxed":
+        return GROUP_AGGREGATE_ABI_VERSION_2, GROUP_RELAXED_FP
+    if fp_mode == "unordered":
+        return GROUP_AGGREGATE_ABI_VERSION_2, GROUP_RELAXED_FP | GROUP_UNORDERED_FP
+    raise ValueError("fp_mode must be 'exact', 'relaxed' or 'unordered'")
 
 # ma_agg_op
 (
@@ -339,6 +353,10 @@ def load(path=None):
         "ma_column_import": [v, p(ArrowArray), p(ArrowSchema), p(ArrowImportOptions), p(v)],
         "ma_column_import_integer_nocopy": [v, p(ArrowArray), p(ArrowSchema),
                                             v, c.c_uint64, v, c.c_uint64, p(v)],
+        "ma_column_import_fixed_nocopy": [v, p(ArrowArray), p(ArrowSchema),
+                                          v, c.c_uint64, v, c.c_uint64, p(v)],
+        "ma_column_import_fixed_nocopy_for_execution": [v, p(ArrowArray), p(ArrowSchema),
+                                                        v, c.c_uint64, v, c.c_uint64, c.c_int, p(v)],
         "ma_column_export": [v, p(ArrowArray), p(ArrowSchema)],
         "ma_column_export_schema": [v, p(ArrowSchema)],
         "ma_column_get_info": [v, p(ColumnInfo)],

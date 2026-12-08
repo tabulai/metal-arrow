@@ -89,6 +89,23 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context*, struct Arro
                                         const void* values_base, uint64_t values_capacity,
                                         const void* validity_base, uint64_t validity_capacity,
                                         ma_execution, ma_column** out);
+/* Strict Metal no-copy import for plain fixed-width and Boolean columns
+ * (non-dictionary, non-extension). Same immutable-owner witness contract as
+ * ma_column_import_integer_nocopy: neither writeable=False views nor POSIX
+ * MAP_PRIVATE mappings alone prove immutability; the producer witness covering
+ * the complete page-rounded span in one readable VM region is mandatory.
+ * FixedSizeBinary requires alignment 1; other fixed types require natural
+ * element alignment. Boolean values require offset % 8 == 0 and zero unused
+ * trailing bits. */
+ma_status ma_column_import_fixed_nocopy(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                        const void* values_base, uint64_t values_capacity,
+                                        const void* validity_base, uint64_t validity_capacity, ma_column** out);
+/* Same ownership and validation rules. MA_EXECUTION_GPU also permits a
+ * best-effort residency request bounded by the runtime slot and byte caps. */
+ma_status ma_column_import_fixed_nocopy_for_execution(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                        const void* values_base, uint64_t values_capacity,
+                                        const void* validity_base, uint64_t validity_capacity,
+                                        ma_execution, ma_column** out);
 void ma_column_retain(ma_column*);
 void ma_column_release(ma_column*);
 ma_status ma_column_get_info(const ma_column*, ma_column_info* out);
@@ -558,10 +575,14 @@ ma_status ma_table_filter_expr(ma_context*, const ma_table*, const ma_expr_node*
 ma_status ma_table_count_expr(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
                               int64_t predicate_node, const ma_project_options*, ma_execution, uint64_t* out);
 
-/* Shared group/order flags for ma_table_top_k and ma_table_group_aggregate. */
+/* Shared group/order flags for ma_table_top_k and ma_table_group_aggregate.
+ * MA_GROUP_RELAXED_FP and MA_GROUP_UNORDERED_FP require
+ * ma_group_aggregate_options.abi_version == 2 (ADR 0023). */
 enum {
     MA_GROUP_DROP_NULL_KEYS = 1u,
-    MA_TOP_K_DROP_NULL_ORDER = 2u
+    MA_TOP_K_DROP_NULL_ORDER = 2u,
+    MA_GROUP_RELAXED_FP = 1u << 2,
+    MA_GROUP_UNORDERED_FP = 1u << 3
 };
 
 /* Global (num_group_keys == 0) or grouped (num_group_keys >= 1) stable Top-K
@@ -641,11 +662,11 @@ typedef struct ma_agg_spec {
 } ma_agg_spec;
 typedef struct ma_group_aggregate_options {
     uint32_t struct_size;
-    uint32_t abi_version;       /* MA_ARROW_ABI_VERSION */
+    uint32_t abi_version;       /* 1 (MA_ARROW_ABI_VERSION, exact FP) or 2 (opt-in FP flags, ADR 0023) */
     uint32_t order;             /* ma_factorize_order */
     uint32_t overflow_mode;     /* ma_overflow_mode */
     uint32_t float_equivalence; /* ma_float_equivalence */
-    uint32_t flags;             /* 0 or MA_GROUP_DROP_NULL_KEYS */
+    uint32_t flags;             /* v1: subset of MA_GROUP_DROP_NULL_KEYS; v2: also MA_GROUP_RELAXED_FP | MA_GROUP_UNORDERED_FP */
     uint64_t max_cardinality;   /* 0 for unbounded, or explicit [0, max_cardinality) domain */
     uint64_t reserved[2];       /* zero */
 } ma_group_aggregate_options;

@@ -992,31 +992,46 @@ ma_status ma_column_import_integer_nocopy(ma_context* ctx, ArrowArray* array, Ar
     return ma_column_import_integer_nocopy_for_execution(ctx, array, schema, values_base, values_capacity,
                                                           validity_base, validity_capacity, MA_EXECUTION_CPU, out);
 }
-ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+static ma_status column_import_nocopy_impl(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
         const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
-        ma_execution execution, ma_column** out) {
+        ma_execution execution, bool integer_only, ma_column** out) {
     using namespace ma::detail;
     return api(ctx, [&] {
         const bool prefetch = cpu::gpu_route(execution);
-        if (!out || !array || !schema || array->length < 0) throw Error(MA_EINVAL, "invalid integer import arguments");
+        if (!out || !array || !schema || array->length < 0)
+            throw Error(MA_EINVAL, integer_only ? "invalid integer import arguments" : "invalid fixed import arguments");
         if (storage_kind(ctx) != MA_BUFFER_METAL) throw Error(MA_ENOTSUP, "no-copy import requires Metal storage");
         const auto type = clone_schema(schema);
-        if (!selection::integer_storage(*type) || extension(*type))
-            throw Error(MA_ENOTSUP, "no-copy import requires a plain integer key");
+        if (integer_only) {
+            if (!selection::integer_storage(*type) || extension(*type))
+                throw Error(MA_ENOTSUP, "no-copy import requires a plain integer key");
+        } else {
+            const auto kind = type->layout.kind;
+            if ((kind != LayoutKind::Fixed && kind != LayoutKind::Boolean) || type->dictionary || extension(*type))
+                throw Error(MA_ENOTSUP, "no-copy import requires a plain fixed-width or boolean column");
+        }
         if (!array->release || array->offset < 0 || array->n_buffers != 2 || !array->buffers)
-            throw Error(MA_EINVAL, "invalid Arrow integer array descriptor");
+            throw Error(MA_EINVAL, integer_only ? "invalid Arrow integer array descriptor"
+                                                : "invalid Arrow fixed array descriptor");
         check_native_array_process(array);
         const auto length = static_cast<uint64_t>(array->length);
         const auto offset = static_cast<uint64_t>(array->offset);
         const auto end_row = add(offset, length);
         if (end_row > INT64_MAX) throw Error(MA_EOVERFLOW, "Arrow offset plus length exceeds int64");
+        const bool is_bool = type->layout.kind == LayoutKind::Boolean;
         // Planner counts nulls by reading the bitmap. Verify the exact sliced
         // byte spans first, including a possibly partial first/last bitmap byte.
         if (length && array->buffers[0])
             require_witness(validity_base, validity_capacity, array->buffers[0], offset / 8, bits_size(end_row) - offset / 8);
-        if (length && array->buffers[1])
-            require_witness(values_base, values_capacity, array->buffers[1], mul(offset, type->layout.byte_width),
-                            mul(length, type->layout.byte_width));
+        if (length && array->buffers[1]) {
+            if (is_bool) {
+                require_witness(values_base, values_capacity, array->buffers[1], offset / 8,
+                                bits_size(end_row) - offset / 8);
+            } else if (type->layout.byte_width) {
+                require_witness(values_base, values_capacity, array->buffers[1], mul(offset, type->layout.byte_width),
+                                mul(length, type->layout.byte_width));
+            }
+        }
         Planner planner{ctx, 0, {}, false};
         const auto plan = planner.build(array, type, 0, length);
 
@@ -1028,8 +1043,24 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
         data->buffers.resize(2);
         auto owner = std::make_shared<BorrowedArray>();
         const auto& values = plan->buffers[1];
-        if (values.bytes && (!values.source || reinterpret_cast<uintptr_t>(values.source) % type->layout.byte_width))
-            throw Error(MA_ENOTSUP, "no-copy import requires element-aligned integer values");
+        const uint8_t* value_ptr = nullptr;
+        if (values.bytes) {
+            if (!values.source)
+                throw Error(MA_ENOTSUP, integer_only ? "no-copy import requires element-aligned integer values"
+                                                     : "no-copy import requires a non-null values buffer");
+            if (is_bool) {
+                if (values.start % 8) throw Error(MA_ENOTSUP, "no-copy boolean values must start on a byte boundary");
+                value_ptr = address(values.source, values.start / 8, values.bytes);
+                if (values.count % 8 && (value_ptr[values.bytes - 1] >> (values.count % 8)))
+                    throw Error(MA_ENOTSUP, "no-copy boolean values require zero unused tail bits");
+            } else {
+                const uint64_t align = type->format.starts_with("w:") ? 1 : type->layout.byte_width;
+                if (align > 1 && reinterpret_cast<uintptr_t>(values.source) % align)
+                    throw Error(MA_ENOTSUP, integer_only ? "no-copy import requires element-aligned integer values"
+                                                         : "no-copy import requires element-aligned fixed values");
+                value_ptr = static_cast<const uint8_t*>(values.source);
+            }
+        }
         const auto& valid = plan->buffers[0];
         const uint8_t* bitmap = nullptr;
         if (valid.bytes) {
@@ -1041,7 +1072,7 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
         // IPC commonly places the bitmap immediately before the values. A
         // first Metal registration can split the VM region of their shared
         // boundary page. Register adjoining spans of the same owner together.
-        const uint64_t v = reinterpret_cast<uintptr_t>(values.source);
+        const uint64_t v = reinterpret_cast<uintptr_t>(value_ptr);
         const uint64_t b = reinterpret_cast<uintptr_t>(bitmap);
         const auto v_end = add(v, values.bytes), b_end = add(b, valid.bytes);
         const auto page = static_cast<uint64_t>(getpagesize());
@@ -1060,7 +1091,7 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
             data->buffers[1] = slice(v, values.bytes);
         } else {
             if (values.bytes)
-                data->buffers[1] = wrap_immutable(ctx, values.source, values.bytes, values_base, values_capacity,
+                data->buffers[1] = wrap_immutable(ctx, value_ptr, values.bytes, values_base, values_capacity,
                                                   owner, prefetch);
             if (bitmap)
                 data->buffers[0] = wrap_immutable(ctx, bitmap, valid.bytes, validity_base, validity_capacity,
@@ -1074,6 +1105,24 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
         release_schema(moved_schema);
         *out = column.release();
     });
+}
+ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_execution execution, ma_column** out) {
+    return column_import_nocopy_impl(ctx, array, schema, values_base, values_capacity, validity_base, validity_capacity,
+                                     execution, true, out);
+}
+ma_status ma_column_import_fixed_nocopy(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_column** out) {
+    return ma_column_import_fixed_nocopy_for_execution(ctx, array, schema, values_base, values_capacity,
+                                                       validity_base, validity_capacity, MA_EXECUTION_CPU, out);
+}
+ma_status ma_column_import_fixed_nocopy_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_execution execution, ma_column** out) {
+    return column_import_nocopy_impl(ctx, array, schema, values_base, values_capacity, validity_base, validity_capacity,
+                                     execution, false, out);
 }
 void ma_column_retain(ma_column* value){if(value && value->pid==getpid())value->refs.fetch_add(1,std::memory_order_relaxed);}
 void ma_column_release(ma_column* value){if(value && value->pid==getpid() && value->refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete value;}

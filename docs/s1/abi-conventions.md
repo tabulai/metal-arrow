@@ -69,6 +69,11 @@ typedef struct ma_<op>_options {
   reserved words first. The first planned bump is S-A1's extension of
   `ma_segment_reduce_options` with new operations and 8- and 16-bit value types,
   which relies on the existing version check (`src/cpu/construction.cpp:428`).
+  `ma_group_aggregate_options` keeps its 48-byte layout and supports
+  `abi_version = 1` (exact FP; `flags` subset of `MA_GROUP_DROP_NULL_KEYS`) and
+  `abi_version = 2` ([ADR 0023](../adr/0023-opt-in-relaxed-fp.md), adding
+  `MA_GROUP_RELAXED_FP = 1u << 2` and `MA_GROUP_UNORDERED_FP = 1u << 3`);
+  passing `v2` flags under `abi_version = 1` returns `MA_ENOTSUP`.
 - Three X0 tests hold the public ABI in place. `abi_layout`
   (`tests/native/abi_layout.c`, C11) pins every public struct's size, alignment
   and field offsets and types, every enumerator and the ABI version macros at
@@ -209,7 +214,17 @@ the construction primitives ([ADR 0006](../adr/0006-segments-and-csr-constructio
   input-bounded scratch and the `MA_EOOM` this can cause where the CPU route
   returns a data error, as `include/ma_runtime.h:327-329` does for
   `segment_reduce`. [ADR 0009](../adr/0009-route-composition-and-command-buffer-fusion.md)
-  proposes this as the general rule.
+  proposes this as the general rule. Per the Wave 3C `S4b` amendment to ADRs
+  0003, 0005, 0006 and 0009, routes whose exact final output byte sizes follow
+  strictly from input metadata may reserve and write outputs inside the check
+  command buffer while preserving `MA_EINVAL`/`MA_EOVERFLOW` precedence over
+  `MA_EOOM` via a check-only fallback; the sole observable delta is transient
+  `peak_bytes` during a failing data-check call.
+- **No-copy immutable witness (`S1a`):** `ma_column_import_integer_nocopy[_for_execution]`
+  and `ma_column_import_fixed_nocopy[_for_execution]` require an explicit caller
+  owner witness `(base, capacity)` covering the complete page-rounded span in one
+  readable Mach VM region. Neither `writeable=False` NumPy views nor POSIX
+  `MAP_PRIVATE` `mmap` mappings alone prove immutability.
 
 ## Status and message
 

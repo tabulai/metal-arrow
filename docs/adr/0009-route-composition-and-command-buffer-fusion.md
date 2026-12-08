@@ -102,6 +102,8 @@ change which failure surfaces first under a budget and the peak a call charges
 (ADR 0003, ADR 0005). Speculative outputs remain a conditional join lever
 (COND-J) that needs its own amendment of ADR 0005.
 
+*Exact input-sized outputs*: A GPU route whose exact final output byte sizes and schema/dictionary retention follow strictly from input metadata (`length`, `byte_width`, exact `ArrayData::null_count`, scalar options) may reserve and write outputs inside the check command buffer under three invariants: (1) upper-bound over-allocation and post-trim remain prohibited; (2) on `MA_EOOM` during output reservation, the route executes a minimal check-only pass so `MA_EINVAL`/`MA_EOVERFLOW` precedence over `MA_EOOM` is identical to CPU; (3) the batch waits synchronously before returning, and on any failure drops outputs unpublished with zero change to `owned_bytes`/`reserved_bytes`/`allocation_count`. **Sole observable delta**: `ma_memory_info.peak_bytes` may transiently include the exact output capacity during a failing data-check call when the budget admitted it.
+
 **The composition seam lands in X0 as a pure refactor.**
 `src/runtime/gpu_internal.hpp` declares the chunk tables (`make_table`, `Table`,
 `Node`), the `Out`/`Segment` planner (`count`, `plan`, `reserve_and_allocate`,

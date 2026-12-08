@@ -81,7 +81,20 @@ inline void ma_take_gather_valid(constant MATakeParams& p, device const long* in
     if (lane == 0u && active) out_validity[row >> 5] = bits;
 }
 
-#define MA_TAKE_GATHER(NAME, VALID_NAME, TYPE)                                                              \
+// Fused non-null range check + gather (S4b): all 32 SIMD lanes stay alive for simd_any.
+template <typename T>
+inline void ma_take_check_gather(constant MATakeParams& p, device const long* indices,
+                                 device const T* values, device T* output,
+                                 device atomic_uint* flags, uint row, ushort lane) {
+    const bool active = row < p.rows;
+    const long index = active ? indices[p.index_offset + row] : 0l;
+    const bool bad = active && (index < 0l || ulong(index) >= p.source_rows);
+    if (simd_any(bad) && lane == 0u)
+        atomic_fetch_or_explicit(flags, MA_GPU_ERROR_RANGE, memory_order_relaxed);
+    if (active && !bad) output[row] = values[p.value_offset + ulong(index)];
+}
+
+#define MA_TAKE_GATHER(NAME, VALID_NAME, CHECK_GATHER_NAME, TYPE)                                           \
     kernel void NAME(constant MATakeParams& p [[buffer(0)]], device const long* indices [[buffer(1)]],      \
                      device const uchar* index_validity [[buffer(2)]],                                      \
                      device const uchar* value_validity [[buffer(3)]],                                      \
@@ -97,12 +110,21 @@ inline void ma_take_gather_valid(constant MATakeParams& p, device const long* in
                            ushort lane [[thread_index_in_simdgroup]]) {                                     \
         ma_take_gather_valid<TYPE>(p, indices, index_validity, value_validity, values, output,              \
                                    out_validity, row, lane);                                                \
+    }                                                                                                       \
+    kernel void CHECK_GATHER_NAME(constant MATakeParams& p [[buffer(0)]],                                   \
+                                  device const long* indices [[buffer(1)]],                                 \
+                                  device const TYPE* values [[buffer(2)]],                                  \
+                                  device TYPE* output [[buffer(3)]],                                        \
+                                  device atomic_uint* flags [[buffer(4)]],                                  \
+                                  uint row [[thread_position_in_grid]],                                     \
+                                  ushort lane [[thread_index_in_simdgroup]]) {                              \
+        ma_take_check_gather<TYPE>(p, indices, values, output, flags, row, lane);                           \
     }
-MA_TAKE_GATHER(ma_take_gather_w1, ma_take_gather_valid_w1, uchar)
-MA_TAKE_GATHER(ma_take_gather_w2, ma_take_gather_valid_w2, ushort)
-MA_TAKE_GATHER(ma_take_gather_w4, ma_take_gather_valid_w4, uint)
-MA_TAKE_GATHER(ma_take_gather_w8, ma_take_gather_valid_w8, ulong)
-MA_TAKE_GATHER(ma_take_gather_w16, ma_take_gather_valid_w16, ulong2)
+MA_TAKE_GATHER(ma_take_gather_w1, ma_take_gather_valid_w1, ma_take_check_gather_w1, uchar)
+MA_TAKE_GATHER(ma_take_gather_w2, ma_take_gather_valid_w2, ma_take_check_gather_w2, ushort)
+MA_TAKE_GATHER(ma_take_gather_w4, ma_take_gather_valid_w4, ma_take_check_gather_w4, uint)
+MA_TAKE_GATHER(ma_take_gather_w8, ma_take_gather_valid_w8, ma_take_check_gather_w8, ulong)
+MA_TAKE_GATHER(ma_take_gather_w16, ma_take_gather_valid_w16, ma_take_check_gather_w16, ulong2)
 
 // Standalone simd_ballot validity kernel retained for compatibility.
 kernel void ma_take_validity(constant MATakeParams& p [[buffer(0)]],

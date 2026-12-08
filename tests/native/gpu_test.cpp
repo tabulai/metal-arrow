@@ -884,17 +884,103 @@ void command_buffer_counts() {
         CHECK(after.gpu_operations == before.gpu_operations + 1);
         return after.gpu_command_buffers - before.gpu_command_buffers;
     };
-    // Index checks and null counts; gather.
-    CHECK(committed([&] { return take(ctx.handle, view(&key_buffer, count, 8), view(&index_buffer, count, 8), MA_EXECUTION_GPU); }) == 2);
-    // Tile sums and their scan with the overflow check; apply.
-    CHECK(committed([&] { return scan(ctx.handle, permutation_buffer, 0, count, 1, MA_EXECUTION_GPU); }) == 2);
+    // S4b: fused non-null index check and gather.
+    CHECK(committed([&] { return take(ctx.handle, view(&key_buffer, count, 8), view(&index_buffer, count, 8), MA_EXECUTION_GPU); }) == 1);
+    // S4b: tile sums, partial scan with overflow check, and apply in 1 CB.
+    CHECK(committed([&] { return scan(ctx.handle, permutation_buffer, 0, count, 1, MA_EXECUTION_GPU); }) == 1);
     // Digit histograms and the key-bits check; every radix pass (or the copy
     // when every digit is shared), with and without values.
     CHECK(committed([&] { return sort(ctx.handle, view(&key_buffer, count, 8), nullptr, 64, MA_EXECUTION_GPU); }) == 2);
     CHECK(committed([&] { return sort(ctx.handle, view(&key_buffer, count, 8), &payload, 64, MA_EXECUTION_GPU); }) == 2);
     CHECK(committed([&] { return sort(ctx.handle, view(&same_buffer, count, 8), &payload, 64, MA_EXECUTION_GPU); }) == 2);
-    // Range and repeat checks; scatter.
-    CHECK(committed([&] { return invert(ctx.handle, view(&permutation_buffer, count, 8), MA_EXECUTION_GPU); }) == 2);
+    // S4b: fused range/repeat checks and race-free scatter.
+    CHECK(committed([&] { return invert(ctx.handle, view(&permutation_buffer, count, 8), MA_EXECUTION_GPU); }) == 1);
+}
+
+void s4b_edge_cases() {
+    // 1. Nullable take stays 2 CBs and commits final gather asynchronously (S4a).
+    {
+        Context ctx;
+        const uint64_t count = 1024;
+        std::vector<uint64_t> vals(count, 77);
+        std::vector<int64_t> idxs(count, 0);
+        std::vector<uint8_t> validity((count + 7) / 8, 0xff);
+        validity[0] = 0xfe; // row 0 null
+        const auto vb = upload(ctx.handle, vals), ib = upload(ctx.handle, idxs), mb = upload(ctx.handle, validity);
+        auto iv = view(&ib, count, 8, 0, &mb);
+        const auto before = counters(ctx.handle);
+        const auto gpu_out = take(ctx.handle, view(&vb, count, 8), iv, MA_EXECUTION_GPU);
+        const auto cpu_out = take(ctx.handle, view(&vb, count, 8), iv, MA_EXECUTION_CPU);
+        CHECK(gpu_out.status == MA_OK && gpu_out == cpu_out);
+        CHECK(counters(ctx.handle).gpu_command_buffers - before.gpu_command_buffers == 2);
+    }
+    // 2. Duplicate-index invert_permutation + REPEAT && RANGE tie-break both orders.
+    {
+        Context ctx;
+        const std::vector<uint32_t> all_dup(4096, 0u);
+        const auto dup_buf = upload(ctx.handle, all_dup);
+        const auto dup_gpu = invert(ctx.handle, view(&dup_buf, all_dup.size(), 4), MA_EXECUTION_GPU);
+        CHECK(dup_gpu.status == MA_EINVAL && dup_gpu.message == "permutation repeats an entry");
+
+        // Repeat at (1, 2) precedes range error at 5.
+        const std::vector<uint32_t> rep_first{0, 3, 3, 1, 2, 99};
+        const auto rf_buf = upload(ctx.handle, rep_first);
+        const auto rf_gpu = invert(ctx.handle, view(&rf_buf, rep_first.size(), 4), MA_EXECUTION_GPU);
+        const auto rf_cpu = invert(ctx.handle, view(&rf_buf, rep_first.size(), 4), MA_EXECUTION_CPU);
+        CHECK(rf_gpu.status == MA_EINVAL && rf_gpu.message == rf_cpu.message &&
+              rf_gpu.message == "permutation repeats an entry");
+
+        // Range error at 1 precedes repeat at (3, 4).
+        const std::vector<uint32_t> oor_first{0, 99, 1, 2, 2, 3};
+        const auto of_buf = upload(ctx.handle, oor_first);
+        const auto of_gpu = invert(ctx.handle, view(&of_buf, oor_first.size(), 4), MA_EXECUTION_GPU);
+        const auto of_cpu = invert(ctx.handle, view(&of_buf, oor_first.size(), 4), MA_EXECUTION_CPU);
+        CHECK(of_gpu.status == MA_EINVAL && of_gpu.message == of_cpu.message &&
+              of_gpu.message == "permutation entry is outside its length");
+
+        // Range error at index 0 with later repeat (first_out_of_range == 0 shortcut).
+        const std::vector<uint64_t> oor_zero{99, 1, 1, 2};
+        const auto oz_buf = upload(ctx.handle, oor_zero);
+        const auto oz_gpu = invert(ctx.handle, view(&oz_buf, oor_zero.size(), 8), MA_EXECUTION_GPU);
+        CHECK(oz_gpu.status == MA_EINVAL && oz_gpu.message == "permutation entry is outside its length");
+    }
+    // 3. MA_EINVAL / MA_EOVERFLOW beat MA_EOOM on speculative output reservation.
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    {
+        const uint64_t rows = 16384; // 128 KiB (8 pages) for i64 indices, 256 KiB (16 pages) for 16B output
+        std::vector<uint64_t> src(4, 1); // 32 B = 2 rows of width 16
+        std::vector<int64_t> bad_idx(rows, 0);
+        bad_idx[7777] = -1;
+        Context tight(MA_BUFFER_METAL, 14 * page); // fits inputs (~10 pages) + flags/null_counts (2 pages), rejects 16-page output
+        const auto sb = upload(tight.handle, src), ib = upload(tight.handle, bad_idx);
+        const auto base = memory(tight.handle);
+        const auto res = take(tight.handle, view(&sb, 2, 16), view(&ib, rows, 8), MA_EXECUTION_GPU);
+        CHECK(res.status == MA_EINVAL && res.message == "take index is negative or outside the logical source range");
+        CHECK(memory(tight.handle).owned_bytes == base.owned_bytes && memory(tight.handle).reserved_bytes == 0);
+    }
+    {
+        const uint64_t rows = 16384; // 128 KiB (8 pages) input & output; seen = 2 KiB (1 page) + flags (1 page)
+        std::vector<uint64_t> bad_perm(rows);
+        std::iota(bad_perm.begin(), bad_perm.end(), uint64_t{0});
+        bad_perm[100] = rows + 5;
+        Context tight(MA_BUFFER_METAL, 12 * page); // fits input (9 pages) + seen + flags, rejects output (9 pages)
+        const auto pb = upload(tight.handle, bad_perm);
+        const auto base = memory(tight.handle);
+        const auto res = invert(tight.handle, view(&pb, rows, 8), MA_EXECUTION_GPU);
+        CHECK(res.status == MA_EINVAL && res.message == "permutation entry is outside its length");
+        CHECK(memory(tight.handle).owned_bytes == base.owned_bytes && memory(tight.handle).reserved_bytes == 0);
+    }
+    {
+        const uint64_t rows = 16384; // 128 KiB (8 pages) input & output; sums + flags = 2 pages
+        std::vector<uint64_t> ovf(rows, 1);
+        ovf[0] = UINT64_MAX;
+        Context tight(MA_BUFFER_METAL, 12 * page); // fits input (9 pages) + sums + flags, rejects output (9 pages)
+        const auto ob = upload(tight.handle, ovf);
+        const auto base = memory(tight.handle);
+        const auto res = scan(tight.handle, ob, 0, rows, 1, MA_EXECUTION_GPU);
+        CHECK(res.status == MA_EOVERFLOW && res.message == "uint64 scan total overflow");
+        CHECK(memory(tight.handle).owned_bytes == base.owned_bytes && memory(tight.handle).reserved_bytes == 0);
+    }
 }
 
 void host_wait_covers_command_buffers() {
@@ -919,6 +1005,7 @@ int main() {
     cpu_storage_and_auto();
     host_wait_covers_command_buffers();
     command_buffer_counts();
+    s4b_edge_cases();
     scan_routes();
     take_routes();
     sort_routes();
