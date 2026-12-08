@@ -369,6 +369,53 @@ class NativeSortTests(NativeTableCase):
             release(array)
             release(schema)
 
+    def test_gpu_msd_large_sorts_match_pyarrow(self):
+        if self.storage_kind != 2:
+            self.skipTest("requires Metal storage (MA_S1_ARROW_STORAGE=metal)")
+        rng = np.random.default_rng(20261208)
+        n = 262144
+        i32 = rng.integers(-1 << 31, 1 << 31, size=n, dtype=np.int32)
+        i64 = rng.integers(-1 << 62, 1 << 62, size=n, dtype=np.int64)
+        u64 = rng.integers(0, np.iinfo(np.uint64).max, size=n, dtype=np.uint64)
+        f32 = rng.standard_normal(n).astype(np.float32)
+        f64 = rng.standard_normal(n).astype(np.float64)
+        # Inject signed zeros, NaNs, infinities, and 10% NULLs for f64_null10 constant skip.
+        f64[::1000] = -0.0
+        f64[1::1000] = 0.0
+        f64[2::1000] = np.nan
+        f64[3::1000] = -np.inf
+        f64[4::1000] = np.inf
+        null_mask = (np.arange(n) % 10) == 0
+        f64_null10 = pa.array(f64, mask=null_mask)
+        # Inject duplicate runs for stability verification.
+        i64[1::31] = i64[0::31][: len(i64[1::31])]
+        for arr in (pa.array(i32), pa.array(i64), pa.array(u64), pa.array(f32), f64_null10):
+            handle = self.import_value(arr)
+            for order in (ASCENDING, DESCENDING):
+                for placement in (AT_END, AT_START):
+                    if arr is not f64_null10 and placement == AT_START:
+                        continue
+                    expected = pc.array_sort_indices(arr, order=ORDERS[order], null_placement=PLACEMENTS[placement])
+                    actual = self.sorted_indices("ma_column_sort_indices", handle, order, placement, GPU)
+                    self.assertTrue(actual.equals(expected))
+        # Multi-key table sort exercising S5a concurrent batch1 + barrier + MSD stability.
+        k0 = ((rng.integers(0, 64, size=n, dtype=np.uint64) * 4) << 56) | (
+            rng.integers(0, 1024, size=n, dtype=np.uint64) << 16
+        )
+        tbl = pa.table({"k0": pa.array(k0), "k1": f64_null10, "k2": pa.array(i32)})
+        handle = self.native_table(tbl)
+        keys = [SortKey(0, ASCENDING, 0), SortKey(1, DESCENDING, 0), SortKey(2, ASCENDING, 0)]
+        native = (SortKey * len(keys))(*keys)
+        actual, _ = self.export_array(
+            self.output("ma_table_sort_indices", handle, native, len(keys), AT_END, GPU)
+        )
+        expected = pc.sort_indices(
+            tbl,
+            sort_keys=[("k0", "ascending"), ("k1", "descending"), ("k2", "ascending")],
+            null_placement="at_end",
+        )
+        self.assertTrue(actual.equals(expected))
+
 
 if __name__ == "__main__":
     unittest.main()

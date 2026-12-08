@@ -408,7 +408,9 @@ struct MASortPackParams {
 
 // Extended radix sort params supporting a full 64-bit flip_mask (eliminating
 // ma_sort_encode_w{4,8} on single-chunk non-null integers), optional fused
-// digit-0 uint32 tile histogram output, and final-pass key write omission.
+// predicted-digit uint32 tile histogram output (for ma_radix_global_d0_k{4,8},
+// `shift` selects the predicted digit index d_pred in [0, digits)), final-pass
+// key write omission, and `out_offset` for skewed sub-range MSD CB3 scatter.
 #define MA_RADIX_FLAG_IOTA_VALUES 1u
 #define MA_RADIX_FLAG_WRITE_KEYS 2u
 #define MA_RADIX_FLAG_WRITE_D0 4u
@@ -422,7 +424,49 @@ struct MARadixExtParams {
     ma_u32 key_bits;
     ma_u32 digits;
     ma_u32 flags;
-    ma_u32 reserved;
+    ma_u32 out_offset;
+};
+
+// 2-level hierarchical 8b+8b MSD GPU radix sort with indirect Pass 2b split
+// and in-threadgroup 4-bit local LSD (S6). Indirect argument words live in a
+// single 80-byte buffer at 16-byte stride (each initialized to {init, 1, 1}).
+#define MA_MSD_TASK_SRC_B 1u
+#define MA_MSD_FLAG_WRITE_KEYS 1u
+#define MA_MSD_IND_COPY 0u
+#define MA_MSD_IND_256 4u
+#define MA_MSD_IND_1K 8u
+#define MA_MSD_IND_MID 12u
+#define MA_MSD_IND_HUGE 16u
+#define MA_MSD_IND_WORDS 20u
+#define MA_MSD_MAX_HUGE 65536u
+struct MAMsdTask {
+    ma_u32 base;
+    ma_u32 count;
+    ma_u32 flags;    // bit 0 (MA_MSD_TASK_SRC_B): 1 = buffer B, 0 = buffer A
+    ma_u32 reserved; // L2 sub-bucket slot (b * 256 + d2) for work_mid
+};
+struct MAMsdTile {
+    ma_u32 bucket;  // L1 bucket index [0, 255]
+    ma_u32 base;    // first row in buffer A
+    ma_u32 count;   // rows in tile (<= 4096 for l2_tiles, <= 8192 for l2_small)
+    ma_u32 t_local; // tile index inside L1 bucket [0, num_tiles)
+};
+struct MAMsdBucketMeta {
+    ma_u32 begin;      // first row of L1 bucket in buffer A/B
+    ma_u32 count;      // total rows in L1 bucket
+    ma_u32 first_tile; // first tile index in tile-major l2_tile_counts
+    ma_u32 num_tiles;  // number of 4096-row tiles (0 if handled outside tiled Pass 2)
+};
+struct MAMsdParams {
+    ma_u64 flip_mask;
+    ma_u32 shift;      // Pass 2 digit shift (d2 * 8)
+    ma_u32 flags;      // MA_MSD_FLAG_WRITE_KEYS
+    ma_u32 tile_count; // number of tiles for direct Pass 2 dispatches
+    ma_u32 max_copy;   // capacity of work_copy ring
+    ma_u32 max_256;    // capacity of work_256 ring
+    ma_u32 max_1k;     // capacity of work_1k ring
+    ma_u32 max_mid;    // capacity of work_mid ring
+    ma_u32 max_huge;   // capacity of work_huge ring (<= 65536)
 };
 
 // Multi-column fixed-width gather with optional inline simd_ballot validity.

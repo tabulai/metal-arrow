@@ -1923,6 +1923,17 @@ Encoded encode_packed_into(ma_context* context, Batch& batch, std::vector<MTL::B
 }
 } // namespace
 
+bool msd_predict_dtop(uint64_t count, uint32_t key_width, uint32_t total_digits) noexcept;
+bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, const uint32_t* hist_dtop) noexcept;
+bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
+                          uint32_t value_width, const std::vector<uint32_t>& passes, const uint32_t* hist_dtop,
+                          Binding source_keys, Binding source_values, const ma_buffer* target_keys,
+                          const ma_buffer* target_values, const ma_buffer* key_buf_a, const ma_buffer* key_buf_b,
+                          const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing, Binding offsets,
+                          Binding sums, Binding scan_flags, bool write_final_keys, bool widen_final_u64,
+                          bool has_tile_dtop, bool commit_cb3_async,
+                          const std::vector<const ma_buffer*>& async_outputs);
+
 namespace {
 BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_t count, uint32_t null_placement,
                             bool widen_u64) {
@@ -1975,9 +1986,11 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             BufferPtr histogram;
             BufferPtr present;
             bool is_class_key = false;
-            bool has_d0 = false;
+            bool has_dpred = false;
+            uint32_t d_pred = 0;
             uint32_t digits = 0;
             std::vector<uint32_t> passes;
+            std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
         };
         const uint64_t tiles = groups(count, MA_RADIX_TILE);
         const MAScanParams scan = radix_offset_scan(tiles);
@@ -1988,7 +2001,9 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
         auto scan_flags = scratch(context, sizeof(uint32_t), Fill::zero);
         const Binding offsets_bind = bind_new(offsets, context);
 
-        Batch batch1(context);
+        // S5a: concurrent batch1 split into encode loop -> barrier() -> hist loop
+        // so independent columns encode and histogram concurrently without race.
+        Batch batch1(context, true);
         std::vector<MTL::Buffer*> resources;
         std::vector<BufferPtr> temporaries;
         std::vector<SlicePlan> plans;
@@ -2018,15 +2033,8 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 max_key_width = std::max(max_key_width, slice.width);
                 const uint32_t digits = (slice.bits + 7) / 8;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
-                auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-                const bool emit_d0 = plans.empty();
-                const MARadixExtParams hparams{count, 0, 0, 0ull, static_cast<uint32_t>(tiles), 0, slice.bits, digits,
-                                               emit_d0 ? MA_RADIX_FLAG_WRITE_D0 : 0u, 0u};
-                encode_global_histograms_ext(batch1, bind_new(slice.keys, context), slice.width, hparams,
-                                             bind_new(histogram, context), bind_new(hist_flags, context),
-                                             emit_d0 ? &offsets_bind : nullptr);
                 plans.push_back(
-                    {std::move(slice), nullptr, 0, 0, std::move(histogram), BufferPtr{}, false, emit_d0, digits, {}});
+                    {std::move(slice), nullptr, 0, 0, BufferPtr{}, BufferPtr{}, false, false, 0, digits, {}, {}});
                 i += pack_count;
                 continue;
             }
@@ -2035,16 +2043,18 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 const uint32_t bits = direct->width * 8u;
                 const uint32_t digits = direct->width;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
-                auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-                const bool emit_d0 = plans.empty();
-                const MARadixExtParams hparams{count, direct->offset, 0, direct->flip_mask,
-                                               static_cast<uint32_t>(tiles), 0, bits, digits,
-                                               emit_d0 ? MA_RADIX_FLAG_WRITE_D0 : 0u, 0u};
-                encode_global_histograms_ext(batch1, bind(direct->buffer, context), direct->width, hparams,
-                                             bind_new(histogram, context), bind_new(hist_flags, context),
-                                             emit_d0 ? &offsets_bind : nullptr);
-                plans.push_back({{BufferPtr{}, direct->width, bits}, direct->buffer, direct->offset, direct->flip_mask,
-                                 std::move(histogram), BufferPtr{}, false, emit_d0, digits, {}});
+                plans.push_back({{BufferPtr{}, direct->width, bits},
+                                 direct->buffer,
+                                 direct->offset,
+                                 direct->flip_mask,
+                                 BufferPtr{},
+                                 BufferPtr{},
+                                 false,
+                                 false,
+                                 0,
+                                 digits,
+                                 {},
+                                 {}});
                 ++i;
                 continue;
             }
@@ -2054,20 +2064,50 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 max_key_width = std::max(max_key_width, slice.width);
                 const uint32_t digits = (slice.bits + 7) / 8;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
-                auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-                const bool emit_d0 = plans.empty();
-                const MARadixExtParams hparams{count, 0, 0, 0ull, static_cast<uint32_t>(tiles), 0, slice.bits, digits,
-                                               emit_d0 ? MA_RADIX_FLAG_WRITE_D0 : 0u, 0u};
-                encode_global_histograms_ext(batch1, bind_new(slice.keys, context), slice.width, hparams,
-                                             bind_new(histogram, context), bind_new(hist_flags, context),
-                                             emit_d0 ? &offsets_bind : nullptr);
                 const bool is_ck = encoded.class_key && (idx + 1 == encoded.slices.size());
-                plans.push_back({std::move(slice), nullptr, 0, 0, std::move(histogram),
-                                 is_ck ? std::move(encoded.present) : BufferPtr{}, is_ck, emit_d0, digits, {}});
+                plans.push_back({std::move(slice),
+                                 nullptr,
+                                 0,
+                                 0,
+                                 BufferPtr{},
+                                 is_ck ? std::move(encoded.present) : BufferPtr{},
+                                 is_ck,
+                                 false,
+                                 0,
+                                 digits,
+                                 {},
+                                 {}});
                 if (!is_ck && idx + 1 == encoded.slices.size() && encoded.present)
                     temporaries.push_back(std::move(encoded.present));
             }
             ++i;
+        }
+
+        batch1.barrier();
+        const Binding hist_flag_bind = bind_new(hist_flags, context);
+        for (size_t idx = 0; idx < plans.size(); ++idx) {
+            auto& plan = plans[idx];
+            const bool emit_dpred = (idx == 0);
+            const uint32_t d_pred =
+                (emit_dpred && msd_predict_dtop(count, plan.slice.width, plan.digits)) ? (plan.digits - 1u) : 0u;
+            plan.has_dpred = emit_dpred;
+            plan.d_pred = d_pred;
+            plan.histogram = scratch(context, plan.digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+            const Binding key_bind =
+                plan.raw_keys ? bind(plan.raw_keys, context) : bind_new(plan.slice.keys, context);
+            const MARadixExtParams hparams{count,
+                                           plan.key_offset,
+                                           0,
+                                           plan.flip_mask,
+                                           static_cast<uint32_t>(tiles),
+                                           d_pred,
+                                           plan.slice.bits,
+                                           plan.digits,
+                                           emit_dpred ? MA_RADIX_FLAG_WRITE_D0 : 0u,
+                                           0u};
+            encode_global_histograms_ext(batch1, key_bind, plan.slice.width, hparams,
+                                         bind_new(plan.histogram, context), hist_flag_bind,
+                                         emit_dpred ? &offsets_bind : nullptr);
         }
 
         const uint64_t max_key_bytes = multiply(count, max_key_width, "sort scratch size overflow");
@@ -2097,6 +2137,12 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             if (plan.is_class_key && std::popcount(word(plan.present, context)) <= 1) continue;
             plan.present.reset();
             plan.passes = radix_pass_digits(plan.histogram, context, count, plan.digits);
+            if (!plan.passes.empty()) {
+                std::memcpy(plan.hist_dtop.data(),
+                            read(plan.histogram.get(), context).data +
+                                uint64_t{plan.passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                            plan.hist_dtop.size() * sizeof(uint32_t));
+            }
             plan.histogram.reset();
             if (!plan.passes.empty()) active.push_back(std::move(plan));
         }
@@ -2129,9 +2175,16 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
         }
 
         {
-            Batch batch2(context);
+            std::optional<Batch> batch2;
+            bool batch2_has_work = false;
+            auto ensure_batch = [&]() -> Batch& {
+                if (!batch2) batch2.emplace(context);
+                batch2_has_work = true;
+                return *batch2;
+            };
             const Binding flag_bind = bind_new(scan_flags, context);
             const Binding sums_bind = bind_new(offset_sums, context);
+            BufferPtr msd_pos_extra;
             size_t done_passes = 0;
             const ma_buffer* cur_pos = nullptr;
             for (size_t m = 0; m < active.size(); ++m) {
@@ -2160,7 +2213,7 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                     const Binding orig_keys =
                         item.raw_keys ? bind(item.raw_keys, context) : bind_new(item.slice.keys, context);
                     const MAIndexGatherParams gp{count, 0, item.key_offset, count};
-                    encode_gather(batch2, gp, sizeof(uint32_t), item.slice.width, bind_new(cur_pos, context),
+                    encode_gather(ensure_batch(), gp, sizeof(uint32_t), item.slice.width, bind_new(cur_pos, context),
                                   orig_keys, bind_new(key_buf_a, context));
                     source_keys = bind_new(key_buf_a, context);
                     src_key_offset = 0;
@@ -2176,18 +2229,53 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                         }
                     }
                 }
+                const uint32_t pred_shift = (m == 0 && item.has_dpred) ? item.d_pred : 0u;
                 const MARadixExtParams rparams{count, src_key_offset, 0, item.flip_mask,
-                                               static_cast<uint32_t>(tiles), 0, item.slice.bits, item.digits,
+                                               static_cast<uint32_t>(tiles), pred_shift, item.slice.bits, item.digits,
                                                m == 0 ? MA_RADIX_FLAG_IOTA_VALUES : 0u, 0u};
-                encode_radix_passes_u32(
-                    batch2, context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
-                    {source_keys, m == 0 ? flag_bind : bind_new(cur_pos, context), target_keys, target_pos,
-                     scratch_keys, scratch_pos, offsets_bind, sums_bind, flag_bind, false,
-                     is_last_slice && widen_u64, m == 0 && item.has_d0});
+                const Binding src_vals = m == 0 ? flag_bind : bind_new(cur_pos, context);
+                bool used_msd = false;
+                if (msd_admitted(count, item.slice.width, pass_count, item.hist_dtop.data())) {
+                    bool have_pos_extra = (msd_pos_extra != nullptr);
+                    if (!have_pos_extra) {
+                        try {
+                            msd_pos_extra = scratch(context, internal_pos_bytes, Fill::scratch_uninitialized);
+                            have_pos_extra = true;
+                        } catch (const Error& err) {
+                            if (err.status != MA_EOOM) throw;
+                        }
+                    }
+                    if (have_pos_extra) {
+                        const ma_buffer* msd_key_a = (m == 0) ? key_buf_a.get() : key_buf_b.get();
+                        const ma_buffer* msd_key_b = (m == 0) ? key_buf_b.get() : key_buf_a.get();
+                        const ma_buffer* other_pos = (target_pos == pos_out.get()) ? pos_tmp.get() : pos_out.get();
+                        const ma_buffer* msd_pos_a = (cur_pos == other_pos) ? msd_pos_extra.get() : other_pos;
+                        const ma_buffer* msd_pos_b = (cur_pos == other_pos) ? other_pos : msd_pos_extra.get();
+                        const bool has_dtop = (m == 0 && item.has_dpred && item.passes.back() == item.d_pred);
+                        used_msd = try_run_msd_sort_u32(
+                            ensure_batch(), context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
+                            item.hist_dtop.data(), source_keys, src_vals, nullptr, target_pos, msd_key_a, msd_key_b,
+                            msd_pos_a, msd_pos_b, offsets_bind, sums_bind, flag_bind, false,
+                            is_last_slice && widen_u64, has_dtop, is_last_slice, {pos_out.get()});
+                        if (used_msd) {
+                            batch2.reset();
+                            batch2_has_work = false;
+                        } else {
+                            msd_pos_extra.reset();
+                        }
+                    }
+                }
+                if (!used_msd) {
+                    const bool has_d0 = (m == 0 && item.has_dpred && item.passes[0] == item.d_pred);
+                    encode_radix_passes_u32(
+                        ensure_batch(), context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
+                        {source_keys, src_vals, target_keys, target_pos, scratch_keys, scratch_pos, offsets_bind,
+                         sums_bind, flag_bind, false, is_last_slice && widen_u64, has_d0});
+                }
                 cur_pos = target_pos;
                 done_passes += pass_count;
             }
-            batch2.commit_async({pos_out.get()});
+            if (batch2 && batch2_has_work) batch2->commit_async({pos_out.get()});
         }
         record_gpu(context, 1, 0, 0, 0);
         return pos_out;

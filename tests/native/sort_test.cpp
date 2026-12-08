@@ -1,7 +1,9 @@
 #include "column_data_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -283,6 +285,404 @@ static void fork_guards() {
     ma_context_release(ctx);
 }
 
+static ma_execution_info exec_info(ma_context* ctx) {
+    ma_execution_info info{};
+    info.struct_size = sizeof(info);
+    info.abi_version = MA_RUNTIME_ABI_VERSION;
+    CHECK(ma_context_execution_info(ctx, &info) == MA_OK);
+    return info;
+}
+
+static void check_gpu_matches_cpu_column(ma_context* ctx, ma_column* col, uint32_t desc, uint32_t nf,
+                                         uint64_t expected_cbs = 0, const char* label = "") {
+    ma_column* cpu_out = nullptr;
+    ma_column* gpu_out = nullptr;
+    CHECK(ma_column_sort_indices(ctx, col, desc, nf, MA_EXECUTION_CPU, &cpu_out) == MA_OK);
+    const auto before = exec_info(ctx);
+    CHECK(ma_column_sort_indices(ctx, col, desc, nf, MA_EXECUTION_GPU, &gpu_out) == MA_OK);
+    const auto after = exec_info(ctx);
+    CHECK(indices_of(gpu_out) == indices_of(cpu_out));
+    if (expected_cbs != 0 && after.gpu_command_buffers - before.gpu_command_buffers != expected_cbs) {
+        std::fprintf(stderr, "CBS mismatch [%s]: got %llu expected %llu (disp=%llu, desc=%u, nf=%u)\n", label,
+                     static_cast<unsigned long long>(after.gpu_command_buffers - before.gpu_command_buffers),
+                     static_cast<unsigned long long>(expected_cbs),
+                     static_cast<unsigned long long>(after.gpu_dispatches - before.gpu_dispatches), desc, nf);
+        CHECK(after.gpu_command_buffers - before.gpu_command_buffers == expected_cbs);
+    }
+}
+
+// S6: 2-level 8b+8b + indirect Pass 2b MSD GPU radix sort & S5a concurrent batch1 tests.
+static void msd_gpu_sort_suite() {
+    if (storage_kind != MA_BUFFER_METAL) return;
+    auto* ctx = context(2ull << 30);
+    std::mt19937_64 rng(0x56a6d507ull);
+
+    // 1. Uniform i32, i64, u64, f32, f64 above the 262,144 MSD admission threshold.
+    {
+        const size_t n = 300000;
+        std::vector<int32_t> vi32(n);
+        std::vector<int64_t> vi64(n);
+        std::vector<uint64_t> vu64(n);
+        std::vector<float> vf32(n);
+        std::vector<double> vf64(n);
+        for (size_t i = 0; i < n; ++i) {
+            vi32[i] = static_cast<int32_t>(rng());
+            vi64[i] = static_cast<int64_t>(rng());
+            vu64[i] = rng();
+            const uint32_t fbits = static_cast<uint32_t>(rng());
+            std::memcpy(&vf32[i], &fbits, 4);
+            const uint64_t dbits = rng();
+            std::memcpy(&vf64[i], &dbits, 8);
+            if (i % 997 == 0) {
+                vf32[i] = (i % 1994 == 0) ? -0.0f : 0.0f;
+                vf64[i] = (i % 1994 == 0) ? -0.0 : 0.0;
+            }
+            // Inject duplicate runs to verify strict equal-key stability.
+            if (i > 0 && (i % 53 == 0)) {
+                vi32[i] = vi32[i - 1];
+                vi64[i] = vi64[i - 1];
+                vu64[i] = vu64[i - 1];
+                vf32[i] = vf32[i - 1];
+                vf64[i] = vf64[i - 1];
+            }
+        }
+        auto run_typed = [&](const char* fmt, const void* ptr, uint64_t cbs) {
+            Fixture fx(fmt, static_cast<int64_t>(n), {nullptr, ptr});
+            ma_column* col = import(ctx, fx);
+            for (uint32_t desc : {0u, 1u}) check_gpu_matches_cpu_column(ctx, col, desc, 0u, cbs, fmt);
+            ma_column_release(col);
+        };
+        run_typed("i", vi32.data(), 2u);
+        run_typed("l", vi64.data(), 2u);
+        run_typed("L", vu64.data(), 2u);
+        run_typed("f", vf32.data(), 2u);
+        run_typed("g", vf64.data(), 2u);
+    }
+
+    // 2a. f64_null10 (finite + ±0.0 + ±inf + subnormals + 10% NULLs = ~52,428 > 16,384):
+    //     verifies sub_or == sub_and constant NULL sub-bucket skip (2 CBs, zero CB3!).
+    {
+        const size_t n = 524288;
+        std::vector<double> vals(n);
+        std::vector<uint8_t> valid((n + 7) / 8, 0xff);
+        int64_t nulls = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (i % 10 == 0) {
+                valid[i >> 3] &= static_cast<uint8_t>(~(1u << (i & 7)));
+                vals[i] = 123.456; // garbage payload under null must be ignored
+                ++nulls;
+            } else if (i % 5000 == 2) {
+                vals[i] = -0.0;
+            } else if (i % 5000 == 3) {
+                vals[i] = 0.0;
+            } else if (i % 5000 == 4) {
+                vals[i] = -std::numeric_limits<double>::infinity();
+            } else if (i % 5000 == 5) {
+                vals[i] = std::numeric_limits<double>::infinity();
+            } else if (i % 5000 == 6) {
+                vals[i] = std::numeric_limits<double>::denorm_min();
+            } else {
+                uint64_t bits = rng();
+                // Avoid random NaNs (0xfff...fffe shares (0xff,0xff) with NULL 0xfff...ffff).
+                if ((bits & 0x7ff0000000000000ull) == 0x7ff0000000000000ull) bits ^= 0x0010000000000000ull;
+                std::memcpy(&vals[i], &bits, 8);
+            }
+        }
+        Fixture fx("g", static_cast<int64_t>(n), {valid.data(), vals.data()}, nulls);
+        ma_column* col = import(ctx, fx);
+        for (uint32_t desc : {0u, 1u}) {
+            for (uint32_t nf : {0u, 1u}) {
+                check_gpu_matches_cpu_column(ctx, col, desc, nf, 2u, "f64_null10");
+            }
+        }
+        ma_column_release(col);
+
+        // 2b. Adding NaNs shares (0xff, 0xff) with NULLs (bit 0 differs) -> exact parity via CB3.
+        for (size_t i = 1; i < n; i += 1000) vals[i] = std::numeric_limits<double>::quiet_NaN();
+        Fixture fx_nan("g", static_cast<int64_t>(n), {valid.data(), vals.data()}, nulls);
+        ma_column* col_nan = import(ctx, fx_nan);
+        for (uint32_t desc : {0u, 1u}) {
+            for (uint32_t nf : {0u, 1u}) {
+                check_gpu_matches_cpu_column(ctx, col_nan, desc, nf, 0u, "f64_null10_nan");
+            }
+        }
+        ma_column_release(col_nan);
+    }
+
+    // 3. Exact L1/L2 & Pass 2b boundaries: 256, 257, 1024, 1025, 3072, 3073,
+    // 12288, 12289, 16384 (including 6-bit round with all 256 rows in digit 0
+    // to catch any uchar gc overflow!), plus constant sub-buckets & 1-bit split.
+    {
+        std::vector<uint64_t> keys;
+        keys.reserve(524288);
+        auto make_key = [](uint64_t b1, uint64_t b2, uint64_t tail) {
+            return (b1 << 56) | (b2 << 48) | (tail & 0x0000ffffffffffffull);
+        };
+        auto add_uniform_sub = [&](uint64_t b1, uint64_t b2, size_t cnt, bool force_256_same_top6 = false) {
+            for (size_t i = 0; i < cnt; ++i) {
+                uint64_t tail = rng() & 0x0000ffffffffffffull;
+                if (force_256_same_top6) {
+                    const uint64_t top6 = (i < 256) ? 0ull : (1ull + ((i - 256) % 63ull));
+                    tail = (top6 << 42) | (tail & ((1ull << 42) - 1ull));
+                } else {
+                    // Spread top 6 bits evenly so Pass 2b produces all children <= 1024 (no CB3).
+                    const uint64_t top6 = (i * 29ull) & 63ull;
+                    tail = (top6 << 42) | (tail & ((1ull << 42) - 1ull));
+                }
+                if (i > 0 && (i % 37 == 0)) tail = keys.back() & 0x0000ffffffffffffull; // stability ties
+                keys.push_back(make_key(b1, b2, tail));
+            }
+        };
+        // L1 direct-to-Pass-3 buckets (src = A): 256, 257, 1024.
+        for (size_t i = 0; i < 256; ++i) keys.push_back(make_key(0, i & 255, rng()));
+        for (size_t i = 0; i < 257; ++i) keys.push_back(make_key(1, (i * 7) & 255, rng()));
+        for (size_t i = 0; i < 1024; ++i) keys.push_back(make_key(2, (i * 13) & 255, (i % 5 == 0) ? 42ull : rng()));
+        // L1 l2_small single-TG buckets: 1025 and exact 8192 boundary.
+        add_uniform_sub(3, 1, 1025);
+        add_uniform_sub(4, 0, 256);
+        add_uniform_sub(4, 1, 257);
+        add_uniform_sub(4, 2, 1024);
+        add_uniform_sub(4, 3, 1025);
+        add_uniform_sub(4, 4, 3072);
+        for (size_t i = 0; i < 2558; ++i) keys.push_back(make_key(4, 5, 0x112233445566ull)); // const in l2_small
+        // L1 l2_tiles boundary: exact 8193.
+        for (size_t i = 0; i < 8193; ++i) keys.push_back(make_key(5, i & 255, rng()));
+        // L1 bucket 6 (tiled Pass 2 + Pass 2b 2b/4b/6b exact boundaries, total <= 131,072).
+        add_uniform_sub(6, 0, 256);
+        add_uniform_sub(6, 1, 257);
+        add_uniform_sub(6, 2, 1024);
+        add_uniform_sub(6, 3, 1025);         // 2-bit split min
+        add_uniform_sub(6, 4, 3072);         // 2-bit split max
+        add_uniform_sub(6, 5, 3073);         // 4-bit split min
+        add_uniform_sub(6, 6, 12288);        // 4-bit split max
+        add_uniform_sub(6, 7, 12289, true);  // 6-bit split min + 256 in digit 0!
+        add_uniform_sub(6, 8, 16384, true);  // 6-bit split max + 256 in digit 0!
+        for (size_t i = 0; i < 20000; ++i) keys.push_back(make_key(6, 9, 0xdeadbeefcafeull)); // const > 16384
+        // Pass 2b with top_bit == 0: 1-bit split into two constant 6,000-row children -> work_copy!
+        for (size_t i = 0; i < 12000; ++i) keys.push_back(make_key(6, 10, (i & 1ull)));
+        // Non-byte-aligned split_shift inside bucket 7 (only bits 33..0 vary).
+        for (size_t i = 0; i < 14000; ++i) {
+            const uint64_t top6 = (i < 256) ? 63ull : ((i - 256) % 63ull);
+            const uint64_t tail = (top6 << 28) | (rng() & ((1ull << 28) - 1ull));
+            keys.push_back(make_key(7, 3, tail));
+        }
+        // Fill remaining rows up to 524,288 across L1 buckets 8..255 so non_empty >= 32 & max_l1 <= N/4.
+        size_t b = 8;
+        while (keys.size() < 524288) {
+            keys.push_back(make_key(b, (keys.size() * 17) & 255, rng()));
+            if (++b == 256) b = 8;
+        }
+        Fixture fx("L", static_cast<int64_t>(keys.size()), {nullptr, keys.data()});
+        ma_column* col = import(ctx, fx);
+        check_gpu_matches_cpu_column(ctx, col, 0u, 0u, 2u, "boundaries");
+        check_gpu_matches_cpu_column(ctx, col, 1u, 0u, 2u, "boundaries");
+        ma_column_release(col);
+    }
+
+    // 4. Adversarial single-prefix skew triggering CB3 (> 16,384 non-const rows in 1 L2 bucket)
+    //    AND Pass 2b abort-to-parent (> 1 child exceeding 1,024 rows).
+    {
+        const size_t n = 300000;
+        std::vector<uint64_t> u64_keys(n);
+        std::vector<uint32_t> u32_keys(n);
+        for (size_t i = 0; i < n; ++i) {
+            if (i < 40000) {
+                // Single (b=7, d2=19) sub-bucket of 40,000 non-constant rows with duplicate ties -> CB3!
+                const uint64_t low = (i % 7 == 0) ? 0x123456ull : (rng() & 0x0000ffffffffffffull);
+                u64_keys[i] = (7ull << 56) | (19ull << 48) | low;
+                u32_keys[i] = (7u << 24) | (19u << 16) | static_cast<uint32_t>(low & 0xffffu);
+            } else if (i < 50000) {
+                // 10,000 rows in (b=8, d2=20) with 2 children of 5,000 non-const rows -> Pass 2b abort-to-parent -> CB3!
+                const uint64_t bit = (i & 1ull) << 47;
+                u64_keys[i] = (8ull << 56) | (20ull << 48) | bit | (rng() & ((1ull << 40) - 1ull));
+                u32_keys[i] = (8u << 24) | (20u << 16) | static_cast<uint32_t>((i & 1u) << 15) |
+                              static_cast<uint32_t>(rng() & 0x7fffu);
+            } else {
+                const uint64_t b = 9ull + (i % 247ull);
+                u64_keys[i] = (b << 56) | (rng() & 0x00ffffffffffffffull);
+                u32_keys[i] = (static_cast<uint32_t>(b) << 24) | (static_cast<uint32_t>(rng()) & 0x00ffffffu);
+            }
+        }
+        Fixture f64("L", static_cast<int64_t>(n), {nullptr, u64_keys.data()});
+        ma_column* c64 = import(ctx, f64);
+        check_gpu_matches_cpu_column(ctx, c64, 0u, 0u, 3u, "skew_u64");
+        check_gpu_matches_cpu_column(ctx, c64, 1u, 0u, 3u, "skew_u64");
+        ma_column_release(c64);
+
+        Fixture f32("I", static_cast<int64_t>(n), {nullptr, u32_keys.data()});
+        ma_column* c32 = import(ctx, f32);
+        check_gpu_matches_cpu_column(ctx, c32, 0u, 0u, 3u, "skew_u32");
+        check_gpu_matches_cpu_column(ctx, c32, 1u, 0u, 3u, "skew_u32");
+        ma_column_release(c32);
+    }
+
+    // 5. Multi-key table sort exercising S5a concurrent batch1 + barrier() + multi-slice MSD stability.
+    {
+        const size_t n = 262144;
+        std::vector<int64_t> k0(n);
+        std::vector<double> k1(n);
+        std::vector<int32_t> k2(n);
+        std::vector<uint8_t> v1((n + 7) / 8, 0xff);
+        int64_t n1 = 0;
+        for (size_t i = 0; i < n; ++i) {
+            // 64 distinct top bytes with repeated full keys so k1 and k2 break ties!
+            const uint64_t bucket = (rng() & 63ull) * 4ull;
+            k0[i] = static_cast<int64_t>((bucket << 56) | ((rng() % 4096ull) << 16) | (rng() % 16ull));
+            if (i % 12 == 0) {
+                v1[i >> 3] &= static_cast<uint8_t>(~(1u << (i & 7)));
+                k1[i] = 0.0;
+                ++n1;
+            } else {
+                k1[i] = static_cast<double>(static_cast<int64_t>(rng() % 200) - 100) * 0.25;
+            }
+            k2[i] = static_cast<int32_t>(rng());
+        }
+        Fixture f0("l", static_cast<int64_t>(n), {nullptr, k0.data()});
+        Fixture f1("g", static_cast<int64_t>(n), {v1.data(), k1.data()}, n1);
+        Fixture f2("i", static_cast<int64_t>(n), {nullptr, k2.data()});
+        ma_column* cols[] = {import(ctx, f0), import(ctx, f1), import(ctx, f2)};
+        ma_chunked_column* ch[] = {chunked(ctx, cols[0], {cols[0]}), chunked(ctx, cols[1], {cols[1]}),
+                                   chunked(ctx, cols[2], {cols[2]})};
+        RootSchema root({ch[0], ch[1], ch[2]});
+        ma_table* tbl = nullptr;
+        CHECK(ma_table_create(ctx, &root.root, ch, 3, static_cast<int64_t>(n), &tbl) == MA_OK);
+        const ma_sort_key sk[] = {{0, MA_SORT_ASCENDING, 0}, {1, MA_SORT_DESCENDING, 0}, {2, MA_SORT_ASCENDING, 0}};
+        ma_column* cpu_out = nullptr;
+        ma_column* gpu_out = nullptr;
+        CHECK(ma_table_sort_indices(ctx, tbl, sk, 3, MA_NULLS_AT_END, MA_EXECUTION_CPU, &cpu_out) == MA_OK);
+        CHECK(ma_table_sort_indices(ctx, tbl, sk, 3, MA_NULLS_AT_END, MA_EXECUTION_GPU, &gpu_out) == MA_OK);
+        CHECK(indices_of(gpu_out) == indices_of(cpu_out));
+        ma_table_release(tbl);
+        for (auto* c : ch) ma_chunked_release(c);
+        for (auto* c : cols) ma_column_release(c);
+    }
+
+    // 6. Raw ma_cpu_sort_pairs (K=4,8; V=1,2,4,8,16 + nullptr, commit_async + CB3 skew)
+    //    and ma_cpu_sort_positions (radix_order, pos_width=4,8).
+    {
+        const size_t n = 262144;
+        std::vector<uint64_t> k64(n);
+        std::vector<uint32_t> k32(n);
+        for (size_t i = 0; i < n; ++i) {
+            if (i < 20000) {
+                k64[i] = (3ull << 56) | (11ull << 48) | (rng() & 0x0000ffffffffffffull);
+                k32[i] = (3u << 24) | (11u << 16) | static_cast<uint32_t>(rng() & 0xffffu);
+            } else {
+                k64[i] = rng();
+                k32[i] = static_cast<uint32_t>(rng());
+            }
+            if (i > 0 && (i % 61 == 0)) {
+                k64[i] = k64[i - 1];
+                k32[i] = k32[i - 1];
+            }
+        }
+        ma_buffer* bk64 = nullptr;
+        ma_buffer* bk32 = nullptr;
+        CHECK(ma_buffer_copy_from_host(ctx, k64.data(), k64.size() * 8, &bk64) == MA_OK);
+        CHECK(ma_buffer_copy_from_host(ctx, k32.data(), k32.size() * 4, &bk32) == MA_OK);
+        std::vector<uint8_t> pay(n * 16);
+        for (size_t i = 0; i < n; ++i) {
+            const uint64_t lo = static_cast<uint64_t>(i);
+            const uint64_t hi = ~lo;
+            std::memcpy(pay.data() + i * 16, &lo, 8);
+            std::memcpy(pay.data() + i * 16 + 8, &hi, 8);
+        }
+        for (uint32_t kw : {4u, 8u}) {
+            ma_fixed_width_view kv{sizeof(kv), MA_RUNTIME_ABI_VERSION, kw == 8 ? bk64 : bk32, nullptr, 0, 0, n, kw, 0};
+            for (uint32_t vw : {0u, 1u, 2u, 4u, 8u, 16u}) {
+                ma_buffer* bv = nullptr;
+                ma_fixed_width_view vv{};
+                if (vw != 0) {
+                    std::vector<uint8_t> vp(n * vw);
+                    for (size_t i = 0; i < n; ++i) std::memcpy(vp.data() + i * vw, pay.data() + i * 16, vw);
+                    CHECK(ma_buffer_copy_from_host(ctx, vp.data(), vp.size(), &bv) == MA_OK);
+                    vv = {sizeof(vv), MA_RUNTIME_ABI_VERSION, bv, nullptr, 0, 0, n, vw, 0};
+                }
+                ma_sort_pairs_result cr{}, gr{};
+                CHECK(ma_cpu_sort_pairs(ctx, &kv, vw ? &vv : nullptr, kw * 8, MA_EXECUTION_CPU, &cr) == MA_OK);
+                CHECK(ma_cpu_sort_pairs(ctx, &kv, vw ? &vv : nullptr, kw * 8, MA_EXECUTION_GPU, &gr) == MA_OK);
+                const void *ck, *gk, *cv, *gv;
+                uint64_t cks, gks, cvs, gvs;
+                CHECK(ma_buffer_data(cr.keys, &ck, &cks) == MA_OK && ma_buffer_data(gr.keys, &gk, &gks) == MA_OK);
+                CHECK(cks == gks && std::memcmp(ck, gk, cks) == 0);
+                CHECK(ma_buffer_data(cr.values, &cv, &cvs) == MA_OK && ma_buffer_data(gr.values, &gv, &gvs) == MA_OK);
+                CHECK(cvs == gvs && std::memcmp(cv, gv, cvs) == 0);
+                ma_buffer_release(cr.keys);
+                ma_buffer_release(cr.values);
+                ma_buffer_release(gr.keys);
+                ma_buffer_release(gr.values);
+                if (bv) ma_buffer_release(bv);
+            }
+            for (uint32_t pw : {4u, 8u}) {
+                for (uint32_t ord : {0u, 1u}) {
+                    ma_buffer *cp = nullptr, *gp = nullptr;
+                    CHECK(ma_cpu_sort_positions(ctx, &kv, kw * 8, ord, pw, MA_EXECUTION_CPU, &cp) == MA_OK);
+                    CHECK(ma_cpu_sort_positions(ctx, &kv, kw * 8, ord, pw, MA_EXECUTION_GPU, &gp) == MA_OK);
+                    const void *cd, *gd;
+                    uint64_t cs, gs;
+                    CHECK(ma_buffer_data(cp, &cd, &cs) == MA_OK && ma_buffer_data(gp, &gd, &gs) == MA_OK);
+                    CHECK(cs == gs && std::memcmp(cd, gd, cs) == 0);
+                    ma_buffer_release(cp);
+                    ma_buffer_release(gp);
+                }
+            }
+        }
+        ma_buffer_release(bk64);
+        ma_buffer_release(bk32);
+    }
+
+    CHECK(memory(ctx).owned_bytes == 0 && memory(ctx).reserved_bytes == 0);
+    ma_context_release(ctx);
+
+    // 7. MA_EOOM fallback from MSD to LSD: sweep budget so fused LSD succeeds while MSD scratch OOMs.
+    {
+        const size_t n = 262144; // 2 MiB input i64; LSD needs ~7.5 MiB extra, MSD needs ~12.5 MiB extra
+        std::vector<int64_t> data(n);
+        for (size_t i = 0; i < n; ++i) data[i] = static_cast<int64_t>(rng());
+        Fixture fx("l", static_cast<int64_t>(n), {nullptr, data.data()});
+
+        auto* ref_ctx = context(256ull << 20);
+        ma_column* ref_col = import(ref_ctx, fx);
+        ma_column* ref_out = nullptr;
+        CHECK(ma_column_sort_indices(ref_ctx, ref_col, 0u, 0u, MA_EXECUTION_CPU, &ref_out) == MA_OK);
+        const auto expected = indices_of(ref_out);
+        // Measure baseline MSD peak & LSD dispatch count difference (MSD has fewer dispatches than 8-pass LSD).
+        const auto mb = exec_info(ref_ctx);
+        ma_column* msd_out = nullptr;
+        CHECK(ma_column_sort_indices(ref_ctx, ref_col, 0u, 0u, MA_EXECUTION_GPU, &msd_out) == MA_OK);
+        const auto ma_after = exec_info(ref_ctx);
+        const uint64_t msd_dispatches = ma_after.gpu_dispatches - mb.gpu_dispatches;
+        CHECK(indices_of(msd_out) == expected);
+        ma_column_release(ref_col);
+        ma_context_release(ref_ctx);
+
+        bool observed_lsd_fallback = false;
+        for (uint64_t limit_mb = 9; limit_mb <= 20; ++limit_mb) {
+            auto* tight = context(limit_mb << 20);
+            Fixture tfx("l", static_cast<int64_t>(n), {nullptr, data.data()});
+            ma_column* tcol = import(tight, tfx);
+            const auto tb = exec_info(tight);
+            ma_column* tout = nullptr;
+            const ma_status st = ma_column_sort_indices(tight, tcol, 0u, 0u, MA_EXECUTION_GPU, &tout);
+            if (st == MA_OK) {
+                const auto ta = exec_info(tight);
+                const uint64_t disp = ta.gpu_dispatches - tb.gpu_dispatches;
+                CHECK(ta.gpu_command_buffers - tb.gpu_command_buffers == 2u);
+                CHECK(indices_of(tout) == expected);
+                // 8-pass LSD runs ~40 dispatches vs MSD's ~10-12 dispatches!
+                if (disp > msd_dispatches + 10) observed_lsd_fallback = true;
+            } else {
+                CHECK(st == MA_EOOM);
+            }
+            ma_column_release(tcol);
+            CHECK(memory(tight).owned_bytes == 0 && memory(tight).reserved_bytes == 0);
+            ma_context_release(tight);
+            if (observed_lsd_fallback) break;
+        }
+        CHECK(observed_lsd_fallback);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--metal") == 0) storage_kind = MA_BUFFER_METAL;
     raw_sort_pairs_and_inversion();
@@ -290,6 +690,7 @@ int main(int argc, char** argv) {
     table_multi_key_sorts_against_reference();
     dictionary_ranks_span_chunks();
     validation_and_accounting();
+    msd_gpu_sort_suite();
     fork_guards();
     std::puts("Native stable sorts, multi-key tables, dictionary ranks, raw pairs, inversion and limits passed");
 }

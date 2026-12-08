@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -134,6 +135,93 @@ void concurrent_batch_barrier(ma_context* context) {
     auto refused = failure([&] { batch.barrier(); });
     CHECK(refused.status == MA_ESTATE && std::string(refused.what()) == "GPU batch used after commit");
 }
+
+// Indirect dispatch honors {0, 1, 1} as a valid no-op, supports non-zero 4-byte-
+// aligned offsets (including scratch slices), tracks indirect.handle across async
+// batches, and enforces validation guards before encoding.
+void indirect_dispatch_and_guards(ma_context* context) {
+    const uint64_t count = 1024;
+    auto output = allocate(context, count * sizeof(uint32_t), Fill::zero);
+    auto ind_buf = scratch(context, 4 * 4 * sizeof(uint32_t), Fill::scratch_uninitialized);
+    uint32_t args[16] = {
+        0u, 1u, 1u, 0u, // offset 0: valid zero-threadgroup no-op
+        4u, 1u, 1u, 0u, // offset 16: 4 threadgroups * 256 = 1024 threads
+        0u, 0u, 0u, 0u,
+        0u, 0u, 0u, 0u,
+    };
+    std::memcpy(mutable_data(ind_buf.get()), args, sizeof(args));
+    const Binding out_b = bind_new(output, context);
+    const Binding ind_b = bind_new(ind_buf, context);
+    MARadixParams params{};
+    params.count = count;
+
+    // 1. Guards before encoding.
+    {
+        Batch batch(context);
+        auto refused = failure([&] {
+            batch.dispatch_indirect("ma_iota_u32", params, {out_b}, Binding{}, 0);
+        });
+        CHECK(refused.status == MA_EBACKEND);
+        refused = failure([&] {
+            batch.dispatch_indirect("ma_iota_u32", params, {out_b}, ind_b, 2); // misaligned
+        });
+        CHECK(refused.status == MA_EBACKEND);
+        refused = failure([&] {
+            batch.dispatch_indirect("ma_iota_u32", params, {out_b}, ind_b, 60); // 60 + 12 > 64
+        });
+        CHECK(refused.status == MA_EBACKEND);
+        std::vector<Binding> too_many(metal_buffers + 1, out_b);
+        refused = failure([&] {
+            batch.dispatch_indirect("ma_iota_u32", &params, sizeof(params), too_many.data(), too_many.size(), ind_b, 0);
+        });
+        CHECK(refused.status == MA_EBACKEND);
+        uint32_t bad_params[1] = {0};
+        refused = failure([&] {
+            batch.dispatch_indirect("ma_iota_u32", bad_params, sizeof(bad_params), &out_b, 1, ind_b, 0);
+        });
+        CHECK(refused.status == MA_EBACKEND);
+
+        // 2. {0, 1, 1} no-op leaves output completely untouched (all zeros).
+        const auto before = counters(context);
+        batch.dispatch_indirect("ma_iota_u32", params, {out_b}, ind_b, 0);
+        batch.commit_and_wait();
+        const auto after = counters(context);
+        CHECK(after.gpu_command_buffers == before.gpu_command_buffers + 1);
+        CHECK(after.gpu_dispatches == before.gpu_dispatches + 1);
+        for (uint64_t i = 0; i < count; ++i) CHECK(word(output, context, i) == 0u);
+
+        refused = failure([&] { batch.dispatch_indirect("ma_iota_u32", params, {out_b}, ind_b, 0); });
+        CHECK(refused.status == MA_ESTATE);
+    }
+
+    // 3. Non-zero offset {4, 1, 1} writes exact iota [0, 1024).
+    {
+        Batch batch(context);
+        batch.dispatch_indirect("ma_iota_u32", params, {out_b}, ind_b, 16);
+        batch.commit_and_wait();
+        for (uint64_t i = 0; i < count; ++i) CHECK(word(output, context, i) == static_cast<uint32_t>(i));
+    }
+
+    // 4. Async producer fills indirect args {0, 1, 1} -> indirect consumer tracks indirect.handle.
+    {
+        auto async_ind = allocate(context, 4 * sizeof(uint32_t), Fill::unfilled);
+        auto out2 = allocate(context, count * sizeof(uint32_t), Fill::zero);
+        MARadixParams init_p{};
+        init_p.count = 3; // ma_iota_u32 writes {0, 1, 2} -> x == 0 no-op!
+        {
+            Batch producer(context);
+            producer.dispatch("ma_iota_u32", init_p, {bind_new(async_ind, context)}, 1);
+            producer.commit_async({async_ind.get()});
+        }
+        {
+            Batch consumer(context);
+            consumer.dispatch_indirect("ma_iota_u32", params, {bind_new(out2, context)},
+                                       bind_new(async_ind, context), 0);
+            consumer.commit_and_wait();
+        }
+        for (uint64_t i = 0; i < count; ++i) CHECK(word(out2, context, i) == 0u);
+    }
+}
 } // namespace
 
 int main() {
@@ -149,6 +237,7 @@ int main() {
     dispatch_limits(context);
     dispatch_at_limits_runs(context);
     concurrent_batch_barrier(context);
+    indirect_dispatch_and_guards(context);
     ma_context_release(context);
     std::printf("batch guards: limits enforced before encoding\n");
     return 0;
