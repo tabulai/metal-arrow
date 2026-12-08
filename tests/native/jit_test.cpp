@@ -535,6 +535,30 @@ void test_auto_thresholds(ma_context* ctx) {
     ma_table_release(rbw);
     CHECK(jit_stats().compiles_enqueued == 0);
 
+    // Multi-stage bandwidth-bound pure-f32 stage matching S3-f32 also stays on S3-f32 under MA_JIT=auto.
+    {
+        std::vector<ma_expr_node> ms_nodes;
+        ms_nodes.push_back(make_node(MA_EXPR_COLUMN, 0));
+        ms_nodes.push_back(make_node(MA_EXPR_COLUMN, 1));
+        int64_t ch = 0;
+        for (int k = 0; k < 60; ++k) {
+            ms_nodes.push_back(make_node(MA_EXPR_ADD, ch, 1));
+            ch = static_cast<int64_t>(ms_nodes.size() - 1);
+        }
+        // Output 0: heavy 60-op chain (compute-bound -> 1 JIT compile).
+        // Output 1: short 2-op (a * b) - a spilled to its own stage (BW-bound -> 0 JIT compiles!).
+        ms_nodes.push_back(make_node(MA_EXPR_MUL, 0, 1));
+        const int64_t mul_i = static_cast<int64_t>(ms_nodes.size() - 1);
+        ms_nodes.push_back(make_node(MA_EXPR_SUB, mul_i, 0));
+        const int64_t bw_i = static_cast<int64_t>(ms_nodes.size() - 1);
+        auto* rms = run_project(ctx, tbl, ms_nodes, {ch, bw_i}, {"heavy", "bw"}, MA_OVERFLOW_CHECKED,
+                                MA_EXECUTION_GPU);
+        jit_wait_idle_for_test();
+        CHECK(jit_stats().compiles_enqueued == 1u);
+        ma_table_release(rms);
+        jit_reset_for_test();
+    }
+
     // Compute-bound multi-op pure-f32 DAG (6 ops > 2 inputs + 1 output = 3 streams) at 4,194,304 rows
     // DOES trigger async JIT under MA_JIT=auto and hits on Call #2.
     std::vector<ma_expr_node> m_nodes = {
@@ -559,6 +583,83 @@ void test_auto_thresholds(ma_context* ctx) {
     ma_table_release(rm1); ma_table_release(rm2);
     ma_table_release(tbl);
     ma_chunked_release(ca); ma_chunked_release(cb);
+
+    // Multi-stage checked temp overflow (INT64_MIN + INT64_MIN wraps to 0; INT64_MAX + 1 -> 0
+    // on error in bytecode/JIT) followed by division MUST report MA_EOVERFLOW (not MA_EINVAL
+    // division by zero) for both nullable=true and nullable=false schemas under MA_JIT=0 and 1.
+    for (bool schema_nullable : {true, false}) {
+        for (int64_t bad_a : {INT64_MIN, INT64_MAX}) {
+            const int64_t bad_b = (bad_a == INT64_MIN) ? INT64_MIN : 1;
+            constexpr size_t M = 64;
+            std::vector<int64_t> va(M, 1), vb(M, 1), vx0(M, 1), vx1(M, 2);
+            va[7] = bad_a;
+            vb[7] = bad_b;
+            auto imp_i64 = [&](const char* nm, const std::vector<int64_t>& vals) {
+                ArrowSchema sc{};
+                sc.format = "l";
+                sc.name = nm;
+                sc.flags = schema_nullable ? ARROW_FLAG_NULLABLE : 0;
+                sc.release = [](ArrowSchema* s) { s->release = nullptr; };
+                const void* bufs[2] = {nullptr, vals.data()};
+                ArrowArray arr{};
+                arr.length = static_cast<int64_t>(vals.size());
+                arr.null_count = 0;
+                arr.n_buffers = 2;
+                arr.buffers = bufs;
+                arr.release = [](ArrowArray* a) { a->release = nullptr; };
+                ma_column* c = nullptr;
+                CHECK(ma_column_import(ctx, &arr, &sc, nullptr, &c) == MA_OK);
+                ArrowSchema fsc{};
+                CHECK(ma_column_export_schema(c, &fsc) == MA_OK);
+                ma_chunked_column* chk = nullptr;
+                CHECK(ma_chunked_create(ctx, &fsc, &c, 1, &chk) == MA_OK);
+                fsc.release(&fsc);
+                ma_column_release(c);
+                return chk;
+            };
+            auto* ca_i = imp_i64("a", va);
+            auto* cb_i = imp_i64("b", vb);
+            auto* cx0 = imp_i64("x0", vx0);
+            auto* cx1 = imp_i64("x1", vx1);
+            auto* itbl = make_table(ctx, {ca_i, cb_i, cx0, cx1}, static_cast<int64_t>(M));
+            std::vector<ma_expr_node> en;
+            en.push_back(make_node(MA_EXPR_COLUMN, 0)); // 0: a
+            en.push_back(make_node(MA_EXPR_COLUMN, 1)); // 1: b
+            en.push_back(make_node(MA_EXPR_COLUMN, 2)); // 2: x0
+            en.push_back(make_node(MA_EXPR_COLUMN, 3)); // 3: x1
+            int64_t cur = 2;
+            for (int k = 0; k < 60; ++k) {
+                en.push_back(make_node(MA_EXPR_ADD, cur, 3));
+                cur = static_cast<int64_t>(en.size() - 1);
+            }
+            en.push_back(make_node(MA_EXPR_ADD, 0, 1)); // a + b -> spilled temp stage
+            const int64_t t0_idx = static_cast<int64_t>(en.size() - 1);
+            en.push_back(make_node(MA_EXPR_DIV, cur, t0_idx)); // ch / (a + b)
+            const int64_t root_idx = static_cast<int64_t>(en.size() - 1);
+            const char* oname = "o";
+            ma_project_options popts{};
+            popts.struct_size = sizeof(popts);
+            popts.abi_version = MA_RUNTIME_ABI_VERSION;
+            popts.overflow_mode = MA_OVERFLOW_CHECKED;
+            for (const char* jm : {"0", "1"}) {
+                EnvGuard jg("MA_JIT", jm);
+                jit_reset_for_test();
+                ma_table* out_t = nullptr;
+                const ma_status st1 = ma_table_project(ctx, itbl, en.data(), static_cast<int64_t>(en.size()),
+                                                       &root_idx, &oname, 1, &popts, MA_EXECUTION_GPU, &out_t);
+                CHECK(st1 == MA_EOVERFLOW && out_t == nullptr);
+                if (jm[0] == '1') {
+                    jit_wait_idle_for_test();
+                    const ma_status st2 = ma_table_project(ctx, itbl, en.data(), static_cast<int64_t>(en.size()),
+                                                           &root_idx, &oname, 1, &popts, MA_EXECUTION_GPU, &out_t);
+                    CHECK(st2 == MA_EOVERFLOW && out_t == nullptr);
+                }
+            }
+            ma_table_release(itbl);
+            ma_chunked_release(ca_i); ma_chunked_release(cb_i);
+            ma_chunked_release(cx0); ma_chunked_release(cx1);
+        }
+    }
     std::printf("  [PASS] test_auto_thresholds\n");
 }
 

@@ -1480,14 +1480,37 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
     bool ran_skip_pred = false;
     uint32_t status_out[5]{};
 
-    // For pure filter + groupby(col).agg(col) (no post-filter compute ops), the fused
-    // dense path wins strongly (~1.8x) on small dense keys (<= 256), whereas on high
-    // cardinality (> dense_cap) unfused filter + specialized group_aggregate beats
+    // For pure filter + groupby(col).agg(col) (no post-filter compute ops, and key/agg
+    // registers actually resolve to MA_POP_COLUMN rather than CSE'd predicate expressions),
+    // the fused dense path wins strongly (~1.8x) on small dense keys (<= 256), whereas on
+    // high cardinality (> dense_cap) unfused filter + specialized group_aggregate beats
     // generic bytecode hash_multi. Speculate dense with fast-abort (no HLL scan) and
     // return std::nullopt on retry so the caller runs the unfused GPU pipeline.
+    std::array<uint32_t, MA_PROJECT_MAX_REGS> reg_col_inp{};
+    reg_col_inp.fill(UINT32_MAX);
+    uint32_t key_inp_idx = UINT32_MAX;
     bool body_is_pure_cols = true;
-    for (size_t i = plan.has_pred ? plan.pred_num_insts : 0u; i < plan.insts.size(); ++i) {
-        if ((plan.insts[i].op_regs & 0xffu) != MA_POP_COLUMN) {
+    const size_t pred_end = plan.has_pred ? plan.pred_num_insts : 0u;
+    for (size_t i = 0; i < plan.insts.size(); ++i) {
+        const uint32_t op = plan.insts[i].op_regs & 0xffu;
+        const uint32_t dst = (plan.insts[i].op_regs >> 8) & 0x3fu;
+        if (i >= pred_end && op != MA_POP_COLUMN) body_is_pure_cols = false;
+        if (dst < MA_PROJECT_MAX_REGS) {
+            reg_col_inp[dst] = (op == MA_POP_COLUMN && plan.insts[i].imm < plan.inputs.size())
+                                   ? static_cast<uint32_t>(plan.insts[i].imm)
+                                   : UINT32_MAX;
+        }
+        if (i + 1u == plan.key_num_insts && plan.key_reg < MA_PROJECT_MAX_REGS) {
+            key_inp_idx = reg_col_inp[plan.key_reg];
+        }
+    }
+    if (plan.key_reg >= MA_PROJECT_MAX_REGS || key_inp_idx >= plan.inputs.size() ||
+        reg_col_inp[plan.key_reg] != key_inp_idx) {
+        body_is_pure_cols = false;
+    }
+    for (const auto& a : plan.aggs) {
+        if (a.sink_op != MA_SINK_AGG_COUNT_ALL &&
+            (a.src_reg >= MA_PROJECT_MAX_REGS || reg_col_inp[a.src_reg] >= plan.inputs.size())) {
             body_is_pure_cols = false;
             break;
         }
@@ -1502,28 +1525,26 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
         (try_dense && plan.max_cardinality >= 1u && plan.max_cardinality <= layout.dense_cap)
             ? static_cast<uint32_t>(plan.max_cardinality)
             : std::min<uint32_t>(layout.dense_cap, 256u);
-    if (pure_filter_gb && try_dense && plan.max_cardinality == 0u && rows >= 4096u) {
-        // Non-blocking 64-row strided peek on the key column (only when already host-ready)
+    if (pure_filter_gb && try_dense && plan.max_cardinality == 0u && rows >= 4096u &&
+        plan.inputs[key_inp_idx].column && plan.inputs[key_inp_idx].ptype == plan.key_ptype) {
+        // Strictly non-blocking, zero-fill 64-row strided peek on the key column (only when
+        // host_ready is already true, avoiding waits on producer/prior events and lazy host fills)
         // skips the doomed speculative dense CB on high-cardinality keys (e.g. g1k/g10k/g100k).
-        uint32_t key_inp_idx = UINT32_MAX;
-        for (size_t i = 0; i < plan.key_num_insts && i < plan.insts.size(); ++i) {
-            const uint32_t op = plan.insts[i].op_regs & 0xffu;
-            const uint32_t dst = (plan.insts[i].op_regs >> 8) & 0x3fu;
-            if (dst == plan.key_reg) {
-                key_inp_idx = (op == MA_POP_COLUMN) ? static_cast<uint32_t>(plan.insts[i].imm) : UINT32_MAX;
-            }
-        }
-        if (key_inp_idx < plan.inputs.size() && plan.inputs[key_inp_idx].column) {
-            const ChunkedView& kc = *plan.inputs[key_inp_idx].column;
-            for (const auto& arr : *kc.chunks) {
-                if (!arr || arr->length == 0) continue;
-                if (arr->length >= 64 && arr->buffers.size() > 1 && arr->buffers[1] &&
-                    !buffer_residency(arr->buffers[1].get()).async_in_flight) {
-                    const ma_buffer* vb = (!arr->buffers.empty() && arr->buffers[0]) ? arr->buffers[0].get() : nullptr;
-                    if (!vb || !buffer_residency(vb).async_in_flight) {
-                        const uint8_t* vbytes = read(arr->buffers[1].get(), context).data;
-                        const uint8_t* mbytes = vb ? read(vb, context).data : nullptr;
-                        const uint64_t len = static_cast<uint64_t>(arr->length);
+        const ChunkedView& kc = *plan.inputs[key_inp_idx].column;
+        for (const auto& arr : *kc.chunks) {
+            if (!arr || arr->length == 0) continue;
+            if (arr->length >= 64 && arr->buffers.size() > 1 && arr->buffers[1] &&
+                buffer_residency(arr->buffers[1].get()).host_ready) {
+                const ma_buffer* vb = (!arr->buffers.empty() && arr->buffers[0]) ? arr->buffers[0].get() : nullptr;
+                if (!vb || buffer_residency(vb).host_ready) {
+                    const auto vview = read(arr->buffers[1].get(), context);
+                    const auto mview = vb ? read(vb, context) : ReadView{};
+                    const uint64_t len = static_cast<uint64_t>(arr->length);
+                    const uint64_t elem_bytes = ptype_align(plan.key_ptype);
+                    if (vview.data && vview.size >= len * elem_bytes &&
+                        (!vb || (mview.data && mview.size >= (len + 7u) / 8u))) {
+                        const uint8_t* vbytes = vview.data;
+                        const uint8_t* mbytes = vb ? mview.data : nullptr;
                         const uint64_t step = len / 64u;
                         uint32_t valid_n = 0u;
                         uint32_t outside_n = 0u;
@@ -1548,8 +1569,8 @@ std::optional<AggSinkResult> expr_group_agg(ma_context* context, uint64_t rows, 
                         if (valid_n >= 16u && outside_n * 2u >= valid_n) return std::nullopt;
                     }
                 }
-                break;
             }
+            break;
         }
     }
 

@@ -1092,7 +1092,8 @@ BufferResidency buffer_residency(const ma_buffer* buffer) noexcept {
     BufferResidency res;
     res.size = buffer->size;
     res.metal_owned = alloc.owned && alloc.metal != nullptr;
-    if (!alloc.host_ready.load(std::memory_order_acquire)) {
+    res.host_ready = alloc.host_ready.load(std::memory_order_acquire);
+    if (!res.host_ready) {
         res.async_in_flight = alloc.producer_sync != nullptr || alloc.producer_event != nullptr;
     }
     return res;

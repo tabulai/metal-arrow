@@ -567,6 +567,65 @@ void test_filter_project(ma_context* ctx) {
         CHECK(ma_table_filter_project(ctx, ptbl.h, nodes.data(), 6, 4, MA_NULL_SELECTION_DROP,
                                       &on, &nm, 1, &po, MA_EXECUTION_GPU, &out) == MA_EOVERFLOW);
     }
+
+    // (g) TG compaction boundary counts (0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 254, 255, 256)
+    //     + partial final TG (rows % 256 != 0) exercising BOOL & nullable bitmap shifts (shift != 0,
+    //     grp_cnt > 32 - shift), EMIT_NULL + nonstrict, and wrap-mode integer DIV by 0 on non-null inputs.
+    {
+        const uint32_t tg_counts[] = {0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 254, 255, 256, 3, 29, 0, 17};
+        const size_t n = std::size(tg_counts) * 256u + 19u;
+        std::mt19937 rng(4242);
+        std::vector<int64_t> a(n, -1), d(n, 3);
+        std::vector<bool> va(n, true), vd(n, true);
+        for (size_t tg = 0; tg < std::size(tg_counts); ++tg) {
+            std::vector<size_t> offs(256);
+            for (size_t i = 0; i < 256; ++i) offs[i] = i;
+            for (size_t i = 255; i > 0; --i) std::swap(offs[i], offs[rng() % (i + 1)]);
+            for (uint32_t k = 0; k < tg_counts[tg]; ++k) a[tg * 256 + offs[k]] = static_cast<int64_t>(k + 1);
+        }
+        for (size_t i = std::size(tg_counts) * 256u; i < n; i += 3) a[i] = static_cast<int64_t>(i);
+        for (size_t i = 0; i < n; ++i) {
+            if (i % 5 == 0) d[i] = 0;
+            if (i % 13 == 0) va[i] = false;
+            if (i % 7 == 0) vd[i] = false;
+        }
+        // Non-null inputs with wrap integer DIV by 0 (must keep output validity bitmap!).
+        auto nn_div = build_table(ctx, {make_col("a", "l", a), make_col("d", "l", d)});
+        const std::vector<ma_expr_node> dnodes = {
+            nd(MA_EXPR_COLUMN, 0), nd(MA_EXPR_COLUMN, 1), nd_i64(0),
+            nd(MA_EXPR_GT, 0, 2),          // 3: pred a > 0
+            nd(MA_EXPR_DIV, 0, 1),         // 4: a / d (synthesizes NULL when d == 0)
+            nd(MA_EXPR_GT, 4, 2),          // 5: (a / d) > 0 (nullable BOOL across shifts)
+            nd(MA_EXPR_ADD, 0, 1),         // 6: a + d
+        };
+        const int64_t douts[] = {4, 5, 6};
+        const char* dnms[] = {"q", "qb", "s"};
+        const auto pow = popts(MA_OVERFLOW_WRAP);
+        Tbl cd, gd;
+        CHECK(ma_table_filter_project(ctx, nn_div.h, dnodes.data(), 7, 3, MA_NULL_SELECTION_DROP,
+                                      douts, dnms, 3, &pow, MA_EXECUTION_CPU, &cd.h) == MA_OK);
+        CHECK(ma_table_filter_project(ctx, nn_div.h, dnodes.data(), 7, 3, MA_NULL_SELECTION_DROP,
+                                      douts, dnms, 3, &pow, MA_EXECUTION_GPU, &gd.h) == MA_OK);
+        assert_tables_bit_equal(cd.h, gd.h, "fp_tg_compact_wrap_div_nonnull");
+
+        // Nullable pred + EMIT_NULL + nonstrict IS_NULL/COALESCE + BOOL across shifts.
+        auto en_tbl = build_table(ctx, {make_col("a", "l", a, va), make_col("d", "l", d, vd)});
+        const std::vector<ma_expr_node> enodes = {
+            nd(MA_EXPR_COLUMN, 0), nd(MA_EXPR_COLUMN, 1), nd_i64(0), nd_i64(77),
+            nd(MA_EXPR_GT, 0, 2),          // 4: pred a > 0
+            nd(MA_EXPR_IS_NULL, 1),        // 5: nonstrict BOOL
+            nd(MA_EXPR_COALESCE, 1, 3),    // 6: nonstrict i64
+            nd(MA_EXPR_GT, 1, 2),          // 7: strict nullable BOOL
+        };
+        const int64_t eouts[] = {5, 6, 7};
+        const char* enms[] = {"isn", "coa", "gtb"};
+        Tbl ce, ge;
+        CHECK(ma_table_filter_project(ctx, en_tbl.h, enodes.data(), 8, 4, MA_NULL_SELECTION_EMIT_NULL,
+                                      eouts, enms, 3, &po, MA_EXECUTION_CPU, &ce.h) == MA_OK);
+        CHECK(ma_table_filter_project(ctx, en_tbl.h, enodes.data(), 8, 4, MA_NULL_SELECTION_EMIT_NULL,
+                                      eouts, enms, 3, &po, MA_EXECUTION_GPU, &ge.h) == MA_OK);
+        assert_tables_bit_equal(ce.h, ge.h, "fp_tg_compact_emit_null_shifts");
+    }
     std::printf("  [PASS] test_filter_project\n");
 }
 
@@ -802,6 +861,42 @@ void test_group_agg(ma_context* ctx) {
         CHECK(ma_table_filter_aggregate(ctx, tbl.h, nodes.data(), 6, 5, &kn, &knm, 1,
                                         &agg, &anm, 1, &po, &ao, MA_EXECUTION_GPU, &gt.h) == MA_OK);
         assert_tables_bit_equal(ct.h, gt.h, "group_max_card_filtered");
+    }
+
+    // CSE'd computed key expression (a + b) reused from predicate: must NOT be misclassified as
+    // pure_filter_gb (stays fused in <= 2 CBs on high-cardinality keys rather than aborting to unfused).
+    {
+        const size_t n = 8192;
+        std::vector<int64_t> a(n), b(n), v(n);
+        for (size_t i = 0; i < n; ++i) {
+            a[i] = static_cast<int64_t>(i % 1024u);
+            b[i] = static_cast<int64_t>((i * 7u) % 2048u) - 512;
+            v[i] = static_cast<int64_t>(i & 31u) - 10;
+        }
+        auto tbl = build_table(ctx, {make_col("a", "l", a), make_col("b", "l", b), make_col("v", "l", v)});
+        const std::vector<ma_expr_node> nodes = {
+            nd(MA_EXPR_COLUMN, 0), nd(MA_EXPR_COLUMN, 1), nd(MA_EXPR_COLUMN, 2),
+            nd(MA_EXPR_ADD, 0, 1), nd_i64(0), nd(MA_EXPR_GT, 3, 4), // 3: a+b, 5: (a+b) > 0
+        };
+        const int64_t kn = 3;
+        const char* knm = "ab";
+        const ma_agg_spec agg = aspec(MA_AGG_SUM, 2);
+        const char* anm = "s";
+        const auto po = popts(MA_OVERFLOW_WRAP);
+        const auto ao = aopts(MA_FACTORIZE_SORTED, MA_OVERFLOW_CHECKED);
+        ma_execution_info e0{};
+        e0.struct_size = sizeof(e0);
+        e0.abi_version = MA_RUNTIME_ABI_VERSION;
+        ma_execution_info e1 = e0;
+        CHECK(ma_context_execution_info(ctx, &e0) == MA_OK);
+        Tbl ct, gt;
+        CHECK(ma_table_filter_aggregate(ctx, tbl.h, nodes.data(), 6, 5, &kn, &knm, 1,
+                                        &agg, &anm, 1, &po, &ao, MA_EXECUTION_GPU, &gt.h) == MA_OK);
+        CHECK(ma_context_execution_info(ctx, &e1) == MA_OK);
+        CHECK(e1.gpu_command_buffers - e0.gpu_command_buffers == 2u);
+        CHECK(ma_table_filter_aggregate(ctx, tbl.h, nodes.data(), 6, 5, &kn, &knm, 1,
+                                        &agg, &anm, 1, &po, &ao, MA_EXECUTION_CPU, &ct.h) == MA_OK);
+        assert_tables_bit_equal(ct.h, gt.h, "group_cse_key_stays_fused");
     }
     std::printf("  [PASS] test_group_agg\n");
 }

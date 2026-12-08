@@ -759,6 +759,196 @@ static void msd_gpu_sort_suite() {
         ma_buffer_release(cres.values);
         ma_buffer_release(kbuf);
     }
+
+    // 10. Comprehensive CB3 full-LSD fallback matrix: k4 (uint32_t, 4 active digits),
+    //     k8 odd active digits (5 and 7), value_width in {1, 2, 4, 8, 16}, radix_order
+    //     (pos_width=4,8, asc/desc), all 4 L1 bucket classes (init_256, init_1k, l2_small,
+    //     l2_tiles with constant sub-buckets + Pass 2b mid splits + Pass 2b abort-to-huge),
+    //     and multi-slice m > 0 table sort (intermediate odd slice + final even slice).
+    {
+        // Build mix: init_256 (100), init_1k (500), l2_small (2048), constant l2_tiles (20000),
+        // work_mid (4000), and 20 buckets of 18,000 rows where d2 == d_top -> huge_cnt >= 20 > 16,
+        // plus 4 buckets of 9,000 rows that split 2x4,500 in Pass 2b (abort-to-parent -> work_huge).
+        std::vector<uint64_t> mix64;
+        mix64.reserve(430000);
+        for (size_t i = 0; i < 100; ++i) {
+            const uint64_t t = (i % 5 == 0) ? 0x1122ull : (rng() & 0x0000ffffffffffffull);
+            mix64.push_back((40ull << 56) | (40ull << 48) | t); // init_256
+        }
+        for (size_t i = 0; i < 500; ++i) {
+            const uint64_t t = (i % 9 == 0) ? 0x3344ull : (rng() & 0x0000ffffffffffffull);
+            mix64.push_back((41ull << 56) | (41ull << 48) | t); // init_1k
+        }
+        for (size_t i = 0; i < 2048; ++i) {
+            const uint64_t t = (i % 13 == 0) ? 0x5566ull : (rng() & 0x0000ffffffffffffull);
+            mix64.push_back((42ull << 56) | ((42ull + (i & 3ull)) << 48) | t); // l2_small
+        }
+        for (size_t i = 0; i < 20000; ++i) {
+            mix64.push_back((43ull << 56) | (43ull << 48) | 0x0000deadbeef1234ull); // constant l2_tiles
+        }
+        for (size_t i = 0; i < 4000; ++i) {
+            mix64.push_back((44ull << 56) | (44ull << 48) | (rng() & 0x0000ffffffffffffull)); // work_mid
+        }
+        for (uint64_t b = 0; b < 20; ++b) {
+            for (size_t i = 0; i < 18000; ++i) {
+                const uint64_t t = (i % 17 == 0) ? 0x7788ull : (rng() & 0x0000ffffffffffffull);
+                mix64.push_back((b << 56) | (b << 48) | t); // 20 work_huge (> 16,384)
+            }
+        }
+        for (uint64_t b = 20; b < 24; ++b) {
+            for (size_t i = 0; i < 9000; ++i) {
+                const uint64_t bit = (i & 1ull) << 47;
+                mix64.push_back((b << 56) | (b << 48) | bit | (rng() & 0x000000ffffffffffull)); // Pass 2b abort
+            }
+        }
+        for (uint64_t b = 45; b < 56; ++b) {
+            for (size_t i = 0; i < 64; ++i) {
+                mix64.push_back((b << 56) | (b << 48) | (rng() & 0x0000ffffffffffffull)); // ensure ne1, ne2 >= 32
+            }
+        }
+        const size_t mn = mix64.size();
+
+        // Odd active digits for k8: 5 active digits (bytes 7,6,3,1,0) and 7 active digits (bytes 7,6,5,3,2,1,0).
+        const uint64_t odd_masks[2] = {0xffff0000ff00ffffull, 0xffffff00ffffffffull};
+        for (uint64_t mask : odd_masks) {
+            std::vector<uint64_t> odd(mn);
+            for (size_t i = 0; i < mn; ++i) odd[i] = mix64[i] & mask;
+            Fixture fx("L", static_cast<int64_t>(mn), {nullptr, odd.data()});
+            ma_column* col = import(ctx2, fx);
+            for (uint32_t desc : {0u, 1u}) {
+                const auto b0 = exec_info(ctx2);
+                check_gpu_matches_cpu_column(ctx2, col, desc, 0u, 3u, "corr_odd_full_lsd");
+                const auto a0 = exec_info(ctx2);
+                CHECK(a0.gpu_dispatches - b0.gpu_dispatches <= 64u);
+            }
+            ma_column_release(col);
+
+            ma_buffer* kbuf = nullptr;
+            CHECK(ma_buffer_copy_from_host(ctx2, odd.data(), odd.size() * sizeof(uint64_t), &kbuf) == MA_OK);
+            const ma_fixed_width_view kv{sizeof(kv), MA_RUNTIME_ABI_VERSION, kbuf, nullptr, 0, 0, mn, 8, 0};
+            for (uint32_t vw : {1u, 2u, 4u, 8u, 16u}) {
+                std::vector<uint8_t> vp(mn * vw);
+                for (size_t i = 0; i < mn; ++i) {
+                    const uint64_t lo = static_cast<uint64_t>(i);
+                    const uint64_t hi = ~lo;
+                    if (vw <= 8u) {
+                        std::memcpy(vp.data() + i * vw, &lo, vw);
+                    } else {
+                        std::memcpy(vp.data() + i * vw, &lo, 8);
+                        std::memcpy(vp.data() + i * vw + 8, &hi, 8);
+                    }
+                }
+                ma_buffer* vbuf = nullptr;
+                CHECK(ma_buffer_copy_from_host(ctx2, vp.data(), vp.size(), &vbuf) == MA_OK);
+                const ma_fixed_width_view vv{sizeof(vv), MA_RUNTIME_ABI_VERSION, vbuf, nullptr, 0, 0, mn, vw, 0};
+                ma_sort_pairs_result cr{}, gr{};
+                const auto pb0 = exec_info(ctx2);
+                CHECK(ma_cpu_sort_pairs(ctx2, &kv, &vv, 64, MA_EXECUTION_GPU, &gr) == MA_OK);
+                const auto pa0 = exec_info(ctx2);
+                CHECK(pa0.gpu_command_buffers - pb0.gpu_command_buffers == 3u);
+                CHECK(pa0.gpu_dispatches - pb0.gpu_dispatches <= 64u);
+                CHECK(ma_cpu_sort_pairs(ctx2, &kv, &vv, 64, MA_EXECUTION_CPU, &cr) == MA_OK);
+                const void *ck = nullptr, *gk = nullptr, *cv = nullptr, *gv = nullptr;
+                uint64_t cks = 0, gks = 0, cvs = 0, gvs = 0;
+                CHECK(ma_buffer_data(cr.keys, &ck, &cks) == MA_OK && ma_buffer_data(gr.keys, &gk, &gks) == MA_OK);
+                CHECK(cks == gks && std::memcmp(ck, gk, cks) == 0);
+                CHECK(ma_buffer_data(cr.values, &cv, &cvs) == MA_OK && ma_buffer_data(gr.values, &gv, &gvs) == MA_OK);
+                CHECK(cvs == gvs && std::memcmp(cv, gv, cvs) == 0);
+                ma_buffer_release(cr.keys);
+                ma_buffer_release(cr.values);
+                ma_buffer_release(gr.keys);
+                ma_buffer_release(gr.values);
+                ma_buffer_release(vbuf);
+            }
+            for (uint32_t pw : {4u, 8u}) {
+                for (uint32_t ord : {0u, 1u}) {
+                    ma_buffer *cp = nullptr, *gp = nullptr;
+                    const auto rb0 = exec_info(ctx2);
+                    CHECK(ma_cpu_sort_positions(ctx2, &kv, 64, ord, pw, MA_EXECUTION_GPU, &gp) == MA_OK);
+                    const auto ra0 = exec_info(ctx2);
+                    CHECK(ra0.gpu_command_buffers - rb0.gpu_command_buffers == 3u);
+                    CHECK(ra0.gpu_dispatches - rb0.gpu_dispatches <= 64u);
+                    CHECK(ma_cpu_sort_positions(ctx2, &kv, 64, ord, pw, MA_EXECUTION_CPU, &cp) == MA_OK);
+                    const void *cd = nullptr, *gd = nullptr;
+                    uint64_t cs = 0, gs = 0;
+                    CHECK(ma_buffer_data(cp, &cd, &cs) == MA_OK && ma_buffer_data(gp, &gd, &gs) == MA_OK);
+                    CHECK(cs == gs && std::memcmp(cd, gd, cs) == 0);
+                    ma_buffer_release(cp);
+                    ma_buffer_release(gp);
+                }
+            }
+            ma_buffer_release(kbuf);
+        }
+
+        // k4 (uint32_t, 4 active digits) full-LSD fallback on sort_indices, sort_pairs (v1/v16), radix_order.
+        std::vector<uint32_t> mix32(mn);
+        for (size_t i = 0; i < mn; ++i) {
+            mix32[i] = static_cast<uint32_t>((mix64[i] >> 32) & 0xffff0000u) |
+                       static_cast<uint32_t>(mix64[i] & 0x0000ffffu);
+        }
+        {
+            Fixture fx32("I", static_cast<int64_t>(mn), {nullptr, mix32.data()});
+            ma_column* c32 = import(ctx2, fx32);
+            for (uint32_t desc : {0u, 1u}) {
+                const auto b0 = exec_info(ctx2);
+                check_gpu_matches_cpu_column(ctx2, c32, desc, 0u, 3u, "corr_k4_full_lsd");
+                const auto a0 = exec_info(ctx2);
+                CHECK(a0.gpu_dispatches - b0.gpu_dispatches <= 48u);
+            }
+            ma_column_release(c32);
+        }
+
+        // Multi-slice m > 0 table sort: key0 (final slice, k4) and key1 (intermediate slice m=1, odd 5-digit k8)
+        // both hit CB3 full-LSD fallback, with key2 (tie-breaker u32) as slice m=0!
+        {
+            std::vector<uint64_t> odd5(mn);
+            std::vector<uint32_t> tie(mn);
+            for (size_t i = 0; i < mn; ++i) {
+                odd5[i] = mix64[i] & 0xffff0000ff00ffffull;
+                tie[i] = static_cast<uint32_t>(rng());
+            }
+            Fixture f0("I", static_cast<int64_t>(mn), {nullptr, mix32.data()});
+            Fixture f1("L", static_cast<int64_t>(mn), {nullptr, odd5.data()});
+            Fixture f2("I", static_cast<int64_t>(mn), {nullptr, tie.data()});
+            ma_column* cols[] = {import(ctx2, f0), import(ctx2, f1), import(ctx2, f2)};
+            ma_chunked_column* ch[] = {chunked(ctx2, cols[0], {cols[0]}), chunked(ctx2, cols[1], {cols[1]}),
+                                       chunked(ctx2, cols[2], {cols[2]})};
+            RootSchema root({ch[0], ch[1], ch[2]});
+            ma_table* tbl = nullptr;
+            CHECK(ma_table_create(ctx2, &root.root, ch, 3, static_cast<int64_t>(mn), &tbl) == MA_OK);
+            const ma_sort_key sk[] = {{0, MA_SORT_ASCENDING, 0}, {1, MA_SORT_DESCENDING, 0}, {2, MA_SORT_ASCENDING, 0}};
+            ma_column *cout_p = nullptr, *gout_p = nullptr;
+            const auto mb0 = exec_info(ctx2);
+            CHECK(ma_table_sort_indices(ctx2, tbl, sk, 3, MA_NULLS_AT_END, MA_EXECUTION_GPU, &gout_p) == MA_OK);
+            const auto ma0 = exec_info(ctx2);
+            CHECK(ma0.gpu_dispatches - mb0.gpu_dispatches <= 160u);
+            CHECK(ma_table_sort_indices(ctx2, tbl, sk, 3, MA_NULLS_AT_END, MA_EXECUTION_CPU, &cout_p) == MA_OK);
+            CHECK(indices_of(gout_p) == indices_of(cout_p));
+            ma_table_release(tbl);
+            for (auto* c : ch) ma_chunked_release(c);
+            for (auto* c : cols) ma_column_release(c);
+        }
+    }
+
+    // 11. Bimodal hot-bucket skew (est_weighted_l2 <= 16,384 yet 20 marginal L2 cells > 16,384):
+    //     must be rejected by msd_admitted up front (2-CB LSD, <= 45 dispatches) rather than
+    //     wasting an MSD pass before falling back to CB3 full-array LSD.
+    {
+        const size_t n = 2000000;
+        std::vector<uint64_t> bim(n);
+        for (size_t i = 0; i < n; ++i) {
+            const uint64_t b1 = (i < 480000) ? 0ull : (1ull + (i % 255ull)); // 24% hot bucket
+            const uint64_t b2 = (i % 200 < 190) ? (i % 20ull) : (20ull + (i % 12ull)); // 20 hot x 95k + 12 x 8.3k
+            bim[i] = (b1 << 56) | (b2 << 48) | (rng() & 0x0000ffffffffffffull);
+        }
+        Fixture fx("L", static_cast<int64_t>(n), {nullptr, bim.data()});
+        ma_column* col = import(ctx2, fx);
+        const auto b0 = exec_info(ctx2);
+        check_gpu_matches_cpu_column(ctx2, col, 0u, 0u, 2u, "bimodal_hot_bucket_lsd");
+        const auto a0 = exec_info(ctx2);
+        CHECK(a0.gpu_dispatches - b0.gpu_dispatches <= 45u);
+        ma_column_release(col);
+    }
     CHECK(memory(ctx2).owned_bytes == 0 && memory(ctx2).reserved_bytes == 0);
     ma_context_release(ctx2);
 }

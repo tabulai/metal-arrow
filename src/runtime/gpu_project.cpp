@@ -1084,8 +1084,12 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         p.has_status = st.can_error ? MA_PROJECT_STATUS_ERRORS : 0u;
         p.num_regs = compute_num_regs(st.insts, &st.outputs);
 
+        // Checked temp stages must emit a validity bitmap so an overflowed row becomes
+        // NULL (not a wrapped/zeroed value) before any downstream stage reads it as a divisor.
+        const bool temp_err_null = st.can_error && (overflow_mode == MA_OVERFLOW_CHECKED);
         FastBinStage fb{};
-        if (!st.outputs.empty() && (st.outputs[0].is_temp || !slots[st.outputs[0].slot].can_be_null) &&
+        if (!st.outputs.empty() &&
+            (st.outputs[0].is_temp ? !temp_err_null : !slots[st.outputs[0].slot].can_be_null) &&
             match_fast_bin_stage(context, rows, overflow_mode, st, folded_stages[s], slots, fb)) {
             const auto& out = st.outputs[0];
             auto& sb = slots[out.slot];
@@ -1102,7 +1106,19 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             }
         }
 
-        if (!st.outputs.empty() && !(single_jit_f32_enqueued && s == 0 && stages.size() == 1) &&
+        FusedF32V4Stage f32s{};
+        const bool all_out_nonnull = std::all_of(st.outputs.begin(), st.outputs.end(),
+                                                 [&](const ProjectOutputSpec& o) {
+                                                     return o.is_temp || !slots[o.slot].can_be_null;
+                                                 });
+        const bool cand_f32_v4 = !st.outputs.empty() && all_out_nonnull &&
+                                 match_fused_f32_v4_stage(context, rows, st, folded_stages[s], slots, f32s);
+        const bool allow_stage_jit =
+            !cand_f32_v4 || jit_mode() == JitMode::On ||
+            f32_jit_beats_s3_v4(folded_stages[s], f32s.params.num_inputs, f32s.params.num_outputs);
+
+        if (!st.outputs.empty() && allow_stage_jit &&
+            !(single_jit_f32_enqueued && s == 0 && stages.size() == 1) &&
             jit_eligible_threshold(rows, folded_stages[s].size())) {
             // Only omit temp-slot validity bitmaps when every input is non-null 16B-aligned f32
             // AND every instruction is a pure f32 op (e.g. wrap-mode integer DIV can synthesize NULLs).
@@ -1149,7 +1165,8 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                 bool outs_ok = true;
                 for (const auto& o : st.outputs) {
                     const auto& sb = slots[o.slot];
-                    bool has_v = o.is_temp ? (!pure_f32_nonnull && o.can_be_null) : (sb.validity != nullptr);
+                    bool has_v = o.is_temp ? ((!pure_f32_nonnull && o.can_be_null) || temp_err_null)
+                                           : (sb.validity != nullptr);
                     bool cnt_n = !o.is_temp && has_v && num_nullable_finals > 0 && (sb.status_slot >= 3u);
                     bool al16 = !has_v;
                     if (!o.is_temp) {
@@ -1211,13 +1228,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
             }
         }
 
-        FusedF32V4Stage f32s{};
-        const bool all_out_nonnull = std::all_of(st.outputs.begin(), st.outputs.end(),
-                                                 [&](const ProjectOutputSpec& o) {
-                                                     return o.is_temp || !slots[o.slot].can_be_null;
-                                                 });
-        if (!st.outputs.empty() && all_out_nonnull &&
-            match_fused_f32_v4_stage(context, rows, st, folded_stages[s], slots, f32s)) {
+        if (cand_f32_v4) {
             bool aligned_ok = true;
             for (size_t k = 0; k < st.outputs.size(); ++k) {
                 const auto& out = st.outputs[k];
@@ -1256,7 +1267,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                     write_resources.push_back(resource(sb.values.get(), context));
                     stage_temp_binds[s].push_back(sb.values.get());
                 }
-                if (out.can_be_null && !sb.validity) {
+                if ((out.can_be_null || temp_err_null) && !sb.validity) {
                     sb.validity = scratch(context, bmp_bytes, Fill::device_unfilled);
                     write_resources.push_back(resource(sb.validity.get(), context));
                     stage_temp_binds[s].push_back(sb.validity.get());
@@ -1675,8 +1686,10 @@ bool project_has_fast_f32_path(ma_context* context, uint64_t rows, uint32_t over
                     if (in_ok && n_in_bufs <= max_bound_buffers - 1u) {
                         std::vector<JitOutputMeta> out_meta;
                         out_meta.reserve(st.outputs.size());
+                        const bool temp_err_null = st.can_error && (overflow_mode == MA_OVERFLOW_CHECKED);
                         for (const auto& o : st.outputs) {
-                            const bool has_v = o.is_temp ? (!pure_f32_nonnull && o.can_be_null) : o.can_be_null;
+                            const bool has_v =
+                                o.is_temp ? ((!pure_f32_nonnull && o.can_be_null) || temp_err_null) : o.can_be_null;
                             const bool cnt_n = !o.is_temp && has_v && num_nullable_finals > 0;
                             out_meta.push_back({o.src_reg, o.out_type, 0u, has_v, cnt_n, !has_v});
                         }

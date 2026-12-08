@@ -338,6 +338,8 @@ static_assert(sizeof(MAMsdTask) == 16 && sizeof(MAMsdTile) == 16 && sizeof(MAMsd
                   sizeof(MAMsdParams) == 40,
               "MSD kernel parameter sizes must match MSL");
 
+constexpr uint32_t kMsdMaxHugePerBucketTasks = 16u;
+
 bool msd_predict_dtop(uint64_t count, uint32_t key_width, uint32_t total_digits) noexcept {
     if (count < 262144ull || count > (1ull << 30)) return false;
     return key_width == 8u ? (count <= (48ull << 20) ? total_digits >= 4u : total_digits >= 5u)
@@ -373,7 +375,26 @@ bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, cons
     const double dcount = static_cast<double>(count);
     const double est_weighted_l2 = (sq1 / dcount) * (sq2 / dcount) / dcount;
     constexpr double kMsdMidCap = 16384.0;
-    return est_weighted_l2 <= kMsdMidCap;
+    if (est_weighted_l2 > kMsdMidCap) return false;
+    // Fast 1-multiply guard against single/few hot d_top or d2 buckets (e.g. bimodal 10%
+    // hot bucket at 64M) whose marginal independent L2 cells exceed Pass 2b's 16,384-row
+    // work_mid cap, which would otherwise trigger CB3 full-array LSD after a wasted MSD pass.
+    // Soft cap 15,360 (~8 sigma below 16,384) absorbs Poisson fluctuations near the cutoff.
+    constexpr double kMsdMidSoftCap = 15360.0;
+    const double huge_thresh = kMsdMidSoftCap * dcount;
+    if (static_cast<double>(max1) * static_cast<double>(max2) > huge_thresh) {
+        uint32_t est_huge = 0u;
+        for (uint32_t b1 = 0; b1 < MA_RADIX_BUCKETS; ++b1) {
+            const double c1 = static_cast<double>(hist_dtop[b1]);
+            if (c1 <= kMsdMidSoftCap) continue;
+            for (uint32_t b2 = 0; b2 < MA_RADIX_BUCKETS; ++b2) {
+                if (c1 * static_cast<double>(hist_d2[b2]) > huge_thresh) {
+                    if (++est_huge > kMsdMaxHugePerBucketTasks) return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
@@ -602,11 +623,10 @@ bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtPar
     // (kb, pb) holds all l2_small/l2_tiles rows untouched by Pass 2b/Pass 3, so copying the
     // <= 256 small L1 buckets (init_256 + init_1k) from (ka, pa) into (kb, pb) in one dispatch
     // lets a single full-array LSD over `passes` complete in <= 5 * D + 1 dispatches.
-    constexpr uint32_t kMaxHugePerBucketTasks = 16u;
     const bool can_full_lsd = (kb_ptr != key_buf_a) && (pb_ptr != pos_buf_a) &&
                               (kb_ptr != target_keys) && (pb_ptr != target_values) &&
                               (key_buf_a != target_keys) && (pos_buf_a != target_values);
-    const bool use_full_lsd = (huge_cnt > kMaxHugePerBucketTasks) && can_full_lsd;
+    const bool use_full_lsd = (huge_cnt > kMsdMaxHugePerBucketTasks) && can_full_lsd;
     if (!use_full_lsd && huge_cnt > max_huge) throw Error(MA_EBACKEND, "internal MSD huge-bucket ring overflow");
 
     sub_bits.reset();
