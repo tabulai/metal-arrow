@@ -1,5 +1,6 @@
 #include "gpu_internal.hpp"
 #include "gpu_expr_sinks.hpp"
+#include "gpu_jit.hpp"
 #include "../kernels/project.h"
 #include "../kernels/expr_sinks.h"
 
@@ -572,6 +573,147 @@ bool match_fused_f32_v4_stage(ma_context* context, uint64_t rows, const ProjectS
     return true;
 }
 
+struct JitPreparedStage {
+    RetainedJitPso pso;
+    JitKernelKind kind = JitKernelKind::Scalar;
+    bool needs_status = false;
+    MAJitParams params{};
+    std::vector<const ma_buffer*> input_bufs;
+};
+
+struct SingleChunkBuffers {
+    const ma_buffer* values = nullptr;
+    const ma_buffer* validity = nullptr;
+    bool aligned16 = false;
+};
+
+bool resolve_single_chunk_input(ma_context* context, const ProjectInputSpec& inp,
+                                const std::vector<SlotStorage>& slots, uint64_t rows,
+                                bool probe_only, SingleChunkBuffers& out) {
+    out = SingleChunkBuffers{};
+    if (inp.prior_slot >= 0) {
+        if (probe_only) {
+            out.aligned16 = true;
+            return true;
+        }
+        const auto& sb = slots[static_cast<size_t>(inp.prior_slot)];
+        if (inp.ptype != MA_PTYPE_VALIDITY_ONLY && !sb.values) return false;
+        out.values = sb.values.get();
+        out.validity = sb.validity.get();
+        const uint64_t align = type_alignment(inp.ptype);
+        if (out.values && device_view(out.values, context).offset % align != 0) return false;
+        out.aligned16 = (out.values != nullptr && !out.validity &&
+                         device_view(out.values, context).offset % 16 == 0);
+        return true;
+    }
+    if (!inp.column || inp.column->schema->layout.kind == LayoutKind::Null) return false;
+    bool found = false;
+    const uint64_t align = type_alignment(inp.ptype);
+    for (const auto& arr_ptr : *inp.column->chunks) {
+        if (!arr_ptr || !arr_ptr->length) continue;
+        if (found) return false; // multi-chunk stays on Tier 2
+        if (static_cast<uint64_t>(arr_ptr->length) != rows) return false;
+        out.validity = (!arr_ptr->buffers.empty() && arr_ptr->buffers[0]) ? arr_ptr->buffers[0].get() : nullptr;
+        if (inp.ptype != MA_PTYPE_VALIDITY_ONLY) {
+            if (arr_ptr->buffers.size() <= 1 || !arr_ptr->buffers[1]) return false;
+            out.values = arr_ptr->buffers[1].get();
+            const uint64_t off = device_view(out.values, context).offset;
+            if (off % align != 0) return false;
+            out.aligned16 = (!out.validity && (off % 16 == 0));
+        }
+        found = true;
+    }
+    return found;
+}
+
+std::vector<JitFoldedInst> to_jit_folded(const std::vector<FoldedInst>& insts) {
+    std::vector<JitFoldedInst> out;
+    out.reserve(insts.size());
+    for (const auto& fi : insts) {
+        out.push_back({fi.imm, fi.op, fi.dst, fi.r0, fi.r1, fi.r2, fi.out_t, fi.t0, fi.t1, fi.t2, fi.live});
+    }
+    return out;
+}
+
+bool prepare_jit_stage_desc(ma_context* context, uint64_t rows, uint32_t overflow_mode,
+                            const ProjectStageSpec& st, const std::vector<FoldedInst>& folded,
+                            const std::vector<SlotStorage>& slots, bool has_status_null_cnt,
+                            bool assume_outputs_nonnull, bool probe_only,
+                            JitStageDesc& desc, MAJitParams* out_params,
+                            std::vector<const ma_buffer*>* out_input_bufs) {
+    if (!jit_eligible_threshold(rows, folded.size())) return false;
+    if (st.inputs.size() > MA_PROJECT_MAX_INPUTS || st.outputs.empty() || st.outputs.size() > MA_PROJECT_MAX_OUTPUTS) {
+        return false;
+    }
+    std::vector<JitInputMeta> in_meta;
+    in_meta.reserve(st.inputs.size());
+    if (out_params) {
+        *out_params = MAJitParams{};
+        out_params->rows = rows;
+    }
+    if (out_input_bufs) out_input_bufs->clear();
+
+    for (size_t i = 0; i < st.inputs.size(); ++i) {
+        SingleChunkBuffers sc{};
+        if (!resolve_single_chunk_input(context, st.inputs[i], slots, rows, probe_only, sc)) return false;
+        in_meta.push_back({st.inputs[i].ptype, sc.validity != nullptr, sc.aligned16});
+        if (!probe_only && out_params && out_input_bufs) {
+            if (sc.values) {
+                out_params->inputs[i] = address(sc.values, context);
+                out_input_bufs->push_back(sc.values);
+            }
+            if (sc.validity) {
+                out_params->input_valids[i] = address(sc.validity, context);
+                out_input_bufs->push_back(sc.validity);
+            }
+        }
+    }
+    if (!probe_only && out_input_bufs && out_input_bufs->size() > max_bound_buffers - 1u) {
+        return false; // keep every input tracked in Binding table for async event sync
+    }
+
+    std::vector<JitOutputMeta> out_meta;
+    out_meta.reserve(st.outputs.size());
+    for (size_t k = 0; k < st.outputs.size(); ++k) {
+        const auto& o = st.outputs[k];
+        bool has_v = false;
+        bool cnt_n = false;
+        bool al16 = true;
+        uint32_t sslot = 0u;
+        if (!probe_only && !assume_outputs_nonnull) {
+            const auto& sb = slots[o.slot];
+            has_v = (sb.validity != nullptr);
+            sslot = sb.status_slot;
+            cnt_n = has_v && has_status_null_cnt && (sb.status_slot >= 3u);
+            if (!sb.values) return false;
+            const uint64_t off = device_view(sb.values.get(), context).offset;
+            if (off % type_alignment(o.out_type) != 0) return false;
+            al16 = !has_v && (off % 16 == 0);
+            if (out_params) {
+                out_params->outputs[k] = address(sb.values.get(), context);
+                out_params->output_valids[k] = has_v ? address(sb.validity.get(), context) : 0ull;
+                out_params->out_status_slots[k] = sslot;
+            }
+        } else if (!assume_outputs_nonnull) {
+            has_v = o.can_be_null;
+            cnt_n = has_v && has_status_null_cnt && !o.is_temp;
+            al16 = !has_v;
+        }
+        out_meta.push_back({o.src_reg, o.out_type, sslot, has_v, cnt_n, al16});
+    }
+
+    const auto jf = to_jit_folded(folded);
+    if (!jit_describe_stage(overflow_mode, st.can_error, has_status_null_cnt, in_meta, out_meta, jf, desc)) {
+        return false;
+    }
+    if (out_params) {
+        std::memcpy(out_params->lits, desc.lits.data(), sizeof(out_params->lits));
+        out_params->has_status = (desc.track_err ? MA_PROJECT_STATUS_ERRORS : 0u) |
+                                 (desc.count_nulls ? MA_PROJECT_STATUS_NULL_CNT : 0u);
+    }
+    return true;
+}
+
 void encode_temp_stages(ma_context* context, uint64_t rows, uint32_t overflow_mode,
                         const std::vector<ProjectStageSpec>& pre_stages, std::vector<SlotStorage>& slots,
                         std::vector<MAChunk>& chunk_vec, std::vector<MAProjectFusedParams>& stage_params,
@@ -676,15 +818,31 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                                 match_fast_bin_stage(context, rows, overflow_mode, stages[0], folded_stages[0], slots,
                                                      single_fast);
     FusedF32V4Stage single_f32_v4{};
-    const bool is_single_f32_v4 = !is_single_fast && stages.size() == 1 &&
+    const bool all_single_final = stages.size() == 1 &&
                                   std::all_of(stages[0].outputs.begin(), stages[0].outputs.end(),
-                                              [](const ProjectOutputSpec& o) { return !o.is_temp; }) &&
+                                              [](const ProjectOutputSpec& o) { return !o.is_temp; });
+    JitStageDesc single_jit_f32_desc{};
+    MAJitParams single_jit_f32_params{};
+    std::vector<const ma_buffer*> single_jit_f32_inbufs;
+    RetainedJitPso single_jit_f32_pso;
+    bool is_single_jit_f32 = false;
+    if (!is_single_fast && all_single_final && jit_eligible_threshold(rows, folded_stages[0].size())) {
+        if (prepare_jit_stage_desc(context, rows, overflow_mode, stages[0], folded_stages[0], slots,
+                                   /*has_status_null_cnt=*/false, /*assume_outputs_nonnull=*/true,
+                                   /*probe_only=*/false, single_jit_f32_desc, &single_jit_f32_params,
+                                   &single_jit_f32_inbufs) &&
+            single_jit_f32_desc.kind == JitKernelKind::F32V4) {
+            single_jit_f32_pso = jit_lookup_or_enqueue(single_jit_f32_desc, /*enqueue_if_missing=*/true);
+            is_single_jit_f32 = static_cast<bool>(single_jit_f32_pso);
+        }
+    }
+    const bool is_single_f32_v4 = !is_single_fast && !is_single_jit_f32 && all_single_final &&
                                   match_fused_f32_v4_stage(context, rows, stages[0], folded_stages[0], slots,
                                                            single_f32_v4);
     if (is_single_fast) {
         auto& sb = slots[stages[0].outputs[0].slot];
         sb.can_be_null = false;
-    } else if (is_single_f32_v4) {
+    } else if (is_single_jit_f32 || is_single_f32_v4) {
         for (const auto& out : stages[0].outputs) {
             slots[out.slot].can_be_null = false;
         }
@@ -764,6 +922,45 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
         }
     }
 
+    if (is_single_jit_f32) {
+        bool all_aligned = true;
+        for (size_t k = 0; k < stages[0].outputs.size(); ++k) {
+            const auto& sb = slots[stages[0].outputs[k].slot];
+            if (device_view(sb.values.get(), context).offset % 16 != 0) {
+                all_aligned = false;
+                break;
+            }
+            single_jit_f32_params.outputs[k] = address(sb.values.get(), context);
+        }
+        if (all_aligned) {
+            std::vector<MTL::Buffer*> j_reads;
+            j_reads.reserve(single_jit_f32_inbufs.size());
+            std::vector<Binding> j_binds;
+            j_binds.reserve(single_jit_f32_inbufs.size());
+            for (const ma_buffer* b : single_jit_f32_inbufs) {
+                j_reads.push_back(resource(b, context));
+                j_binds.push_back(bind(b, context));
+            }
+            const uint64_t vec_grid = groups((rows + 3u) / 4u, MA_GPU_THREADS);
+            {
+                Batch batch(context);
+                if (!j_reads.empty()) batch.use(j_reads, MTL::ResourceUsageRead);
+                if (!write_resources.empty()) batch.use(write_resources, MTL::ResourceUsageWrite);
+                batch.dispatch(single_jit_f32_pso.get(), single_jit_f32_params, j_binds, vec_grid);
+                batch.commit_async(async_outputs);
+            }
+            std::vector<ArrayPtr> res;
+            for (uint32_t slot = 0; slot < total_slots; ++slot) {
+                auto& sb = slots[slot];
+                if (sb.is_temp || !sb.schema) continue;
+                res.push_back(result_array(context, std::move(sb.schema), static_cast<int64_t>(rows), 0, nullptr,
+                                           std::move(sb.values)));
+            }
+            record_gpu(context, 1, 0, 0, 0);
+            return res;
+        }
+    }
+
     if (is_single_f32_v4) {
         bool all_aligned = true;
         for (size_t k = 0; k < stages[0].outputs.size(); ++k) {
@@ -811,6 +1008,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
     std::vector<MAProjectFusedParams> stage_params(stages.size());
     std::vector<std::vector<const ma_buffer*>> stage_temp_binds(stages.size());
     std::vector<std::optional<FastBinStage>> stage_fast(stages.size());
+    std::vector<std::optional<JitPreparedStage>> stage_jit(stages.size());
     std::vector<std::optional<FusedF32V4Stage>> stage_f32_v4(stages.size());
     bool any_can_error = false;
     for (size_t s = 0; s < stages.size(); ++s) {
@@ -839,6 +1037,110 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                 fb.out_buf = sb.values.get();
                 stage_fast[s] = fb;
                 continue;
+            }
+        }
+
+        if (!st.outputs.empty() && jit_eligible_threshold(rows, folded_stages[s].size())) {
+            const bool all_inputs_nonnull_f32 =
+                !st.can_error &&
+                std::all_of(st.inputs.begin(), st.inputs.end(), [&](const ProjectInputSpec& inp) {
+                    SingleChunkBuffers sc{};
+                    return inp.ptype == MA_PTYPE_F32 &&
+                           resolve_single_chunk_input(context, inp, slots, rows, false, sc) &&
+                           sc.aligned16;
+                }) &&
+                std::all_of(st.outputs.begin(), st.outputs.end(), [&](const ProjectOutputSpec& o) {
+                    return o.out_type == MA_PTYPE_F32 && (o.is_temp || !slots[o.slot].can_be_null);
+                });
+            // Describe stage without prematurely allocating temp buffers (Call #1 falls through
+            // to S3-f32 / bytecode VM cleanly with zero stale temp bindings or unwritten bitmaps).
+            JitStageDesc jdesc{};
+            MAJitParams jparams{};
+            std::vector<const ma_buffer*> jinbufs;
+            bool inputs_ok = true;
+            std::vector<JitInputMeta> in_meta;
+            in_meta.reserve(st.inputs.size());
+            jparams.rows = rows;
+            for (size_t i = 0; i < st.inputs.size(); ++i) {
+                SingleChunkBuffers sc{};
+                if (!resolve_single_chunk_input(context, st.inputs[i], slots, rows, false, sc)) {
+                    inputs_ok = false;
+                    break;
+                }
+                in_meta.push_back({st.inputs[i].ptype, sc.validity != nullptr, sc.aligned16});
+                if (sc.values) {
+                    jparams.inputs[i] = address(sc.values, context);
+                    jinbufs.push_back(sc.values);
+                }
+                if (sc.validity) {
+                    jparams.input_valids[i] = address(sc.validity, context);
+                    jinbufs.push_back(sc.validity);
+                }
+            }
+            if (inputs_ok && jinbufs.size() <= max_bound_buffers - 1u) {
+                std::vector<JitOutputMeta> out_meta;
+                out_meta.reserve(st.outputs.size());
+                bool outs_ok = true;
+                for (const auto& o : st.outputs) {
+                    const auto& sb = slots[o.slot];
+                    bool has_v = o.is_temp ? (!all_inputs_nonnull_f32 && o.can_be_null) : (sb.validity != nullptr);
+                    bool cnt_n = !o.is_temp && has_v && num_nullable_finals > 0 && (sb.status_slot >= 3u);
+                    bool al16 = !has_v;
+                    if (!o.is_temp) {
+                        if (!sb.values) { outs_ok = false; break; }
+                        const uint64_t off = device_view(sb.values.get(), context).offset;
+                        if (off % type_alignment(o.out_type) != 0) { outs_ok = false; break; }
+                        al16 = !has_v && (off % 16 == 0);
+                    }
+                    out_meta.push_back({o.src_reg, o.out_type, sb.status_slot, has_v, cnt_n, al16});
+                }
+                if (outs_ok &&
+                    jit_describe_stage(overflow_mode, st.can_error, num_nullable_finals > 0,
+                                       in_meta, out_meta, to_jit_folded(folded_stages[s]), jdesc)) {
+                    auto jpso = jit_lookup_or_enqueue(jdesc, /*enqueue_if_missing=*/true);
+                    if (jpso) {
+                        bool temp_aligned = true;
+                        for (size_t k = 0; k < st.outputs.size(); ++k) {
+                            const auto& out = st.outputs[k];
+                            auto& sb = slots[out.slot];
+                            const bool want_v = out_meta[k].has_validity;
+                            if (out.is_temp) {
+                                if (!sb.values) {
+                                    sb.values = scratch(context, value_bytes(out.out_type, rows), Fill::device_unfilled);
+                                    write_resources.push_back(resource(sb.values.get(), context));
+                                    stage_temp_binds[s].push_back(sb.values.get());
+                                }
+                                if (want_v) {
+                                    if (!sb.validity) {
+                                        sb.validity = scratch(context, bmp_bytes, Fill::device_unfilled);
+                                        write_resources.push_back(resource(sb.validity.get(), context));
+                                        stage_temp_binds[s].push_back(sb.validity.get());
+                                    }
+                                } else {
+                                    sb.can_be_null = false;
+                                }
+                            }
+                            const uint64_t off = device_view(sb.values.get(), context).offset;
+                            if ((jdesc.kind == JitKernelKind::F32V4 && off % 16 != 0) ||
+                                (off % type_alignment(out.out_type) != 0)) {
+                                temp_aligned = false;
+                                break;
+                            }
+                            jparams.outputs[k] = address(sb.values.get(), context);
+                            jparams.output_valids[k] = (want_v && sb.validity) ? address(sb.validity.get(), context) : 0ull;
+                            jparams.out_status_slots[k] = sb.status_slot;
+                        }
+                        if (temp_aligned) {
+                            std::memcpy(jparams.lits, jdesc.lits.data(), sizeof(jparams.lits));
+                            jparams.has_status = (jdesc.track_err ? MA_PROJECT_STATUS_ERRORS : 0u) |
+                                                 (jdesc.count_nulls ? MA_PROJECT_STATUS_NULL_CNT : 0u);
+                            for (const ma_buffer* b : jinbufs) read_resources.push_back(resource(b, context));
+                            stage_jit[s] = JitPreparedStage{std::move(jpso), jdesc.kind, jdesc.needs_status,
+                                                            jparams, std::move(jinbufs)};
+                            continue;
+                        }
+                    }
+                }
             }
         }
 
@@ -885,7 +1187,7 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                     write_resources.push_back(resource(sb.values.get(), context));
                     stage_temp_binds[s].push_back(sb.values.get());
                 }
-                if (out.can_be_null) {
+                if (out.can_be_null && !sb.validity) {
                     sb.validity = scratch(context, bmp_bytes, Fill::device_unfilled);
                     write_resources.push_back(resource(sb.validity.get(), context));
                     stage_temp_binds[s].push_back(sb.validity.get());
@@ -930,6 +1232,22 @@ std::vector<ArrayPtr> project_stages(ma_context* context, uint64_t rows, uint32_
                                     bind(fb.out_buf, context)},
                                    vec_grid);
                 }
+                continue;
+            }
+            if (stage_jit[s]) {
+                const auto& js = *stage_jit[s];
+                std::vector<Binding> jbinds;
+                if (js.needs_status) jbinds.push_back(status_bind);
+                for (const ma_buffer* b : js.input_bufs) {
+                    if (jbinds.size() < max_bound_buffers) jbinds.push_back(bind(b, context));
+                }
+                for (const ma_buffer* tb : stage_temp_binds[s]) {
+                    if (jbinds.size() < max_bound_buffers) jbinds.push_back(bind(tb, context));
+                }
+                const uint64_t jgrid = (js.kind == JitKernelKind::F32V4)
+                    ? groups((rows + 3u) / 4u, MA_GPU_THREADS)
+                    : grid;
+                batch.dispatch(js.pso.get(), js.params, jbinds, jgrid);
                 continue;
             }
             if (stage_f32_v4[s]) {
@@ -1240,6 +1558,22 @@ bool project_has_fast_f32_path(ma_context* context, uint64_t rows, uint32_t over
             if (!stage_fast) {
                 FusedF32V4Stage f32s{};
                 if (match_fused_f32_v4_stage(context, rows, st, folded, empty_slots, f32s, /*probe_only=*/true)) {
+                    stage_fast = true;
+                }
+            }
+            if (!stage_fast && jit_eligible_threshold(rows, folded.size())) {
+                JitStageDesc jdesc{};
+                const bool assume_nn = (stages.size() == 1) &&
+                                       std::all_of(st.inputs.begin(), st.inputs.end(), [&](const ProjectInputSpec& inp) {
+                                           SingleChunkBuffers sc{};
+                                           return resolve_single_chunk_input(context, inp, empty_slots, rows, true, sc) &&
+                                                  sc.aligned16;
+                                       }) &&
+                                       !st.can_error;
+                if (prepare_jit_stage_desc(context, rows, overflow_mode, st, folded, empty_slots,
+                                           /*has_status_null_cnt=*/!assume_nn, assume_nn,
+                                           /*probe_only=*/true, jdesc, nullptr, nullptr) &&
+                    jit_is_ready(jdesc, /*enqueue_if_missing=*/true)) {
                     stage_fast = true;
                 }
             }

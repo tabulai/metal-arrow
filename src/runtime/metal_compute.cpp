@@ -258,6 +258,9 @@ Batch::~Batch() {
     if (::getpid() != metal_process) return;
     if (!committed_ && encoder_) encoder_->endEncoding();
     if (command_) command_->release();
+    for (MTL::ComputePipelineState* pso : retained_pipelines_) {
+        if (pso) pso->release();
+    }
 }
 void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,
                      uint64_t threadgroups) {
@@ -268,6 +271,25 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
     if (!threadgroups) return;
     if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
     MTL::ComputePipelineState* state = pipeline(kernel);
+    const size_t param_offset = param_storage_.size();
+    param_storage_.resize(param_offset + bytes);
+    if (bytes) std::memcpy(param_storage_.data() + param_offset, params, bytes);
+    const size_t binding_offset = binding_storage_.size();
+    binding_storage_.insert(binding_storage_.end(), buffers, buffers + count);
+    commands_.push_back({state, param_offset, bytes, binding_offset, count, threadgroups, {}});
+    ++dispatches_;
+}
+void Batch::dispatch(MTL::ComputePipelineState* state, const void* params, size_t bytes,
+                     const Binding* buffers, size_t count, uint64_t threadgroups) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (!state) throw Error(MA_EBACKEND, "GPU dispatch pipeline state is null");
+    if (count > max_bound_buffers) throw Error(MA_EBACKEND, "GPU dispatch binds more than 30 buffers");
+    if (bytes % 8 || bytes > max_params_bytes)
+        throw Error(MA_EBACKEND, "GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB");
+    if (!threadgroups) return;
+    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
+    state->retain();
+    retained_pipelines_.push_back(state);
     const size_t param_offset = param_storage_.size();
     param_storage_.resize(param_offset + bytes);
     if (bytes) std::memcpy(param_storage_.data() + param_offset, params, bytes);

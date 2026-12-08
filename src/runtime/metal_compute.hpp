@@ -63,6 +63,16 @@ public:
         check_params<Params>();
         dispatch(kernel, &params, sizeof(Params), buffers.data(), buffers.size(), threadgroups);
     }
+    // Dispatches a caller-owned validated pipeline state (e.g. X1 runtime JIT PSO),
+    // retaining it for the lifetime of this Batch so concurrent LRU eviction is safe.
+    void dispatch(MTL::ComputePipelineState* state, const void* params, size_t bytes,
+                  const Binding* buffers, size_t count, uint64_t threadgroups);
+    template<class Params>
+    void dispatch(MTL::ComputePipelineState* state, const Params& params, const std::vector<Binding>& buffers,
+                  uint64_t threadgroups) {
+        check_params<Params>();
+        dispatch(state, &params, sizeof(Params), buffers.data(), buffers.size(), threadgroups);
+    }
     // Dispatches threadgroups whose (x, y, z) dimensions are read on the GPU from
     // `indirect` at `indirect_offset` bytes (4-byte aligned, 12-byte
     // MTLDispatchThreadgroupsIndirectArguments; {0, 1, 1} is a valid Metal no-op).
@@ -137,6 +147,7 @@ private:
     std::vector<RecordedUse> uses_;
     std::vector<BlitFill> explicit_fills_;
     std::vector<const ma_buffer*> explicit_buffers_;
+    std::vector<MTL::ComputePipelineState*> retained_pipelines_;
 #ifdef MA_BENCH_COMMAND_TIMELINE
     uint64_t end_encoding_ns_ = 0;
 #endif

@@ -176,9 +176,21 @@ if(MA_ENABLE_METAL)
       message(STATUS "metal-tt unavailable; retaining runtime Metal pipeline compilation")
     endif()
   endif()
+  # Wave 3D X1: generate verbatim helper slices of src/kernels/ma_msl.h at build time (zero drift).
+  set(MA_MSL_SLICES_H ${CMAKE_CURRENT_BINARY_DIR}/generated/ma_msl_slices.hpp)
+  add_custom_command(OUTPUT ${MA_MSL_SLICES_H}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/ma_msl.h
+            -DOUT=${MA_MSL_SLICES_H} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ExtractMslSlices.cmake
+    DEPENDS src/kernels/ma_msl.h cmake/ExtractMslSlices.cmake
+    COMMENT "Generating ma_msl_slices.hpp for X1 runtime MSL JIT"
+    VERBATIM)
+  add_custom_target(ma_msl_slices DEPENDS ${MA_MSL_SLICES_H})
+  add_dependencies(macore ma_msl_slices)
+  target_include_directories(macore PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
-    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp src/runtime/gpu_expr_sinks.cpp
+    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp src/runtime/gpu_jit.cpp
+    src/runtime/gpu_expr_sinks.cpp
     src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
     src/runtime/gpu_group_top2.cpp src/runtime/gpu_group_range.cpp
     src/runtime/dense_group_reduce.cpp src/runtime/group_layout.cpp src/runtime/group_correlation.cpp
@@ -310,6 +322,11 @@ if(MA_ENABLE_METAL)
   target_include_directories(ma_batch_guard_test SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
   target_link_libraries(ma_batch_guard_test PRIVATE macore "-framework Metal" "-framework Foundation")
   ma_add_gpu_test(batch_guards ma_batch_guard_test PLAIN VALIDATED)
+  add_executable(ma_jit_test tests/native/jit_test.cpp)
+  target_include_directories(ma_jit_test PRIVATE src/runtime)
+  target_include_directories(ma_jit_test SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
+  target_link_libraries(ma_jit_test PRIVATE macore Threads::Threads "-framework Metal" "-framework Foundation")
+  ma_add_gpu_test(jit ma_jit_test PLAIN POISONED VALIDATED)
 endif()
 # ABI layout and conformance tests, and the kernel inventory (Metal builds).
 include(tests/native/x0_tests.cmake)
