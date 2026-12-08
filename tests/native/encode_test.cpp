@@ -445,7 +445,9 @@ static void validation_and_accounting() {
     auto sentinel_codes = options(0, MA_FACTORIZE_NULLS_SENTINEL, false);
     CHECK(ma_column_dictionary_encode(ctx, columns[0], &sentinel_codes, MA_EXECUTION_CPU, &sentinel) == MA_EINVAL);
     CHECK(ma_column_dictionary_encode(ctx, columns[3], &sorted, MA_EXECUTION_CPU, &sentinel) == MA_ENOTSUP);
-    CHECK(ma_column_dictionary_encode(ctx, columns[0], &settings, MA_EXECUTION_GPU, &sentinel) == MA_ENOTSUP);
+    if (storage_kind != MA_BUFFER_METAL)
+        CHECK(ma_column_dictionary_encode(ctx, columns[0], &settings, MA_EXECUTION_GPU, &sentinel) == MA_ENOTSUP);
+    CHECK(ma_column_dictionary_encode(ctx, columns[2], &settings, MA_EXECUTION_GPU, &sentinel) == MA_ENOTSUP); // interval GPU
     CHECK(ma_column_dictionary_decode(ctx, columns[0], MA_EXECUTION_CPU, &sentinel) == MA_EINVAL);
     CHECK(ma_column_dictionary_decode(ctx, columns[3], MA_EXECUTION_GPU, &sentinel) == MA_ENOTSUP);
     CHECK(sentinel == reinterpret_cast<ma_column*>(uintptr_t{17}) && same_accounting(before, memory(ctx)));

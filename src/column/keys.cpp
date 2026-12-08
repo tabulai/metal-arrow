@@ -77,16 +77,6 @@ KeySpec identity_spec_of(const Schema& schema) {
     return spec_of(schema);
 }
 
-uint64_t unsigned_value(const uint8_t* bytes, uint64_t width) {
-    uint64_t value = 0;
-    std::memcpy(&value, bytes, static_cast<size_t>(width));
-    return value;
-}
-int64_t signed_value(const uint8_t* bytes, uint64_t width) {
-    const uint64_t shift = 64 - width * 8;
-    return static_cast<int64_t>(unsigned_value(bytes, width) << shift) >> shift;
-}
-
 uint64_t record_width(const Key& key) {
     return (key.spec.kind == Kind::Dictionary ? 8 : key.spec.width) + 1;
 }
@@ -101,7 +91,10 @@ void write_record(uint8_t* record, const Key& key, const Located& at, const Clas
         const uint8_t* bytes = at.values + at.row * index.byte_width;
         const int64_t code = is_signed ? signed_value(bytes, index.byte_width)
                                        : static_cast<int64_t>(unsigned_value(bytes, index.byte_width));
-        const uint64_t rank = (*key.ranks->ranks)[key.ranks->base.at(at.array->dictionary.get()) + static_cast<uint64_t>(code)];
+        const uint64_t base = at.dict_base != std::numeric_limits<uint64_t>::max()
+                                  ? at.dict_base
+                                  : key.ranks->base.at(at.array->dictionary.get());
+        const uint64_t rank = (*key.ranks->ranks)[base + static_cast<uint64_t>(code)];
         if (rank == null_rank) return;
         std::memcpy(record, &rank, sizeof(rank));
     } else if (key.spec.transform == Transform::Boolean) {
@@ -163,14 +156,16 @@ struct EncodedKey64 {
         const uint8_t* bytes = at.values + at.row * index.byte_width;
         const int64_t code = is_signed ? signed_value(bytes, index.byte_width)
                                        : static_cast<int64_t>(unsigned_value(bytes, index.byte_width));
-        const uint64_t rank =
-            (*key.ranks->ranks)[key.ranks->base.at(at.array->dictionary.get()) + static_cast<uint64_t>(code)];
+        const uint64_t base = at.dict_base != std::numeric_limits<uint64_t>::max()
+                                  ? at.dict_base
+                                  : key.ranks->base.at(at.array->dictionary.get());
+        const uint64_t rank = (*key.ranks->ranks)[base + static_cast<uint64_t>(code)];
         if (rank == null_rank) return {0, classes.null};
         v = rank;
     } else if (key.spec.transform == Transform::Boolean) {
         v = cpu::bit(at.values, at.row) ? 1u : 0u;
     } else {
-        std::memcpy(&v, at.values + at.row * w, static_cast<size_t>(w));
+        v = unsigned_value(at.values + at.row * w, w);
         if (key.spec.transform == Transform::Signed) {
             v ^= uint64_t{1} << (w * 8 - 1);
         } else if (key.spec.transform == Transform::Float) {
@@ -217,7 +212,8 @@ void sort_by(ma_context* context, const Key& key, const Classes& classes, uint64
         return;
     }
     if (!count) return;
-    const ResolvedRows resolved(context, key.rows);
+    ResolvedRows resolved(context, key.rows);
+    if (key.spec.kind == Kind::Dictionary) resolved.resolve_dictionary_bases(*key.ranks);
     if (key.spec.kind == Kind::Bytes) {
         const uint64_t total_rows = resolved.length();
         if (count < total_rows / 4) {
@@ -317,13 +313,35 @@ void sort_by(ma_context* context, const Key& key, const Classes& classes, uint64
             return;
         }
         UninitializedScratch<uint8_t> klasses(context, count);
-        parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
-            for (uint64_t index = begin; index < end; ++index)
-                klasses[index] = encode_key64(key, resolved.at(permutation[index]), classes).klass;
+        uint8_t* kl_ptr = klasses.data();
+        const unsigned lanes = parallel::choose_lanes(count, 16384);
+        std::array<uint64_t, parallel::max_lanes + 1> bounds{};
+        const uint64_t base_chunk = count / lanes;
+        const uint64_t remainder = count % lanes;
+        for (unsigned l = 0; l <= lanes; ++l)
+            bounds[l] = base_chunk * l + std::min<uint64_t>(l, remainder);
+        alignas(64) uint64_t lane_hist[parallel::max_lanes][4]{};
+        parallel::run_lanes(lanes, [&](unsigned l) {
+            const uint64_t begin = bounds[l], end = bounds[l + 1];
+            uint64_t h0 = 0, h1 = 0, h2 = 0;
+            for (uint64_t index = begin; index < end; ++index) {
+                const uint8_t kl = encode_key64(key, resolved.at(permutation[index]), classes).klass;
+                kl_ptr[index] = kl;
+                h0 += (kl == 0);
+                h1 += (kl == 1);
+                h2 += (kl == 2);
+            }
+            lane_hist[l][0] = h0;
+            lane_hist[l][1] = h1;
+            lane_hist[l][2] = h2;
         });
         uint64_t hist[3] = {0, 0, 0};
-        for (uint64_t index = 0; index < count; ++index) ++hist[klasses[index]];
-        if (hist[klasses[0]] == count) {
+        for (unsigned l = 0; l < lanes; ++l) {
+            hist[0] += lane_hist[l][0];
+            hist[1] += lane_hist[l][1];
+            hist[2] += lane_hist[l][2];
+        }
+        if (hist[kl_ptr[0]] == count) {
             if (starts) {
                 parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
                     for (uint64_t index = begin; index < end; ++index)
@@ -332,27 +350,52 @@ void sort_by(ma_context* context, const Key& key, const Classes& classes, uint64
             }
             return;
         }
-        uint64_t offs[3] = {0, hist[0], hist[0] + hist[1]};
-        if (starts) {
-            UninitializedScratch<uint8_t> klasses_sorted(context, count);
-            uint64_t* ksorted = keys64_scratch.data();
-            for (uint64_t index = 0; index < count; ++index) {
-                const uint8_t kl = klasses[index];
-                const uint64_t pos = offs[kl]++;
-                scratch[pos] = permutation[index];
-                ksorted[pos] = kdata[index];
-                klasses_sorted[pos] = kl;
+        alignas(64) uint64_t lane_offs[parallel::max_lanes][4]{};
+        uint64_t running = 0;
+        for (unsigned c = 0; c < 3; ++c) {
+            for (unsigned l = 0; l < lanes; ++l) {
+                lane_offs[l][c] = running;
+                running += lane_hist[l][c];
             }
-            std::memcpy(permutation, scratch, static_cast<size_t>(count * sizeof(uint64_t)));
-            parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
+        }
+        if (starts) {
+            uint64_t* ksorted = keys64_scratch.data();
+            parallel::run_lanes(lanes, [&](unsigned l) {
+                const uint64_t begin = bounds[l], end = bounds[l + 1];
+                uint64_t o[3] = {lane_offs[l][0], lane_offs[l][1], lane_offs[l][2]};
                 for (uint64_t index = begin; index < end; ++index) {
-                    starts[index] = index == 0 || klasses_sorted[index - 1] != klasses_sorted[index] ||
-                                    ksorted[index - 1] != ksorted[index];
+                    const uint8_t kl = kl_ptr[index];
+                    const uint64_t pos = o[kl]++;
+                    scratch[pos] = permutation[index];
+                    ksorted[pos] = kdata[index];
+                }
+            });
+            const uint64_t b1 = hist[0];
+            const uint64_t b2 = hist[0] + hist[1];
+            parallel::run_lanes(lanes, [&](unsigned l) {
+                const uint64_t begin = bounds[l], end = bounds[l + 1];
+                if (begin < end) {
+                    std::memcpy(permutation + begin, scratch + begin,
+                                static_cast<size_t>((end - begin) * sizeof(uint64_t)));
+                    for (uint64_t index = begin; index < end; ++index) {
+                        starts[index] = index == 0 || index == b1 || index == b2 ||
+                                        ksorted[index - 1] != ksorted[index];
+                    }
                 }
             });
         } else {
-            for (uint64_t index = 0; index < count; ++index) scratch[offs[klasses[index]]++] = permutation[index];
-            std::memcpy(permutation, scratch, static_cast<size_t>(count * sizeof(uint64_t)));
+            parallel::run_lanes(lanes, [&](unsigned l) {
+                const uint64_t begin = bounds[l], end = bounds[l + 1];
+                uint64_t o[3] = {lane_offs[l][0], lane_offs[l][1], lane_offs[l][2]};
+                for (uint64_t index = begin; index < end; ++index)
+                    scratch[o[kl_ptr[index]]++] = permutation[index];
+            });
+            parallel::run_lanes(lanes, [&](unsigned l) {
+                const uint64_t begin = bounds[l], end = bounds[l + 1];
+                if (begin < end)
+                    std::memcpy(permutation + begin, scratch + begin,
+                                static_cast<size_t>((end - begin) * sizeof(uint64_t)));
+            });
         }
         return;
     }
@@ -381,7 +424,8 @@ void mark_changes(ma_context* context, const Key& key, const Classes& classes, c
         if (missing) std::fill(missing, missing + count, uint8_t{1});
         return;
     }
-    const ResolvedRows resolved(context, key.rows);
+    ResolvedRows resolved(context, key.rows);
+    if (key.spec.kind == Kind::Dictionary) resolved.resolve_dictionary_bases(*key.ranks);
     if (key.spec.kind == Kind::Bytes) {
         parallel::parallel_for(count, 16384, [&](unsigned, uint64_t begin, uint64_t end) {
             View previous = begin ? view_of(resolved.at(permutation[begin - 1]), classes) : View{};

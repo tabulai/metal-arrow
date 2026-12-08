@@ -134,10 +134,10 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
     // The extent was read in an earlier pass. A caller that broke the contract by
     // writing to the keys meanwhile must get an error, not a write outside a table.
     std::atomic<bool> moved{false};
-    auto bin_of = [&](uint64_t row) noexcept {
+    auto bin_of = [&](uint64_t row, bool& local_moved) __attribute__((always_inline)) noexcept {
         const uint64_t bin = offset_of(load<T>(keys.values, row), low);
         if (bin < bins) return bin;
-        moved.store(true, std::memory_order_relaxed);
+        local_moved = true;
         return uint64_t{0};
     };
     auto check_unmoved = [&] {
@@ -145,13 +145,26 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
     };
     parallel::run_lanes(pieces, [&](unsigned piece) {
         uint32_t* table = counts.data() + piece * bins;
-        for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; ++row) ++table[bin_of(row)];
+        bool local_moved = false;
+        for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; ++row) ++table[bin_of(row, local_moved)];
+        if (local_moved) moved.store(true, std::memory_order_relaxed);
     });
     check_unmoved();
     // before[v]: how many keys are smaller than value v.
     Scratch<uint32_t> before(context, bins), total(context, bins);
-    for (unsigned piece = 0; piece < pieces; ++piece)
-        for (uint64_t bin = 0; bin < bins; ++bin) total[bin] += counts[piece * bins + bin];
+    if (pieces > 1 && bins >= 4096) {
+        uint32_t* total_ptr = total.data();
+        const uint32_t* counts_ptr = counts.data();
+        parallel::parallel_for(bins, 4096, [&](unsigned, uint64_t b_begin, uint64_t b_end) {
+            for (unsigned piece = 0; piece < pieces; ++piece) {
+                const uint32_t* src = counts_ptr + piece * bins;
+                for (uint64_t bin = b_begin; bin < b_end; ++bin) total_ptr[bin] += src[bin];
+            }
+        });
+    } else {
+        for (unsigned piece = 0; piece < pieces; ++piece)
+            for (uint64_t bin = 0; bin < bins; ++bin) total[bin] += counts[piece * bins + bin];
+    }
     uint32_t running = 0;
     for (uint64_t bin = 0; bin < bins; ++bin) {
         before[bin] = running;
@@ -162,27 +175,56 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
     uint8_t* out = mutable_data(result.get());
     if (method == MA_RANK_ORDINAL) {
         // Each piece's table becomes the rank of its next row with that value.
-        for (unsigned piece = 0; piece < pieces; ++piece)
-            for (uint64_t bin = 0; bin < bins; ++bin) {
-                const uint32_t here = counts[piece * bins + bin];
-                counts[piece * bins + bin] = before[bin];
-                before[bin] += here;
-            }
+        if (pieces > 1 && bins >= 4096) {
+            uint32_t* before_ptr = before.data();
+            uint32_t* counts_ptr = counts.data();
+            parallel::parallel_for(bins, 4096, [&](unsigned, uint64_t b_begin, uint64_t b_end) {
+                for (unsigned piece = 0; piece < pieces; ++piece) {
+                    uint32_t* dst = counts_ptr + piece * bins;
+                    for (uint64_t bin = b_begin; bin < b_end; ++bin) {
+                        const uint32_t here = dst[bin];
+                        dst[bin] = before_ptr[bin];
+                        before_ptr[bin] += here;
+                    }
+                }
+            });
+        } else {
+            for (unsigned piece = 0; piece < pieces; ++piece)
+                for (uint64_t bin = 0; bin < bins; ++bin) {
+                    const uint32_t here = counts[piece * bins + bin];
+                    counts[piece * bins + bin] = before[bin];
+                    before[bin] += here;
+                }
+        }
         parallel::run_lanes(pieces, [&](unsigned piece) {
             uint32_t* table = counts.data() + piece * bins;
+            bool local_moved = false;
             for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; ++row)
-                store<uint32_t>(out, row, ++table[bin_of(row)]);
+                store<uint32_t>(out, row, ++table[bin_of(row, local_moved)]);
+            if (local_moved) moved.store(true, std::memory_order_relaxed);
         });
         check_unmoved();
         return result;
     }
     if (floating) {
         Scratch<double> rank(context, bins);
-        for (uint64_t bin = 0; bin < bins; ++bin)
-            rank[bin] = static_cast<double>(before[bin]) + (static_cast<double>(total[bin]) + 1.0) / 2.0;
+        if (bins >= 8192) {
+            double* rank_ptr = rank.data();
+            const uint32_t* before_ptr = before.data();
+            const uint32_t* total_ptr = total.data();
+            parallel::parallel_for(bins, 4096, [&](unsigned, uint64_t b_begin, uint64_t b_end) {
+                for (uint64_t bin = b_begin; bin < b_end; ++bin)
+                    rank_ptr[bin] = static_cast<double>(before_ptr[bin]) + (static_cast<double>(total_ptr[bin]) + 1.0) / 2.0;
+            });
+        } else {
+            for (uint64_t bin = 0; bin < bins; ++bin)
+                rank[bin] = static_cast<double>(before[bin]) + (static_cast<double>(total[bin]) + 1.0) / 2.0;
+        }
         parallel::run_lanes(pieces, [&](unsigned piece) {
+            bool local_moved = false;
             for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; ++row)
-                store<double>(out, row, rank[bin_of(row)]);
+                store<double>(out, row, rank[bin_of(row, local_moved)]);
+            if (local_moved) moved.store(true, std::memory_order_relaxed);
         });
         check_unmoved();
         return result;
@@ -193,8 +235,10 @@ BufferPtr rank_counted(ma_context* context, const host::View& keys, T low, uint6
         before[bin] = method == MA_RANK_MIN ? before[bin] + 1 : method == MA_RANK_MAX ? before[bin] + total[bin] : dense;
     }
     parallel::run_lanes(pieces, [&](unsigned piece) {
+        bool local_moved = false;
         for (uint64_t row = bounds[piece]; row < bounds[piece + 1]; ++row)
-            store<uint32_t>(out, row, before[bin_of(row)]);
+            store<uint32_t>(out, row, before[bin_of(row, local_moved)]);
+        if (local_moved) moved.store(true, std::memory_order_relaxed);
     });
     check_unmoved();
     return result;
@@ -223,37 +267,53 @@ enum class Bucketed { done, skewed, tied };
 // Shares of equal size, as dense keys give, start whole fractions of a page apart, and
 // then more of the 256 lines being written fall into one set of the cache than it has
 // room for. Whether the shares starting at these indices are placed like that.
+#if defined(__APPLE__) && defined(__aarch64__)
+constexpr size_t kCacheLineBytes = 128;
+constexpr uint32_t kLineEntries = 16;
+constexpr unsigned kLineShift = 7;
+constexpr uintptr_t kSetMask = 0x7F;
+constexpr size_t kSetCount = 128;
+#else
+constexpr size_t kCacheLineBytes = 64;
+constexpr uint32_t kLineEntries = 8;
+constexpr unsigned kLineShift = 6;
+constexpr uintptr_t kSetMask = 0xFF;
+constexpr size_t kSetCount = 256;
+#endif
+
 inline bool crowded(const uint8_t* array, const uint32_t* starts, const uint32_t* sizes) noexcept {
-    uint8_t sets[256] = {};
+    uint8_t sets[kSetCount] = {};
     bool found = false;
     for (unsigned share = 0; share < 256; ++share)
         if (sizes[share])
-            found |= ++sets[(reinterpret_cast<uintptr_t>(array + starts[share] * sizeof(uint64_t)) >> 6) & 0xFF] > 8;
+            found |= ++sets[(reinterpret_cast<uintptr_t>(array + starts[share] * sizeof(uint64_t)) >> kLineShift) & kSetMask] > 8;
     return found;
 }
 
 // The remedy: each share's entries are collected in a line of its own, side by side with
-// the other shares' lines, and written out eight at a time.
+// the other shares' lines, and written out one cache line at a time (16 entries = 128 B
+// on Apple Silicon, 32 KiB total fitting both P- and E-core L1D).
 struct Lines {
-    alignas(64) uint64_t line[256][8];
+    static constexpr uint32_t kMask = kLineEntries - 1;
+    alignas(kCacheLineBytes) uint64_t line[256][kLineEntries];
     uint32_t origin[256]; // the first index of each share
     uint8_t* array;
 
     Lines(uint8_t* target, const uint32_t* starts) noexcept : array(target) { std::memcpy(origin, starts, sizeof(origin)); }
     // Entry `place` of `share`; places of a share ascend.
     [[gnu::always_inline]] void put(unsigned share, uint32_t place, uint64_t entry) noexcept {
-        line[share][place & 7] = entry;
-        if ((place & 7) == 7) flush(share, place + 1);
+        line[share][place & kMask] = entry;
+        if ((place & kMask) == kMask) flush(share, place + 1);
     }
     // Writes out the entries of the line that ends before `stop`, or at it.
     [[gnu::always_inline]] void flush(unsigned share, uint32_t stop) noexcept {
-        const uint32_t first = (stop - 1) & ~uint32_t{7}, start = std::max(first, origin[share]);
-        std::memcpy(array + start * sizeof(uint64_t), &line[share][start & 7], (stop - start) * sizeof(uint64_t));
+        const uint32_t first = (stop - 1) & ~kMask, start = std::max(first, origin[share]);
+        std::memcpy(array + start * sizeof(uint64_t), &line[share][start & kMask], (stop - start) * sizeof(uint64_t));
     }
     // After the last put: `next` holds one past each share's last place.
     void finish(const uint32_t* next) noexcept {
         for (unsigned share = 0; share < 256; ++share)
-            if ((next[share] & 7) && next[share] != origin[share]) flush(share, next[share]);
+            if ((next[share] & kMask) && next[share] != origin[share]) flush(share, next[share]);
     }
 };
 constexpr uint64_t bucketed_rows = uint64_t{1} << 31; // a staged rank keeps its row in 31 bits
@@ -278,10 +338,10 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
     // caller that broke the contract by writing to them meanwhile must get an error,
     // not a write outside a bucket.
     std::atomic<bool> moved{false};
-    auto prefix_of = [&](uint64_t row) __attribute__((always_inline)) noexcept {
+    auto prefix_of = [&](uint64_t row, bool& local_moved) __attribute__((always_inline)) noexcept {
         const uint64_t offset = offset_of(load<T>(keys.values, row), low);
         if (offset <= range) return offset >> shift;
-        moved.store(true, std::memory_order_relaxed);
+        local_moved = true;
         return uint64_t{0};
     };
     auto check_unmoved = [&] {
@@ -300,17 +360,19 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
     each_piece([&](uint64_t piece, uint64_t begin, uint64_t end) {
         // Four tables in turn: a count then seldom has to wait for the one before it.
         uint32_t part[4][buckets] = {};
+        bool local_moved = false;
         uint64_t row = begin;
         for (; row + 4 <= end; row += 4) {
-            ++part[0][prefix_of(row) >> bucket_shift];
-            ++part[1][prefix_of(row + 1) >> bucket_shift];
-            ++part[2][prefix_of(row + 2) >> bucket_shift];
-            ++part[3][prefix_of(row + 3) >> bucket_shift];
+            ++part[0][prefix_of(row, local_moved) >> bucket_shift];
+            ++part[1][prefix_of(row + 1, local_moved) >> bucket_shift];
+            ++part[2][prefix_of(row + 2, local_moved) >> bucket_shift];
+            ++part[3][prefix_of(row + 3, local_moved) >> bucket_shift];
         }
-        for (; row < end; ++row) ++part[0][prefix_of(row) >> bucket_shift];
+        for (; row < end; ++row) ++part[0][prefix_of(row, local_moved) >> bucket_shift];
         uint32_t* table = counts.data() + piece * buckets;
         for (uint64_t bucket = 0; bucket < buckets; ++bucket)
             table[bucket] = part[0][bucket] + part[1][bucket] + part[2][bucket] + part[3][bucket];
+        if (local_moved) moved.store(true, std::memory_order_relaxed);
     });
     check_unmoved();
     std::array<uint64_t, buckets + 1> first{}; // first[bucket]: the place before its first row
@@ -343,7 +405,7 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
         bool changed = false;
         if (!crowded(packed_data, next.data(), counts.data() + piece * buckets)) {
             for (uint64_t row = begin; row < end; ++row) {
-                const uint64_t prefix = prefix_of(row);
+                const uint64_t prefix = prefix_of(row, changed);
                 const uint64_t bucket = prefix >> bucket_shift;
                 const uint32_t at = next[bucket];
                 if (at == stop[bucket]) {
@@ -356,7 +418,7 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
         } else {
             Lines lines(packed_data, next.data());
             for (uint64_t row = begin; row < end; ++row) {
-                const uint64_t prefix = prefix_of(row);
+                const uint64_t prefix = prefix_of(row, changed);
                 const uint64_t bucket = prefix >> bucket_shift;
                 const uint32_t at = next[bucket];
                 if (at == stop[bucket]) {
@@ -381,47 +443,202 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
     auto sort_bucket = [&](uint64_t bucket) {
         const uint64_t begin = first[bucket], count = first[bucket + 1] - begin;
         if (!count || abandoned.load(std::memory_order_relaxed)) return;
-        // Three stable passes over the 24 prefix bits below the bucket's own, least
-        // significant first, between the bucket's shares of the two arrays.
+        // 1x 8-bit MSD scatter into 256 L1D-hot sub-buckets (~2 KiB each at 16M rows),
+        // followed by in-L1D sort on the remaining <= 16 prefix bits. Since the low 32
+        // bits hold the distinct ascending source row index, uint64 order is stable.
         uint8_t* from = packed_data + begin * sizeof(uint64_t);
         uint8_t* to = spare_data + begin * sizeof(uint64_t);
         if (count > 1) {
-            uint32_t digits[3][256] = {};
-            for (uint64_t index = 0; index < count; ++index) {
-                const uint64_t prefix = load<uint64_t>(from, index) >> 32;
-                ++digits[0][prefix & 0xFF];
-                ++digits[1][(prefix >> 8) & 0xFF];
-                ++digits[2][(prefix >> 16) & 0xFF];
-            }
-            bool ordered = false; // a pass has run, so equal digits now arrive in turn
-            for (unsigned pass = 0; pass < 3; ++pass) {
-                const unsigned at = 32 + 8 * pass;
-                uint32_t* next = digits[pass];
-                if (next[(load<uint64_t>(from, 0) >> at) & 0xFF] == count) continue; // a digit all rows share
-                uint32_t sizes[256];
-                uint32_t running = 0;
-                for (unsigned digit = 0; digit < 256; ++digit) {
-                    sizes[digit] = next[digit];
-                    next[digit] = running;
-                    running += sizes[digit];
-                }
-                // Collecting lines costs more than it saves while the digits arrive in no order.
-                if (!ordered || !crowded(to, next, sizes)) {
-                    for (uint64_t index = 0; index < count; ++index) {
-                        const uint64_t entry = load<uint64_t>(from, index);
-                        store<uint64_t>(to, next[(entry >> at) & 0xFF]++, entry);
+            auto scatter_byte = [](uint8_t* dst, const uint8_t* src, uint64_t n, unsigned bit_shift,
+                                   uint32_t* next, const uint32_t* sizes, bool check_crowd) noexcept {
+                if (!check_crowd || !crowded(dst, next, sizes)) {
+                    for (uint64_t index = 0; index < n; ++index) {
+                        const uint64_t entry = load<uint64_t>(src, index);
+                        store<uint64_t>(dst, next[(entry >> bit_shift) & 0xFFu]++, entry);
                     }
                 } else {
-                    Lines lines(to, next);
-                    for (uint64_t index = 0; index < count; ++index) {
-                        const uint64_t entry = load<uint64_t>(from, index);
-                        const unsigned digit = (entry >> at) & 0xFF;
+                    Lines lines(dst, next);
+                    for (uint64_t index = 0; index < n; ++index) {
+                        const uint64_t entry = load<uint64_t>(src, index);
+                        const unsigned digit = static_cast<unsigned>((entry >> bit_shift) & 0xFFu);
                         lines.put(digit, next[digit]++, entry);
                     }
                     lines.finish(next);
                 }
-                ordered = true;
+            };
+            auto hist_byte = [](const uint8_t* src, uint64_t n, unsigned bit_shift, uint32_t* out_counts) noexcept {
+                uint32_t p[4][256] = {};
+                uint64_t index = 0;
+                for (; index + 4 <= n; index += 4) {
+                    ++p[0][(load<uint64_t>(src, index) >> bit_shift) & 0xFFu];
+                    ++p[1][(load<uint64_t>(src, index + 1) >> bit_shift) & 0xFFu];
+                    ++p[2][(load<uint64_t>(src, index + 2) >> bit_shift) & 0xFFu];
+                    ++p[3][(load<uint64_t>(src, index + 3) >> bit_shift) & 0xFFu];
+                }
+                for (; index < n; ++index) ++p[0][(load<uint64_t>(src, index) >> bit_shift) & 0xFFu];
+                for (unsigned d = 0; d < 256; ++d) out_counts[d] = p[0][d] + p[1][d] + p[2][d] + p[3][d];
+            };
+
+            uint32_t rem_bits = bucket_shift;
+            while (rem_bits > 0) {
+                if (count <= 64) {
+                    uint64_t local[64];
+                    std::memcpy(local, from, static_cast<size_t>(count * sizeof(uint64_t)));
+                    std::sort(local, local + count);
+                    std::memcpy(from, local, static_cast<size_t>(count * sizeof(uint64_t)));
+                    break;
+                }
+                if (rem_bits <= 8) {
+                    uint32_t sizes[256], next[256];
+                    hist_byte(from, count, 32, sizes);
+                    if (sizes[(load<uint64_t>(from, 0) >> 32) & 0xFFu] == count) break;
+                    uint32_t running = 0;
+                    for (unsigned d = 0; d < 256; ++d) {
+                        next[d] = running;
+                        running += sizes[d];
+                    }
+                    scatter_byte(to, from, count, 32, next, sizes, count >= 4096);
+                    std::swap(from, to);
+                    break;
+                }
+                if (count < 131072) {
+                    // Bucket fits inside M4 Max shared L2 (<= 1 MiB): 1-pass histogram + up to 3x 8b LSD
+                    // avoids 256 per-sub-bucket histogram resets when sub-buckets are ~256 entries.
+                    const unsigned npasses = (rem_bits + 7) / 8; // 2 or 3
+                    uint32_t digits[3][256] = {};
+                    if (npasses == 2) {
+                        for (uint64_t index = 0; index < count; ++index) {
+                            const uint64_t prefix = load<uint64_t>(from, index) >> 32;
+                            ++digits[0][prefix & 0xFFu];
+                            ++digits[1][(prefix >> 8) & 0xFFu];
+                        }
+                    } else {
+                        for (uint64_t index = 0; index < count; ++index) {
+                            const uint64_t prefix = load<uint64_t>(from, index) >> 32;
+                            ++digits[0][prefix & 0xFFu];
+                            ++digits[1][(prefix >> 8) & 0xFFu];
+                            ++digits[2][(prefix >> 16) & 0xFFu];
+                        }
+                    }
+                    bool ordered = false;
+                    for (unsigned pass = 0; pass < npasses; ++pass) {
+                        const unsigned at = 32 + 8 * pass;
+                        uint32_t* next = digits[pass];
+                        if (next[(load<uint64_t>(from, 0) >> at) & 0xFFu] == count) continue;
+                        uint32_t sizes[256];
+                        uint32_t running = 0;
+                        for (unsigned digit = 0; digit < 256; ++digit) {
+                            sizes[digit] = next[digit];
+                            next[digit] = running;
+                            running += sizes[digit];
+                        }
+                        scatter_byte(to, from, count, at, next, sizes, ordered);
+                        ordered = true;
+                        std::swap(from, to);
+                    }
+                    break;
+                }
+                const unsigned msd_shift = 32 + rem_bits - 8;
+                uint32_t sizes[256], next[256], sub_starts[256];
+                hist_byte(from, count, msd_shift, sizes);
+                if (sizes[(load<uint64_t>(from, 0) >> msd_shift) & 0xFFu] == count) {
+                    rem_bits -= 8;
+                    continue;
+                }
+                uint32_t running = 0;
+                for (unsigned d = 0; d < 256; ++d) {
+                    sub_starts[d] = running;
+                    next[d] = running;
+                    running += sizes[d];
+                }
+                scatter_byte(to, from, count, msd_shift, next, sizes, false);
+                const uint32_t low_bits = rem_bits - 8;
+                const unsigned npasses = (low_bits + 7) / 8; // 1 or 2
+                for (unsigned sb = 0; sb < 256; ++sb) {
+                    const uint32_t sc = sizes[sb];
+                    if (sc <= 1) continue;
+                    uint8_t* sf = to + static_cast<uint64_t>(sub_starts[sb]) * sizeof(uint64_t);
+                    uint8_t* st = from + static_cast<uint64_t>(sub_starts[sb]) * sizeof(uint64_t);
+                    if (sc <= 32) {
+                        uint64_t local[32];
+                        std::memcpy(local, sf, static_cast<size_t>(sc * sizeof(uint64_t)));
+                        for (uint32_t i = 1; i < sc; ++i) {
+                            const uint64_t v = local[i];
+                            uint32_t j = i;
+                            while (j > 0 && v < local[j - 1]) { local[j] = local[j - 1]; --j; }
+                            local[j] = v;
+                        }
+                        std::memcpy(sf, local, static_cast<size_t>(sc * sizeof(uint64_t)));
+                        continue;
+                    }
+                    if (sc < 65536) {
+                        uint16_t dhist[2][256] = {};
+                        if (npasses == 1) {
+                            for (uint32_t i = 0; i < sc; ++i)
+                                ++dhist[0][(load<uint64_t>(sf, i) >> 32) & 0xFFu];
+                        } else {
+                            for (uint32_t i = 0; i < sc; ++i) {
+                                const uint64_t p = load<uint64_t>(sf, i) >> 32;
+                                ++dhist[0][p & 0xFFu];
+                                ++dhist[1][(p >> 8) & 0xFFu];
+                            }
+                        }
+                        uint8_t* cur_from = sf;
+                        uint8_t* cur_to = st;
+                        for (unsigned pass = 0; pass < npasses; ++pass) {
+                            const unsigned bit_shift = 32 + 8 * pass;
+                            uint16_t* h = dhist[pass];
+                            if (h[(load<uint64_t>(cur_from, 0) >> bit_shift) & 0xFFu] == sc) continue;
+                            uint16_t r = 0;
+                            for (unsigned d = 0; d < 256; ++d) {
+                                const uint16_t c = h[d];
+                                h[d] = r;
+                                r = static_cast<uint16_t>(r + c);
+                            }
+                            for (uint32_t i = 0; i < sc; ++i) {
+                                const uint64_t e = load<uint64_t>(cur_from, i);
+                                store<uint64_t>(cur_to, h[(e >> bit_shift) & 0xFFu]++, e);
+                            }
+                            std::swap(cur_from, cur_to);
+                        }
+                        if (cur_from != sf)
+                            std::memcpy(sf, cur_from, static_cast<size_t>(sc * sizeof(uint64_t)));
+                        continue;
+                    }
+                    uint32_t dhist[2][256] = {};
+                    if (npasses == 1) {
+                        for (uint32_t i = 0; i < sc; ++i)
+                            ++dhist[0][(load<uint64_t>(sf, i) >> 32) & 0xFFu];
+                    } else {
+                        for (uint32_t i = 0; i < sc; ++i) {
+                            const uint64_t p = load<uint64_t>(sf, i) >> 32;
+                            ++dhist[0][p & 0xFFu];
+                            ++dhist[1][(p >> 8) & 0xFFu];
+                        }
+                    }
+                    uint8_t* cur_from = sf;
+                    uint8_t* cur_to = st;
+                    for (unsigned pass = 0; pass < npasses; ++pass) {
+                        const unsigned bit_shift = 32 + 8 * pass;
+                        uint32_t* h = dhist[pass];
+                        if (h[(load<uint64_t>(cur_from, 0) >> bit_shift) & 0xFFu] == sc) continue;
+                        uint32_t r = 0;
+                        for (unsigned d = 0; d < 256; ++d) {
+                            const uint32_t c = h[d];
+                            h[d] = r;
+                            r += c;
+                        }
+                        for (uint32_t i = 0; i < sc; ++i) {
+                            const uint64_t e = load<uint64_t>(cur_from, i);
+                            store<uint64_t>(cur_to, h[(e >> bit_shift) & 0xFFu]++, e);
+                        }
+                        std::swap(cur_from, cur_to);
+                    }
+                    if (cur_from != sf)
+                        std::memcpy(sf, cur_from, static_cast<size_t>(sc * sizeof(uint64_t)));
+                }
                 std::swap(from, to);
+                break;
             }
         }
         // The sorted rows are in `from`. Their ranks are staged in `to`, where the rows of
@@ -516,14 +733,23 @@ Bucketed rank_bucketed(ma_context* context, const host::View& keys, T low, uint6
         for (uint64_t bucket = 0; bucket < buckets; ++bucket) {
             const uint8_t* staged = in_spare[bucket] ? spare_data : packed_data;
             const uint64_t start = starts[piece * buckets + bucket], stop = start + counts[piece * buckets + bucket];
+            constexpr uint64_t kPrefetchDist = 16;
             if (floating) {
                 for (uint64_t index = start; index < stop; ++index) {
+                    if (index + kPrefetchDist < stop) {
+                        const uint64_t next_row = load<uint64_t>(staged, index + kPrefetchDist) & (bucketed_rows - 1);
+                        __builtin_prefetch(out + next_row * sizeof(double), 1, 0);
+                    }
                     const uint64_t entry = load<uint64_t>(staged, index);
                     store<double>(out, entry & (bucketed_rows - 1), static_cast<double>(entry >> 31) / 2.0);
                 }
             } else {
                 const uint64_t add = before[bucket];
                 for (uint64_t index = start; index < stop; ++index) {
+                    if (index + kPrefetchDist < stop) {
+                        const uint64_t next_row = load<uint64_t>(staged, index + kPrefetchDist) & (bucketed_rows - 1);
+                        __builtin_prefetch(out + next_row * sizeof(uint32_t), 1, 0);
+                    }
                     const uint64_t entry = load<uint64_t>(staged, index);
                     store<uint32_t>(out, entry & (bucketed_rows - 1), static_cast<uint32_t>((entry >> 31) + add));
                 }

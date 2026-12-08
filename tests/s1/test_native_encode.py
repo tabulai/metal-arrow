@@ -9,6 +9,7 @@ MA_S1_ARROW_STORAGE=metal runs every case with CPU-readable shared Metal storage
 import ctypes as c
 from decimal import Decimal
 import math
+import os
 import random
 import struct
 import unittest
@@ -384,7 +385,9 @@ class NativeEncodeTests(NativeTableCase):
         rejected_factorize(interval, options(SORTED), ENOTSUP)
         self.rejected(lambda out: self.lib.ma_column_dictionary_encode(self.context, values, c.byref(options(nulls=SENTINEL)),
                                                                        CPU, out), EINVAL)
-        self.rejected(lambda out: self.lib.ma_column_dictionary_encode(self.context, values, None, GPU, out), ENOTSUP)
+        if os.environ.get("MA_S1_ARROW_STORAGE", "cpu") != "metal":
+            self.rejected(lambda out: self.lib.ma_column_dictionary_encode(self.context, values, None, GPU, out), ENOTSUP)
+        self.rejected(lambda out: self.lib.ma_column_dictionary_encode(self.context, interval, None, GPU, out), ENOTSUP)
         self.rejected(lambda out: self.lib.ma_column_dictionary_decode(self.context, values, CPU, out), EINVAL)
         dictionary = self.import_value(pa.array(["a"]).dictionary_encode())
         self.rejected(lambda out: self.lib.ma_column_dictionary_encode(self.context, dictionary,

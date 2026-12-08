@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
+#include <limits>
 #include <unordered_map>
 
 // Keys over the logical rows of ordered chunks, shared by sorting and
@@ -45,6 +47,7 @@ struct Located {
     const uint8_t* values = nullptr;
     const uint8_t* data = nullptr;
     uint64_t row = 0;
+    uint64_t dict_base = std::numeric_limits<uint64_t>::max();
     bool null() const {
         return array->schema->layout.kind == LayoutKind::Null || (validity && !cpu::bit(validity, row));
     }
@@ -56,7 +59,9 @@ struct ResolvedChunk {
     const uint8_t* data = nullptr;
     uint64_t begin = 0;
     uint64_t end = 0;
+    uint64_t dict_base = std::numeric_limits<uint64_t>::max();
 };
+struct DictionaryRanks;
 // Pre-resolves all chunk host pointers on the calling thread and builds a flat
 // bucket directory so parallel workers locate any logical row without locking or
 // calling read().
@@ -95,10 +100,11 @@ public:
     }
     uint64_t length() const noexcept { return total_; }
     const std::vector<ResolvedChunk>& chunks() const noexcept { return chunks_; }
+    inline void resolve_dictionary_bases(const DictionaryRanks& ranks);
     [[gnu::always_inline]] Located at(uint64_t row) const noexcept {
         if (chunks_.size() == 1) {
             const auto& c = chunks_[0];
-            return {c.array, c.validity, c.values, c.data, row};
+            return {c.array, c.validity, c.values, c.data, row, c.dict_base};
         }
         size_t idx = directory_[static_cast<size_t>(row >> shift_)];
         for (int step = 0; chunks_[idx].end <= row; ++step) {
@@ -106,13 +112,13 @@ public:
             ++idx;
         }
         const auto& c = chunks_[idx];
-        return {c.array, c.validity, c.values, c.data, row - c.begin};
+        return {c.array, c.validity, c.values, c.data, row - c.begin, c.dict_base};
     }
 private:
     [[gnu::noinline]] Located search(uint64_t row) const noexcept {
         const auto it = std::upper_bound(chunks_.begin(), chunks_.end(), row,
                                          [](uint64_t r, const ResolvedChunk& c) { return r < c.end; });
-        return {it->array, it->validity, it->values, it->data, row - it->begin};
+        return {it->array, it->validity, it->values, it->data, row - it->begin, it->dict_base};
     }
     uint64_t total_ = 0;
     unsigned shift_ = 0;
@@ -157,8 +163,55 @@ inline Rows rows_of(const ChunkedView& view) {
     return {view.chunks->data(), view.offsets->data(), view.chunks->size()};
 }
 
-uint64_t unsigned_value(const uint8_t* bytes, uint64_t width);
-int64_t signed_value(const uint8_t* bytes, uint64_t width);
+[[gnu::always_inline]] inline uint64_t unsigned_value(const uint8_t* bytes, uint64_t width) noexcept {
+    switch (width) {
+    case 1: return bytes[0];
+    case 2: {
+        uint16_t value;
+        std::memcpy(&value, bytes, sizeof(value));
+        return value;
+    }
+    case 4: {
+        uint32_t value;
+        std::memcpy(&value, bytes, sizeof(value));
+        return value;
+    }
+    case 8: {
+        uint64_t value;
+        std::memcpy(&value, bytes, sizeof(value));
+        return value;
+    }
+    default: {
+        uint64_t value = 0;
+        std::memcpy(&value, bytes, static_cast<size_t>(width));
+        return value;
+    }
+    }
+}
+[[gnu::always_inline]] inline int64_t signed_value(const uint8_t* bytes, uint64_t width) noexcept {
+    switch (width) {
+    case 1: return static_cast<int8_t>(bytes[0]);
+    case 2: {
+        int16_t value;
+        std::memcpy(&value, bytes, sizeof(value));
+        return value;
+    }
+    case 4: {
+        int32_t value;
+        std::memcpy(&value, bytes, sizeof(value));
+        return value;
+    }
+    case 8: {
+        int64_t value;
+        std::memcpy(&value, bytes, sizeof(value));
+        return value;
+    }
+    default: {
+        const uint64_t shift = 64 - width * 8;
+        return static_cast<int64_t>(unsigned_value(bytes, width) << shift) >> shift;
+    }
+    }
+}
 
 // How float keys become records.
 enum class FloatMode {
@@ -171,6 +224,11 @@ struct DictionaryRanks {
     std::unordered_map<const ArrayData*, uint64_t> base; // dictionary -> first entry
     std::unique_ptr<Scratch<uint64_t>> ranks;          // per entry; UINT64_MAX for null
 };
+inline void ResolvedRows::resolve_dictionary_bases(const DictionaryRanks& ranks) {
+    for (auto& c : chunks_) {
+        c.dict_base = ranks.base.at(c.array->dictionary.get());
+    }
+}
 struct Key {
     Rows rows;
     KeySpec spec;

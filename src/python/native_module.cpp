@@ -111,6 +111,7 @@ struct BoundLib {
 
     // ma_arrow.h
     decltype(&::ma_column_import) ma_column_import = nullptr;
+    decltype(&::ma_column_import_for_execution) ma_column_import_for_execution = nullptr;
     decltype(&::ma_column_import_integer_nocopy) ma_column_import_integer_nocopy = nullptr;
     decltype(&::ma_column_retain) ma_column_retain = nullptr;
     decltype(&::ma_column_release) ma_column_release = nullptr;
@@ -219,6 +220,7 @@ struct BoundLib {
         MA_LOAD_SYM(ma_cpu_segment_reduce);
 
         MA_LOAD_SYM(ma_column_import);
+        MA_LOAD_SYM(ma_column_import_for_execution);
         MA_LOAD_SYM(ma_column_import_integer_nocopy);
         MA_LOAD_SYM(ma_column_retain);
         MA_LOAD_SYM(ma_column_release);
@@ -1496,7 +1498,8 @@ PyObject* import_column_capsules_impl(PyObject* args, bool with_copied) {
     PyObject* schema_cap = nullptr;
     PyObject* array_cap = nullptr;
     int copy_policy = MA_COPY_AUTO;
-    if (!PyArg_ParseTuple(args, "KOOO|i", &lib_id, &ctx_obj, &schema_cap, &array_cap, &copy_policy)) {
+    int execution = -1;
+    if (!PyArg_ParseTuple(args, "KOOO|ii", &lib_id, &ctx_obj, &schema_cap, &array_cap, &copy_policy, &execution)) {
         return nullptr;
     }
     uint64_t ctx_h = 0;
@@ -1507,7 +1510,8 @@ PyObject* import_column_capsules_impl(PyObject* args, bool with_copied) {
     if (array_ptr == nullptr) return nullptr;
     auto lib = lookup_lib(lib_id);
     if (!lib) return nullptr;
-    if (!lib->ma_column_import) return make_result(MA_ENOTSUP, "ma_column_import unavailable", nullptr);
+    if (!lib->ma_column_import && !lib->ma_column_import_for_execution)
+        return make_result(MA_ENOTSUP, "ma_column_import unavailable", nullptr);
 
     auto* ctx = reinterpret_cast<ma_context*>(static_cast<uintptr_t>(ctx_h));
     ma_arrow_import_options opts{};
@@ -1523,7 +1527,11 @@ PyObject* import_column_capsules_impl(PyObject* args, bool with_copied) {
     uint64_t copied_bytes = 0;
     char err_buf[1024];
     const ma_status st = run_with_ctx(*lib, ctx, err_buf, [&]() -> ma_status {
-        const ma_status imp_st = lib->ma_column_import(ctx, array_ptr, schema_ptr, opts_ptr, &out);
+        const ma_status imp_st = lib->ma_column_import_for_execution
+            ? lib->ma_column_import_for_execution(
+                  ctx, array_ptr, schema_ptr, opts_ptr,
+                  execution < 0 ? MA_EXECUTION_GPU : static_cast<ma_execution>(execution), &out)
+            : lib->ma_column_import(ctx, array_ptr, schema_ptr, opts_ptr, &out);
         if (imp_st != MA_OK) return imp_st;
         if (with_copied && lib->ma_column_get_info) {
             ma_column_info info{};

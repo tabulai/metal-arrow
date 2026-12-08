@@ -148,14 +148,14 @@ extern "C" ma_status ma_cpu_histogram(ma_context* context, const ma_fixed_width_
             return;
         }
 
-        unsigned lanes = parallel::choose_lanes(length, 16384);
-        if (bins > 65536) {
-            lanes = 1u;
-        } else {
-            lanes = std::min<unsigned>(lanes, static_cast<unsigned>(65536 / bins));
+        if (length == 0) {
+            auto [result] = allocate_outputs<1>(context, {bytes}, {true}, Fill::zero);
+            *out = result.release();
+            return;
         }
 
-        if (lanes <= 1u) {
+        const unsigned hw_lanes = parallel::choose_lanes(length, 16384);
+        if (hw_lanes <= 1u) {
             auto [result] = allocate_outputs<1>(context, {bytes}, {true}, Fill::zero);
             uint8_t* counts = data(result);
             by_unsigned(keys->byte_width, [&]<class K>(K) {
@@ -168,39 +168,192 @@ extern "C" ma_status ma_cpu_histogram(ma_context* context, const ma_fixed_width_
             return;
         }
 
-        auto [result] = allocate_outputs<1>(context, {bytes}, {true}, Fill::unfilled);
+        // Small bin counts: per-lane private histograms + parallel merge (<= 512 KiB).
+        const uint64_t max_private_entries = (512ull << 10) / count_width;
+        if (bins <= max_private_entries / 2) {
+            const unsigned lanes = std::min<unsigned>(hw_lanes, static_cast<unsigned>(max_private_entries / bins));
+            if (lanes >= 2u) {
+                auto [result] = allocate_outputs<1>(context, {bytes}, {true}, Fill::unfilled);
+                uint8_t* counts = data(result);
+                const uint64_t total_local = uint64_t(lanes) * bins;
+                const uint64_t base_chunk = length / lanes;
+                const uint64_t remainder = length % lanes;
+
+                by_unsigned(keys->byte_width, [&]<class K>(K) {
+                    by_unsigned(count_width, [&]<class C>(C) {
+                        C stack_hist[8192];
+                        std::unique_ptr<C[]> heap_hist;
+                        C* local_all = stack_hist;
+                        if (total_local > 8192) {
+                            heap_hist = std::make_unique_for_overwrite<C[]>(static_cast<size_t>(total_local));
+                            local_all = heap_hist.get();
+                        }
+
+                        parallel::run_lanes(lanes, [&](unsigned l) {
+                            C* local = local_all + uint64_t(l) * bins;
+                            std::memset(local, 0, static_cast<size_t>(bins * sizeof(C)));
+                            const uint64_t b = base_chunk * l + std::min<uint64_t>(l, remainder);
+                            const uint64_t e = base_chunk * (l + 1) + std::min<uint64_t>(l + 1, remainder);
+                            for (uint64_t row = b; row < e; ++row) ++local[load<K>(base, row)];
+                        });
+
+                        C* bin = reinterpret_cast<C*>(counts);
+                        if (bins >= 2048) {
+                            parallel::parallel_for(bins, 1024, [&](unsigned, uint64_t bb, uint64_t be) {
+                                for (uint64_t bucket = bb; bucket < be; ++bucket) {
+                                    C sum = 0;
+                                    for (unsigned l = 0; l < lanes; ++l)
+                                        sum += local_all[uint64_t(l) * bins + bucket];
+                                    bin[bucket] = sum;
+                                }
+                            });
+                        } else {
+                            for (uint64_t bucket = 0; bucket < bins; ++bucket) {
+                                C sum = 0;
+                                for (unsigned l = 0; l < lanes; ++l)
+                                    sum += local_all[uint64_t(l) * bins + bucket];
+                                bin[bucket] = sum;
+                            }
+                        }
+                    });
+                });
+                *out = result.release();
+                return;
+            }
+        }
+
+        // Large bin counts (including bins >= 65,536): 64-way power-of-2 range-partitioned
+        // zero-atomic histogram when scratch headroom permits and keys aren't dominated by
+        // a single bucket; otherwise zero-scratch parallel relaxed atomics with L1D combining.
+        auto [result] = allocate_outputs<1>(context, {bytes}, {true}, Fill::zero);
         uint8_t* counts = data(result);
-        const uint64_t total_local = uint64_t(lanes) * bins;
-        const uint64_t base_chunk = length / lanes;
-        const uint64_t remainder = length % lanes;
+        const uint64_t base_chunk = length / hw_lanes;
+        const uint64_t remainder = length % hw_lanes;
 
         by_unsigned(keys->byte_width, [&]<class K>(K) {
             by_unsigned(count_width, [&]<class C>(C) {
-                C stack_hist[8192];
-                std::unique_ptr<C[]> heap_hist;
-                C* local_all = stack_hist;
-                if (total_local > 8192) {
-                    heap_hist = std::make_unique_for_overwrite<C[]>(static_cast<size_t>(total_local));
-                    local_all = heap_hist.get();
-                }
-
-                parallel::run_lanes(lanes, [&](unsigned l) {
-                    C* local = local_all + uint64_t(l) * bins;
-                    std::memset(local, 0, static_cast<size_t>(bins * sizeof(C)));
-                    const uint64_t b = base_chunk * l + std::min<uint64_t>(l, remainder);
-                    const uint64_t e = base_chunk * (l + 1) + std::min<uint64_t>(l + 1, remainder);
-                    for (uint64_t row = b; row < e; ++row) {
-                        ++local[load<K>(base, row)];
-                    }
-                });
-
                 C* bin = reinterpret_cast<C*>(counts);
-                for (uint64_t bucket = 0; bucket < bins; ++bucket) {
-                    C sum = 0;
-                    for (unsigned l = 0; l < lanes; ++l) {
-                        sum += local_all[uint64_t(l) * bins + bucket];
+                constexpr unsigned kParts = 64;
+                const uint64_t part_scratch_bytes = length * sizeof(K);
+                bool done = false;
+                if (length >= 131072 && bins >= 16384 &&
+                    ma::detail::available_headroom_bytes(context) >= part_scratch_bytes + (1ull << 20)) {
+                    const unsigned bshift = static_cast<unsigned>(std::bit_width(bins - 1)) - 6u;
+                    alignas(64) uint64_t tile_counts[parallel::max_lanes][kParts]{};
+                    parallel::run_lanes(hw_lanes, [&](unsigned l) {
+                        uint64_t* h = tile_counts[l];
+                        const uint64_t b = base_chunk * l + std::min<uint64_t>(l, remainder);
+                        const uint64_t e = base_chunk * (l + 1) + std::min<uint64_t>(l + 1, remainder);
+                        for (uint64_t row = b; row < e; ++row) ++h[load<K>(base, row) >> bshift];
+                    });
+                    uint64_t part_starts[kParts + 1]{};
+                    alignas(64) uint64_t tile_offs[parallel::max_lanes][kParts];
+                    uint64_t running = 0, max_part = 0;
+                    for (unsigned p = 0; p < kParts; ++p) {
+                        part_starts[p] = running;
+                        uint64_t sz = 0;
+                        for (unsigned l = 0; l < hw_lanes; ++l) {
+                            tile_offs[l][p] = running;
+                            const uint64_t c = tile_counts[l][p];
+                            running += c;
+                            sz += c;
+                        }
+                        max_part = std::max(max_part, sz);
                     }
-                    bin[bucket] = sum;
+                    part_starts[kParts] = running;
+                    if (max_part <= length / 2) {
+                        ma::detail::UninitializedScratch<K> partitioned(context, length);
+                        K* pdata = partitioned.data();
+                        parallel::run_lanes(hw_lanes, [&](unsigned l) {
+                            uint64_t* offs = tile_offs[l];
+                            const uint64_t b = base_chunk * l + std::min<uint64_t>(l, remainder);
+                            const uint64_t e = base_chunk * (l + 1) + std::min<uint64_t>(l + 1, remainder);
+                            constexpr unsigned kBuf = 16;
+                            K buf[kParts][kBuf];
+                            uint8_t fill[kParts]{};
+                            for (uint64_t row = b; row < e; ++row) {
+                                const K k = load<K>(base, row);
+                                const unsigned p = static_cast<unsigned>(k >> bshift);
+                                const unsigned slot = fill[p]++;
+                                buf[p][slot] = k;
+                                if (slot + 1 == kBuf) {
+                                    const uint64_t dst = offs[p];
+                                    offs[p] = dst + kBuf;
+                                    std::memcpy(pdata + dst, buf[p], kBuf * sizeof(K));
+                                    fill[p] = 0;
+                                }
+                            }
+                            for (unsigned p = 0; p < kParts; ++p) {
+                                if (fill[p]) std::memcpy(pdata + offs[p], buf[p], fill[p] * sizeof(K));
+                            }
+                        });
+                        std::atomic<unsigned> next_p{0};
+                        parallel::run_lanes(hw_lanes, [&](unsigned) {
+                            for (;;) {
+                                const unsigned p = next_p.fetch_add(1, std::memory_order_relaxed);
+                                if (p >= kParts) break;
+                                const uint64_t ps = part_starts[p], pe = part_starts[p + 1];
+                                for (uint64_t i = ps; i < pe; ++i) ++bin[pdata[i]];
+                            }
+                        });
+                        done = true;
+                    }
+                }
+                if (!done) {
+                    // Quick strided sample to detect skew (hot keys benefit from a 512-slot
+                    // L1D combining cache to avoid cross-core atomic contention).
+                    constexpr unsigned kCacheSize = 512;
+                    constexpr unsigned kCacheMask = kCacheSize - 1;
+                    uint64_t seen[256];
+                    std::memset(seen, 0xFF, sizeof(seen));
+                    unsigned sample_hits = 0;
+                    const uint64_t step = std::max<uint64_t>(1, length / 256);
+                    for (uint64_t s = 0, r = 0; s < 256 && r < length; ++s, r += step) {
+                        const uint64_t k = static_cast<uint64_t>(load<K>(base, r));
+                        const unsigned h = static_cast<unsigned>((k * 0x9e3779b97f4a7c15ull) >> 56);
+                        if (seen[h] == k) ++sample_hits;
+                        else seen[h] = k;
+                    }
+                    const bool skewed = sample_hits >= 16;
+                    parallel::run_lanes(hw_lanes, [&](unsigned l) {
+                        const uint64_t b = base_chunk * l + std::min<uint64_t>(l, remainder);
+                        const uint64_t e = base_chunk * (l + 1) + std::min<uint64_t>(l + 1, remainder);
+                        if (b >= e) return;
+                        if (skewed) {
+                            K ckey[kCacheSize]{};
+                            C ccnt[kCacheSize]{};
+                            for (uint64_t row = b; row < e; ++row) {
+                                const K k = load<K>(base, row);
+                                const unsigned slot = static_cast<unsigned>((uint64_t(k) * 0x9e3779b97f4a7c15ull) >> 55) & kCacheMask;
+                                if (ccnt[slot] != 0 && ckey[slot] == k) {
+                                    ++ccnt[slot];
+                                } else {
+                                    if (ccnt[slot] != 0)
+                                        __atomic_fetch_add(&bin[ckey[slot]], ccnt[slot], __ATOMIC_RELAXED);
+                                    ckey[slot] = k;
+                                    ccnt[slot] = 1;
+                                }
+                            }
+                            for (unsigned s = 0; s < kCacheSize; ++s) {
+                                if (ccnt[s] != 0)
+                                    __atomic_fetch_add(&bin[ckey[s]], ccnt[s], __ATOMIC_RELAXED);
+                            }
+                        } else {
+                            K prev = load<K>(base, b);
+                            C run = 1;
+                            for (uint64_t row = b + 1; row < e; ++row) {
+                                const K k = load<K>(base, row);
+                                if (k == prev) {
+                                    ++run;
+                                } else {
+                                    __atomic_fetch_add(&bin[prev], run, __ATOMIC_RELAXED);
+                                    prev = k;
+                                    run = 1;
+                                }
+                            }
+                            __atomic_fetch_add(&bin[prev], run, __ATOMIC_RELAXED);
+                        }
+                    });
                 }
             });
         });

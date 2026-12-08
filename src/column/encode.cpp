@@ -4,10 +4,13 @@
 #include "ma/detail/relational_group.hpp"
 
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <type_traits>
 
 // Factorization and dictionary encoding by sorted grouping. A stable sort by
 // identity records makes equal key tuples contiguous, earliest row first; a
@@ -120,8 +123,605 @@ struct HashSlot {
 };
 
 template<uint64_t Width, bool IsFloat, bool NanMissing>
+[[gnu::always_inline]] inline bool extract_fixed_value(const uint8_t* ptr, uint64_t& out_val) noexcept {
+    if constexpr (Width == 2) {
+        uint16_t v;
+        std::memcpy(&v, ptr, 2);
+        out_val = v;
+        return true;
+    } else if constexpr (Width == 4) {
+        uint32_t v;
+        std::memcpy(&v, ptr, 4);
+        if constexpr (IsFloat && NanMissing) {
+            if ((v & 0x7fffffffu) > 0x7f800000u) return false;
+            if (v == 0x80000000u) v = 0;
+        }
+        out_val = v;
+        return true;
+    } else {
+        uint64_t v;
+        std::memcpy(&v, ptr, 8);
+        if constexpr (IsFloat && NanMissing) {
+            if ((v & 0x7fffffffffffffffull) > 0x7ff0000000000000ull) return false;
+            if (v == 0x8000000000000000ull) v = 0;
+        }
+        out_val = v;
+        return true;
+    }
+}
+
+template<uint64_t Width, bool IsFloat, bool NanMissing, class OnValid, class OnMissing>
+inline void scan_resolved_range(const ResolvedRows& resolved, uint64_t begin, uint64_t end,
+                                OnValid&& on_valid, OnMissing&& on_missing) {
+    const auto& chunks = resolved.chunks();
+    auto it = chunks.size() == 1
+        ? chunks.begin()
+        : std::upper_bound(chunks.begin(), chunks.end(), begin,
+                           [](uint64_t r, const ResolvedChunk& c) { return r < c.end; });
+    uint64_t row = begin;
+    while (row < end && it != chunks.end()) {
+        const uint64_t stop = std::min(end, it->end);
+        const uint64_t off = row - it->begin;
+        const uint64_t len = stop - row;
+        const uint8_t* vals = it->values + off * Width;
+        if (!it->validity) {
+            for (uint64_t i = 0; i < len; ++i) {
+                uint64_t val = 0;
+                if (extract_fixed_value<Width, IsFloat, NanMissing>(vals + i * Width, val))
+                    on_valid(row + i, val);
+                else
+                    on_missing(row + i);
+            }
+        } else {
+            const uint8_t* vbits = it->validity;
+            for (uint64_t i = 0; i < len; ++i) {
+                if (!cpu::bit(vbits, off + i)) {
+                    on_missing(row + i);
+                    continue;
+                }
+                uint64_t val = 0;
+                if (extract_fixed_value<Width, IsFloat, NanMissing>(vals + i * Width, val))
+                    on_valid(row + i, val);
+                else
+                    on_missing(row + i);
+            }
+        }
+        row = stop;
+        if (row == it->end) ++it;
+    }
+}
+
+template<uint64_t Width, bool IsFloat, bool NanMissing>
+uint32_t sample_distinct_fixed(const ResolvedRows& resolved, uint64_t count) noexcept {
+    constexpr uint32_t kSamples = 2048;
+    constexpr uint32_t kCap = 4096;
+    constexpr uint32_t kMask = kCap - 1;
+    constexpr uint64_t kEmpty = std::numeric_limits<uint64_t>::max();
+    uint64_t table[kCap];
+    std::memset(table, 0xFF, sizeof(table));
+    uint32_t distinct = 0;
+    bool saw_empty_key = false;
+    const uint64_t step = std::max<uint64_t>(1, count / kSamples);
+    for (uint64_t s = 0, row = 0; s < kSamples && row < count; ++s, row += step) {
+        const Located loc = resolved.at(row);
+        if (loc.null()) continue;
+        uint64_t val = 0;
+        if (!extract_fixed_value<Width, IsFloat, NanMissing>(loc.values + loc.row * Width, val)) continue;
+        if (val == kEmpty) {
+            if (!saw_empty_key) { saw_empty_key = true; ++distinct; }
+            continue;
+        }
+        uint32_t pos = static_cast<uint32_t>(mix64(val)) & kMask;
+        for (;;) {
+            if (table[pos] == val) break;
+            if (table[pos] == kEmpty) { table[pos] = val; ++distinct; break; }
+            pos = (pos + 1) & kMask;
+        }
+    }
+    return distinct;
+}
+
+template<uint64_t Width, bool IsFloat, bool NanMissing>
+bool try_scan_hash_local_parallel(ma_context* context, const ResolvedRows& resolved, uint64_t count,
+                                  bool encode_nulls, unsigned lanes, uint64_t* codes_ptr,
+                                  Factorization& result) {
+    constexpr uint64_t kSentinelKey = std::numeric_limits<uint64_t>::max();
+    constexpr uint64_t kLocalMaxEntries = 8192;
+    constexpr uint64_t kLocalCap = 16384;
+    constexpr uint64_t kLocalMask = kLocalCap - 1;
+    const uint64_t need_bytes = uint64_t(lanes) * (kLocalCap * sizeof(HashSlot) + 2 * kLocalMaxEntries * sizeof(uint64_t));
+    if (available_headroom_bytes(context) < need_bytes + (512ull << 10)) return false;
+
+    UninitializedScratch<HashSlot> lane_tables(context, uint64_t(lanes) * kLocalCap);
+    UninitializedScratch<uint64_t> lane_keys(context, uint64_t(lanes) * kLocalMaxEntries);
+    UninitializedScratch<uint64_t> lane_reps(context, uint64_t(lanes) * kLocalMaxEntries);
+
+    std::array<uint64_t, parallel::max_lanes + 1> bounds{};
+    const uint64_t base_chunk = count / lanes;
+    const uint64_t remainder = count % lanes;
+    for (unsigned l = 0; l <= lanes; ++l)
+        bounds[l] = base_chunk * l + std::min<uint64_t>(l, remainder);
+
+    std::array<uint64_t, parallel::max_lanes> lane_uniques{};
+    std::array<uint64_t, parallel::max_lanes> lane_missing{};
+    std::array<uint64_t, parallel::max_lanes> lane_sentinel_code;
+    std::array<uint64_t, parallel::max_lanes> lane_null_code;
+    lane_sentinel_code.fill(missing_code);
+    lane_null_code.fill(missing_code);
+    std::atomic<bool> overflow{false};
+
+    HashSlot* all_tables = lane_tables.data();
+    uint64_t* all_keys = lane_keys.data();
+    uint64_t* all_reps = lane_reps.data();
+
+    parallel::run_lanes(lanes, [&](unsigned l) {
+        if (overflow.load(std::memory_order_relaxed)) return;
+        HashSlot* table = all_tables + uint64_t(l) * kLocalCap;
+        uint64_t* lkeys = all_keys + uint64_t(l) * kLocalMaxEntries;
+        uint64_t* lreps = all_reps + uint64_t(l) * kLocalMaxEntries;
+        std::memset(table, 0xFF, static_cast<size_t>(kLocalCap * sizeof(HashSlot)));
+        uint64_t u = 0, miss = 0;
+        uint64_t scode = missing_code, ncode = missing_code;
+        bool aborted = false;
+
+        auto push_local = [&](uint64_t key, uint64_t row) noexcept -> uint64_t {
+            if (u >= kLocalMaxEntries) {
+                aborted = true;
+                overflow.store(true, std::memory_order_relaxed);
+                return 0;
+            }
+            const uint64_t c = u++;
+            lkeys[c] = key;
+            lreps[c] = row;
+            return c;
+        };
+
+        const uint64_t begin = bounds[l], end = bounds[l + 1];
+        const auto& chunks = resolved.chunks();
+        auto it = chunks.size() == 1
+            ? chunks.begin()
+            : std::upper_bound(chunks.begin(), chunks.end(), begin,
+                               [](uint64_t r, const ResolvedChunk& c) { return r < c.end; });
+        uint64_t row = begin;
+        while (row < end && it != chunks.end() && !aborted) {
+            const uint64_t stop = std::min(end, it->end);
+            const uint64_t off = row - it->begin;
+            const uint64_t len = stop - row;
+            const uint8_t* vals = it->values + off * Width;
+            const uint8_t* vbits = it->validity;
+            auto on_miss = [&](uint64_t r) noexcept {
+                if (encode_nulls) {
+                    if (ncode == missing_code) ncode = push_local(0, r);
+                    codes_ptr[r] = ncode;
+                } else {
+                    ++miss;
+                    codes_ptr[r] = missing_code;
+                }
+            };
+            auto on_val = [&](uint64_t r, uint64_t val) noexcept {
+                if (val == kSentinelKey) {
+                    if (scode == missing_code) scode = push_local(kSentinelKey, r);
+                    codes_ptr[r] = scode;
+                    return;
+                }
+                uint64_t pos = mix64(val) & kLocalMask;
+                for (;;) {
+                    const uint64_t existing = table[pos].key;
+                    if (existing == val) { codes_ptr[r] = table[pos].code; return; }
+                    if (existing == kSentinelKey) break;
+                    pos = (pos + 1) & kLocalMask;
+                }
+                const uint64_t c = push_local(val, r);
+                table[pos] = {val, c};
+                codes_ptr[r] = c;
+            };
+            for (uint64_t i = 0; i < len; ++i) {
+                if ((i & 4095u) == 0 && overflow.load(std::memory_order_relaxed)) { aborted = true; break; }
+                if (vbits && !cpu::bit(vbits, off + i)) {
+                    on_miss(row + i);
+                    if (aborted) break;
+                    continue;
+                }
+                uint64_t val = 0;
+                if (!extract_fixed_value<Width, IsFloat, NanMissing>(vals + i * Width, val))
+                    on_miss(row + i);
+                else
+                    on_val(row + i, val);
+                if (aborted) break;
+            }
+            row = stop;
+            if (row == it->end) ++it;
+        }
+        lane_uniques[l] = u;
+        lane_missing[l] = miss;
+        lane_sentinel_code[l] = scode;
+        lane_null_code[l] = ncode;
+    });
+
+    if (overflow.load(std::memory_order_relaxed)) return false;
+
+    uint64_t sum_u = 0, total_missing = 0;
+    for (unsigned l = 0; l < lanes; ++l) {
+        sum_u += lane_uniques[l];
+        total_missing += lane_missing[l];
+    }
+    const uint64_t gcap = std::max<uint64_t>(64, std::bit_ceil(std::max<uint64_t>(1, sum_u) * 2));
+    const uint64_t gmask = gcap - 1;
+    UninitializedScratch<HashSlot> global_table(context, gcap);
+    std::memset(global_table.data(), 0xFF, static_cast<size_t>(gcap * sizeof(HashSlot)));
+    UninitializedScratch<uint64_t> global_reps(context, sum_u);
+    UninitializedScratch<uint64_t> lane_remap(context, uint64_t(lanes) * kLocalMaxEntries);
+    std::array<bool, parallel::max_lanes> is_identity{};
+
+    HashSlot* gtab = global_table.data();
+    uint64_t* greps = global_reps.data();
+    uint64_t* all_remap = lane_remap.data();
+    uint64_t guniques = 0;
+    uint64_t gsentinel = missing_code, gnull = missing_code;
+
+    for (unsigned l = 0; l < lanes; ++l) {
+        const uint64_t u = lane_uniques[l];
+        const uint64_t* lkeys = all_keys + uint64_t(l) * kLocalMaxEntries;
+        const uint64_t* lreps = all_reps + uint64_t(l) * kLocalMaxEntries;
+        uint64_t* remap = all_remap + uint64_t(l) * kLocalMaxEntries;
+        const uint64_t scode = lane_sentinel_code[l];
+        const uint64_t ncode = lane_null_code[l];
+        bool ident = true;
+        for (uint64_t c = 0; c < u; ++c) {
+            uint64_t gcode;
+            if (c == ncode) {
+                if (gnull == missing_code) {
+                    gnull = guniques++;
+                    greps[gnull] = lreps[c];
+                }
+                gcode = gnull;
+            } else if (c == scode) {
+                if (gsentinel == missing_code) {
+                    gsentinel = guniques++;
+                    greps[gsentinel] = lreps[c];
+                }
+                gcode = gsentinel;
+            } else {
+                const uint64_t k = lkeys[c];
+                uint64_t pos = mix64(k) & gmask;
+                for (;;) {
+                    const uint64_t ex = gtab[pos].key;
+                    if (ex == k) { gcode = gtab[pos].code; break; }
+                    if (ex == kSentinelKey) {
+                        gcode = guniques++;
+                        greps[gcode] = lreps[c];
+                        gtab[pos] = {k, gcode};
+                        break;
+                    }
+                    pos = (pos + 1) & gmask;
+                }
+            }
+            remap[c] = gcode;
+            if (gcode != c) ident = false;
+        }
+        is_identity[l] = ident;
+    }
+
+    parallel::run_lanes(lanes, [&](unsigned l) {
+        if (is_identity[l]) return;
+        const uint64_t* remap = all_remap + uint64_t(l) * kLocalMaxEntries;
+        const uint64_t begin = bounds[l], end = bounds[l + 1];
+        if (lane_missing[l] == 0) {
+            for (uint64_t r = begin; r < end; ++r) codes_ptr[r] = remap[codes_ptr[r]];
+        } else {
+            for (uint64_t r = begin; r < end; ++r) {
+                const uint64_t c = codes_ptr[r];
+                if (c != missing_code) codes_ptr[r] = remap[c];
+            }
+        }
+    });
+
+    result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, guniques);
+    if (guniques)
+        std::memcpy(result.representatives->data(), greps, static_cast<size_t>(guniques * sizeof(uint64_t)));
+    result.uniques = guniques;
+    result.missing = total_missing;
+    return true;
+}
+
+template<uint64_t Width, bool IsFloat, bool NanMissing>
+bool try_scan_hash_partitioned_parallel(ma_context* context, const ResolvedRows& resolved, uint64_t count,
+                                        bool encode_nulls, unsigned lanes, uint64_t* codes_ptr,
+                                        Factorization& result) {
+    if (count >= std::numeric_limits<uint32_t>::max()) return false;
+    using KeyT = std::conditional_t<(Width <= 4), uint32_t, uint64_t>;
+    constexpr KeyT kEmptyKey = std::numeric_limits<KeyT>::max();
+    constexpr uint32_t kNoCode = std::numeric_limits<uint32_t>::max();
+    constexpr unsigned kParts = 256;
+
+    std::array<uint64_t, parallel::max_lanes + 1> bounds{};
+    const uint64_t base_chunk = count / lanes;
+    const uint64_t remainder = count % lanes;
+    for (unsigned l = 0; l <= lanes; ++l)
+        bounds[l] = base_chunk * l + std::min<uint64_t>(l, remainder);
+
+    alignas(64) uint64_t tile_counts[parallel::max_lanes][kParts]{};
+    std::array<uint64_t, parallel::max_lanes> lane_missing{};
+    std::array<uint64_t, parallel::max_lanes> lane_first_null;
+    lane_first_null.fill(UINT64_MAX);
+
+    parallel::run_lanes(lanes, [&](unsigned l) {
+        uint64_t* hist = tile_counts[l];
+        uint64_t miss = 0;
+        uint64_t first_null = UINT64_MAX;
+        scan_resolved_range<Width, IsFloat, NanMissing>(
+            resolved, bounds[l], bounds[l + 1],
+            [&](uint64_t, uint64_t val) noexcept {
+                ++hist[mix64(val) >> 56];
+            },
+            [&](uint64_t row) noexcept {
+                if (first_null == UINT64_MAX) first_null = row;
+                ++miss;
+            });
+        lane_missing[l] = miss;
+        lane_first_null[l] = first_null;
+    });
+
+    std::array<uint64_t, kParts + 1> part_offsets{};
+    std::array<uint64_t, kParts> part_sizes{};
+    alignas(64) uint64_t tile_offs[parallel::max_lanes][kParts];
+    uint64_t running = 0, max_part = 0;
+    for (unsigned p = 0; p < kParts; ++p) {
+        part_offsets[p] = running;
+        uint64_t psize = 0;
+        for (unsigned l = 0; l < lanes; ++l) {
+            tile_offs[l][p] = running;
+            const uint64_t c = tile_counts[l][p];
+            running += c;
+            psize += c;
+        }
+        part_sizes[p] = psize;
+        max_part = std::max(max_part, psize);
+    }
+    part_offsets[kParts] = running;
+    const uint64_t non_missing = running;
+
+    uint64_t total_missing = 0, first_null_row = UINT64_MAX;
+    for (unsigned l = 0; l < lanes; ++l) {
+        total_missing += lane_missing[l];
+        first_null_row = std::min(first_null_row, lane_first_null[l]);
+    }
+
+    if (non_missing == 0) {
+        if (encode_nulls && total_missing > 0) {
+            parallel::parallel_for(count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+                std::memset(codes_ptr + b, 0, static_cast<size_t>((e - b) * sizeof(uint64_t)));
+            });
+            result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, 1);
+            (*result.representatives)[0] = first_null_row;
+            result.uniques = 1;
+            result.missing = 0;
+        } else {
+            parallel::parallel_for(count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+                std::memset(codes_ptr + b, 0xFF, static_cast<size_t>((e - b) * sizeof(uint64_t)));
+            });
+            result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, 0);
+            result.uniques = 0;
+            result.missing = total_missing;
+        }
+        return true;
+    }
+
+    if (max_part > count / 2) return false;
+    const uint64_t worker_cap = std::max<uint64_t>(64, std::bit_ceil(max_part * 2));
+    const uint64_t est_bytes = non_missing * (sizeof(KeyT) + 2 * sizeof(uint32_t)) +
+                               uint64_t(lanes) * worker_cap * (sizeof(KeyT) + sizeof(uint32_t)) +
+                               (2ull << 20);
+    if (available_headroom_bytes(context) < est_bytes) return false;
+
+    UninitializedScratch<KeyT> part_vals(context, non_missing);
+    UninitializedScratch<uint32_t> part_rows(context, non_missing);
+    KeyT* pvals = part_vals.data();
+    uint32_t* prows = part_rows.data();
+
+    parallel::run_lanes(lanes, [&](unsigned l) {
+        uint64_t* offs = tile_offs[l];
+        constexpr unsigned kBuf = 8;
+        if (non_missing >= 262144) {
+            KeyT buf_k[kParts][kBuf];
+            uint32_t buf_r[kParts][kBuf];
+            uint8_t fill[kParts]{};
+            scan_resolved_range<Width, IsFloat, NanMissing>(
+                resolved, bounds[l], bounds[l + 1],
+                [&](uint64_t row, uint64_t val) noexcept {
+                    const unsigned p = static_cast<unsigned>(mix64(val) >> 56);
+                    const unsigned slot = fill[p]++;
+                    buf_k[p][slot] = static_cast<KeyT>(val);
+                    buf_r[p][slot] = static_cast<uint32_t>(row);
+                    if (slot + 1 == kBuf) {
+                        const uint64_t dst = offs[p];
+                        offs[p] = dst + kBuf;
+                        std::memcpy(pvals + dst, buf_k[p], kBuf * sizeof(KeyT));
+                        std::memcpy(prows + dst, buf_r[p], kBuf * sizeof(uint32_t));
+                        fill[p] = 0;
+                    }
+                },
+                [&](uint64_t row) noexcept {
+                    codes_ptr[row] = missing_code;
+                });
+            for (unsigned p = 0; p < kParts; ++p) {
+                if (fill[p]) {
+                    const uint64_t dst = offs[p];
+                    std::memcpy(pvals + dst, buf_k[p], fill[p] * sizeof(KeyT));
+                    std::memcpy(prows + dst, buf_r[p], fill[p] * sizeof(uint32_t));
+                }
+            }
+        } else {
+            scan_resolved_range<Width, IsFloat, NanMissing>(
+                resolved, bounds[l], bounds[l + 1],
+                [&](uint64_t row, uint64_t val) noexcept {
+                    const unsigned p = static_cast<unsigned>(mix64(val) >> 56);
+                    const uint64_t dst = offs[p]++;
+                    pvals[dst] = static_cast<KeyT>(val);
+                    prows[dst] = static_cast<uint32_t>(row);
+                },
+                [&](uint64_t row) noexcept {
+                    codes_ptr[row] = missing_code;
+                });
+        }
+    });
+
+    auto all_reps = std::make_unique<UninitializedScratch<uint32_t>>(context, non_missing);
+    std::array<uint32_t, kParts> part_uniques{};
+    {
+        UninitializedScratch<KeyT> ht_keys(context, uint64_t(lanes) * worker_cap);
+        UninitializedScratch<uint32_t> ht_codes(context, uint64_t(lanes) * worker_cap);
+        KeyT* all_ht_keys = ht_keys.data();
+        uint32_t* all_ht_codes = ht_codes.data();
+        uint32_t* reps_data = all_reps->data();
+        std::atomic<unsigned> next_part{0};
+
+        parallel::run_lanes(lanes, [&](unsigned w) {
+            KeyT* hkeys = all_ht_keys + uint64_t(w) * worker_cap;
+            uint32_t* hcodes = all_ht_codes + uint64_t(w) * worker_cap;
+            for (;;) {
+                const unsigned p = next_part.fetch_add(1, std::memory_order_relaxed);
+                if (p >= kParts) break;
+                const uint64_t p_start = part_offsets[p];
+                const uint64_t p_size = part_sizes[p];
+                if (p_size == 0) continue;
+                const uint64_t p_cap = std::max<uint64_t>(64, std::bit_ceil(p_size * 2));
+                const uint64_t p_mask = p_cap - 1;
+                std::memset(hkeys, 0xFF, static_cast<size_t>(p_cap * sizeof(KeyT)));
+                uint32_t* preps = reps_data + p_start;
+                uint32_t local_u = 0;
+                uint32_t sentinel_code = kNoCode;
+                const uint64_t p_end = p_start + p_size;
+                for (uint64_t j = p_start; j < p_end; ++j) {
+                    const KeyT k = pvals[j];
+                    const uint32_t r = prows[j];
+                    uint32_t code;
+                    if (k == kEmptyKey) {
+                        if (sentinel_code == kNoCode) {
+                            sentinel_code = local_u++;
+                            preps[sentinel_code] = r;
+                        }
+                        code = sentinel_code;
+                    } else {
+                        uint64_t pos = mix64(static_cast<uint64_t>(k)) & p_mask;
+                        for (;;) {
+                            const KeyT ex = hkeys[pos];
+                            if (ex == k) { code = hcodes[pos]; break; }
+                            if (ex == kEmptyKey) {
+                                code = local_u++;
+                                preps[code] = r;
+                                hkeys[pos] = k;
+                                hcodes[pos] = code;
+                                break;
+                            }
+                            pos = (pos + 1) & p_mask;
+                        }
+                    }
+                    pvals[j] = static_cast<KeyT>(code);
+                }
+                part_uniques[p] = local_u;
+            }
+        });
+    }
+
+    std::array<uint32_t, kParts> part_base{};
+    uint64_t non_null_uniques = 0;
+    for (unsigned p = 0; p < kParts; ++p) {
+        part_base[p] = static_cast<uint32_t>(non_null_uniques);
+        non_null_uniques += part_uniques[p];
+    }
+    const bool has_encoded_null = encode_nulls && total_missing > 0;
+    const uint64_t G = non_null_uniques + (has_encoded_null ? 1 : 0);
+
+    UninitializedScratch<uint32_t> remap(context, G);
+    result.representatives = std::make_unique<UninitializedScratch<uint64_t>>(context, G);
+    {
+        UninitializedScratch<uint32_t> rep_rows(context, G);
+        UninitializedScratch<uint32_t> rep_rows_scratch(context, G);
+        UninitializedScratch<uint32_t> rep_flat(context, G);
+        UninitializedScratch<uint32_t> rep_flat_scratch(context, G);
+        uint32_t* rr = rep_rows.data();
+        uint32_t* rf = rep_flat.data();
+        const uint32_t* reps_data = all_reps->data();
+
+        parallel::parallel_for(kParts, 1, [&](unsigned, uint64_t pb, uint64_t pe) {
+            for (uint64_t p = pb; p < pe; ++p) {
+                const uint32_t u = part_uniques[p];
+                if (!u) continue;
+                const uint32_t base = part_base[p];
+                const uint32_t* src = reps_data + part_offsets[p];
+                std::memcpy(rr + base, src, static_cast<size_t>(u * sizeof(uint32_t)));
+                for (uint32_t c = 0; c < u; ++c) rf[base + c] = base + c;
+            }
+        });
+        if (has_encoded_null) {
+            rr[non_null_uniques] = static_cast<uint32_t>(first_null_row);
+            rf[non_null_uniques] = static_cast<uint32_t>(non_null_uniques);
+        }
+        all_reps.reset();
+
+        const uint64_t digits = count > 1 ? (static_cast<uint64_t>(std::bit_width(count - 1)) + 7) / 8 : 1;
+        cpu::radix_sort(reinterpret_cast<uint8_t*>(rr), reinterpret_cast<uint8_t*>(rep_rows_scratch.data()),
+                        sizeof(uint32_t), digits, reinterpret_cast<uint8_t*>(rf),
+                        reinterpret_cast<uint8_t*>(rep_flat_scratch.data()), sizeof(uint32_t), G);
+
+        uint64_t* out_reps = result.representatives->data();
+        uint32_t* remap_ptr = remap.data();
+        parallel::parallel_for(G, 32768, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t g = b; g < e; ++g) {
+                out_reps[g] = rr[g];
+                remap_ptr[rf[g]] = static_cast<uint32_t>(g);
+            }
+        });
+    }
+
+    const uint32_t* remap_ptr = remap.data();
+    std::atomic<unsigned> next_scatter{0};
+    parallel::run_lanes(lanes, [&](unsigned) {
+        for (;;) {
+            const unsigned p = next_scatter.fetch_add(1, std::memory_order_relaxed);
+            if (p >= kParts) break;
+            const uint64_t p_start = part_offsets[p];
+            const uint64_t p_end = p_start + part_sizes[p];
+            const uint32_t* premap = remap_ptr + part_base[p];
+            for (uint64_t j = p_start; j < p_end; ++j) {
+                codes_ptr[prows[j]] = premap[static_cast<uint32_t>(pvals[j])];
+            }
+        }
+    });
+
+    if (has_encoded_null) {
+        const uint64_t null_global = remap_ptr[non_null_uniques];
+        parallel::parallel_for(count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t r = b; r < e; ++r) {
+                if (codes_ptr[r] == missing_code) codes_ptr[r] = null_global;
+            }
+        });
+    }
+
+    result.uniques = G;
+    result.missing = encode_nulls ? 0 : total_missing;
+    return true;
+}
+
+template<uint64_t Width, bool IsFloat, bool NanMissing>
 void scan_hash_fixed(ma_context* context, const ResolvedRows& resolved, uint64_t count, bool encode_nulls,
                      uint64_t* codes_ptr, Factorization& result) {
+    if (count >= 65536) {
+        const unsigned lanes = parallel::choose_lanes(count, 32768);
+        if (lanes >= 2) {
+            const uint32_t sample_u = sample_distinct_fixed<Width, IsFloat, NanMissing>(resolved, count);
+            if (sample_u <= 512 &&
+                try_scan_hash_local_parallel<Width, IsFloat, NanMissing>(
+                    context, resolved, count, encode_nulls, lanes, codes_ptr, result)) {
+                return;
+            }
+            if (try_scan_hash_partitioned_parallel<Width, IsFloat, NanMissing>(
+                    context, resolved, count, encode_nulls, lanes, codes_ptr, result)) {
+                return;
+            }
+        }
+    }
     constexpr uint64_t kSentinelKey = std::numeric_limits<uint64_t>::max();
     uint64_t cap = count < 512 ? std::max<uint64_t>(64, std::bit_ceil(count * 2)) : uint64_t{1024};
     auto slots = std::make_unique<UninitializedScratch<HashSlot>>(context, cap);
@@ -772,10 +1372,147 @@ std::shared_ptr<const ArrayData> indices_chunk(ma_context* context, const std::s
     result->dictionary = dictionary;
     return result;
 }
+std::shared_ptr<const ArrayData> indices_chunk_from_i64(
+    ma_context* context, const std::shared_ptr<const Schema>& schema, const uint8_t* codes_bytes,
+    const uint8_t* codes_valid, const SharedBuffer& reuse_validity, uint64_t reuse_nulls,
+    uint64_t begin, uint64_t length, const std::shared_ptr<const ArrayData>& dictionary) {
+    uint64_t nulls = 0;
+    const bool share_valid = static_cast<bool>(reuse_validity);
+    if (share_valid) {
+        nulls = reuse_nulls;
+    } else if (codes_valid && length > 0) {
+        nulls = length - cpu::count_set(codes_valid, begin, length);
+    }
+    const uint64_t bytes = multiply(length, sizeof(int32_t), "index output size overflow");
+    const uint64_t validity_bytes = (nulls && !share_valid) ? cpu::bitmap_bytes(length) : 0;
+    uint64_t reserve_bytes = bytes ? padded_capacity(bytes, context) : 0;
+    if (validity_bytes) reserve_bytes = add(reserve_bytes, padded_capacity(validity_bytes, context), "index capacity overflow");
+    auto reservation = reserve(context, reserve_bytes);
+    BufferPtr values, validity;
+    if (bytes) values = allocate_reserved(context, reservation, bytes, Fill::unfilled);
+    if (validity_bytes) validity = allocate_reserved(context, reservation, validity_bytes, Fill::unfilled);
+    if (length > 0) {
+        uint8_t* val_ptr = mutable_data(values.get());
+        const uint8_t* src_base = codes_bytes + begin * sizeof(int64_t);
+        if (nulls == 0) {
+            parallel::parallel_for(length, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) {
+                    int64_t code;
+                    std::memcpy(&code, src_base + i * 8, 8);
+                    const auto idx = static_cast<int32_t>(code);
+                    std::memcpy(val_ptr + i * 4, &idx, 4);
+                }
+            });
+        } else if (share_valid) {
+            parallel::parallel_for(length, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t i = b; i < e; ++i) {
+                    int32_t idx = 0;
+                    if (cpu::bit(codes_valid, begin + i)) {
+                        int64_t code;
+                        std::memcpy(&code, src_base + i * 8, 8);
+                        idx = static_cast<int32_t>(code);
+                    }
+                    std::memcpy(val_ptr + i * 4, &idx, 4);
+                }
+            });
+        } else {
+            uint8_t* valid_ptr = mutable_data(validity.get());
+            parallel::parallel_ranges(length, 32768, 64, [&](unsigned, uint64_t b, uint64_t e) {
+                for (uint64_t base = b; base < e; base += 64) {
+                    const auto block = static_cast<unsigned>(std::min<uint64_t>(64, e - base));
+                    uint64_t valid_word = 0;
+                    for (unsigned lane = 0; lane < block; ++lane) {
+                        int32_t idx = 0;
+                        if (cpu::bit(codes_valid, begin + base + lane)) {
+                            int64_t code;
+                            std::memcpy(&code, src_base + (base + lane) * 8, 8);
+                            idx = static_cast<int32_t>(code);
+                            valid_word |= uint64_t{1} << lane;
+                        }
+                        std::memcpy(val_ptr + (base + lane) * 4, &idx, 4);
+                    }
+                    const size_t nbytes = block == 64 ? 8u : static_cast<size_t>((block + 7) / 8);
+                    std::memcpy(valid_ptr + (base / 64) * 8, &valid_word, nbytes);
+                }
+            });
+        }
+    }
+    const uint64_t valid_owned = share_valid ? owned_capacity(reuse_validity.get())
+                                             : (validity_bytes ? padded_capacity(validity_bytes, context) : 0);
+    const uint64_t val_owned = bytes ? padded_capacity(bytes, context) : 0;
+    const uint64_t valid_copied = share_valid ? buffer_size(reuse_validity.get(), context) : validity_bytes;
+    auto result = std::make_shared<ArrayData>();
+    result->schema = schema;
+    result->length = static_cast<int64_t>(length);
+    result->null_count = static_cast<int64_t>(nulls);
+    result->copied_bytes = add(bytes, valid_copied, "index size overflow");
+    result->owned_capacity_bytes = add(add(val_owned, valid_owned, "index capacity overflow"),
+                                       dictionary->owned_capacity_bytes, "index capacity overflow");
+    result->normalized_empty_arrays = length == 0;
+    if (share_valid) result->buffers.push_back(reuse_validity);
+    else result->buffers.emplace_back(std::move(validity));
+    result->buffers.emplace_back(std::move(values));
+    result->dictionary = dictionary;
+    return result;
+}
 // The encoded chunks of values, one per input chunk, sharing one dictionary.
-ChunkedPtr encode(ma_context* context, const ChunkedView& values, const ma_factorize_options& options) {
-    if (values.schema->dictionary) return make_chunked(context, values.schema, *values.chunks); // unchanged, as PyArrow 20
+ChunkedPtr encode(ma_context* context, const ChunkedView& values, const ma_factorize_options& options,
+                  ma_execution execution) {
+    if (values.schema->dictionary) {
+        if (execution == MA_EXECUTION_GPU && storage_kind(context) != MA_BUFFER_METAL)
+            throw Error(MA_ENOTSUP, "GPU dictionary encode requires Metal storage");
+        return make_chunked(context, values.schema, *values.chunks); // unchanged, as PyArrow 20
+    }
     const uint64_t count = rows_of(values).length();
+    policy::Workload workload{policy::OpKind::Factorize, count, 0, 1};
+    policy::inspect_chunked(values, workload);
+    if (policy::resolve_execution(context, execution, workload)) {
+        try {
+            GpuOperationScope gpu_scope(context, true);
+            auto gpu_res = gpu::factorize_table(context, {&values}, count, options);
+            if (gpu_res.uniques > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
+                throw Error(MA_EOVERFLOW, "dictionary needs more than INT32_MAX entries");
+            const auto schema = encoded_schema(*values.schema);
+            std::shared_ptr<const ArrayData> dictionary;
+            if (values.schema->layout.kind == LayoutKind::Null && options.null_policy == MA_FACTORIZE_NULLS_MASK && count) {
+                auto entry = std::make_shared<ArrayData>();
+                entry->schema = schema->dictionary;
+                entry->length = entry->null_count = 1;
+                dictionary = std::move(entry);
+            } else {
+                const OneChunk rep_one(gpu_res.positions);
+                auto taken = gpu::take(context, {values}, count, rep_one.view, false);
+                flush_async_gpu(context);
+                auto dict_copy = std::make_shared<ArrayData>(*taken[0][0]);
+                dict_copy->schema = schema->dictionary;
+                dictionary = std::move(dict_copy);
+            }
+            flush_async_gpu(context);
+            const auto& codes_arr = *column_data(gpu_res.codes.get(), context);
+            const uint8_t* codes_bytes = (codes_arr.buffers.size() > 1 && codes_arr.buffers[1])
+                ? read(codes_arr.buffers[1].get(), context).data : nullptr;
+            const bool has_valid = !codes_arr.buffers.empty() && codes_arr.buffers[0] && codes_arr.null_count != 0;
+            const uint8_t* codes_valid = has_valid ? read(codes_arr.buffers[0].get(), context).data : nullptr;
+            const bool single_chunk = values.chunks->size() == 1;
+            const SharedBuffer empty_valid;
+            std::vector<std::shared_ptr<const ArrayData>> chunks;
+            chunks.reserve(values.chunks->size());
+            for (size_t index = 0; index < values.chunks->size(); ++index) {
+                const bool reuse = single_chunk && has_valid;
+                chunks.push_back(indices_chunk_from_i64(
+                    context, schema, codes_bytes, codes_valid,
+                    reuse ? codes_arr.buffers[0] : empty_valid,
+                    reuse ? static_cast<uint64_t>(codes_arr.null_count) : 0,
+                    static_cast<uint64_t>((*values.offsets)[index]),
+                    static_cast<uint64_t>((*values.chunks)[index]->length), dictionary));
+            }
+            auto encoded = make_chunked(context, schema, std::move(chunks));
+            gpu_scope.complete();
+            return encoded;
+        } catch (const Error& err) {
+            if (!policy::should_fallback_to_cpu(execution, err)) throw;
+        }
+    }
     const auto factors = factorize_rows(context, keys_for({&values}, options), count, options);
     if (factors.uniques > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
         throw Error(MA_EOVERFLOW, "dictionary needs more than INT32_MAX entries");
@@ -978,11 +1715,11 @@ ma_status ma_column_dictionary_encode(ma_context* context, const ma_column* colu
                                       ma_execution execution, ma_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "encode output pointer is null");
-        cpu::require_cpu(execution);
+        check_execution(execution);
         const auto settings = options_of(options, true);
         const OneChunk source(column_data(column, context));
         check_encodable(*source.view.schema, settings);
-        const auto encoded = encode(context, source.view, settings);
+        const auto encoded = encode(context, source.view, settings, execution);
         *out = make_column(context, (*chunked_data(encoded.get(), context).chunks)[0]).release();
     });
 }
@@ -991,11 +1728,11 @@ ma_status ma_chunked_dictionary_encode(ma_context* context, const ma_chunked_col
                                        ma_chunked_column** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "encode output pointer is null");
-        cpu::require_cpu(execution);
+        check_execution(execution);
         const auto settings = options_of(options, true);
         const auto source = chunked_data(column, context);
         check_encodable(*source.schema, settings);
-        *out = encode(context, source, settings).release();
+        *out = encode(context, source, settings, execution).release();
     });
 }
 ma_status ma_table_dictionary_encode(ma_context* context, const ma_table* table, const int64_t* columns,
@@ -1003,13 +1740,22 @@ ma_status ma_table_dictionary_encode(ma_context* context, const ma_table* table,
                                      ma_table** out) {
     return api(context, [&] {
         if (!out) throw Error(MA_EINVAL, "encode output pointer is null");
-        cpu::require_cpu(execution);
+        check_execution(execution);
         const auto settings = options_of(options, true);
         const auto source = table_data(table, context);
         const auto listed = column_list(source, columns, num_columns);
         for (const auto index : listed) check_encodable(*source.columns[index].schema, settings);
+        if (execution == MA_EXECUTION_GPU) {
+            if (storage_kind(context) != MA_BUFFER_METAL)
+                throw Error(MA_ENOTSUP, "GPU dictionary encode requires Metal storage");
+            for (const auto index : listed) {
+                const auto& sc = *source.columns[index].schema;
+                if (!sc.dictionary && !gpu::can_factorize_schema(sc))
+                    throw Error(MA_ENOTSUP, "GPU dictionary encode does not support this column type");
+            }
+        }
         std::vector<ChunkedPtr> replaced(source.columns.size());
-        for (const auto index : listed) replaced[index] = encode(context, source.columns[index], settings);
+        for (const auto index : listed) replaced[index] = encode(context, source.columns[index], settings, execution);
         *out = derived_table(context, source, std::move(replaced)).release();
     });
 }

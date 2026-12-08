@@ -11,6 +11,7 @@
 #include <mutex>
 #include <semaphore>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -52,35 +53,229 @@ uint64_t offset_at(const void* base, uint64_t index, uint32_t width) {
     if (value < 0) throw Error(MA_EINVAL,"negative Arrow offset");
     return static_cast<uint64_t>(value);
 }
-bool valid_bit(const void* base, uint64_t index) {
-    if (!base) return true;
-    return (*address(base,index / 8,1) >> (index % 8)) & 1;
-}
-bool utf8(const uint8_t* data, uint64_t size) {
-    for (uint64_t i=0;i<size;) {
-        uint32_t value=data[i++], count=0, minimum=0;
-        if (value < 0x80) continue;
-        if (value >= 0xc2 && value <= 0xdf) { value &= 31; count=1; minimum=0x80; }
-        else if (value >= 0xe0 && value <= 0xef) { value &= 15; count=2; minimum=0x800; }
-        else if (value >= 0xf0 && value <= 0xf4) { value &= 7; count=3; minimum=0x10000; }
-        else return false;
-        if (count > size-i) return false;
-        for (uint32_t j=0;j<count;++j) { const auto ch=data[i++]; if ((ch&0xc0)!=0x80) return false; value=(value<<6)|(ch&63); }
-        if (value<minimum || value>0x10ffff || (value>=0xd800 && value<=0xdfff)) return false;
+bool is_all_ascii_range(const uint8_t* data, uint64_t size) noexcept {
+    uint64_t i = 0;
+#if defined(__ARM_NEON)
+    while (size - i >= 64) {
+        const uint8x16_t v0 = vld1q_u8(data + i);
+        const uint8x16_t v1 = vld1q_u8(data + i + 16);
+        const uint8x16_t v2 = vld1q_u8(data + i + 32);
+        const uint8x16_t v3 = vld1q_u8(data + i + 48);
+        const uint8x16_t or_all = vorrq_u8(vorrq_u8(v0, v1), vorrq_u8(v2, v3));
+        if (vmaxvq_u8(or_all) >= 0x80u) return false;
+        i += 64;
+    }
+    while (size - i >= 16) {
+        if (vmaxvq_u8(vld1q_u8(data + i)) >= 0x80u) return false;
+        i += 16;
+    }
+#endif
+    while (size - i >= 8) {
+        uint64_t word;
+        std::memcpy(&word, data + i, sizeof(word));
+        if ((word & 0x8080808080808080ull) != 0) return false;
+        i += 8;
+    }
+    for (; i < size; ++i) {
+        if (data[i] >= 0x80u) return false;
     }
     return true;
+}
+bool is_all_ascii(const uint8_t* data, uint64_t size) {
+    if (size < (256u << 10)) return is_all_ascii_range(data, size);
+    std::atomic<bool> non_ascii{false};
+    parallel::parallel_for(size, 65536, [&](unsigned, uint64_t begin, uint64_t end) {
+        if (non_ascii.load(std::memory_order_relaxed)) return;
+        if (!is_all_ascii_range(data + begin, end - begin))
+            non_ascii.store(true, std::memory_order_relaxed);
+    });
+    return !non_ascii.load(std::memory_order_relaxed);
+}
+bool utf8(const uint8_t* data, uint64_t size) noexcept {
+    uint64_t i = 0;
+    while (i < size) {
+#if defined(__ARM_NEON)
+        while (size - i >= 64) {
+            const uint8x16_t v0 = vld1q_u8(data + i);
+            const uint8x16_t v1 = vld1q_u8(data + i + 16);
+            const uint8x16_t v2 = vld1q_u8(data + i + 32);
+            const uint8x16_t v3 = vld1q_u8(data + i + 48);
+            const uint8x16_t or_all = vorrq_u8(vorrq_u8(v0, v1), vorrq_u8(v2, v3));
+            if (vmaxvq_u8(or_all) >= 0x80u) break;
+            i += 64;
+        }
+        while (size - i >= 16) {
+            if (vmaxvq_u8(vld1q_u8(data + i)) >= 0x80u) break;
+            i += 16;
+        }
+#endif
+        while (size - i >= 8) {
+            uint64_t word;
+            std::memcpy(&word, data + i, sizeof(word));
+            if ((word & 0x8080808080808080ull) != 0) break;
+            i += 8;
+        }
+        if (i >= size) break;
+        uint32_t value = data[i++], count = 0, minimum = 0;
+        if (value < 0x80) continue;
+        if (value >= 0xc2 && value <= 0xdf) { value &= 31; count = 1; minimum = 0x80; }
+        else if (value >= 0xe0 && value <= 0xef) { value &= 15; count = 2; minimum = 0x800; }
+        else if (value >= 0xf0 && value <= 0xf4) { value &= 7; count = 3; minimum = 0x10000; }
+        else return false;
+        if (count > size - i) return false;
+        for (uint32_t j = 0; j < count; ++j) {
+            const auto ch = data[i++];
+            if ((ch & 0xc0) != 0x80) return false;
+            value = (value << 6) | (ch & 63);
+        }
+        if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return false;
+    }
+    return true;
+}
+template<class Off>
+void validate_offsets_typed(const uint8_t* base, uint64_t length, uint64_t& begin_out, uint64_t& end_out) {
+    auto load_off = [base](uint64_t i) noexcept -> Off {
+        Off value;
+        std::memcpy(&value, base + i * sizeof(Off), sizeof(Off));
+        return value;
+    };
+    if (length < 65536) {
+        const Off first = load_off(0);
+        if (first < 0) throw Error(MA_EINVAL, "negative Arrow offset");
+        Off prev = first;
+        for (uint64_t i = 1; i <= length; ++i) {
+            const Off next = load_off(i);
+            if (next < 0) throw Error(MA_EINVAL, "negative Arrow offset");
+            if (next < prev) throw Error(MA_EINVAL, "non-monotonic Arrow offsets");
+            prev = next;
+        }
+        begin_out = static_cast<uint64_t>(first);
+        end_out = static_cast<uint64_t>(prev);
+        return;
+    }
+    parallel::EarliestError err;
+    parallel::parallel_for(length + 1, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+        if (b >= err.min_key()) return;
+        Off prev = b == 0 ? Off{0} : load_off(b - 1);
+        for (uint64_t i = b; i < e; ++i) {
+            const Off cur = load_off(i);
+            if (cur < 0) {
+                err.record(i, MA_EINVAL, "negative Arrow offset");
+                return;
+            }
+            if (i > 0 && cur < prev) {
+                err.record(i, MA_EINVAL, "non-monotonic Arrow offsets");
+                return;
+            }
+            prev = cur;
+        }
+    });
+    err.rethrow();
+    begin_out = static_cast<uint64_t>(load_off(0));
+    end_out = static_cast<uint64_t>(load_off(length));
+}
+template<class Off>
+void validate_utf8_strings_typed(const uint8_t* off_base, const uint8_t* data_base, uint64_t begin_off,
+                                 const uint8_t* validity, uint64_t physical, uint64_t length, bool has_nulls) {
+    auto load_off = [off_base](uint64_t i) noexcept -> uint64_t {
+        Off value;
+        std::memcpy(&value, off_base + i * sizeof(Off), sizeof(Off));
+        return static_cast<uint64_t>(value);
+    };
+    auto check_range = [&](uint64_t b, uint64_t e, std::atomic<bool>* stop) noexcept -> bool {
+        uint64_t left = load_off(b);
+        for (uint64_t i = b; i < e; ++i) {
+            if (stop && (i & 1023u) == 0 && stop->load(std::memory_order_relaxed)) return true;
+            const uint64_t right = load_off(i + 1);
+            if ((!has_nulls || cpu::bit(validity, physical + i)) && right > left) {
+                if (!utf8(data_base + (left - begin_off), right - left)) return false;
+            }
+            left = right;
+        }
+        return true;
+    };
+    if (length < 16384) {
+        if (!check_range(0, length, nullptr)) throw Error(MA_EINVAL, "invalid UTF-8 Arrow string");
+        return;
+    }
+    std::atomic<bool> bad{false};
+    parallel::parallel_for(length, 16384, [&](unsigned, uint64_t b, uint64_t e) {
+        if (bad.load(std::memory_order_relaxed)) return;
+        if (!check_range(b, e, &bad)) bad.store(true, std::memory_order_relaxed);
+    });
+    if (bad.load(std::memory_order_relaxed)) throw Error(MA_EINVAL, "invalid UTF-8 Arrow string");
+}
+template<class T>
+void validate_dict_indices_typed(const uint8_t* values_base, const uint8_t* validity, uint64_t physical,
+                                 uint64_t length, uint64_t dict_len, bool has_nulls) {
+    constexpr bool is_signed = std::is_signed_v<T>;
+    auto check_one = [values_base, dict_len](uint64_t i, const char*& msg) noexcept -> bool {
+        T raw;
+        std::memcpy(&raw, values_base + i * sizeof(T), sizeof(T));
+        if constexpr (is_signed) {
+            const int64_t s = static_cast<int64_t>(raw);
+            if (static_cast<uint64_t>(s) >= dict_len) {
+                msg = s < 0 ? "negative Arrow dictionary index" : "Arrow dictionary index exceeds dictionary";
+                return false;
+            }
+        } else {
+            if (static_cast<uint64_t>(raw) >= dict_len) {
+                msg = "Arrow dictionary index exceeds dictionary";
+                return false;
+            }
+        }
+        return true;
+    };
+    if (length < 65536) {
+        const char* msg = nullptr;
+        if (!has_nulls) {
+            for (uint64_t i = 0; i < length; ++i)
+                if (!check_one(i, msg)) throw Error(MA_EINVAL, msg);
+        } else {
+            for (uint64_t i = 0; i < length; ++i)
+                if (cpu::bit(validity, physical + i) && !check_one(i, msg)) throw Error(MA_EINVAL, msg);
+        }
+        return;
+    }
+    parallel::EarliestError err;
+    parallel::parallel_for(length, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+        if (b >= err.min_key()) return;
+        const char* msg = nullptr;
+        if (!has_nulls) {
+            for (uint64_t i = b; i < e; ++i) {
+                if (!check_one(i, msg)) {
+                    err.record(i, MA_EINVAL, msg);
+                    return;
+                }
+            }
+        } else {
+            for (uint64_t i = b; i < e; ++i) {
+                if (cpu::bit(validity, physical + i) && !check_one(i, msg)) {
+                    err.record(i, MA_EINVAL, msg);
+                    return;
+                }
+            }
+        }
+    });
+    err.rethrow();
 }
 // Buffers of live exports, by first byte. A consumer that wraps an export and
 // re-exports it (PyArrow does) installs its own release callback but passes our
 // buffer pointers through, so import recognizes exports by buffer, not by root.
 // An entry lives exactly as long as the export owner holding it; a hit is only
 // used while its buffer is still alive (weak_ptr) and in the import context.
+struct ExportedEntry {
+    std::weak_ptr<ma_buffer> buffer;
+    std::weak_ptr<const ArrayData> array;
+    uint8_t slot = 0;
+};
 struct ExportRegistry {
     pid_t pid = getpid();
+    std::atomic<size_t> count{0};
     std::mutex mutex;
-    std::multimap<const void*, std::weak_ptr<ma_buffer>> buffers;
+    std::multimap<const void*, ExportedEntry> buffers;
 };
-using Registration = std::multimap<const void*, std::weak_ptr<ma_buffer>>::iterator;
+using Registration = std::multimap<const void*, ExportedEntry>::iterator;
 // A forked child gets a fresh registry: the parent's may be locked by a thread
 // that does not exist in the child, and its buffers are unusable there anyway.
 ExportRegistry& export_registry() {
@@ -92,15 +287,21 @@ ExportRegistry& export_registry() {
     delete fresh;
     return *registry;
 }
+struct ExportedMatch {
+    SharedBuffer buffer;
+    std::shared_ptr<const ArrayData> array;
+    uint64_t size = 0;
+};
 // The live exported buffer of ctx spanning exactly [start, start + bytes), if any.
 SharedBuffer exported_buffer(ma_context* ctx, const uint8_t* start, uint64_t bytes) {
     if (!start || !bytes) return {};
+    auto& registry = export_registry();
+    if (registry.count.load(std::memory_order_acquire) == 0) return {};
     std::vector<std::weak_ptr<ma_buffer>> candidates;
     {
-        auto& registry = export_registry();
         std::lock_guard lock(registry.mutex);
         const auto range = registry.buffers.equal_range(start);
-        for (auto entry = range.first; entry != range.second; ++entry) candidates.push_back(entry->second);
+        for (auto entry = range.first; entry != range.second; ++entry) candidates.push_back(entry->second.buffer);
     }
     for (const auto& candidate : candidates) {
         auto buffer = candidate.lock();
@@ -108,6 +309,31 @@ SharedBuffer exported_buffer(ma_context* ctx, const uint8_t* start, uint64_t byt
         try {
             const auto view = read(buffer.get(), ctx); // throws for another context or process
             if (view.data == start && view.size == bytes) return buffer;
+        } catch (const Error&) {}
+    }
+    return {};
+}
+// Matches a live immutable exported ArrayData of ctx owning `base` at `slot`.
+template<class Pred>
+ExportedMatch find_exported_array(ma_context* ctx, const void* base, uint8_t slot, Pred&& pred) {
+    if (!base) return {};
+    auto& registry = export_registry();
+    if (registry.count.load(std::memory_order_acquire) == 0) return {};
+    std::vector<ExportedEntry> candidates;
+    {
+        std::lock_guard lock(registry.mutex);
+        const auto range = registry.buffers.equal_range(base);
+        for (auto entry = range.first; entry != range.second; ++entry) {
+            if (entry->second.slot == slot) candidates.push_back(entry->second);
+        }
+    }
+    for (const auto& candidate : candidates) {
+        auto buffer = candidate.buffer.lock();
+        auto array = candidate.array.lock();
+        if (!buffer || !array) continue;
+        try {
+            const auto view = read(buffer.get(), ctx); // throws for another context or process
+            if (view.data == base && pred(*array, view.size)) return {std::move(buffer), std::move(array), view.size};
         } catch (const Error&) {}
     }
     return {};
@@ -182,14 +408,31 @@ struct Planner {
         const auto physical=add(static_cast<uint64_t>(input->offset),start);
         const void* validity=buffer_count ? input->buffers[0] : nullptr;
         uint64_t nulls=0;
+        SharedBuffer retained_validity;
         if (kind==LayoutKind::Null) nulls=length;
         else {
             if (!validity && input->null_count>0) throw Error(MA_EINVAL,"nulls require an Arrow validity bitmap");
             if (length && validity) {
-                address(validity,0,bits_size(add(physical,length)));
-                // The entire bitmap range is checked above; count complete
-                // words rather than validating its address again for each bit.
-                nulls=length-cpu::count_set(static_cast<const uint8_t*>(validity),physical,length);
+                const uint64_t valid_span = bits_size(add(physical,length));
+                address(validity,0,valid_span);
+                bool counted = false;
+                if (retain && physical == 0) {
+                    auto match = find_exported_array(context, validity, 0, [&](const ArrayData& a, uint64_t size) {
+                        return static_cast<uint64_t>(a.length) == length && size == valid_span;
+                    });
+                    if (match.array) {
+                        nulls = static_cast<uint64_t>(match.array->null_count);
+                        const auto* bytes = static_cast<const uint8_t*>(validity);
+                        if (nulls && (length % 8 == 0 || (bytes[valid_span - 1] >> (length % 8)) == 0))
+                            retained_validity = std::move(match.buffer);
+                        counted = true;
+                    }
+                }
+                if (!counted) {
+                    // The entire bitmap range is checked above; count complete
+                    // words rather than validating its address again for each bit.
+                    nulls=length-cpu::count_set(static_cast<const uint8_t*>(validity),physical,length);
+                }
             }
         }
         if (input->null_count >= 0 && ((start==0 && length==static_cast<uint64_t>(input->length)) || input->null_count==0) &&
@@ -199,8 +442,12 @@ struct Planner {
         // can be masked by a null parent even for a non-nullable child field;
         // a local bitmap check cannot validate that logical ancestor contract.
         result->null_count=static_cast<int64_t>(nulls);
-        if (kind!=LayoutKind::Null && nulls)
-            result->buffers[0]={BufferPlan::Kind::Bitmap,validity,bits_size(length),physical,length,0,0,{}};
+        if (kind!=LayoutKind::Null && nulls) {
+            if (retained_validity)
+                result->buffers[0]={BufferPlan::Kind::Retain,validity,bits_size(length),physical,length,0,0,std::move(retained_validity)};
+            else
+                result->buffers[0]={BufferPlan::Kind::Bitmap,validity,bits_size(length),physical,length,0,0,{}};
+        }
         const auto& layout=result->schema->layout;
         if (kind==LayoutKind::Fixed) {
             const auto bytes=mul(length,layout.byte_width);
@@ -213,25 +460,65 @@ struct Planner {
             result->buffers[1]={input->buffers[1] ? BufferPlan::Kind::Bitmap : BufferPlan::Kind::Zero,input->buffers[1],bits_size(length),physical,length,0,0,{}};
         } else if (kind==LayoutKind::Binary || kind==LayoutKind::List) {
             uint64_t begin=0,end=0;
+            const uint64_t off_count = add(length, 1);
+            const uint64_t off_bytes = mul(off_count, layout.offset_width);
+            const uint8_t* off_base = nullptr;
+            ExportedMatch off_match;
             if (length) {
-                begin=offset_at(input->buffers[1],physical,layout.offset_width); end=begin;
-                for (uint64_t i=1;i<=length;++i) {
-                    const auto next=offset_at(input->buffers[1],physical+i,layout.offset_width);
-                    if (next<end) throw Error(MA_EINVAL,"non-monotonic Arrow offsets");
-                    end=next;
+                off_base = address(input->buffers[1], mul(physical, layout.offset_width), off_bytes);
+                if (retain) {
+                    off_match = find_exported_array(context, input->buffers[1], 1, [&](const ArrayData& a, uint64_t) {
+                        const auto ak = a.schema->layout.kind;
+                        return (ak == LayoutKind::Binary || ak == LayoutKind::List) &&
+                               a.schema->layout.offset_width == layout.offset_width &&
+                               physical + length <= static_cast<uint64_t>(a.length);
+                    });
+                }
+                if (off_match.array) {
+                    begin = offset_at(input->buffers[1], physical, layout.offset_width);
+                    end = offset_at(input->buffers[1], physical + length, layout.offset_width);
+                } else if (layout.offset_width == 4) {
+                    validate_offsets_typed<int32_t>(off_base, length, begin, end);
+                } else {
+                    validate_offsets_typed<int64_t>(off_base, length, begin, end);
                 }
             }
-            result->buffers[1]={length ? BufferPlan::Kind::Offsets : BufferPlan::Kind::Zero,input->buffers[1],mul(add(length,1),layout.offset_width),physical,add(length,1),begin,layout.offset_width,{}};
+            if (length && off_match.array && physical == 0 && begin == 0 && off_match.size == off_bytes) {
+                result->buffers[1]={BufferPlan::Kind::Retain,input->buffers[1],off_bytes,physical,off_count,begin,layout.offset_width,off_match.buffer};
+            } else {
+                result->buffers[1]={length ? BufferPlan::Kind::Offsets : BufferPlan::Kind::Zero,input->buffers[1],off_bytes,physical,off_count,begin,layout.offset_width,{}};
+            }
             if (kind==LayoutKind::Binary) {
                 const auto bytes=end-begin;
                 const auto* data=bytes ? address(input->buffers[2],begin,bytes) : nullptr;
-                result->buffers[2]={BufferPlan::Kind::Copy,data,bytes,0,0,0,0,{}};
-                if (result->schema->format=="u" || result->schema->format=="U") {
-                    for (uint64_t i=0;i<length;++i) if (valid_bit(validity,physical+i)) {
-                        const auto left=offset_at(input->buffers[1],physical+i,layout.offset_width);
-                        const auto right=offset_at(input->buffers[1],physical+i+1,layout.offset_width);
-                        if (right>left && !utf8(address(input->buffers[2],left,right-left),right-left))
-                            throw Error(MA_EINVAL,"invalid UTF-8 Arrow string");
+                bool utf8_trusted = false;
+                SharedBuffer retained_data;
+                if (retain && bytes && off_match.array && off_match.array->buffers.size() > 2 && off_match.array->buffers[2]) {
+                    const auto dview = read(off_match.array->buffers[2].get(), context);
+                    if (dview.data == input->buffers[2]) {
+                        if (begin == 0 && dview.size == bytes) retained_data = off_match.array->buffers[2];
+                        const auto& ofmt = off_match.array->schema->format;
+                        if (ofmt == "u" || ofmt == "U") {
+                            if (off_match.array->null_count == 0) {
+                                utf8_trusted = true;
+                            } else if (validity && !off_match.array->buffers.empty() && off_match.array->buffers[0] &&
+                                       read(off_match.array->buffers[0].get(), context).data == validity) {
+                                utf8_trusted = true;
+                            }
+                        }
+                    }
+                }
+                if (retained_data)
+                    result->buffers[2]={BufferPlan::Kind::Retain,data,bytes,0,0,0,0,std::move(retained_data)};
+                else
+                    result->buffers[2]={BufferPlan::Kind::Copy,data,bytes,0,0,0,0,{}};
+                if (!utf8_trusted && bytes && (result->schema->format=="u" || result->schema->format=="U")) {
+                    if (!is_all_ascii(data, bytes)) {
+                        const auto* vbits = static_cast<const uint8_t*>(validity);
+                        if (layout.offset_width == 4)
+                            validate_utf8_strings_typed<int32_t>(off_base, data, begin, vbits, physical, length, nulls != 0);
+                        else
+                            validate_utf8_strings_typed<int64_t>(off_base, data, begin, vbits, physical, length, nulls != 0);
                     }
                 }
             } else {
@@ -247,25 +534,47 @@ struct Planner {
             if (input->dictionary->length < 0) throw Error(MA_EINVAL,"negative dictionary length");
             result->dictionary=build(input->dictionary,result->schema->dictionary,0,static_cast<uint64_t>(input->dictionary->length),depth+1);
             // Dictionary indices are integer storage. Check defined indices only.
-            const bool is_signed=std::string("csil").find(result->schema->format)!=std::string::npos;
-            for (uint64_t i=0;i<length;++i) if (valid_bit(validity,physical+i)) {
-                const auto* bytes=address(input->buffers[1],mul(physical+i,layout.byte_width),layout.byte_width);
-                uint64_t index=0;
-                if (is_signed) {
-                    int64_t signed_index=0;
-                    if (layout.byte_width==1) {int8_t value;std::memcpy(&value,bytes,1);signed_index=value;}
-                    else if (layout.byte_width==2) {int16_t value;std::memcpy(&value,bytes,2);signed_index=value;}
-                    else if (layout.byte_width==4) {int32_t value;std::memcpy(&value,bytes,4);signed_index=value;}
-                    else std::memcpy(&signed_index,bytes,8);
-                    if (signed_index<0) throw Error(MA_EINVAL,"negative Arrow dictionary index");
-                    index=static_cast<uint64_t>(signed_index);
-                } else {
-                    if (layout.byte_width==1) {uint8_t value;std::memcpy(&value,bytes,1);index=value;}
-                    else if (layout.byte_width==2) {uint16_t value;std::memcpy(&value,bytes,2);index=value;}
-                    else if (layout.byte_width==4) {uint32_t value;std::memcpy(&value,bytes,4);index=value;}
-                    else std::memcpy(&index,bytes,8);
+            if (length && nulls != length) {
+                const uint64_t dict_len = static_cast<uint64_t>(input->dictionary->length);
+                bool dict_trusted = false;
+                if (retain && input->buffers[1]) {
+                    auto match = find_exported_array(context, input->buffers[1], 1, [&](const ArrayData& a, uint64_t) {
+                        if (!a.dictionary || a.schema->format != result->schema->format ||
+                            a.schema->layout.byte_width != layout.byte_width ||
+                            physical + length > static_cast<uint64_t>(a.length) ||
+                            static_cast<uint64_t>(a.dictionary->length) > dict_len)
+                            return false;
+                        if (a.null_count == 0) return true;
+                        return validity && !a.buffers.empty() && a.buffers[0] &&
+                               read(a.buffers[0].get(), context).data == validity;
+                    });
+                    if (match.array) {
+                        dict_trusted = true;
+                        if (physical == 0 && match.size == result->buffers[1].bytes &&
+                            result->buffers[1].kind == BufferPlan::Kind::Copy) {
+                            result->buffers[1].kind = BufferPlan::Kind::Retain;
+                            result->buffers[1].retained = std::move(match.buffer);
+                        }
+                    }
                 }
-                if (index>=static_cast<uint64_t>(input->dictionary->length)) throw Error(MA_EINVAL,"Arrow dictionary index exceeds dictionary");
+                if (!dict_trusted) {
+                    const auto* values_base = static_cast<const uint8_t*>(result->buffers[1].source);
+                    const auto* vbits = static_cast<const uint8_t*>(validity);
+                    const bool is_signed = result->schema->format.size() == 1 &&
+                                           std::string_view("csil").find(result->schema->format[0]) != std::string_view::npos;
+                    const bool has_nulls = nulls != 0;
+                    if (is_signed) {
+                        if (layout.byte_width == 1) validate_dict_indices_typed<int8_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                        else if (layout.byte_width == 2) validate_dict_indices_typed<int16_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                        else if (layout.byte_width == 4) validate_dict_indices_typed<int32_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                        else validate_dict_indices_typed<int64_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                    } else {
+                        if (layout.byte_width == 1) validate_dict_indices_typed<uint8_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                        else if (layout.byte_width == 2) validate_dict_indices_typed<uint16_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                        else if (layout.byte_width == 4) validate_dict_indices_typed<uint32_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                        else validate_dict_indices_typed<uint64_t>(values_base, vbits, physical, length, dict_len, has_nulls);
+                    }
+                }
             }
         }
         for (auto& buffer:result->buffers) if (buffer.bytes) {
@@ -294,38 +603,54 @@ void copy_import_payload(uint8_t* destination, const void* source, size_t bytes,
 #ifdef __APPLE__
     constexpr size_t min_lane_bytes = 8u << 20;
     static std::binary_semaphore gpu_copy_slot{1};
-    const size_t minimum = gpu_key_snapshot ? min_lane_bytes : 2 * min_lane_bytes;
-    if (bytes >= minimum && (!gpu_key_snapshot || gpu_copy_slot.try_acquire())) {
-        // Large snapshots can use more memory bandwidth without adding workers
-        // to smaller imports. Only one GPU key snapshot fans out at a time.
-        const size_t max_lanes = bytes >= (256u << 20) ? 16 : 4;
-        const size_t lanes = gpu_key_snapshot ? std::min<size_t>(12, bytes / (1u << 20))
-                                              : std::min(max_lanes, bytes / min_lane_bytes);
-        struct Copy {
-            uint8_t* destination;
-            const uint8_t* source;
-            size_t bytes, stride, lanes;
-        };
-        // Keep the first lanes page-aligned on Apple Silicon; the final lane
-        // owns the remainder. All copies complete before the producer is released.
-        constexpr size_t alignment = 16u << 10;
-        Copy copy{destination, static_cast<const uint8_t*>(source), bytes, bytes / lanes / alignment * alignment, lanes};
-        const auto queue = gpu_key_snapshot ? dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0) : nullptr;
-        dispatch_apply_f(lanes, queue, &copy, [](void* data, size_t lane) {
-            const auto& work = *static_cast<const Copy*>(data);
-            const size_t start = lane * work.stride;
-            const size_t length = lane + 1 == work.lanes ? work.bytes - start : work.stride;
-            std::memcpy(work.destination + start, work.source + start, length);
-        });
-        if (gpu_key_snapshot) gpu_copy_slot.release();
-        return;
+    const size_t hw = static_cast<size_t>(parallel::hardware_lanes());
+    if (hw > 1) {
+        size_t lanes = 1;
+        bool release_slot = false;
+        dispatch_queue_t queue = nullptr;
+        if (gpu_key_snapshot) {
+            if (bytes >= min_lane_bytes && gpu_copy_slot.try_acquire()) {
+                release_slot = true;
+                lanes = std::min<size_t>({12, hw, bytes / (1u << 20)});
+                queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+            }
+        } else if (bytes >= 2 * min_lane_bytes) {
+            // Preserve gpu_copy_slot throttling so concurrent wide snapshots do
+            // not oversubscribe GCD; an uncontended <256 MiB snapshot uses up to
+            // 12 lanes instead of capping at 4.
+            const bool wide = gpu_copy_slot.try_acquire();
+            release_slot = wide;
+            const size_t max_lanes = bytes >= (256u << 20) ? 16 : (wide ? 12 : 4);
+            lanes = std::min<size_t>({max_lanes, hw, bytes / min_lane_bytes});
+        }
+        if (lanes > 1) {
+            struct Copy {
+                uint8_t* destination;
+                const uint8_t* source;
+                size_t bytes, stride, lanes;
+            };
+            // Keep the first lanes page-aligned on Apple Silicon; the final lane
+            // owns the remainder. All copies complete before the producer is released.
+            constexpr size_t alignment = 16u << 10;
+            Copy copy{destination, static_cast<const uint8_t*>(source), bytes, bytes / lanes / alignment * alignment, lanes};
+            dispatch_apply_f(lanes, queue, &copy, [](void* data, size_t lane) {
+                const auto& work = *static_cast<const Copy*>(data);
+                const size_t start = lane * work.stride;
+                const size_t length = lane + 1 == work.lanes ? work.bytes - start : work.stride;
+                std::memcpy(work.destination + start, work.source + start, length);
+            });
+            if (release_slot) gpu_copy_slot.release();
+            return;
+        }
+        if (release_slot) gpu_copy_slot.release();
     }
 #endif
     std::memcpy(destination, source, bytes);
 }
 
 std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& plan, Reservation& reservation,
-                                            bool gpu_key_snapshot = false) {
+                                            bool gpu_execution = false) {
+    const bool gpu_key_snapshot = gpu_execution && selection::integer_storage(*plan.schema) && !extension(*plan.schema);
     auto result=std::make_shared<ArrayData>();
     result->schema=plan.schema;result->length=plan.length;result->null_count=plan.null_count;
     result->copied_bytes=plan.copied; result->owned_capacity_bytes=plan.capacity;result->normalized_empty_arrays=plan.empty_arrays;
@@ -333,10 +658,9 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
     for (const auto& buffer:plan.buffers) {
         if (!buffer.bytes) {result->buffers.emplace_back();continue;}
         if (buffer.kind==BufferPlan::Kind::Retain) {result->buffers.push_back(buffer.retained);continue;}
-        // Copy and Bitmap overwrite every logical byte, including the last
-        // partial bitmap byte. Keep zero fill for Zero and Offsets buffers.
-        const auto fill=buffer.kind==BufferPlan::Kind::Copy || buffer.kind==BufferPlan::Kind::Bitmap
-            ? Fill::unfilled : Fill::zero;
+        // Copy, Bitmap and Offsets overwrite every logical byte, including the
+        // last partial bitmap byte. Keep zero fill only for Zero buffers.
+        const auto fill=buffer.kind==BufferPlan::Kind::Zero ? Fill::zero : Fill::unfilled;
         auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill);
         auto* data=mutable_data(output.get());
         if (buffer.kind==BufferPlan::Kind::Copy)
@@ -344,7 +668,7 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
         else if (buffer.kind==BufferPlan::Kind::Bitmap) {
             const auto* source=static_cast<const uint8_t*>(buffer.source);
             if (buffer.start%8==0) {
-                std::memcpy(data,source+buffer.start/8,static_cast<size_t>(buffer.bytes));
+                copy_import_payload(data,source+buffer.start/8,static_cast<size_t>(buffer.bytes),false);
                 if (buffer.count%8) data[buffer.bytes-1]&=static_cast<uint8_t>((1u<<(buffer.count%8))-1);
             } else {
                 cpu::BitWriter writer(data);
@@ -352,16 +676,35 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
                 writer.finish();
             }
         } else if (buffer.kind==BufferPlan::Kind::Offsets) {
-            for (uint64_t i=0;i<buffer.count;++i) {
-                const auto value=offset_at(buffer.source,buffer.start+i,buffer.width)-buffer.base;
-                if (buffer.width==4) {const auto small=static_cast<int32_t>(value);std::memcpy(data+i*4,&small,4);}
-                else {const auto large=static_cast<int64_t>(value);std::memcpy(data+i*8,&large,8);}
+            const auto* src = static_cast<const uint8_t*>(buffer.source) + buffer.start * buffer.width;
+            if (buffer.base == 0) {
+                copy_import_payload(data, src, static_cast<size_t>(buffer.bytes), gpu_key_snapshot);
+            } else if (buffer.width == 4) {
+                const int32_t base32 = static_cast<int32_t>(buffer.base);
+                parallel::parallel_for(buffer.count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+                    for (uint64_t i = b; i < e; ++i) {
+                        int32_t v;
+                        std::memcpy(&v, src + i * 4, 4);
+                        v -= base32;
+                        std::memcpy(data + i * 4, &v, 4);
+                    }
+                });
+            } else {
+                const int64_t base64 = static_cast<int64_t>(buffer.base);
+                parallel::parallel_for(buffer.count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
+                    for (uint64_t i = b; i < e; ++i) {
+                        int64_t v;
+                        std::memcpy(&v, src + i * 8, 8);
+                        v -= base64;
+                        std::memcpy(data + i * 8, &v, 8);
+                    }
+                });
             }
         }
         result->buffers.emplace_back(std::move(output));
     }
-    for (const auto& child:plan.children) result->children.push_back(materialize(ctx,*child,reservation));
-    if (plan.dictionary) result->dictionary=materialize(ctx,*plan.dictionary,reservation);
+    for (const auto& child:plan.children) result->children.push_back(materialize(ctx,*child,reservation,gpu_execution));
+    if (plan.dictionary) result->dictionary=materialize(ctx,*plan.dictionary,reservation,gpu_execution);
     return result;
 }
 void release_array(ArrowArray& array) noexcept { if (array.release) {try {array.release(&array);}catch(...){} array.release=nullptr;} }
@@ -391,6 +734,7 @@ struct ArrayOwner {
         if (registry && registry->pid==getpid() && !registrations.empty()) {
             std::lock_guard lock(registry->mutex);
             for (const auto& entry:registrations) registry->buffers.erase(entry);
+            registry->count.store(registry->buffers.size(), std::memory_order_release);
         }
         for (auto* child:children) {release_array(*child);delete child;}
         if (dictionary) {release_array(*dictionary);delete dictionary;}
@@ -416,7 +760,10 @@ void export_view(std::shared_ptr<const ArrayData> data,int64_t offset,int64_t le
         std::lock_guard lock(registry.mutex);
         for (size_t i=0;i<value.buffers.size();++i)
             if (owner->buffers[i] && read(value.buffers[i].get()).size)
-                owner->registrations.push_back(registry.buffers.emplace(owner->buffers[i],value.buffers[i]));
+                owner->registrations.push_back(registry.buffers.emplace(
+                    owner->buffers[i], ExportedEntry{value.buffers[i], owner->data, static_cast<uint8_t>(i)}));
+        if (!owner->registrations.empty())
+            registry.count.store(registry.buffers.size(), std::memory_order_release);
     }
     owner->children.reserve(value.children.size());
     for (const auto& child:value.children) {
@@ -463,8 +810,7 @@ std::shared_ptr<const ArrayData> import_array_data(ma_context* ctx, const ArrowA
     check_context(ctx);
     if (!array || array->length<0) throw Error(MA_EINVAL,"invalid Arrow array length");
     if (array->length>options.max_rows) throw Error(MA_EOOM,"Arrow array exceeds declared row bound");
-    const bool gpu_key_snapshot = cpu::gpu_route(execution) && storage_kind(ctx) == MA_BUFFER_METAL &&
-                                  selection::integer_storage(*schema) && !extension(*schema);
+    const bool gpu_execution = cpu::gpu_route(execution) && storage_kind(ctx) == MA_BUFFER_METAL;
     Planner planner{ctx,0,{},options.copy_policy!=MA_COPY_ALWAYS};
     auto plan=planner.build(array,std::move(schema),0,static_cast<uint64_t>(array->length));
     // NEVER admits only arrays whose every payload byte is already ctx's: its
@@ -472,7 +818,7 @@ std::shared_ptr<const ArrayData> import_array_data(ma_context* ctx, const ArrowA
     if (options.copy_policy==MA_COPY_NEVER && plan->copied)
         throw Error(MA_ENOTSUP,"MA_COPY_NEVER: Arrow array is not an unmodified export of this context");
     auto reservation=reserve(ctx,plan->reserve);
-    return materialize(ctx,*plan,reservation,gpu_key_snapshot);
+    return materialize(ctx,*plan,reservation,gpu_execution);
 }
 const std::shared_ptr<const ArrayData>& column_data(const ma_column* column,ma_context* expected) {
     if (!column) throw Error(MA_EINVAL,"null column");

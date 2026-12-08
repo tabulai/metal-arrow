@@ -6,11 +6,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <limits>
 #include <numeric>
 #include <thread>
+#include <type_traits>
+#include <vector>
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #endif
@@ -33,16 +36,141 @@ template<class T> T at(const uint8_t* base, uint64_t row) {
     return value;
 }
 
+[[gnu::always_inline]] inline uint64_t float_to_ordered(double x) noexcept {
+    const uint64_t b = std::bit_cast<uint64_t>(x);
+    constexpr uint64_t sign = uint64_t{1} << 63;
+    return (b & sign) ? ~b : (b ^ sign);
+}
+
+[[gnu::always_inline]] inline double ordered_to_float(uint64_t u) noexcept {
+    constexpr uint64_t sign = uint64_t{1} << 63;
+    const uint64_t b = (u & sign) ? (u ^ sign) : ~u;
+    return std::bit_cast<double>(b);
+}
+
+[[gnu::always_inline]] inline uint64_t load_u64(const uint8_t* raw, uint64_t idx) noexcept {
+    uint64_t v;
+    std::memcpy(&v, raw + idx * sizeof(uint64_t), sizeof(uint64_t));
+    return v;
+}
+
+[[gnu::always_inline]] inline void store_u64(uint8_t* raw, uint64_t idx, uint64_t v) noexcept {
+    std::memcpy(raw + idx * sizeof(uint64_t), &v, sizeof(uint64_t));
+}
+
 double median_of(double* values, uint64_t count) {
-    // NaNs are already absent. Make the ordering of signed zeros deterministic.
-    const auto less = [](double a, double b) {
-        return a < b || (a == 0 && b == 0 && std::signbit(a) && !std::signbit(b));
-    };
-    auto* middle = values + count / 2;
-    std::nth_element(values, middle, values + count, less);
-    if (count % 2) return *middle;
-    const double lower = *std::max_element(values, middle, less);
-    const double result = std::midpoint(lower, *middle);
+    // NaNs are already absent. float_to_ordered preserves exact IEEE-754 order
+    // including -0.0 (0x7fff...ffff) < +0.0 (0x8000...0000).
+    if (count == 1) return values[0];
+    if (count == 2) {
+        const uint64_t u0 = float_to_ordered(values[0]);
+        const uint64_t u1 = float_to_ordered(values[1]);
+        const double lower = ordered_to_float(std::min(u0, u1));
+        const double upper = ordered_to_float(std::max(u0, u1));
+        const double result = std::midpoint(lower, upper);
+        return std::isnan(result) ? quiet_nan : result;
+    }
+    const uint64_t mid = count / 2;
+    const bool even = (count % 2) == 0;
+    if (count < 256) {
+        uint64_t buf[256];
+        for (uint64_t i = 0; i < count; ++i) buf[i] = float_to_ordered(values[i]);
+        std::nth_element(buf, buf + mid, buf + count);
+        const double upper = ordered_to_float(buf[mid]);
+        if (!even) return upper;
+        const double lower = ordered_to_float(*std::max_element(buf, buf + mid));
+        const double result = std::midpoint(lower, upper);
+        return std::isnan(result) ? quiet_nan : result;
+    }
+
+    auto* raw = reinterpret_cast<uint8_t*>(values);
+    for (uint64_t i = 0; i < count; ++i) store_u64(raw, i, float_to_ordered(values[i]));
+
+    uint64_t cur_n = count;
+    uint64_t k = mid;
+    uint64_t prev_val = 0;
+    uint64_t hi_val = 0;
+    bool have_prev = false;
+    bool found_hi = false;
+    int shift = 56;
+
+    for (; shift >= 0 && cur_n >= 64; shift -= 8) {
+        if (k == 0) {
+            uint64_t mn = load_u64(raw, 0);
+            for (uint64_t i = 1; i < cur_n; ++i) mn = std::min(mn, load_u64(raw, i));
+            hi_val = mn;
+            found_hi = true;
+            break;
+        }
+        if (k == cur_n - 1 && (!even || have_prev)) {
+            uint64_t mx = load_u64(raw, 0);
+            for (uint64_t i = 1; i < cur_n; ++i) mx = std::max(mx, load_u64(raw, i));
+            hi_val = mx;
+            found_hi = true;
+            break;
+        }
+        uint64_t hist[256]{};
+        if (cur_n >= 1024) {
+            uint64_t h1[256]{}, h2[256]{}, h3[256]{};
+            uint64_t i = 0;
+            for (; i + 4 <= cur_n; i += 4) {
+                ++hist[(load_u64(raw, i) >> shift) & 0xFFu];
+                ++h1[(load_u64(raw, i + 1) >> shift) & 0xFFu];
+                ++h2[(load_u64(raw, i + 2) >> shift) & 0xFFu];
+                ++h3[(load_u64(raw, i + 3) >> shift) & 0xFFu];
+            }
+            for (; i < cur_n; ++i) ++hist[(load_u64(raw, i) >> shift) & 0xFFu];
+            for (unsigned d = 0; d < 256; ++d) hist[d] += h1[d] + h2[d] + h3[d];
+        } else {
+            for (uint64_t i = 0; i < cur_n; ++i) ++hist[(load_u64(raw, i) >> shift) & 0xFFu];
+        }
+        uint64_t prefix = 0;
+        unsigned b = 0;
+        for (; b < 256; ++b) {
+            if (prefix + hist[b] > k) break;
+            prefix += hist[b];
+        }
+        if (hist[b] == cur_n) continue;
+        uint64_t write = 0;
+        if (even && !have_prev && k == prefix) {
+            unsigned pb = b - 1;
+            while (hist[pb] == 0) --pb;
+            uint64_t max_below = 0;
+            for (uint64_t i = 0; i < cur_n; ++i) {
+                const uint64_t u = load_u64(raw, i);
+                const unsigned d = static_cast<unsigned>((u >> shift) & 0xFFu);
+                if (d == b) store_u64(raw, write++, u);
+                else if (d == pb && u > max_below) max_below = u;
+            }
+            prev_val = max_below;
+            have_prev = true;
+        } else {
+            for (uint64_t i = 0; i < cur_n; ++i) {
+                const uint64_t u = load_u64(raw, i);
+                if (((u >> shift) & 0xFFu) == b) store_u64(raw, write++, u);
+            }
+        }
+        cur_n = write;
+        k -= prefix;
+    }
+
+    if (!found_hi) {
+        if (shift < 0) {
+            hi_val = load_u64(raw, 0);
+            if (even && !have_prev) prev_val = hi_val;
+        } else {
+            uint64_t tail[64];
+            for (uint64_t i = 0; i < cur_n; ++i) tail[i] = load_u64(raw, i);
+            std::nth_element(tail, tail + k, tail + cur_n);
+            hi_val = tail[k];
+            if (even && !have_prev) prev_val = *std::max_element(tail, tail + k);
+        }
+    }
+
+    const double upper = ordered_to_float(hi_val);
+    if (!even) return upper;
+    const double lower = ordered_to_float(prev_val);
+    const double result = std::midpoint(lower, upper);
     return std::isnan(result) ? quiet_nan : result;
 }
 
@@ -65,7 +193,17 @@ std::pair<double, double> sample_spread(const double* values, uint64_t count, do
     // representable deviation can survive even if its variance cannot.
     const double center = std::midpoint(low, high);
     const double spread = std::max(high - center, center - low);
-    const double scale = spread > 0x1p400 || spread < 0x1p-400 ? spread : 1.;
+    if (!(spread > 0x1p400 || spread < 0x1p-400)) {
+        // Bit-exact fast path for scale == 1.0 (eliminates 2 fdivs/row).
+        const double mean = compensated_sum(count, [&](uint64_t i) { return values[i] - center; }) /
+                            static_cast<double>(count);
+        const double norm_var = compensated_sum(count, [&](uint64_t i) {
+            const double residual = (values[i] - center) - mean;
+            return residual * residual;
+        }) / static_cast<double>(count - 1);
+        return {std::sqrt(norm_var), norm_var};
+    }
+    const double scale = spread;
     const auto delta = [&](uint64_t i) { return (values[i] - center) / scale; };
     const double mean = compensated_sum(count, delta) / static_cast<double>(count);
     const auto square = [&](uint64_t i) {
@@ -78,9 +216,14 @@ std::pair<double, double> sample_spread(const double* values, uint64_t count, do
     return {sd, var};
 }
 
-struct Lane {
-    uint64_t begin = 0, end = 0, scratch_offset = 0;
-    bool bad_position = false;
+struct GroupSize {
+    uint64_t len = 0;
+    uint64_t group = 0;
+};
+
+struct WorkerSlot {
+    uint64_t scratch_offset = 0;
+    uint64_t large_group = UINT64_MAX;
 };
 
 unsigned lane_count(uint64_t rows, uint64_t groups) {
@@ -151,77 +294,180 @@ void segment_median_stddev(ma_context* ctx, const ma_fixed_width_view& offsets,
     if (stop < first || stop > (positions ? positions->length : values.length))
         throw Error(MA_EINVAL, "segment offsets exceed the row order or decrease");
 
-    std::array<Lane, max_lanes> plan{};
-    const auto lanes = lane_count(stop - first, groups);
-    uint64_t next_group = 0, scratch_size = 0;
-    for (unsigned i = 0; i < lanes; ++i) {
-        auto& lane = plan[i];
-        lane.begin = next_group;
-        next_group += groups / lanes + (i < groups % lanes);
-        lane.end = next_group;
-        lane.scratch_offset = scratch_size;
-        uint64_t maximum = 0, last = offset(lane.begin);
-        for (uint64_t g = lane.begin; g < lane.end; ++g) {
-            const uint64_t end = offset(g + 1);
-            if (end < last || end > stop) throw Error(MA_EINVAL, "segment offsets decrease");
-            maximum = std::max(maximum, end - last);
-            last = end;
+    const uint64_t total_rows = stop - first;
+    const auto lanes = lane_count(total_rows, groups);
+    // Track the `lanes` largest groups so total scratch is bounded by the sum
+    // of the top-`lanes` group lengths (<= total_rows) while dynamic workers
+    // smoothly balance across heterogeneous P+E cores.
+    std::array<GroupSize, max_lanes> top{};
+    const uint64_t target_rows = lanes <= 1
+        ? total_rows
+        : std::clamp<uint64_t>(total_rows / (uint64_t(lanes) * 16), 4096, 262144);
+    std::vector<uint64_t> chunk_starts;
+    if (groups > 0) {
+        chunk_starts.reserve(lanes <= 1 ? 2 : static_cast<size_t>(std::min<uint64_t>(groups, total_rows / target_rows + 8)));
+        chunk_starts.push_back(0);
+    }
+    uint64_t last = first;
+    uint64_t chunk_rows = 0;
+    for (uint64_t g = 0; g < groups; ++g) {
+        const uint64_t end = offset(g + 1);
+        if (end < last || end > stop) throw Error(MA_EINVAL, "segment offsets decrease");
+        const uint64_t len = end - last;
+        last = end;
+        if (len > top[lanes - 1].len) {
+            unsigned pos = lanes - 1;
+            while (pos > 0 && len > top[pos - 1].len) {
+                top[pos] = top[pos - 1];
+                --pos;
+            }
+            top[pos] = {len, g};
         }
-        scratch_size += maximum;
+        if (lanes > 1) {
+            chunk_rows += len;
+            if (chunk_rows >= target_rows && g + 1 < groups) {
+                chunk_starts.push_back(g + 1);
+                chunk_rows = 0;
+            }
+        }
+    }
+    if (groups > 0) chunk_starts.push_back(groups);
+    const uint64_t num_chunks = groups > 0 ? static_cast<uint64_t>(chunk_starts.size() - 1) : 0;
+
+    const uint64_t normal_cap = top[lanes - 1].len;
+    std::array<WorkerSlot, max_lanes> slots{};
+    uint64_t scratch_size = 0;
+    for (unsigned w = 0; w < lanes; ++w) {
+        slots[w].scratch_offset = scratch_size;
+        scratch_size += top[w].len;
+        if (top[w].len > normal_cap) slots[w].large_group = top[w].group;
     }
 
     Output med(ctx, median, groups), sd(ctx, stddev, groups), vr(ctx, variance, groups);
     auto* medians = med.data();
     auto* deviations = sd.data();
     auto* variances = vr.data();
-    Scratch<uint8_t> observations(ctx, groups);
+    const bool need_spread = deviations != nullptr || variances != nullptr;
+    UninitializedScratch<uint8_t> observations(ctx, groups);
     {
-        Scratch<double> scratch(ctx, scratch_size);
-        const auto reduce = [&]<class T, class Position>(T, Position position) {
-            auto run = [&](size_t worker) {
-                auto& lane = plan[worker];
-                double* work = scratch_size ? scratch.data() + lane.scratch_offset : nullptr;
-                uint64_t begin = offset(lane.begin);
-                for (uint64_t group = lane.begin; group < lane.end; ++group) {
-                    const uint64_t end = offset(group + 1);
-                    uint64_t n = 0;
-                    double low = std::numeric_limits<double>::infinity(), high = -low;
-                    for (uint64_t i = begin; i < end; ++i) {
-                        const uint64_t row = position(i);
-                        if (row >= values.length) {
-                            lane.bad_position = true;
-                            return;
+        UninitializedScratch<double> scratch(ctx, scratch_size);
+        std::atomic<uint64_t> next_chunk{0};
+        std::atomic<bool> bad_position{false};
+        const uint8_t* src_base = source.base();
+        const bool has_validity = source.description->validity != nullptr;
+
+        const auto reduce = [&]<class T, bool Direct, bool HasValid, class Position>(T, Position position) {
+            auto process_group = [&](double* work, uint64_t group, uint64_t begin, uint64_t end) -> bool {
+                uint64_t n = 0;
+                double low = std::numeric_limits<double>::infinity(), high = -low;
+                if constexpr (Direct && !HasValid) {
+                    const uint64_t len = end - begin;
+                    if constexpr (std::is_same_v<T, int32_t>) {
+                        n = len;
+                        if (need_spread && len > 0) {
+                            int32_t ilo = std::numeric_limits<int32_t>::max();
+                            int32_t ihi = std::numeric_limits<int32_t>::lowest();
+                            for (uint64_t i = 0; i < len; ++i) {
+                                const int32_t v = at<int32_t>(src_base, begin + i);
+                                work[i] = static_cast<double>(v);
+                                if (v < ilo) ilo = v;
+                                if (v > ihi) ihi = v;
+                            }
+                            low = static_cast<double>(ilo);
+                            high = static_cast<double>(ihi);
+                        } else {
+                            for (uint64_t i = 0; i < len; ++i)
+                                work[i] = static_cast<double>(at<int32_t>(src_base, begin + i));
                         }
-                        if (!source.valid(row)) continue;
-                        const double x = at<T>(source.base(), row);
-                        if (std::isnan(x)) continue;
+                    } else {
+                        if (need_spread) {
+                            for (uint64_t i = begin; i < end; ++i) {
+                                const double x = at<double>(src_base, i);
+                                if (std::isnan(x)) continue;
+                                work[n++] = x;
+                                low = std::min(low, x);
+                                high = std::max(high, x);
+                            }
+                        } else {
+                            for (uint64_t i = begin; i < end; ++i) {
+                                const double x = at<double>(src_base, i);
+                                if (std::isnan(x)) continue;
+                                work[n++] = x;
+                            }
+                        }
+                    }
+                } else {
+                    for (uint64_t i = begin; i < end; ++i) {
+                        const uint64_t row = Direct ? i : position(i);
+                        if constexpr (!Direct) {
+                            if (row >= values.length) {
+                                bad_position.store(true, std::memory_order_relaxed);
+                                return false;
+                            }
+                        }
+                        if constexpr (HasValid) {
+                            if (!source.valid(row)) continue;
+                        }
+                        const double x = static_cast<double>(at<T>(src_base, row));
+                        if constexpr (!std::is_same_v<T, int32_t>) {
+                            if (std::isnan(x)) continue;
+                        }
                         work[n++] = x;
-                        if (deviations || variances) {
+                        if (need_spread) {
                             low = std::min(low, x);
                             high = std::max(high, x);
                         }
                     }
-                    begin = end;
-                    observations[group] = static_cast<uint8_t>(std::min<uint64_t>(n, 2));
-                    if (deviations || variances) {
-                        const auto [s, v] = n < 2 ? std::pair{0., 0.} : sample_spread(work, n, low, high);
-                        if (deviations) deviations[group] = s;
-                        if (variances) variances[group] = v;
+                }
+                observations[group] = static_cast<uint8_t>(std::min<uint64_t>(n, 2));
+                if (need_spread) {
+                    const auto [s, v] = n < 2 ? std::pair{0., 0.} : sample_spread(work, n, low, high);
+                    if (deviations) deviations[group] = s;
+                    if (variances) variances[group] = v;
+                }
+                if (medians) medians[group] = n ? median_of(work, n) : 0;
+                return true;
+            };
+
+            auto run = [&](size_t worker) {
+                const auto& slot = slots[worker];
+                double* work = scratch_size ? scratch.data() + slot.scratch_offset : nullptr;
+                if (slot.large_group != UINT64_MAX) {
+                    if (bad_position.load(std::memory_order_relaxed)) return;
+                    const uint64_t g = slot.large_group;
+                    if (!process_group(work, g, offset(g), offset(g + 1))) return;
+                }
+                for (;;) {
+                    if (bad_position.load(std::memory_order_relaxed)) return;
+                    const uint64_t c = next_chunk.fetch_add(1, std::memory_order_relaxed);
+                    if (c >= num_chunks) break;
+                    const uint64_t g_begin = chunk_starts[c];
+                    const uint64_t g_end = chunk_starts[c + 1];
+                    uint64_t begin = offset(g_begin);
+                    for (uint64_t group = g_begin; group < g_end; ++group) {
+                        const uint64_t end = offset(group + 1);
+                        if (end - begin <= normal_cap) {
+                            if (!process_group(work, group, begin, end)) return;
+                        }
+                        begin = end;
                     }
-                    if (medians) medians[group] = n ? median_of(work, n) : 0;
                 }
             };
             parallel_lanes(lanes, run);
         };
-        const auto typed = [&](auto position) {
-            if (values.byte_width == 4) reduce(int32_t{}, position);
-            else reduce(double{}, position);
+        const auto dispatch_valid = [&]<class T, bool Direct>(T tag, auto position) {
+            if (has_validity) reduce.template operator()<T, Direct, true>(tag, position);
+            else reduce.template operator()<T, Direct, false>(tag, position);
         };
-        if (!positions) typed([](uint64_t i) { return i; });
-        else if (positions->byte_width == 4) typed([&](uint64_t i) { return at<uint32_t>(order.base(), i); });
-        else typed([&](uint64_t i) { return at<uint64_t>(order.base(), i); });
-        for (const auto& lane : plan)
-            if (lane.bad_position) throw Error(MA_EINVAL, "segment position exceeds input rows");
+        const auto typed = [&]<bool Direct>(auto position) {
+            if (values.byte_width == 4) dispatch_valid.template operator()<int32_t, Direct>(int32_t{}, position);
+            else dispatch_valid.template operator()<double, Direct>(double{}, position);
+        };
+        if (!positions) typed.template operator()<true>([](uint64_t i) { return i; });
+        else if (positions->byte_width == 4) typed.template operator()<false>([&](uint64_t i) { return at<uint32_t>(order.base(), i); });
+        else typed.template operator()<false>([&](uint64_t i) { return at<uint64_t>(order.base(), i); });
+        if (bad_position.load(std::memory_order_relaxed))
+            throw Error(MA_EINVAL, "segment position exceeds input rows");
     }
     med.mask(ctx, groups, observations.data(), 1);
     sd.mask(ctx, groups, observations.data(), 2);
@@ -248,43 +494,84 @@ void segment_binary_i32(ma_context* ctx, const ma_fixed_width_view& offsets,
         throw Error(MA_EINVAL, "segment offsets exceed the row order or decrease");
     if (x.length > UINT32_MAX || stop - first > UINT32_MAX)
         throw Error(MA_ENOTSUP, "segment correlation supports fewer than 2^32 rows");
-    uint64_t previous = first;
-    for (uint64_t g = 1; g <= groups; ++g) {
-        const uint64_t end = offset(g);
-        if (end < previous || end > stop) throw Error(MA_EINVAL, "segment offsets decrease");
-        previous = end;
+    const uint64_t total_rows = stop - first;
+    const auto lanes = lane_count(total_rows, groups);
+    const uint64_t target_rows = lanes <= 1
+        ? total_rows
+        : std::clamp<uint64_t>(total_rows / (uint64_t(lanes) * 16), 4096, 262144);
+    std::vector<uint64_t> chunk_starts;
+    if (groups > 0) {
+        chunk_starts.reserve(lanes <= 1 ? 2 : static_cast<size_t>(std::min<uint64_t>(groups, total_rows / target_rows + 8)));
+        chunk_starts.push_back(0);
     }
+    uint64_t previous = first;
+    uint64_t chunk_rows = 0;
+    for (uint64_t g = 0; g < groups; ++g) {
+        const uint64_t end = offset(g + 1);
+        if (end < previous || end > stop) throw Error(MA_EINVAL, "segment offsets decrease");
+        chunk_rows += end - previous;
+        previous = end;
+        if (lanes > 1 && chunk_rows >= target_rows && g + 1 < groups) {
+            chunk_starts.push_back(g + 1);
+            chunk_rows = 0;
+        }
+    }
+    if (groups > 0) chunk_starts.push_back(groups);
+    const uint64_t num_chunks = groups > 0 ? static_cast<uint64_t>(chunk_starts.size() - 1) : 0;
 
     Output result(ctx, out, groups);
     double* scores = result.data();
-    Scratch<uint8_t> valid(ctx, groups);
-    const auto lanes = lane_count(stop - first, groups);
-    std::array<bool, max_lanes> invalid_positions{};
-    const auto reduce = [&](auto position) {
-        auto run = [&](size_t lane) {
-            for (uint64_t g = lane; g < groups; g += lanes) {
-                IntegerMoments moments;
-                const uint64_t end = offset(g + 1);
-                for (uint64_t i = offset(g); i < end; ++i) {
-                    const uint64_t row = position(i);
-                    if (row >= x.length) {
-                        invalid_positions[lane] = true;
-                        return;
+    UninitializedScratch<uint8_t> valid(ctx, groups);
+    std::atomic<uint64_t> next_chunk{0};
+    std::atomic<bool> bad_position{false};
+    const uint8_t* x_base = xs.base();
+    const uint8_t* y_base = ys.base();
+    const bool any_valid = xs.description->validity != nullptr || ys.description->validity != nullptr;
+    const auto reduce = [&]<bool Direct>(auto position) {
+        auto run = [&](size_t) {
+            for (;;) {
+                if (bad_position.load(std::memory_order_relaxed)) return;
+                const uint64_t c = next_chunk.fetch_add(1, std::memory_order_relaxed);
+                if (c >= num_chunks) break;
+                const uint64_t g_begin = chunk_starts[c];
+                const uint64_t g_end = chunk_starts[c + 1];
+                uint64_t begin = offset(g_begin);
+                for (uint64_t g = g_begin; g < g_end; ++g) {
+                    IntegerMoments moments;
+                    const uint64_t end = offset(g + 1);
+                    if constexpr (Direct) {
+                        if (!any_valid) {
+                            for (uint64_t i = begin; i < end; ++i)
+                                moments.add(at<int32_t>(x_base, i), at<int32_t>(y_base, i));
+                        } else {
+                            for (uint64_t i = begin; i < end; ++i)
+                                if (xs.valid(i) && ys.valid(i))
+                                    moments.add(at<int32_t>(x_base, i), at<int32_t>(y_base, i));
+                        }
+                    } else {
+                        for (uint64_t i = begin; i < end; ++i) {
+                            const uint64_t row = position(i);
+                            if (row >= x.length) {
+                                bad_position.store(true, std::memory_order_relaxed);
+                                return;
+                            }
+                            if (!any_valid || (xs.valid(row) && ys.valid(row)))
+                                moments.add(at<int32_t>(x_base, row), at<int32_t>(y_base, row));
+                        }
                     }
-                    if (xs.valid(row) && ys.valid(row))
-                        moments.add(at<int32_t>(xs.base(), row), at<int32_t>(ys.base(), row));
+                    begin = end;
+                    const auto val = moments.evaluate(op);
+                    valid[g] = val.has_value();
+                    scores[g] = val.value_or(0.);
                 }
-                const auto val = moments.evaluate(op);
-                valid[g] = val.has_value();
-                scores[g] = val.value_or(0.);
             }
         };
         parallel_lanes(lanes, run);
     };
-    if (!positions) reduce([](uint64_t i) { return i; });
-    else if (positions->byte_width == 4) reduce([&](uint64_t i) { return at<uint32_t>(order.base(), i); });
-    else reduce([&](uint64_t i) { return at<uint64_t>(order.base(), i); });
-    if (std::any_of(invalid_positions.begin(), invalid_positions.end(), [](bool bad) { return bad; }))
+    if (!positions) reduce.template operator()<true>([](uint64_t i) { return i; });
+    else if (positions->byte_width == 4) reduce.template operator()<false>([&](uint64_t i) { return at<uint32_t>(order.base(), i); });
+    else reduce.template operator()<false>([&](uint64_t i) { return at<uint64_t>(order.base(), i); });
+    if (bad_position.load(std::memory_order_relaxed))
         throw Error(MA_EINVAL, "segment position exceeds input rows");
     result.mask(ctx, groups, valid.data(), 1);
     result.publish(groups);

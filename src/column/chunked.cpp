@@ -141,7 +141,8 @@ ChunkedPtr import_stream_chunks(ma_context* context, ArrowArrayStream* stream,
             throw Error(MA_EOVERFLOW, "cumulative stream row count exceeds int64");
         if (source.value.length > limits.max_rows - result->offsets.back())
             throw Error(MA_EOOM, "Arrow stream exceeds max_rows");
-        auto chunk = import_array_data(context, &source.value, result->schema, limits);
+        const ma_execution hint = storage_kind(context) == MA_BUFFER_METAL ? MA_EXECUTION_GPU : MA_EXECUTION_CPU;
+        auto chunk = import_array_data(context, &source.value, result->schema, limits, hint);
         // A record batch has no row validity; Arrow consumers reject null struct rows.
         if (record_batches && chunk->null_count)
             throw Error(MA_EINVAL, "record batch rows cannot be null");

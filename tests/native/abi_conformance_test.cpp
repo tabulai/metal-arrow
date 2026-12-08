@@ -652,8 +652,7 @@ void factorize_options(const Fixtures& f) {
     valid.order = MA_FACTORIZE_FIRST;
     valid.null_policy = MA_FACTORIZE_NULLS_MASK;
     valid.float_equivalence = MA_FLOAT_EQUIVALENCE_BITWISE;
-    // Factorization validates its options before checking GPU capability;
-    // dictionary encode still has no GPU route and refuses forced GPU up front.
+    // Both factorization and dictionary encode validate options before checking GPU capability.
     const struct {
         Entry entry;
         bool encodes;
@@ -675,17 +674,17 @@ void factorize_options(const Fixtures& f) {
                  return ma_table_factorize(ctx, f.table, &first, 1, o, m, out);
              });
          }},
-        {{"ma_column_dictionary_encode", ctx, true, false}, true,
+        {{"ma_column_dictionary_encode", ctx, true, true}, true,
          [&](const T* o, M m) {
              return produce<ma_column*>(
                  [&](ma_column** out) { return ma_column_dictionary_encode(ctx, f.key_column, o, m, out); });
          }},
-        {{"ma_chunked_dictionary_encode", ctx, true, false}, true,
+        {{"ma_chunked_dictionary_encode", ctx, true, true}, true,
          [&](const T* o, M m) {
              return produce<ma_chunked_column*>(
                  [&](ma_chunked_column** out) { return ma_chunked_dictionary_encode(ctx, f.chunked, o, m, out); });
          }},
-        {{"ma_table_dictionary_encode", ctx, true, false}, true,
+        {{"ma_table_dictionary_encode", ctx, true, true}, true,
          [&](const T* o, M m) {
              return produce<ma_table*>(
                  [&](ma_table** out) { return ma_table_dictionary_encode(ctx, f.table, &first, 1, o, m, out); });
