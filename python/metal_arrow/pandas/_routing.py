@@ -15,7 +15,8 @@ OPERATIONS = ("take", "filter", "argsort", "lexsort", "numpy_argsort", "numpy_le
 # Operations only accelerator mode installs, through pandas' private internals
 # (ADR 0012). numpy_take counts gathered elements, not rows, and numpy_join
 # the rows of both sides.
-ACCELERATOR_OPERATIONS = ("numpy_take", "numpy_join", "numpy_factorize")
+ACCELERATOR_OPERATIONS = ("numpy_take", "numpy_join", "numpy_factorize",
+                          "numpy_groupby_agg", "numpy_group_compress")
 
 NEVER = 1 << 62  # a threshold no input reaches
 
@@ -36,6 +37,8 @@ DEFAULT_MIN_ROWS = {
     "numpy_take": 1 << 19,
     "numpy_join": 1 << 20,
     "numpy_factorize": 1 << 19,
+    "numpy_groupby_agg": 1 << 19,
+    "numpy_group_compress": 1 << 19,
 }
 
 

@@ -2,6 +2,8 @@
 pushdown, and resident Metal pipeline execution."""
 
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
+import ctypes as c
 import math
 from numbers import Integral, Real
 import os
@@ -11,8 +13,9 @@ import sys
 import pyarrow as pa
 import pyarrow.dataset as pa_ds
 
+from . import _ffi as f
 from ._aggregate import _group_keys, _parse_aggregates
-from ._context import get_context
+from ._context import NativeError, get_context
 from ._table import (
     Column,
     Table,
@@ -24,7 +27,7 @@ from ._table import (
     from_polars,
     table as make_table,
 )
-from .relational import Expr, _BINARY_OPS, _COMPARISONS, _UNARY_OPS
+from .relational import Expr, _BINARY_OPS, _COMPARISONS, _UNARY_OPS, _expr_node, _named_table
 
 __all__ = ["Dataset", "DatasetGroupBy", "dataset"]
 
@@ -108,6 +111,407 @@ def _expr_referenced_columns(expr) -> set[str]:
 
     visit(expr)
     return out
+
+
+_SAFE_UNARY_OPS = frozenset(("not", "~", "is_null", "is_valid", "cast_bool", "cast_int64", "cast_float32", "cast_float64"))
+_SAFE_BINARY_OPS = frozenset(("==", "eq", "!=", "ne", "<", "lt", "<=", "le", ">", "gt", ">=", "ge", "&", "and", "|", "or"))
+_WRAP_SAFE_BINARY_OPS = _SAFE_BINARY_OPS | frozenset(("+", "add", "-", "sub", "*", "mul"))
+_WRAP_SAFE_UNARY_OPS = _SAFE_UNARY_OPS | frozenset(("neg", "-"))
+_MAX_MERGED_AST_NODES = 256
+
+
+def _to_ast(expr):
+    if isinstance(expr, Expr):
+        return expr._ast
+    if isinstance(expr, str):
+        return ("col", expr)
+    if isinstance(expr, (bool, Integral, Real)):
+        return ("lit", expr)
+    if isinstance(expr, (tuple, list)) and expr:
+        return tuple(expr)
+    return None
+
+
+def _is_pure_ast_mapping(mapping) -> bool:
+    for val in mapping.values():
+        if isinstance(val, (Column, pa.Array, pa.ChunkedArray)):
+            return False
+        if _to_ast(val) is None:
+            return False
+    return True
+
+
+def _expr_can_error(expr, overflow: str) -> bool:
+    """Conservatively return True if evaluating `expr` could raise runtime overflow/div0."""
+    allow_u = _WRAP_SAFE_UNARY_OPS if overflow == "wrap" else _SAFE_UNARY_OPS
+    allow_b = _WRAP_SAFE_BINARY_OPS if overflow == "wrap" else _SAFE_BINARY_OPS
+    node = _to_ast(expr)
+    if node is None:
+        return True
+    tag = node[0]
+    if tag in ("col", "lit") and len(node) == 2:
+        return False
+    if tag == "if_else" and len(node) == 4:
+        return _expr_can_error(node[1], overflow) or _expr_can_error(node[2], overflow) or _expr_can_error(node[3], overflow)
+    if tag == "coalesce" and len(node) == 3:
+        return _expr_can_error(node[1], overflow) or _expr_can_error(node[2], overflow)
+    if isinstance(tag, str) and tag in _UNARY_OPS and len(node) == 2:
+        return tag not in allow_u or _expr_can_error(node[1], overflow)
+    if isinstance(tag, str) and tag in _BINARY_OPS and len(node) == 3:
+        return tag not in allow_b or _expr_can_error(node[1], overflow) or _expr_can_error(node[2], overflow)
+    if len(node) == 3 and isinstance(node[1], str) and node[1] in _BINARY_OPS:
+        return node[1] not in allow_b or _expr_can_error(node[0], overflow) or _expr_can_error(node[2], overflow)
+    return True
+
+
+def _subst_ast(expr, env: dict, budget: list[int]):
+    """Substitute column references using `env`, returning None if unsupported or over budget."""
+    budget[0] -= 1
+    if budget[0] < 0:
+        return None
+    node = _to_ast(expr)
+    if node is None:
+        return None
+    tag = node[0]
+    if tag == "col" and len(node) == 2 and isinstance(node[1], str):
+        repl = env.get(node[1])
+        if repl is None:
+            return node
+        # Account for replaced subtree size against budget.
+        stack = [repl]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, tuple) and cur:
+                if cur[0] not in ("col", "lit"):
+                    for child in cur[1:]:
+                        if isinstance(child, tuple):
+                            budget[0] -= 1
+                            if budget[0] < 0:
+                                return None
+                            stack.append(child)
+        return repl
+    if tag == "lit" and len(node) == 2:
+        return node
+    if tag == "if_else" and len(node) == 4:
+        c0 = _subst_ast(node[1], env, budget)
+        t0 = _subst_ast(node[2], env, budget)
+        e0 = _subst_ast(node[3], env, budget)
+        return None if (c0 is None or t0 is None or e0 is None) else ("if_else", c0, t0, e0)
+    if tag == "coalesce" and len(node) == 3:
+        a = _subst_ast(node[1], env, budget)
+        b = _subst_ast(node[2], env, budget)
+        return None if (a is None or b is None) else ("coalesce", a, b)
+    if isinstance(tag, str) and tag in _UNARY_OPS and len(node) == 2:
+        a = _subst_ast(node[1], env, budget)
+        return None if a is None else (tag, a)
+    if isinstance(tag, str) and tag in _BINARY_OPS and len(node) == 3:
+        a = _subst_ast(node[1], env, budget)
+        b = _subst_ast(node[2], env, budget)
+        return None if (a is None or b is None) else (tag, a, b)
+    if len(node) == 3 and isinstance(node[1], str) and node[1] in _BINARY_OPS:
+        a = _subst_ast(node[0], env, budget)
+        b = _subst_ast(node[2], env, budget)
+        return None if (a is None or b is None) else (node[1], a, b)
+    return None
+
+
+def _try_merge_proj_pair(op1, op2, resolve_exec):
+    """Merge consecutive project / with_columns ops when sound (no shadowing or error change)."""
+    k1, m1, ov1, ex1 = op1
+    k2, m2, ov2, ex2 = op2
+    if ov1 != ov2 or resolve_exec(ex1) != resolve_exec(ex2):
+        return None
+    if not (_is_pure_ast_mapping(m1) and _is_pure_ast_mapping(m2)):
+        return None
+    env1 = {name: _to_ast(val) for name, val in m1.items()}
+    refs2 = set()
+    for val in m2.values():
+        refs2 |= _expr_referenced_columns(val)
+    if k1 == "project" and not refs2.issubset(env1.keys()):
+        return None  # preserve exact KeyError on missing column
+    if k2 == "project":
+        dropped = set(env1.keys()) - refs2
+        if any(_expr_can_error(env1[name], ov1) for name in dropped):
+            return None
+        budget = [_MAX_MERGED_AST_NODES]
+        merged = {}
+        for name, val in m2.items():
+            sub = _subst_ast(val, env1, budget)
+            if sub is None:
+                return None
+            merged[name] = Expr(sub)
+        return ("project", merged, ov1, ex1 if ex1 is not None else ex2)
+    # k2 == "with_columns"
+    shadowed = (set(env1.keys()) & set(m2.keys())) - refs2
+    if any(_expr_can_error(env1[name], ov1) for name in shadowed):
+        return None
+    budget = [_MAX_MERGED_AST_NODES]
+    sub_m2 = {}
+    for name, val in m2.items():
+        sub = _subst_ast(val, env1, budget)
+        if sub is None:
+            return None
+        sub_m2[name] = Expr(sub)
+    merged = {}
+    for name, ast1 in env1.items():
+        merged[name] = sub_m2[name] if name in sub_m2 else Expr(ast1)
+    for name, expr2 in sub_m2.items():
+        if name not in merged:
+            merged[name] = expr2
+    return (k1, merged, ov1, ex1 if ex1 is not None else ex2)
+
+
+def _optimize_ops(ops, resolve_exec):
+    """S3 lazy AST rewrites: fuse consecutive filters and merge consecutive project/with_columns."""
+    if len(ops) <= 1:
+        return list(ops)
+    out = []
+    for op in ops:
+        if out:
+            prev = out[-1]
+            # 1. Fuse consecutive filter_expr(p1).filter_expr(p2) -> filter_expr(p1 & p2)
+            if (prev[0] == "filter_expr" and op[0] == "filter_expr"
+                    and prev[2] == "drop" and op[2] == "drop"
+                    and prev[3] == op[3]
+                    and resolve_exec(prev[4]) == resolve_exec(op[4])
+                    and not _expr_can_error(op[1], op[3])):
+                a1, a2 = _to_ast(prev[1]), _to_ast(op[1])
+                if a1 is not None and a2 is not None:
+                    out[-1] = ("filter_expr", Expr(("&", a1, a2)), "drop", prev[3],
+                               prev[4] if prev[4] is not None else op[4])
+                    continue
+            # 2. Merge consecutive project / with_columns DAGs
+            if prev[0] in ("project", "with_columns") and op[0] in ("project", "with_columns"):
+                merged = _try_merge_proj_pair(prev, op, resolve_exec)
+                if merged is not None:
+                    out[-1] = merged
+                    continue
+        out.append(op)
+    return out
+
+
+def _compute_live_before(ops) -> list[set[str] | None]:
+    """Backward column liveness per op index (None means all columns may be required)."""
+    live = [None] * len(ops)
+    needed = None
+    for i in range(len(ops) - 1, -1, -1):
+        op = ops[i]
+        kind = op[0]
+        if kind == "project":
+            refs = set()
+            for expr_val in op[1].values():
+                refs |= _expr_referenced_columns(expr_val)
+            needed = refs
+        elif kind == "with_columns":
+            if needed is not None:
+                refs = set()
+                for expr_val in op[1].values():
+                    if _is_expr_like(expr_val) or isinstance(expr_val, str):
+                        refs |= _expr_referenced_columns(expr_val)
+                needed = (needed - set(op[1].keys())) | refs
+        elif kind == "groupby_agg":
+            _, keys, _, _, measures, checked_only, _ = op
+            needed = set(keys) | set(measures) | set(checked_only)
+        elif kind == "filter_expr":
+            _, pred, null_sel, _, _ = op
+            if null_sel == "emit_null":
+                needed = None
+            elif needed is not None:
+                needed = needed | _expr_referenced_columns(pred)
+        elif kind == "filter_where":
+            if needed is not None and isinstance(op[1], str):
+                needed = needed | {op[1]}
+        elif kind == "filter_mask":
+            if op[2] == "emit_null":
+                needed = None
+        elif kind == "sort_by":
+            if needed is not None:
+                needed = needed | _extract_order_col_names(op[1])
+        elif kind == "top_k":
+            if needed is not None:
+                by = op[3]
+                by_cols = set() if by is None else ({by} if isinstance(by, str) else set(by))
+                needed = needed | _extract_order_col_names(op[2]) | by_cols
+        elif kind == "join":
+            needed = None
+        live[i] = None if needed is None else set(needed)
+    return live
+
+
+def _match_gt_int64_filter(op):
+    """Extract (col_name, threshold_int64, exec_override) for a strict `col > int64` drop filter."""
+    kind = op[0]
+    if kind == "filter_where":
+        _, col_name, cmp_op, val, ex = op
+        if (isinstance(col_name, str) and cmp_op in (">", "gt")
+                and isinstance(val, Integral) and not isinstance(val, bool)):
+            iv = int(val)
+            if -(1 << 63) <= iv <= (1 << 63) - 1:
+                return col_name, iv, ex
+        return None
+    if kind == "filter_expr":
+        _, pred, null_sel, _, ex = op
+        if null_sel != "drop":
+            return None
+        ast = _to_ast(pred)
+        if ast is None or len(ast) != 3:
+            return None
+        if ast[0] in (">", "gt"):
+            lhs, rhs = _extract_col_or_lit(ast[1]), _extract_col_or_lit(ast[2])
+        elif ast[0] in ("<", "lt"):
+            lhs, rhs = _extract_col_or_lit(ast[2]), _extract_col_or_lit(ast[1])
+        elif ast[1] in (">", "gt"):
+            lhs, rhs = _extract_col_or_lit(ast[0]), _extract_col_or_lit(ast[2])
+        elif ast[1] in ("<", "lt"):
+            lhs, rhs = _extract_col_or_lit(ast[2]), _extract_col_or_lit(ast[0])
+        else:
+            return None
+        if (lhs is not None and rhs is not None and lhs[0] == "col" and rhs[0] == "lit"
+                and isinstance(rhs[1], Integral) and not isinstance(rhs[1], bool)):
+            iv = int(rhs[1])
+            if -(1 << 63) <= iv <= (1 << 63) - 1:
+                return lhs[1], iv, ex
+    return None
+
+
+def _try_execute_fused_star(tbl: Table, flt_op, join_op, grp_op, resolve_exec, execution) -> Table | None:
+    """S3: Route matching filter(amount > c).left_join(dim, on).groupby(region).agg(...) to fused_star_i64."""
+    ctx = tbl._context
+    if not ctx.metal:
+        return None
+    star_fn = getattr(ctx.lib, "ma_chunked_fused_star_i64", None)
+    if star_fn is None:
+        return None
+    flt = _match_gt_int64_filter(flt_op)
+    if flt is None:
+        return None
+    amount, threshold, flt_ex = flt
+    _, other, on, join_kw = join_op
+    if not isinstance(on, str):
+        return None
+    right_on = join_kw.get("right_on")
+    if right_on is not None and right_on != on:
+        return None
+    if (join_kw.get("how", "inner") != "left"
+            or join_kw.get("null_keys", "never") != "never"
+            or join_kw.get("max_output_rows", 0) != 0):
+        return None
+    uniqueness = join_kw.get("uniqueness", "any")
+    _, keys, _, specs, _, checked_only, opts_kw = grp_op
+    if (checked_only or len(keys) != 1
+            or opts_kw.get("drop_null_keys", True)
+            or opts_kw.get("order", "first") != "first"
+            or opts_kw.get("overflow", "checked") != "wrap"):
+        return None
+    region = keys[0]
+    if len({on, amount, region}) != 3 or not specs:
+        return None
+    # Check effective execution allows GPU.
+    for ex_ov in (flt_ex, join_kw.get("execution"), opts_kw.get("execution")):
+        eff = resolve_exec(ex_ov, execution)
+        if eff == "cpu" or eff == f.CPU:
+            return None
+    # Verify every agg spec maps cleanly to rows / valid / revenue.
+    spec_sources = []
+    for out_name, op_code, col_x, col_y in specs:
+        if col_y is not None:
+            return None
+        if op_code == f.AGG_COUNT_ALL:
+            spec_sources.append((out_name, 1, True))   # uint32 -> int64
+        elif op_code == f.AGG_COUNT_VALID and col_x == amount:
+            spec_sources.append((out_name, 2, True))   # uint32 -> int64
+        elif op_code == f.AGG_SUM and col_x == amount:
+            spec_sources.append((out_name, 3, False))  # int64
+        else:
+            return None
+    l_names = tbl.column_names
+    if on not in l_names or amount not in l_names or region in l_names:
+        return None
+    l_schema = tbl.schema
+    if l_schema.field(on).type != pa.int64() or l_schema.field(amount).type != pa.int64():
+        return None
+    rhs = other.collect(execution=execution) if isinstance(other, Dataset) else other
+    if not isinstance(rhs, Table) or rhs._context is not ctx:
+        return None
+    r_names = rhs.column_names
+    if on not in r_names or region not in r_names:
+        return None
+    # Guard against suffix collisions renaming amount or region on join output.
+    r_payload_names = set(r_names) - {on}
+    if amount in r_payload_names:
+        return None
+    r_schema = rhs.schema
+    if r_schema.field(on).type != pa.int64() or r_schema.field(region).type != pa.int64():
+        return None
+
+    def get_col_handle(t: Table, col_name: str, resources: ExitStack):
+        idx = t.column_names.index(col_name)
+        ch = c.c_void_p()
+        ctx.check(ctx.lib.ma_table_get_column(t._handle, idx, c.byref(ch)))
+        resources.callback(ctx.release, "chunked", ch.value)
+        return ch.value
+
+    def col_to_chunked(col_h: int, resources: ExitStack):
+        sc = f.ArrowSchema()
+        ctx.check(ctx.lib.ma_column_export_schema(col_h, c.byref(sc)))
+        out_ch = c.c_void_p()
+        try:
+            arr = (c.c_void_p * 1)(col_h)
+            ctx.check(ctx.lib.ma_chunked_create(ctx.handle, c.byref(sc), arr, 1, c.byref(out_ch)))
+        finally:
+            f.release_export(sc)
+        resources.callback(ctx.release, "chunked", out_ch.value)
+        return out_ch.value
+
+    with ctx.borrow() as ctx_h, ExitStack() as resources:
+        fk = get_col_handle(tbl, on, resources)
+        fa = get_col_handle(tbl, amount, resources)
+        dk = get_col_handle(rhs, on, resources)
+        dr = get_col_handle(rhs, region, resources)
+        outs = [c.c_void_p() for _ in range(4)]
+        try:
+            ctx.check(star_fn(ctx_h, fk, fa, dk, dr, threshold, *(c.byref(o) for o in outs)))
+        except NativeError as err:
+            if uniqueness == "build_unique" and "unique build keys" in str(err):
+                raise
+            if err.status in (f.ENOTSUP, f.EOOM, f.EOVERFLOW, f.EBACKEND, f.ETIMEOUT):
+                return None
+            raise
+        for o in outs:
+            resources.callback(ctx.release, "column", o.value)
+        col_info = f.ColumnInfo(struct_size=c.sizeof(f.ColumnInfo), abi_version=f.ARROW_ABI_VERSION)
+        ctx.check(ctx.lib.ma_column_get_info(outs[0].value, c.byref(col_info)))
+        ch_handles = [col_to_chunked(o.value, resources) for o in outs]
+        raw_tbl = _named_table(ctx, resources, ch_handles, ["__r", "__rows", "__valid", "__rev"], col_info.length)
+        # Project requested outputs, casting uint32 counts to int64 to match ma_table_group_aggregate.
+        nodes = [_expr_node(f.EXPR_COLUMN, lhs=0)]
+        roots = [0]
+        out_names = [region]
+        for out_name, src_idx, cast_i64 in spec_sources:
+            col_node = len(nodes)
+            nodes.append(_expr_node(f.EXPR_COLUMN, lhs=src_idx))
+            if cast_i64:
+                cast_node = len(nodes)
+                nodes.append(_expr_node(f.EXPR_CAST_INT64, lhs=col_node))
+                roots.append(cast_node)
+            else:
+                roots.append(col_node)
+            out_names.append(out_name)
+        c_nodes = (f.ExprNode * len(nodes))(*nodes)
+        c_roots = (c.c_int64 * len(roots))(*roots)
+        enc_names = [nm.encode() for nm in out_names]
+        c_names = (c.c_char_p * len(enc_names))(*enc_names)
+        p_opts = f.ProjectOptions(
+            struct_size=c.sizeof(f.ProjectOptions),
+            abi_version=f.ARROW_ABI_VERSION,
+            overflow_mode=f.OVERFLOW_WRAP,
+            flags=0,
+        )
+        proj_h = c.c_void_p()
+        ctx.check(ctx.lib.ma_table_project(
+            ctx_h, raw_tbl, c_nodes, len(nodes), c_roots, c_names, len(roots),
+            c.byref(p_opts), f.CPU, c.byref(proj_h)))
+        return Table._from_handle(ctx, proj_h.value)
 
 
 def _extract_col_or_lit(node):
@@ -766,9 +1170,40 @@ class Dataset:
         raise TypeError(f"unsupported dataset source kind {self._kind!r}")
 
     def _execute_ops(self, tbl: Table, *, ops_slice=None, schema_only: bool = False, execution=None) -> Table:
-        ops = self._ops if ops_slice is None else ops_slice
-        for op in ops:
+        raw_ops = self._ops if ops_slice is None else ops_slice
+        if schema_only:
+            ops = raw_ops
+            live_before = None
+        else:
+            ops = _optimize_ops(raw_ops, lambda ex: self._resolve_exec(ex, execution))
+            live_before = _compute_live_before(ops)
+        i = 0
+        n_ops = len(ops)
+        while i < n_ops:
+            # S3: Try routing matching filter + left join + groupby agg straight to fused_star_i64.
+            if (not schema_only and i + 2 < n_ops
+                    and ops[i][0] in ("filter_where", "filter_expr")
+                    and ops[i + 1][0] == "join"
+                    and ops[i + 2][0] == "groupby_agg"):
+                star_tbl = _try_execute_fused_star(tbl, ops[i], ops[i + 1], ops[i + 2], self._resolve_exec, execution)
+                if star_tbl is not None:
+                    tbl = star_tbl
+                    i += 3
+                    continue
+            op = ops[i]
             kind = op[0]
+            # S3: Zero-copy dead-column pruning before row-moving operators.
+            if (live_before is not None and live_before[i] is not None
+                    and kind in ("filter_expr", "filter_where", "filter_mask", "sort_by", "top_k")):
+                if not (kind in ("filter_expr", "filter_mask") and op[2] == "emit_null"):
+                    cur_names = tbl.column_names
+                    needed = live_before[i]
+                    if (len(needed) < len(cur_names) and needed
+                            and len(set(cur_names)) == len(cur_names)
+                            and needed.issubset(cur_names)):
+                        keep = [nm for nm in cur_names if nm in needed]
+                        if len(keep) < len(cur_names):
+                            tbl = tbl.select(*keep)
             if kind == "filter_expr":
                 _, pred, null_sel, overflow, ex = op
                 tbl = tbl._filter_expr(
@@ -777,6 +1212,7 @@ class Dataset:
             elif kind == "filter_mask":
                 _, mask, null_sel, ex = op
                 if schema_only:
+                    i += 1
                     continue
                 tbl = tbl.filter(mask, null_selection=null_sel, execution=self._resolve_exec(ex, execution))
             elif kind == "filter_where":
@@ -828,6 +1264,7 @@ class Dataset:
                 tbl = tbl.slice(offset, length)
             else:
                 raise RuntimeError(f"unknown Dataset plan operation {kind!r}")
+            i += 1
         return tbl
 
     # -- Terminal Methods & Arrow Stream Protocol -----------------------------

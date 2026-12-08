@@ -1,11 +1,15 @@
 """Explicit relational operations over Arrow tables and table streams."""
 
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
 from contextlib import ExitStack, nullcontext
 from numbers import Integral, Real
+import os
 import struct
 import sys
+import threading
+import weakref
 
 import numpy as np
 import pyarrow as pa
@@ -287,15 +291,263 @@ def _native(context, name):
     return operation
 
 
+_residency_sig_index = {}
+_residency_sig_registered = -1
+_nonnull_aliases = {}  # (context, id(owner), meta_key) -> (weakref, native_handle, nbytes)
+_pool_lock = threading.Lock()
+_code_pool = None
+_PAR_CODE_MIN_ROWS = 1 << 20
+_PAR_CODE_WORKERS = min(8, os.cpu_count() or 1)
+_DEFAULT_STR_DTYPE_CACHE = {}
+
+
+def _is_pandas_cow(pd):
+    try:
+        return int(pd.__version__.split(".", 1)[0]) >= 3
+    except (AttributeError, ValueError):
+        return False
+
+
+def _default_pandas_str_dtype(pd):
+    key = id(pd)
+    dtype = _DEFAULT_STR_DTYPE_CACHE.get(key)
+    if dtype is None:
+        dtype = pd.Index([""]).dtype
+        _DEFAULT_STR_DTYPE_CACHE[key] = dtype
+    return dtype
+
+
+def _make_categorical_dtype_fast(pd, index, ordered):
+    fast = getattr(pd.CategoricalDtype, "_from_fastpath", None)
+    if fast is not None:
+        return fast(index, ordered=ordered)
+    return pd.CategoricalDtype(index, ordered=ordered)
+
+
+def _make_str_index_fast(pd, labels):
+    arr = pd.array(labels, dtype=_default_pandas_str_dtype(pd))
+    simple = getattr(pd.Index, "_simple_new", None)
+    if simple is not None:
+        return simple(arr)
+    return pd.Index(arr)
+
+
+def _ensure_writable_numpy(arr):
+    """Return a writable NumPy array, copying read-only buffers in parallel when large."""
+    if not isinstance(arr, np.ndarray) or arr.flags.writeable:
+        return arr
+    n = len(arr)
+    if arr.ndim != 1 or arr.nbytes < (4 << 20) or _PAR_CODE_WORKERS <= 1:
+        return arr.copy()
+    global _code_pool
+    with _pool_lock:
+        if _code_pool is None:
+            _code_pool = ThreadPoolExecutor(max_workers=_PAR_CODE_WORKERS)
+        pool = _code_pool
+    out = np.empty_like(arr)
+    workers = _PAR_CODE_WORKERS
+    step = (n + workers - 1) // workers
+
+    def _copy_slice(b, e):
+        out[b:e] = arr[b:e]
+
+    futs = [pool.submit(_copy_slice, i, min(i + step, n)) for i in range(0, n, step)]
+    for fut in futs:
+        fut.result()
+    return out
+
+
+def _has_negative_code(codes):
+    """Parallel GIL-free check for any negative categorical code (-1 / invalid)."""
+    n = len(codes)
+    if not n:
+        return False
+    if n < _PAR_CODE_MIN_ROWS or _PAR_CODE_WORKERS <= 1:
+        return bool(codes.min() < 0)
+    global _code_pool
+    with _pool_lock:
+        if _code_pool is None:
+            _code_pool = ThreadPoolExecutor(max_workers=_PAR_CODE_WORKERS)
+        pool = _code_pool
+    workers = _PAR_CODE_WORKERS
+    step = (n + workers - 1) // workers
+    futures = [pool.submit(lambda s: int(s.min()) < 0, codes[i:min(i + step, n)])
+               for i in range(0, n, step)]
+    return any(fut.result() for fut in futures)
+
+
+def _array_buffer_signature(arr):
+    """Exact structural + (addr, size) signature for a leaf or dictionary Arrow Array."""
+    if arr.type.num_fields > 0:
+        return None
+    bufs = []
+    for b in arr.buffers():
+        if b is None:
+            bufs.append(None)
+        elif b.size > 0 and b.address == 0:
+            return None
+        else:
+            bufs.append((b.address, b.size))
+    dict_sig = None
+    if pa.types.is_dictionary(arr.type):
+        dict_sig = _array_buffer_signature(arr.dictionary)
+        if dict_sig is None:
+            return None
+    return (arr.type, arr.offset, len(arr), arr.null_count, tuple(bufs), dict_sig)
+
+
+def _chunked_buffer_signature(column):
+    """Exact structural + (addr, size) signature for Arrow ChunkedArray chunks."""
+    sig_chunks = []
+    for ch in column.chunks:
+        csig = _array_buffer_signature(ch)
+        if csig is None:
+            return None
+        sig_chunks.append(csig)
+    return (column.type, len(column), column.null_count, tuple(sig_chunks))
+
+
+def _release_alias_handle(context, handle):
+    if context.pid == os.getpid():
+        context.release("chunked", handle)
+
+
+def _forget_nonnull_alias(alias_key, dead_ref):
+    with _residency._lock:
+        entry = _nonnull_aliases.get(alias_key)
+        if entry is not None and entry[0] is dead_ref:
+            _, handle, _ = _nonnull_aliases.pop(alias_key)
+            _release_alias_handle(alias_key[0], handle)
+
+
+def _lookup_live_resident(context, column, *, count_hit=False):
+    """Find and retain a live immutable _residency entry matching `column` by id or buffer."""
+    global _residency_sig_registered
+    _residency._check_context(context)
+    with _residency._lock:
+        _residency._trim(_residency._budget())
+        direct_key = (context, id(column))
+        entry = _residency._entries.get(direct_key)
+        if entry is not None and entry[0]() is column:
+            _residency._entries.move_to_end(direct_key)
+            context.lib.ma_chunked_retain(entry[1])
+            if count_hit:
+                _residency.stats["hits"] += 1
+                _residency.stats["native_hit_bytes"] += entry[2]
+            return direct_key, column, entry[1], entry[2]
+        if not _residency._entries:
+            _residency_sig_index.clear()
+            return None
+        try:
+            sig = _chunked_buffer_signature(column)
+        except Exception:
+            return None
+        if sig is None:
+            return None
+        sig_key = (context, sig)
+        res_key = _residency_sig_index.get(sig_key)
+        if res_key is not None:
+            entry = _residency._entries.get(res_key)
+            owner = entry[0]() if entry is not None else None
+            if owner is not None and _chunked_buffer_signature(owner) == sig:
+                _residency._entries.move_to_end(res_key)
+                context.lib.ma_chunked_retain(entry[1])
+                if count_hit:
+                    _residency.stats["hits"] += 1
+                    _residency.stats["native_hit_bytes"] += entry[2]
+                return res_key, owner, entry[1], entry[2]
+            _residency_sig_index.pop(sig_key, None)
+        reg_count = _residency.stats["registered"]
+        if reg_count != _residency_sig_registered:
+            _residency_sig_index.clear()
+            for k, (wref, _, _) in list(_residency._entries.items()):
+                owner = wref()
+                if owner is None:
+                    continue
+                try:
+                    osig = _chunked_buffer_signature(owner)
+                except Exception:
+                    continue
+                if osig is not None:
+                    _residency_sig_index[(k[0], osig)] = k
+            _residency_sig_registered = reg_count
+            res_key = _residency_sig_index.get(sig_key)
+            if res_key is not None:
+                entry = _residency._entries.get(res_key)
+                owner = entry[0]() if entry is not None else None
+                if owner is not None and _chunked_buffer_signature(owner) == sig:
+                    _residency._entries.move_to_end(res_key)
+                    context.lib.ma_chunked_retain(entry[1])
+                    if count_hit:
+                        _residency.stats["hits"] += 1
+                        _residency.stats["native_hit_bytes"] += entry[2]
+                    return res_key, owner, entry[1], entry[2]
+        return None
+
+
+def _after_fork_relational():
+    global _residency_sig_index, _residency_sig_registered, _nonnull_aliases, _pool_lock, _code_pool
+    _residency_sig_index = {}
+    _residency_sig_registered = -1
+    _nonnull_aliases = {}
+    _pool_lock = threading.Lock()
+    _code_pool = None
+
+
+os.register_at_fork(after_in_child=_after_fork_relational)
+
+
 def _acquire(context, resources, column):
     handle, _ = _residency.acquire(context, column)
     resources.callback(context.release, "chunked", handle)
     return handle
 
 
+def _acquire_by_buffer(context, resources, column):
+    """Acquire `column`, safely hitting live immutable native exports across ephemeral wrappers."""
+    found = _lookup_live_resident(context, column, count_hit=True)
+    if found is not None:
+        _, _, handle, _ = found
+        resources.callback(context.release, "chunked", handle)
+        return handle
+    return _acquire(context, resources, column)
+
+
 def _acquire_with_field(context, resources, column, field):
     if field.nullable:
         return _acquire(context, resources, column)
+    meta_key = tuple(sorted(field.metadata.items())) if field.metadata else ()
+    found = _lookup_live_resident(context, column)
+    if found is not None:
+        res_key, owner, res_handle, nbytes = found
+        alias_key = (context, res_key[1], meta_key)
+        try:
+            with _residency._lock:
+                cached = _nonnull_aliases.get(alias_key)
+                if cached is not None and cached[0]() is owner and res_key in _residency._entries:
+                    context.lib.ma_chunked_retain(cached[1])
+                    _residency.stats["hits"] += 1
+                    _residency.stats["native_hit_bytes"] += cached[2]
+                    resources.callback(context.release, "chunked", cached[1])
+                    return cached[1]
+            # Reuse exact resident handle directly if its schema is already non-nullable w/ matching metadata.
+            sc = f.ArrowSchema()
+            context.check(context.lib.ma_chunked_export_schema(res_handle, c.byref(sc)))
+            try:
+                res_field = pa.Field._import_from_c(c.addressof(sc))
+            finally:
+                f.release_export(sc)
+            if not res_field.nullable and (res_field.metadata or None) == (field.metadata or None):
+                with _residency._lock:
+                    _residency.stats["hits"] += 1
+                    _residency.stats["native_hit_bytes"] += nbytes
+                resources.callback(context.release, "chunked", res_handle)
+                res_handle = None
+                return found[2]
+        finally:
+            if res_handle is not None:
+                context.release("chunked", res_handle)
+
     target_field = pa.field("", column.type, nullable=False, metadata=field.metadata)
     chunks = []
     try:
@@ -314,6 +566,14 @@ def _acquire_with_field(context, resources, column, field):
     finally:
         for ch_handle in chunks:
             context.release("column", ch_handle)
+    if found is not None:
+        res_key, owner, _, nbytes = found
+        alias_key = (context, res_key[1], meta_key)
+        with _residency._lock:
+            if res_key in _residency._entries and alias_key not in _nonnull_aliases:
+                ref = weakref.ref(owner, lambda dead, ak=alias_key: _forget_nonnull_alias(ak, dead))
+                context.lib.ma_chunked_retain(out.value)
+                _nonnull_aliases[alias_key] = (ref, out.value, nbytes)
     resources.callback(context.release, "chunked", out.value)
     return out.value
 
@@ -417,11 +677,18 @@ def _label_snapshot(pd, categories, ordered, output):
     if isinstance(dtype, pd.StringDtype) and dtype.storage.startswith("pyarrow"):
         array = pa.array(categories)
         labels = pa.concat_arrays(array.chunks if isinstance(array, pa.ChunkedArray) else [array])
-        if labels.null_count or len(labels.unique()) != len(labels):
+        if labels.null_count:
+            raise ValueError("category labels must be distinct and non-null")
+        # Skip O(G) string hash re-validation on large validated pandas Indexes
+        # (CategoricalDtype populates _cache['is_unique'] on construction); always
+        # validate small (< 1024) labels to catch adversarial raw bytearray mutation.
+        cached_unique = (len(labels) >= 1024
+                         and getattr(categories, "_cache", {}).get("is_unique") is True)
+        if not cached_unique and len(labels.unique()) != len(labels):
             raise ValueError("category labels must be distinct and non-null")
         if output == "pandas":
-            index = pd.Index(pd.array(labels, dtype=pd.Index([""]).dtype))
-            return pd.CategoricalDtype(index, ordered=ordered)
+            index = _make_str_index_fast(pd, labels)
+            return _make_categorical_dtype_fast(pd, index, ordered=ordered)
         return labels
     objects = categories.to_numpy(dtype=object, copy=True)
     if pd.api.types.infer_dtype(objects, skipna=True) != "string":
@@ -430,7 +697,7 @@ def _label_snapshot(pd, categories, ordered, output):
     if labels.null_count or len(labels.unique()) != len(labels):
         raise ValueError("category labels must be distinct and non-null")
     if output == "pandas":
-        return pd.CategoricalDtype(pd.Index(objects), ordered=ordered)
+        return _make_categorical_dtype_fast(pd, pd.Index(objects), ordered=ordered)
     return labels
 
 
@@ -1089,16 +1356,15 @@ def _pandas_range_inputs(frame, by, high, low, cardinality, output):
     dictionary = _label_snapshot(pd, categories, key.dtype.ordered, output)
     if dictionary is None:
         return None
-    mask = codes == -1 if len(codes) and codes.min() < 0 else None
+    mask = codes == -1 if _has_negative_code(codes) else None
     key_array = pa.array(codes, mask=mask, type=pa.int32())
     maxima = pa.chunked_array([pa.array(a.to_numpy(copy=False))])
     minima = maxima if high == low else pa.chunked_array([pa.array(b.to_numpy(copy=False))])
     return pa.chunked_array([key_array]), maxima, minima, dictionary, codes.dtype, key.dtype.ordered
 
 
-def _group_range_arrays(context, key_handle, max_handle, min_handle, rows, cardinality, route):
+def _group_range_arrays(context, key_handle, max_handle, min_handle, rows, cardinality, route, *, as_numpy=False):
     agg_fn = _native(context, "ma_table_group_aggregate")
-    proj_fn = _native(context, "ma_table_project")
     with ExitStack() as resources:
         same_measure = max_handle == min_handle
         handles = [key_handle, max_handle] if same_measure else [key_handle, max_handle, min_handle]
@@ -1126,27 +1392,21 @@ def _group_range_arrays(context, key_handle, max_handle, min_handle, rows, cardi
                              c.byref(agg_opts), route, c.byref(grouped)))
         resources.callback(context.release, "table", grouped.value)
 
-        nodes = (f.ExprNode * 6)(
-            _expr_node(f.EXPR_COLUMN, lhs=0),
-            _expr_node(f.EXPR_COLUMN, lhs=1),
-            _expr_node(f.EXPR_COLUMN, lhs=2),
-            _expr_node(f.EXPR_CAST_INT64, lhs=1),
-            _expr_node(f.EXPR_CAST_INT64, lhs=2),
-            _expr_node(f.EXPR_SUB, lhs=3, rhs=4),
-        )
-        roots = (c.c_int64 * 2)(0, 5)
-        proj_names = (c.c_char_p * 2)(b"__k", b"__diff")
-        proj_opts = f.ProjectOptions(
-            struct_size=c.sizeof(f.ProjectOptions),
-            abi_version=f.ARROW_ABI_VERSION,
-            overflow_mode=f.OVERFLOW_CHECKED,
-            flags=0,
-        )
-        projected = c.c_void_p()
-        context.check(proj_fn(context.handle, grouped.value, nodes, 6, roots, proj_names, 2,
-                              c.byref(proj_opts), route, c.byref(projected)))
-        resources.callback(context.release, "table", projected.value)
-        return _table_column_array(context, projected.value, 0), _table_column_array(context, projected.value, 1)
+        # H1 (Q7): subtract the <=1M-row int32 max/min arrays directly on CPU
+        # instead of launching a second GPU ma_table_project command buffer.
+        # int64(int32_max) - int64(int32_min) = 2^32 - 1 never overflows int64.
+        codes = _table_column_array(context, grouped.value, 0)
+        max_col = _table_column_array(context, grouped.value, 1)
+        min_col = _table_column_array(context, grouped.value, 2)
+        if max_col.null_count == 0 and min_col.null_count == 0:
+            if len(codes) == 0:
+                diff_np = np.empty(0, dtype=np.int64)
+            else:
+                diff_np = max_col.to_numpy(zero_copy_only=True).astype(np.int64)
+                diff_np -= min_col.to_numpy(zero_copy_only=True)
+            return codes, (diff_np if as_numpy else pa.array(diff_np, type=pa.int64()))
+        diffs = pc.subtract(pc.cast(max_col, pa.int64()), pc.cast(min_col, pa.int64()))
+        return codes, (diffs.to_pandas() if as_numpy else diffs)
 
 
 def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_minus_min",
@@ -1167,10 +1427,11 @@ def group_max_minus_min(table, by, max_value, min_value, *, result_name="max_min
             min_handle = max_handle if minima is maxima else _acquire(context, resources, minima)
             if output == "pandas":
                 codes, diffs = _group_range_arrays(context, key_handle, max_handle, min_handle,
-                                                   len(keys), len(dictionary.categories), route)
+                                                   len(keys), len(dictionary.categories), route, as_numpy=True)
                 pd = sys.modules["pandas"]
-                groups = pd.Categorical.from_codes(codes.to_numpy(), dtype=dictionary)
-                return pd.DataFrame({by: groups, result_name: diffs.to_pandas()}, copy=True)
+                codes_w = _ensure_writable_numpy(codes.to_numpy())
+                groups = pd.Categorical.from_codes(codes_w, dtype=dictionary, validate=False)
+                return pd.DataFrame({by: groups, result_name: diffs}, copy=False)
             codes, diffs = _group_range_arrays(context, key_handle, max_handle, min_handle,
                                                len(keys), len(dictionary), route)
             dtype = pa.dictionary(pa.from_numpy_dtype(index_dtype), dictionary.type, ordered=ordered)

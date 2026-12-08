@@ -15,9 +15,13 @@ from .relational import (
     _OUTPUT_MODES,
     _acquire,
     _borrow_context,
+    _ensure_writable_numpy,
     _export_native_table,
+    _has_negative_code,
     _index,
     _label_snapshot,
+    _make_categorical_dtype_fast,
+    _make_str_index_fast,
     _named_table,
     _native,
     _resident_table_cls,
@@ -120,7 +124,7 @@ def _project_pandas_columns(frame, key_names, measure_names):
                         labels = labels.combine_chunks()
                     if labels.null_count or len(labels.unique()) != len(labels):
                         raise ValueError("category labels must be distinct and non-null")
-            mask = codes == -1 if len(codes) and codes.min() < 0 else None
+            mask = codes == -1 if _has_negative_code(codes) else None
             arrays[name] = pa.DictionaryArray.from_arrays(
                 pa.array(codes, mask=mask), labels, ordered=cat.ordered, safe=False)
         elif (isinstance(series.dtype, np.dtype) and series.dtype.isnative
@@ -134,16 +138,30 @@ def _project_pandas_columns(frame, key_names, measure_names):
 
 
 def _detach_dictionary_labels(column):
-    """Detach and validate dictionary labels prior to snapshotting row codes."""
+    """Detach and validate dictionary labels once per distinct chunk dictionary."""
     if not pa.types.is_dictionary(column.type):
         return column
     detached = []
+    seen = {}
+    first_src = None
+    first_detached = None
     for chunk in column.chunks:
-        chunk.dictionary.validate(full=True)
-        labels = pa.concat_arrays([chunk.dictionary])
-        labels.validate(full=True)
-        if labels.null_count or len(labels.unique()) != len(labels):
-            raise ValueError("category labels must be distinct and non-null")
+        src_dict = chunk.dictionary
+        cached = seen.get(id(src_dict))
+        if cached is not None and cached[0] is src_dict:
+            labels = cached[1]
+        elif first_src is not None and src_dict.equals(first_src):
+            labels = first_detached
+            seen[id(src_dict)] = (src_dict, labels)
+        else:
+            src_dict.validate(full=True)
+            labels = pa.concat_arrays([src_dict])
+            if labels.null_count or len(labels.unique()) != len(labels):
+                raise ValueError("category labels must be distinct and non-null")
+            if first_src is None:
+                first_src = src_dict
+                first_detached = labels
+            seen[id(src_dict)] = (src_dict, labels)
         detached.append(pa.DictionaryArray.from_arrays(
             chunk.indices, labels, ordered=column.type.ordered, safe=False))
     return pa.chunked_array(detached, type=column.type)
@@ -177,7 +195,7 @@ def _arrow_dictionary_to_categorical(col, pd):
         or (hasattr(pa.types, "is_string_view") and pa.types.is_string_view(labels.type))
     )
     if len(labels) and is_str:
-        index = pd.Index(pd.array(labels, dtype=pd.Index([""]).dtype))
+        index = _make_str_index_fast(pd, labels)
     elif len(labels):
         index = pd.Index(labels.to_pandas())
     else:
@@ -202,10 +220,22 @@ def _arrow_dictionary_to_categorical(col, pd):
             codes_np = np.where(array.is_null().to_numpy(zero_copy_only=False), -1, codes_np)
     if not np.issubdtype(codes_np.dtype, np.signedinteger):
         codes_np = codes_np.astype(np.int64)
+    else:
+        codes_np = _ensure_writable_numpy(codes_np)
 
-    return pd.Categorical.from_codes(
-        codes_np, categories=index, ordered=array.type.ordered, validate=False
-    )
+    cat_dtype = _make_categorical_dtype_fast(pd, index, ordered=array.type.ordered)
+    return pd.Categorical.from_codes(codes_np, dtype=cat_dtype, validate=False)
+
+
+def _column_to_writable_pandas(col):
+    """Convert Arrow column to writable pandas array/Series without double-copying."""
+    s = col.to_pandas()
+    vals = getattr(s, "_values", None)
+    if isinstance(vals, np.ndarray):
+        if vals.flags.writeable:
+            return vals
+        return _ensure_writable_numpy(vals)
+    return s.copy()
 
 
 def _finish(result, output):
@@ -215,17 +245,15 @@ def _finish(result, output):
         if result.num_columns == 0:
             return pd.DataFrame(index=pd.RangeIndex(result.num_rows))
 
+        idx = pd.RangeIndex(result.num_rows)
         if len(set(result.schema.names)) != result.num_columns:
-            idx = pd.RangeIndex(result.num_rows)
             series_list = []
             for field, col in zip(result.schema, result.columns):
                 if pa.types.is_dictionary(col.type):
                     cat = _arrow_dictionary_to_categorical(col, pd)
-                    series_list.append(pd.Series(cat, index=idx, name=field.name, copy=True))
+                    series_list.append(pd.Series(cat, index=idx, name=field.name, copy=False))
                 else:
-                    s = col.to_pandas().copy()
-                    s.index = idx
-                    s.name = field.name
+                    s = pd.Series(_column_to_writable_pandas(col), index=idx, name=field.name, copy=False)
                     series_list.append(s)
             return pd.concat(series_list, axis=1)
 
@@ -234,8 +262,8 @@ def _finish(result, output):
             if pa.types.is_dictionary(col.type):
                 columns[field.name] = _arrow_dictionary_to_categorical(col, pd)
             else:
-                columns[field.name] = col.to_pandas()
-        return pd.DataFrame(columns, copy=True)
+                columns[field.name] = _column_to_writable_pandas(col)
+        return pd.DataFrame(columns, index=idx, copy=False)
     return result
 
 
@@ -272,20 +300,25 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
         return _finish(res_tbl.to_arrow(), output)
 
     projected = _project_pandas_columns(table, keys, measures)
+    detached_keys = set()
     if projected is not None:
+        pd = sys.modules["pandas"]
+        detached_keys = {k for k in keys if isinstance(table[k].dtype, pd.CategoricalDtype)}
+        source = projected
         for name in checked_only:
             if name not in table.columns:
                 raise KeyError(name)
-        source = projected
     else:
         source = _table(table)
         for name in checked_only:
             _index(source, name)
+    # H2 (Q10): _project_pandas_columns already snapshotted & validated pd.Categorical
+    # dictionaries via _label_snapshot; skip redundant _detach_dictionary_labels for those.
     col_names = list(dict.fromkeys((*keys, *measures)))
     selected = {}
     for name in col_names:
         col = source.column(_index(source, name))
-        if name in keys:
+        if name in keys and name not in detached_keys:
             col = _detach_dictionary_labels(col)
         selected[name] = col
 

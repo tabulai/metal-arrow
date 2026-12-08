@@ -377,6 +377,127 @@ def _fused_pandas_join(context, probe, build, left_cols, right_payload_cols, on,
         return sys.modules["pandas"].DataFrame(data, columns=names, copy=False)
 
 
+def _right_left_payloads(right, payloads):
+    if not payloads or len(payloads) > 32:
+        return None
+    pd = sys.modules["pandas"]
+    result = []
+    for name in payloads:
+        source = right[name]
+        categorical = isinstance(source.dtype, pd.CategoricalDtype)
+        dtype = source.array.codes.dtype if categorical else source.dtype
+        if not isinstance(dtype, np.dtype) or not dtype.isnative:
+            return None
+        if categorical:
+            if dtype.kind != "i" or dtype.itemsize not in (1, 2, 4, 8):
+                return None
+            token = "m1"
+            values = source.array.codes
+        elif dtype.kind == "f" and dtype.itemsize in (4, 8):
+            token = "nan"
+            values = source.to_numpy(copy=False)
+        elif dtype.kind in "iu" and dtype.itemsize in (1, 2, 4):
+            token = "f64"
+            values = source.to_numpy(copy=False)
+        else:
+            return None
+        array = pa.array(values, from_pandas=False)
+        result.append((name, source.dtype if categorical else None, token, pa.chunked_array([array])))
+    return result
+
+
+def _table_with_metadata(context, resources, handles, names, rows, metadata):
+    named = _named_table(context, resources, handles, names, rows)
+    cols, fields = [], []
+    for i in range(len(handles)):
+        ch = c.c_void_p()
+        context.check(context.lib.ma_table_get_column(named, i, c.byref(ch)))
+        resources.callback(context.release, "chunked", ch.value)
+        sc = f.ArrowSchema()
+        context.check(context.lib.ma_chunked_export_schema(ch.value, c.byref(sc)))
+        try:
+            fields.append(pa.Field._import_from_c(c.addressof(sc)))
+        finally:
+            f.release_export(sc)
+        cols.append(ch.value)
+    root_sc = f.ArrowSchema()
+    pa.schema(fields, metadata=metadata)._export_to_c(c.addressof(root_sc))
+    out = c.c_void_p()
+    try:
+        context.check(context.lib.ma_table_create(
+            context.handle, c.byref(root_sc),
+            (c.c_void_p * len(cols))(*cols), len(cols), rows, c.byref(out)))
+    finally:
+        f.release_export(root_sc)
+    resources.callback(context.release, "table", out.value)
+    return out.value
+
+
+def _fused_pandas_left_join(context, left, probe, build, right_specs, names, route):
+    """H6: Right-only writable-lease LEFT join gather keeping left columns pandas CoW."""
+    writable = getattr(context.lib, "ma_table_join_writable", None)
+    if writable is None:
+        return None
+    pd = sys.modules["pandas"]
+    n_left = len(left.columns)
+    fill_meta = ",".join(tok for _, _, tok, _ in right_specs).encode()
+    with ExitStack() as resources:
+        probe_h = _acquire(context, resources, probe)
+        build_h = _acquire(context, resources, build)
+        r_handles = [_acquire(context, resources, arr) for _, _, _, arr in right_specs]
+        l_native = _table_with_metadata(
+            context, resources, [probe_h], ["__lk"], len(probe), {b"ma:skip_left_leases": b"1"})
+        r_names = ["__rk", *(f"__r{i}" for i in range(len(r_handles)))]
+        r_native = _table_with_metadata(
+            context, resources, [build_h, *r_handles], r_names, len(build), {b"ma:left_fill": fill_meta})
+        c_lk, c_rk = c.c_int64(0), c.c_int64(0)
+        opts = f.JoinOptions(
+            struct_size=c.sizeof(f.JoinOptions),
+            abi_version=f.ARROW_ABI_VERSION,
+            kind=f.JOIN_LEFT,
+            null_keys=f.NULL_KEYS_MATCH,
+            uniqueness=f.JOIN_BUILD_UNIQUE,
+            flags=0,
+            max_output_rows=0,
+        )
+        num_leases = 1 + len(r_handles)
+        leases = (c.c_void_p * num_leases)()
+        out_rows = c.c_int64()
+        out_schema_c = f.ArrowSchema()
+        try:
+            status = writable(
+                context.handle, l_native, r_native, c.byref(c_lk), c.byref(c_rk), 1,
+                b"_x", b"_y", c.byref(opts), route, c.byref(out_schema_c),
+                leases, num_leases, c.byref(out_rows))
+            context.check(status)
+        except NativeError as err:
+            if err.status == f.ENOTSUP and "unique build keys" not in str(err):
+                return None
+            raise
+        try:
+            try:
+                out_schema = pa.Schema._import_from_c(c.addressof(out_schema_c))
+            finally:
+                f.release_export(out_schema_c)
+            gathered = {}
+            nrows = out_rows.value
+            for j, ((_, categorical, _, _), out_name) in enumerate(zip(right_specs, names[n_left:])):
+                field = out_schema.field(1 + j)
+                values = _writable_numpy(context, leases[1 + j], field.type.to_pandas_dtype(), nrows)
+                gathered[out_name] = (
+                    pd.Categorical.from_codes(values, dtype=categorical, validate=False)
+                    if categorical is not None else values
+                )
+        finally:
+            for lease in leases:
+                if lease:
+                    context.lib.ma_writable_buffer_release(lease)
+    selected = left.copy(deep=False).reset_index(drop=True)
+    selected.columns = names[:n_left]
+    rhs_df = pd.DataFrame(gathered, index=pd.RangeIndex(nrows), copy=False)
+    return pd.concat([selected, rhs_df], axis=1)
+
+
 def _lookup(context, probe, build, route):
     lookup = _native(context, "ma_table_join_indexers")
     with ExitStack() as resources:
@@ -473,7 +594,7 @@ def join_unique(left, right, on, *, how="inner", suffixes=("_x", "_y"),
         direct = _pandas_keys(left, right, on)
         probe, build = direct if direct is not None else _keys(_column(left, on), _column(right, on))
         if (how == "inner" and output == "pandas" and context.metal and route != f.CPU
-                and probe.type == build.type == pa.int32()
+                and probe.type == build.type and probe.type in (pa.int32(), pa.int64())
                 and not isinstance(left, pa.Table) and not isinstance(right, pa.Table)):
             columns = _fixed_payloads(left, right, payloads)
             if columns is not None:
@@ -481,6 +602,13 @@ def join_unique(left, right, on, *, how="inner", suffixes=("_x", "_y"),
                 left_cols = [(nm, cat, arr) for nm, (_, cat, arr) in zip(left_names, columns[:n_left])]
                 right_cols = [(nm, cat, arr) for nm, (_, cat, arr) in zip(payloads, columns[n_left:])]
                 result = _fused_pandas_join(context, probe, build, left_cols, right_cols, on, names)
+                if result is not None:
+                    return result
+        if (how == "left" and output == "pandas" and payloads
+                and not isinstance(left, pa.Table) and not isinstance(right, pa.Table)):
+            right_specs = _right_left_payloads(right, payloads)
+            if right_specs is not None:
+                result = _fused_pandas_left_join(context, left, probe, build, right_specs, names, route)
                 if result is not None:
                     return result
         positions = _lookup(context, probe, build, route)

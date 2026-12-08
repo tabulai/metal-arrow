@@ -171,8 +171,10 @@ class JoinUniqueTest(unittest.TestCase):
                 for how in ("inner", "left"):
                     got = ma.join_unique(a, b, "k", how=how, output="pandas", execution=route)
                     pd.testing.assert_frame_equal(got, expected(a, b, how))
-                fused = route == "gpu" and hasattr(ma.get_context().lib, "ma_table_join_writable")
-                self.assertEqual(called.call_count, 1 if fused else 2)
+                has_writable = hasattr(ma.get_context().lib, "ma_table_join_writable")
+                fused_inner = route == "gpu" and has_writable
+                fused_left = has_writable
+                self.assertEqual(called.call_count, 2 - int(fused_inner) - int(fused_left))
 
     def test_batched_fixed_width_inner_preserves_bits_and_categories(self):
         def frame(keys, prefix):

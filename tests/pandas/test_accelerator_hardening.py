@@ -328,7 +328,8 @@ class UnloadableLibraryTest(unittest.TestCase):
         missing = {"MA_LIBRARY": str(Path(tempfile.gettempdir(), "no-such-dir", "libmetalarrow.dylib"))}
         run = run_python("-c", script, env=missing)
         self.assertEqual(run.returncode, 0, run.stderr)
-        hooks = "['numpy_take', 'numpy_join', 'numpy_factorize']" if pd.__version__.startswith("3.0.") else "[]"
+        hooks = ("['numpy_take', 'numpy_join', 'numpy_factorize', 'numpy_groupby_agg', 'numpy_group_compress']"
+                 if pd.__version__.startswith("3.0.") else "[]")
         joined = ["numpy_join"] if pd.__version__.startswith("3.0.") else []
         self.assertEqual(run.stdout.strip(), f"merged {hooks} {sorted(joined + ['numpy_argsort'])}")
         strict = run_python("-c", script, "--strict", env=missing)

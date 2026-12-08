@@ -33,8 +33,20 @@ static_assert(sizeof(MALeftLookupParams) == 56);
 // kernel follows it with MA_STAR_SKETCH zeroed HyperLogLog registers recording
 // the regions it rejected, from which the host sizes the hash table once.
 #define MA_STAR_TILE (MA_GPU_THREADS * 16u)
+#define MA_STAR_DENSE_SLOTS 512u
 #define MA_STAR_SKETCH_BITS 10u
 #define MA_STAR_SKETCH (1u << MA_STAR_SKETCH_BITS)
+// State bits written by ma_star_build_dense alongside MA_GPU_ERROR_* (bits 0..4).
+#define MA_STAR_DIM_HAS_OUTSIDE 0x100u
+#define MA_STAR_DIM_HAS_DENSE   0x200u
+// Per-entry bit-31 tag for 1-hop dense dimension index (valid when dims < 2^31):
+//   0                                    : empty slot
+//   bit 31 = 1, bit 30 = 0               : matched row with null region
+//   bit 31 = 1, bit 30 = 1, bits 29..0   : matched row with inline region in [0, 2^30)
+//   bit 31 = 0 (nonzero)                 : dim row + 1 fallback (region < 0 or >= 2^30)
+#define MA_STAR_TAG_INLINE 0x80000000u
+#define MA_STAR_TAG_VALID  0x40000000u
+#define MA_STAR_TAG_MASK   0x3fffffffu
 struct MAFusedStarParams {
     MALeftLookupParams lookup;
     ma_u64 threshold_bits;
@@ -45,14 +57,55 @@ using ma_star_word = metal::atomic_uint;
 #else
 using ma_star_word = uint32_t;
 #endif
+struct MAStarLocalSlot {
+    ma_star_word first_inv; // zero iff empty, otherwise inverted first fact row
+    ma_star_word rows, lo, hi;
+};
 struct MAStarSlot {
-    ma_star_word owner;     // sparse route: a dimension row + 1, pointing to its immutable region
+    ma_star_word owner;     // sparse route: inline tagged region (bit 31=1) or dim row + 1
     ma_star_word first_inv; // zero iff empty, otherwise inverted first fact row
     ma_star_word rows, lo, hi;
 };
 #ifndef __METAL_VERSION__
 static_assert(sizeof(MAFusedStarParams) == 80);
+static_assert(sizeof(MAStarLocalSlot) == 16);
 static_assert(sizeof(MAStarSlot) == 20);
+#endif
+
+// Multi-payload unique LEFT lookup gather (Arrow validity or writable pandas sentinel fill).
+#define MA_LOOKUP_FILL_ARROW     0u
+#define MA_LOOKUP_FILL_MINUS_ONE 1u
+#define MA_LOOKUP_FILL_NAN       2u
+#define MA_LOOKUP_FILL_SINT_F64  3u
+#define MA_LOOKUP_FILL_UINT_F64  4u
+struct MALookupGatherParams {
+    MALeftLookupParams lookup;
+    ma_u32 columns;
+    ma_u32 count_unmatched;
+};
+struct MALookupGatherColumn {
+    ma_address chunks;
+#ifdef __METAL_VERSION__
+    device uchar* values;
+    device uchar* validity;
+#else
+    ma_u64 values;
+    ma_u64 validity;
+#endif
+    ma_u32 count;
+    ma_u32 width;
+    ma_u32 fill_mode;
+    ma_u32 has_validity;
+};
+struct MANarrowParams {
+    ma_u64 rows;
+    ma_u32 width;
+    ma_u32 reserved;
+};
+#ifndef __METAL_VERSION__
+static_assert(sizeof(MALookupGatherParams) == 64);
+static_assert(sizeof(MALookupGatherColumn) == 40);
+static_assert(sizeof(MANarrowParams) == 16);
 #endif
 
 struct MAInnerGatherParams {
@@ -100,7 +153,7 @@ struct MAMultimapParams {
     ma_u32 match_nulls;
     ma_u32 write_slots;
     ma_u32 write_validity;
-    ma_u32 reserved;
+    ma_u32 unique_buckets; // 1 when max_bucket_count == 1 (read owner - 1 directly from table)
 };
 #ifndef __METAL_VERSION__
 static_assert(sizeof(MAMultimapParams) == 64);

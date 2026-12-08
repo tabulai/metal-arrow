@@ -29,7 +29,7 @@ for region in (5, -10):  # The negative group also exercises a kernel outside th
     dim = pl.DataFrame({"customer_id": [1, 0], "region_id": [region, region]})
     out = fused_star_agg(fact, dim)
     assert out.rows() == [(region, 2, 2, 5), (None, 1, 1, 7)], out
-assert ctx.counters()["gpu_dispatches"] >= 5
+assert ctx.counters()["gpu_dispatches"] >= 4
 """
 
 

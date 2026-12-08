@@ -224,11 +224,12 @@ void sized_hash_table(ma_context* ctx, std::mt19937_64& rng) {
     const auto few = make_star(rng, 12000, 4000, [](uint64_t customer) {
         return std::optional<int64_t>(static_cast<int64_t>(customer % 300) * 3 + 256);
     });
-    CHECK(check_star(ctx, "300 regions", few, 0) == 3);
+    // Dim-side HLL (<= 65,536 gate) skips the discarded dense pass: 2 dispatches (build + hash).
+    CHECK(check_star(ctx, "300 regions", few, 0) == 2);
     const auto some = make_star(rng, 120000, 40000, [](uint64_t customer) {
         return customer % 53 ? std::optional<int64_t>(-static_cast<int64_t>(customer % 5000) - 1) : std::nullopt;
     });
-    CHECK(check_star(ctx, "5,000 negative regions", some, 0) == 3);
+    CHECK(check_star(ctx, "5,000 negative regions", some, 0) == 2);
     // Enough groups for several lanes in the host finish.
     const auto many = make_star(rng, 900000, 300000, [](uint64_t customer) {
         return customer % 97 ? std::optional<int64_t>(static_cast<int64_t>(customer * 7919) - (1ll << 40))

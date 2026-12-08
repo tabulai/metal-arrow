@@ -5,6 +5,7 @@
 #include "ma/detail/parallel.hpp"
 #include "ma/detail/policy.hpp"
 #include "ma/detail/relational_join.hpp"
+#include "../kernels/ma_relational_join.h"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,24 @@ struct ma_writable_buffer {
         ma_context_release(context);
     }
 };
+
+#if defined(MA_ENABLE_METAL)
+namespace ma::detail::gpu {
+InnerGatherBuffers inner_gather_i64(ma_context*, const ChunkedView& probe, const ChunkedView& build,
+                                    const std::vector<ChunkedView>& payloads,
+                                    const uint32_t* sides, bool match_nulls);
+void left_lookup_gather_multi(ma_context*, const ChunkedView& probe, const ChunkedView& build,
+                              uint32_t key_width, uint64_t dense_slots,
+                              const std::vector<ChunkedView>& payloads,
+                              const std::vector<uint32_t>& fill_modes,
+                              bool match_nulls, bool count_unmatched,
+                              std::vector<BufferPtr>& out_values,
+                              std::vector<BufferPtr>& out_validity,
+                              std::vector<uint64_t>& out_nulls,
+                              std::vector<uint8_t>& out_widened,
+                              uint64_t& out_unmatched);
+} // namespace ma::detail::gpu
+#endif
 
 namespace {
 using namespace ma::detail;
@@ -105,7 +124,7 @@ std::optional<std::vector<char>> strip_pandas_metadata(const std::optional<std::
                                  static_cast<size_t>(std::max<int32_t>(0, vlen));
         if (vlen < 0 || entry_end > total) return raw;
         const std::string_view key(raw->data() + kstart, static_cast<size_t>(klen));
-        if (key == "pandas") {
+        if (key == "pandas" || key == "ma:left_fill" || key == "ma:skip_left_leases") {
             removed_any = true;
         } else {
             out.insert(out.end(), raw->begin() + static_cast<std::ptrdiff_t>(pos),
@@ -118,6 +137,32 @@ std::optional<std::vector<char>> strip_pandas_metadata(const std::optional<std::
     if (kept == 0) return std::nullopt;
     std::memcpy(out.data(), &kept, sizeof(kept));
     return out;
+}
+
+std::optional<std::string_view> find_metadata_value(const std::optional<std::vector<char>>& raw,
+                                                    std::string_view target) {
+    if (!raw || raw->size() < sizeof(int32_t)) return std::nullopt;
+    int32_t count = 0;
+    std::memcpy(&count, raw->data(), sizeof(count));
+    if (count <= 0) return std::nullopt;
+    size_t pos = sizeof(int32_t);
+    const size_t total = raw->size();
+    for (int32_t i = 0; i < count && pos + sizeof(int32_t) <= total; ++i) {
+        int32_t klen = 0;
+        std::memcpy(&klen, raw->data() + pos, sizeof(klen));
+        if (klen < 0 || pos + sizeof(int32_t) + static_cast<size_t>(klen) + sizeof(int32_t) > total)
+            return std::nullopt;
+        const size_t kstart = pos + sizeof(int32_t);
+        int32_t vlen = 0;
+        std::memcpy(&vlen, raw->data() + kstart + static_cast<size_t>(klen), sizeof(vlen));
+        const size_t vstart = kstart + static_cast<size_t>(klen) + sizeof(int32_t);
+        if (vlen < 0 || vstart + static_cast<size_t>(vlen) > total) return std::nullopt;
+        if (std::string_view(raw->data() + kstart, static_cast<size_t>(klen)) == target) {
+            return std::string_view(raw->data() + vstart, static_cast<size_t>(vlen));
+        }
+        pos = vstart + static_cast<size_t>(vlen);
+    }
+    return std::nullopt;
 }
 
 ChunkedPtr rename_chunked_zero_copy(ma_context* ctx, const ChunkedView& src, ma_chunked_column* handle,
@@ -755,34 +800,81 @@ std::optional<uint32_t> dense_i32_cardinality_of(ma_context* ctx, const ChunkedV
     const uint64_t rrows = build_rows.length();
     if (rrows == 0) return 1u;
     const uint64_t max_card = std::min<uint64_t>(std::max<uint64_t>(65536u, 4 * rrows), uint64_t{1} << 31);
+    const uint32_t limit = static_cast<uint32_t>(std::min<uint64_t>(max_card, uint64_t{std::numeric_limits<int32_t>::max()} + 1));
+    const auto chunks = resolve_key_chunks(ctx, build_rows);
+    std::atomic<bool> ok{true};
     int64_t high = -1;
-    bool ok = true;
-    visit_keys(ctx, build_rows, [&](uint64_t, uint64_t n, const uint8_t* values, const uint8_t* validity) {
-        if (!ok) return;
-        if (!validity) {
-            for (uint64_t i = 0; i < n; ++i) {
-                int32_t key;
-                std::memcpy(&key, values + sizeof(key) * i, sizeof(key));
-                if (key < 0 || static_cast<uint64_t>(key) >= max_card) {
-                    ok = false;
-                    return;
+    for (const auto& ch : chunks) {
+        if (!ok.load(std::memory_order_relaxed)) return std::nullopt;
+        const uint64_t n = ch.end - ch.begin;
+        if (n == 0) continue;
+        const bool aligned = (reinterpret_cast<uintptr_t>(ch.values) & (alignof(int32_t) - 1)) == 0;
+        const auto* typed = aligned ? reinterpret_cast<const int32_t*>(ch.values) : nullptr;
+        const uint8_t* raw = ch.values;
+        const uint8_t* validity = ch.validity;
+        const unsigned lanes = parallel::choose_lanes(n, 32768);
+        std::array<int64_t, parallel::max_lanes> lane_high{};
+        lane_high.fill(-1);
+        auto scan_range = [&](unsigned lane, uint64_t begin, uint64_t end) {
+            int64_t local_high = -1;
+            constexpr uint64_t block = 4096;
+            for (uint64_t b = begin; b < end; b += block) {
+                if (!ok.load(std::memory_order_relaxed)) return;
+                const uint64_t e = std::min(b + block, end);
+                if (!validity) {
+                    if (typed) {
+                        uint32_t umax = 0;
+                        bool any = false;
+                        for (uint64_t i = b; i < e; ++i) {
+                            const uint32_t uk = static_cast<uint32_t>(typed[i]);
+                            if (uk >= limit) {
+                                ok.store(false, std::memory_order_relaxed);
+                                return;
+                            }
+                            if (!any || uk > umax) { umax = uk; any = true; }
+                        }
+                        if (any && static_cast<int64_t>(umax) > local_high) local_high = static_cast<int64_t>(umax);
+                    } else {
+                        for (uint64_t i = b; i < e; ++i) {
+                            int32_t key;
+                            std::memcpy(&key, raw + sizeof(key) * i, sizeof(key));
+                            const uint32_t uk = static_cast<uint32_t>(key);
+                            if (uk >= limit) {
+                                ok.store(false, std::memory_order_relaxed);
+                                return;
+                            }
+                            if (static_cast<int64_t>(uk) > local_high) local_high = static_cast<int64_t>(uk);
+                        }
+                    }
+                } else {
+                    for (uint64_t i = b; i < e; ++i) {
+                        if (!cpu::bit(validity, i)) continue;
+                        int32_t key;
+                        if (typed) key = typed[i];
+                        else std::memcpy(&key, raw + sizeof(key) * i, sizeof(key));
+                        const uint32_t uk = static_cast<uint32_t>(key);
+                        if (uk >= limit) {
+                            ok.store(false, std::memory_order_relaxed);
+                            return;
+                        }
+                        if (static_cast<int64_t>(uk) > local_high) local_high = static_cast<int64_t>(uk);
+                    }
                 }
-                if (key > high) high = key;
             }
-            return;
+            lane_high[lane] = local_high;
+        };
+        if (lanes <= 1u) {
+            scan_range(0, 0, n);
+        } else {
+            parallel::run_lanes(lanes, [&](unsigned lane) {
+                scan_range(lane, (n * lane) / lanes, (n * (lane + 1)) / lanes);
+            });
         }
-        for (uint64_t i = 0; i < n; ++i) {
-            if (!cpu::bit(validity, i)) continue;
-            int32_t key;
-            std::memcpy(&key, values + sizeof(key) * i, sizeof(key));
-            if (key < 0 || static_cast<uint64_t>(key) >= max_card) {
-                ok = false;
-                return;
-            }
-            if (key > high) high = key;
+        if (!ok.load(std::memory_order_relaxed)) return std::nullopt;
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            if (lane_high[lane] > high) high = lane_high[lane];
         }
-    });
-    if (!ok) return std::nullopt;
+    }
     return static_cast<uint32_t>(high < 0 ? 1 : high + 1);
 }
 
@@ -2055,15 +2147,16 @@ std::vector<ChunkedPtr> gather_columns(ma_context* ctx, const std::vector<Chunke
     return result;
 }
 
-// Check if fast fused GPU inner_gather_i32 applies to this JoinPlan.
+// Check if fast fused GPU inner_gather (i32 dense or i64 dense/sorted) applies to this JoinPlan.
 struct FusedInnerPlan {
     FastSingleKey keys;
     std::vector<ChunkedView> payloads;
     std::vector<uint32_t> sides;
     uint32_t cardinality = 1;
+    bool is_i64 = false;
 };
 
-std::optional<FusedInnerPlan> try_plan_fused_inner_i32(ma_context* ctx, const JoinPlan& plan) {
+std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPlan& plan) {
     if (!plan.on_gpu || plan.opts.kind != MA_JOIN_INNER ||
         plan.opts.uniqueness != MA_JOIN_BUILD_UNIQUE || plan.left_keys.size() != 1)
         return std::nullopt;
@@ -2074,16 +2167,19 @@ std::optional<FusedInnerPlan> try_plan_fused_inner_i32(ma_context* ctx, const Jo
     if (lrows > UINT32_MAX || rrows > UINT32_MAX) return std::nullopt;
 
     const auto lk_idx = plan.left_keys[0], rk_idx = plan.right_keys[0];
-    auto fast = try_align_single_integer_key(ctx, plan.left.columns[lk_idx], (*plan.left.handles)[lk_idx].get(),
-                                             plan.right.columns[rk_idx], (*plan.right.handles)[rk_idx].get());
-    if (!fast || fast->left_view.schema->format != "i") return std::nullopt;
-    const auto card = dense_i32_cardinality_of(ctx, fast->right_view, fast->dense_i32_cardinality);
-    if (!card) return std::nullopt;
+    const auto& lk_col = plan.left.columns[lk_idx];
+    const auto& rk_col = plan.right.columns[rk_idx];
+    if (lk_col.schema->dictionary || rk_col.schema->dictionary) return std::nullopt;
+    const auto ld = domain_of(*lk_col.schema), rd = domain_of(*rk_col.schema);
+    if (ld != rd || (ld != KeyDomain::SignedInt && ld != KeyDomain::UnsignedInt)) return std::nullopt;
 
-    FusedInnerPlan fp{std::move(*fast), {}, {}, *card};
-
-    fp.payloads.reserve(static_cast<size_t>(total_cols));
-    fp.sides.reserve(static_cast<size_t>(total_cols));
+    // Q1: Hoist ALL payload type and nullability checks ABOVE key alignment and
+    // dense_i32_cardinality_of so rejected schemas never run a 100M-row scan.
+    const bool right_key_has_nulls = total_nulls(rk_col) > 0;
+    std::vector<ChunkedView> payloads;
+    std::vector<uint32_t> sides;
+    payloads.reserve(static_cast<size_t>(total_cols));
+    sides.reserve(static_cast<size_t>(total_cols));
     for (size_t i = 0; i < plan.left.columns.size(); ++i) {
         const auto& col = plan.left.columns[i];
         const auto w = col.schema->layout.byte_width;
@@ -2092,11 +2188,11 @@ std::optional<FusedInnerPlan> try_plan_fused_inner_i32(ma_context* ctx, const Jo
             return std::nullopt;
         if (total_nulls(col) > 0) {
             const bool key_cannot_match_null = (i == lk_idx) &&
-                (plan.opts.null_keys == MA_NULL_KEYS_NEVER || total_nulls(fp.keys.right_view) == 0);
+                (plan.opts.null_keys == MA_NULL_KEYS_NEVER || !right_key_has_nulls);
             if (!key_cannot_match_null) return std::nullopt;
         }
-        fp.payloads.push_back(col);
-        fp.sides.push_back(0);
+        payloads.push_back(col);
+        sides.push_back(0);
     }
     for (size_t rj : plan.right_payloads) {
         const auto& col = plan.right.columns[rj];
@@ -2104,10 +2200,96 @@ std::optional<FusedInnerPlan> try_plan_fused_inner_i32(ma_context* ctx, const Jo
         if (col.schema->layout.kind != LayoutKind::Fixed || col.schema->dictionary || extension(*col.schema) ||
             (w != 1 && w != 2 && w != 4 && w != 8) || total_nulls(col) > 0)
             return std::nullopt;
-        fp.payloads.push_back(col);
-        fp.sides.push_back(1);
+        payloads.push_back(col);
+        sides.push_back(1);
     }
-    return fp;
+
+    auto fast = try_align_single_integer_key(ctx, lk_col, (*plan.left.handles)[lk_idx].get(),
+                                             rk_col, (*plan.right.handles)[rk_idx].get());
+    if (!fast) return std::nullopt;
+    if (fast->left_view.schema->format == "i") {
+        const auto card = dense_i32_cardinality_of(ctx, fast->right_view, fast->dense_i32_cardinality);
+        if (!card) return std::nullopt;
+        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), *card, false};
+    }
+#if defined(MA_ENABLE_METAL)
+    if (fast->left_view.schema->format == "l") {
+        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), 0, true};
+    }
+#endif
+    return std::nullopt;
+}
+
+template<class Src, class Dst>
+void gather_left_sentinel_typed(const std::vector<ResolvedKeyChunk>& chunks, const int64_t* indices,
+                                uint64_t out_rows, uint8_t* raw_dst, Dst sentinel) {
+    auto* dst = reinterpret_cast<Dst*>(raw_dst);
+    if (chunks.size() == 1 && !chunks[0].validity) {
+        const auto* src = reinterpret_cast<const Src*>(chunks[0].values);
+        parallel::parallel_for(out_rows, 16384, [&](unsigned, uint64_t b, uint64_t e) {
+            for (uint64_t i = b; i < e; ++i) {
+                const int64_t pos = indices[i];
+                dst[i] = pos >= 0 ? static_cast<Dst>(src[static_cast<uint64_t>(pos)]) : sentinel;
+            }
+        });
+        return;
+    }
+    parallel::parallel_for(out_rows, 16384, [&](unsigned, uint64_t b, uint64_t e) {
+        size_t ci = 0;
+        for (uint64_t i = b; i < e; ++i) {
+            const int64_t raw_pos = indices[i];
+            if (raw_pos < 0) {
+                dst[i] = sentinel;
+                continue;
+            }
+            const auto pos = static_cast<uint64_t>(raw_pos);
+            if (pos < chunks[ci].begin || pos >= chunks[ci].end) {
+                auto it = std::upper_bound(chunks.begin(), chunks.end(), pos,
+                                           [](uint64_t p, const ResolvedKeyChunk& c) { return p < c.end; });
+                ci = static_cast<size_t>(it - chunks.begin());
+            }
+            const uint64_t local = pos - chunks[ci].begin;
+            if (chunks[ci].validity && !cpu::bit(chunks[ci].validity, local)) {
+                dst[i] = sentinel;
+            } else {
+                const auto* src = reinterpret_cast<const Src*>(chunks[ci].values);
+                dst[i] = static_cast<Dst>(src[local]);
+            }
+        }
+    });
+}
+
+void gather_left_sentinel_cpu(ma_context* ctx, const ChunkedView& col, const int64_t* indices,
+                              uint64_t out_rows, uint32_t fill_mode, bool widen_f64, uint8_t* dst) {
+    if (!out_rows) return;
+    const auto chunks = resolve_key_chunks(ctx, rows_of(col));
+    const uint64_t w = col.schema->layout.byte_width;
+    const double qnan64 = std::numeric_limits<double>::quiet_NaN();
+    const float qnan32 = std::numeric_limits<float>::quiet_NaN();
+    if (widen_f64) {
+        if (fill_mode == MA_LOOKUP_FILL_SINT_F64) {
+            if (w == 1) gather_left_sentinel_typed<int8_t, double>(chunks, indices, out_rows, dst, qnan64);
+            else if (w == 2) gather_left_sentinel_typed<int16_t, double>(chunks, indices, out_rows, dst, qnan64);
+            else gather_left_sentinel_typed<int32_t, double>(chunks, indices, out_rows, dst, qnan64);
+        } else {
+            if (w == 1) gather_left_sentinel_typed<uint8_t, double>(chunks, indices, out_rows, dst, qnan64);
+            else if (w == 2) gather_left_sentinel_typed<uint16_t, double>(chunks, indices, out_rows, dst, qnan64);
+            else gather_left_sentinel_typed<uint32_t, double>(chunks, indices, out_rows, dst, qnan64);
+        }
+        return;
+    }
+    if (fill_mode == MA_LOOKUP_FILL_NAN) {
+        if (w == 4) gather_left_sentinel_typed<float, float>(chunks, indices, out_rows, dst, qnan32);
+        else gather_left_sentinel_typed<double, double>(chunks, indices, out_rows, dst, qnan64);
+        return;
+    }
+    // minus_one or non-widened exact match (sentinel never written when all match)
+    switch (w) {
+    case 1: gather_left_sentinel_typed<int8_t, int8_t>(chunks, indices, out_rows, dst, int8_t{-1}); return;
+    case 2: gather_left_sentinel_typed<int16_t, int16_t>(chunks, indices, out_rows, dst, int16_t{-1}); return;
+    case 4: gather_left_sentinel_typed<int32_t, int32_t>(chunks, indices, out_rows, dst, int32_t{-1}); return;
+    case 8: gather_left_sentinel_typed<int64_t, int64_t>(chunks, indices, out_rows, dst, int64_t{-1}); return;
+    }
 }
 
 struct Bytes16 {
@@ -2236,12 +2418,21 @@ ma_status ma_table_join(ma_context* context, const ma_table* left, const ma_tabl
             GpuOperationScope gpu_scope(context, p.on_gpu);
             [&] {
                 const bool match_nulls = p.opts.null_keys == MA_NULL_KEYS_MATCH;
-                // Fast GPU Route A: fused inner_gather_i32.
-                if (auto fused = try_plan_fused_inner_i32(context, p)) {
+                // Fast GPU Route A: fused inner_gather (i32 dense or i64 dense/sorted).
+                if (auto fused = try_plan_fused_inner(context, p)) {
                     try {
+#if defined(MA_ENABLE_METAL)
+                        auto gathered = fused->is_i64
+                            ? gpu::inner_gather_i64(context, fused->keys.left_view, fused->keys.right_view,
+                                                    fused->payloads, fused->sides.data(), match_nulls)
+                            : gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
+                                                    fused->cardinality, fused->payloads, fused->sides.data(),
+                                                    match_nulls);
+#else
                         auto gathered = gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
                                                               fused->cardinality, fused->payloads, fused->sides.data(),
                                                               match_nulls);
+#endif
                         if (p.opts.max_output_rows > 0 && gathered.rows > p.opts.max_output_rows)
                             throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
                         std::vector<ChunkedPtr> out_cols;
@@ -2260,19 +2451,34 @@ ma_status ma_table_join(ma_context* context, const ma_table* left, const ma_tabl
                     }
                 }
 
-                // Fast GPU Route B: fused single-payload int64 left join (with budget fallback on MA_EOOM).
+                // Fast GPU Route B: fused single/multi-payload unique LEFT join gather (C5, with MA_EOOM fallback).
                 if (p.on_gpu && p.opts.kind == MA_JOIN_LEFT && p.opts.uniqueness == MA_JOIN_BUILD_UNIQUE &&
-                    p.left_keys.size() == 1 && p.right_payloads.size() == 1) {
-                    const auto lk_idx = p.left_keys[0], rk_idx = p.right_keys[0];
-                    const auto& rpay = p.right.columns[p.right_payloads[0]];
-                    if (rpay.schema->format == "l" && !rpay.schema->dictionary && !extension(*rpay.schema)) {
-                        if (auto fast = try_align_single_integer_key(context, p.left.columns[lk_idx],
-                                                                     (*p.left.handles)[lk_idx].get(),
-                                                                     p.right.columns[rk_idx],
-                                                                     (*p.right.handles)[rk_idx].get())) {
-                            if (fast->left_view.schema->format == "l") {
-                                const auto lrows = static_cast<uint64_t>(p.left.rows);
-                                if (p.opts.max_output_rows == 0 || lrows <= p.opts.max_output_rows) {
+                    p.left_keys.size() == 1 && !p.right_payloads.empty() && p.right_payloads.size() <= 32) {
+                    const auto lrows = static_cast<uint64_t>(p.left.rows);
+                    const auto rrows = static_cast<uint64_t>(p.right.rows);
+                    if (lrows <= UINT32_MAX && rrows <= UINT32_MAX &&
+                        (p.opts.max_output_rows == 0 || lrows <= p.opts.max_output_rows)) {
+                        bool all_plain_fixed = true;
+                        for (size_t rj : p.right_payloads) {
+                            const auto& col = p.right.columns[rj];
+                            const auto w = col.schema->layout.byte_width;
+                            if (col.schema->layout.kind != LayoutKind::Fixed || col.schema->dictionary ||
+                                extension(*col.schema) || (w != 1 && w != 2 && w != 4 && w != 8)) {
+                                all_plain_fixed = false;
+                                break;
+                            }
+                        }
+                        if (all_plain_fixed) {
+                            const auto lk_idx = p.left_keys[0], rk_idx = p.right_keys[0];
+                            if (auto fast = try_align_single_integer_key(context, p.left.columns[lk_idx],
+                                                                         (*p.left.handles)[lk_idx].get(),
+                                                                         p.right.columns[rk_idx],
+                                                                         (*p.right.handles)[rk_idx].get())) {
+                                const bool is_i64 = (fast->left_view.schema->format == "l");
+                                const bool is_single_i64 = is_i64 && p.right_payloads.size() == 1 &&
+                                    p.right.columns[p.right_payloads[0]].schema->format == "l";
+                                if (is_single_i64) {
+                                    const auto& rpay = p.right.columns[p.right_payloads[0]];
                                     try {
                                         auto gathered = gpu::left_lookup_i64(context, fast->left_view, fast->right_view,
                                                                              &rpay, match_nulls);
@@ -2298,6 +2504,61 @@ ma_status ma_table_join(ma_context* context, const ma_table* left, const ma_tabl
                                         if (err.status != MA_EOOM) throw;
                                     }
                                 }
+#if defined(MA_ENABLE_METAL)
+                                else {
+                                    std::optional<uint64_t> dense_slots;
+                                    if (is_i64) {
+                                        dense_slots = rrows;
+                                    } else if (auto card = dense_i32_cardinality_of(
+                                                   context, fast->right_view, fast->dense_i32_cardinality)) {
+                                        dense_slots = *card;
+                                    }
+                                    if (dense_slots) {
+                                        std::vector<ChunkedView> rviews;
+                                        rviews.reserve(p.right_payloads.size());
+                                        for (size_t rj : p.right_payloads) rviews.push_back(p.right.columns[rj]);
+                                        std::vector<uint32_t> fmodes(rviews.size(), MA_LOOKUP_FILL_ARROW);
+                                        std::vector<BufferPtr> vals, valid;
+                                        std::vector<uint64_t> nulls;
+                                        std::vector<uint8_t> widened;
+                                        uint64_t unmatched = 0;
+                                        try {
+                                            gpu::left_lookup_gather_multi(
+                                                context, fast->left_view, fast->right_view,
+                                                is_i64 ? 8u : 4u, *dense_slots,
+                                                rviews, fmodes, match_nulls, false,
+                                                vals, valid, nulls, widened, unmatched);
+                                            const size_t n_left = p.left.columns.size();
+                                            std::vector<ChunkedPtr> out_cols;
+                                            out_cols.reserve(n_left + rviews.size());
+                                            auto root = std::make_shared<Schema>(*p.out_schema);
+                                            root->children.clear();
+                                            for (size_t i = 0; i < n_left; ++i) {
+                                                auto col = rename_chunked_zero_copy(
+                                                    context, p.left.columns[i], (*p.left.handles)[i].get(), p.out_names[i]);
+                                                root->children.push_back(chunked_data(col.get(), context).schema);
+                                                out_cols.push_back(std::move(col));
+                                            }
+                                            for (size_t j = 0; j < rviews.size(); ++j) {
+                                                const auto& pay_sc = p.out_schema->children[n_left + j];
+                                                auto arr = result_array(context, pay_sc, lrows, nulls[j],
+                                                                        std::move(valid[j]), std::move(vals[j]));
+                                                root->children.push_back(pay_sc);
+                                                out_cols.push_back(make_chunked(context, pay_sc, {std::move(arr)}));
+                                            }
+                                            *out = make_table(context, std::move(root), std::move(out_cols),
+                                                              p.left.rows, {}).release();
+                                            return;
+                                        } catch (const Error& err) {
+                                            if (err.status != MA_EOOM &&
+                                                !(err.status == MA_ENOTSUP &&
+                                                  std::string_view(err.what()) == gpu::bounded_lookup_key)) {
+                                                throw;
+                                            }
+                                        }
+                                    }
+                                }
+#endif
                             }
                         }
                     }
@@ -2421,6 +2682,199 @@ ma_status ma_table_join_writable(ma_context* context, const ma_table* left, cons
             return;
         }
 
+        // H6: Optional right-only / sentinel-filled writable LEFT + BUILD_UNIQUE join gather
+        // requested via internal root schema metadata `ma:left_fill` (keeps plain ABI v1 ENOTSUP unchanged).
+        const auto left_fill_meta = (plan.opts.kind == MA_JOIN_LEFT &&
+                                     plan.opts.uniqueness == MA_JOIN_BUILD_UNIQUE &&
+                                     !plan.right_payloads.empty())
+            ? find_metadata_value(plan.right.schema->metadata, "ma:left_fill")
+            : std::nullopt;
+        if (left_fill_meta) {
+            std::vector<uint32_t> fill_modes;
+            fill_modes.reserve(plan.right_payloads.size());
+            size_t start = 0;
+            while (start <= left_fill_meta->size()) {
+                const size_t comma = left_fill_meta->find(',', start);
+                const auto tok = comma == std::string_view::npos
+                    ? left_fill_meta->substr(start)
+                    : left_fill_meta->substr(start, comma - start);
+                if (tok == "m1") fill_modes.push_back(MA_LOOKUP_FILL_MINUS_ONE);
+                else if (tok == "nan") fill_modes.push_back(MA_LOOKUP_FILL_NAN);
+                else if (tok == "f64") fill_modes.push_back(MA_LOOKUP_FILL_SINT_F64); // refined per sign below
+                else throw Error(MA_ENOTSUP, "unsupported ma:left_fill token");
+                if (comma == std::string_view::npos) break;
+                start = comma + 1;
+            }
+            if (fill_modes.size() != plan.right_payloads.size() || fill_modes.size() > 32)
+                throw Error(MA_ENOTSUP, "ma:left_fill length does not match right payload count");
+            for (size_t j = 0; j < plan.right_payloads.size(); ++j) {
+                const auto& sc = *plan.right.columns[plan.right_payloads[j]].schema;
+                const auto w = sc.layout.byte_width;
+                if (sc.layout.kind != LayoutKind::Fixed || sc.dictionary || extension(sc))
+                    throw Error(MA_ENOTSUP, "writable left fill requires plain fixed-width right payloads");
+                if (fill_modes[j] == MA_LOOKUP_FILL_MINUS_ONE) {
+                    if (sc.format != "c" && sc.format != "s" && sc.format != "i" && sc.format != "l")
+                        throw Error(MA_ENOTSUP, "minus_one fill requires signed integer column");
+                } else if (fill_modes[j] == MA_LOOKUP_FILL_NAN) {
+                    if ((sc.format != "f" && sc.format != "g") || (w != 4 && w != 8))
+                        throw Error(MA_ENOTSUP, "nan fill requires float32 or float64 column");
+                } else {
+                    if (sc.format == "c" || sc.format == "s" || sc.format == "i") {
+                        fill_modes[j] = MA_LOOKUP_FILL_SINT_F64;
+                    } else if (sc.format == "C" || sc.format == "S" || sc.format == "I") {
+                        fill_modes[j] = MA_LOOKUP_FILL_UINT_F64;
+                    } else {
+                        throw Error(MA_ENOTSUP, "f64 fill requires 1, 2 or 4 byte integer column");
+                    }
+                }
+            }
+            const bool skip_left =
+                find_metadata_value(plan.left.schema->metadata, "ma:skip_left_leases") == std::string_view("1");
+            if (!skip_left) {
+                for (size_t i = 0; i < plan.left.columns.size(); ++i) {
+                    const auto& sc = *plan.left.columns[i].schema;
+                    const auto w = sc.layout.byte_width;
+                    if (sc.layout.kind != LayoutKind::Fixed || sc.dictionary || extension(sc) ||
+                        (w != 1 && w != 2 && w != 4 && w != 8 && w != 16) || total_nulls(plan.left.columns[i]) > 0)
+                        throw Error(MA_ENOTSUP, "writable join requires non-null fixed-width left columns");
+                }
+            }
+            auto run_left_sentinel = [&](const JoinPlan& p) {
+                check_gpu_join_capability(context, p, false);
+                GpuOperationScope gpu_scope(context, p.on_gpu);
+                const auto lrows = static_cast<uint64_t>(p.left.rows);
+                const auto rrows = static_cast<uint64_t>(p.right.rows);
+                if (p.opts.max_output_rows > 0 && lrows > p.opts.max_output_rows)
+                    throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+                if (p.on_gpu && (lrows > UINT32_MAX || rrows > UINT32_MAX))
+                    throw Error(MA_ENOTSUP, "GPU join supports fewer than 2^32 rows");
+
+                const size_t n_left = p.left.columns.size();
+                const size_t n_right = p.right_payloads.size();
+                std::vector<std::unique_ptr<ma_writable_buffer>> owners;
+                owners.reserve(static_cast<size_t>(num_leases));
+                for (int64_t i = 0; i < num_leases; ++i)
+                    owners.push_back(std::make_unique<ma_writable_buffer>(context));
+                auto export_root = std::make_shared<Schema>(*p.out_schema);
+                for (auto& ch_const : export_root->children) {
+                    auto ch = std::make_shared<Schema>(*ch_const);
+                    ch->flags &= ~ARROW_FLAG_NULLABLE;
+                    ch_const = std::move(ch);
+                }
+
+                std::vector<uint8_t> widened(n_right, 0);
+                bool used_gpu_fused = false;
+#if defined(MA_ENABLE_METAL)
+                if (p.on_gpu && skip_left && p.left_keys.size() == 1) {
+                    const auto lk_idx = p.left_keys[0], rk_idx = p.right_keys[0];
+                    if (auto fast = try_align_single_integer_key(context, p.left.columns[lk_idx],
+                                                                 (*p.left.handles)[lk_idx].get(),
+                                                                 p.right.columns[rk_idx],
+                                                                 (*p.right.handles)[rk_idx].get())) {
+                        const bool is_i64 = (fast->left_view.schema->format == "l");
+                        std::optional<uint64_t> dense_slots;
+                        if (is_i64) dense_slots = rrows;
+                        else if (auto card = dense_i32_cardinality_of(
+                                     context, fast->right_view, fast->dense_i32_cardinality))
+                            dense_slots = *card;
+                        if (dense_slots) {
+                            std::vector<ChunkedView> rviews;
+                            rviews.reserve(n_right);
+                            for (size_t rj : p.right_payloads) rviews.push_back(p.right.columns[rj]);
+                            std::vector<BufferPtr> vals, valid;
+                            std::vector<uint64_t> nulls;
+                            uint64_t unmatched = 0;
+                            try {
+                                gpu::left_lookup_gather_multi(
+                                    context, fast->left_view, fast->right_view,
+                                    is_i64 ? 8u : 4u, *dense_slots,
+                                    rviews, fill_modes, p.opts.null_keys == MA_NULL_KEYS_MATCH, false,
+                                    vals, valid, nulls, widened, unmatched);
+                                for (size_t j = 0; j < n_right; ++j)
+                                    owners[n_left + j]->values = std::move(vals[j]);
+                                used_gpu_fused = true;
+                            } catch (const Error& err) {
+                                if (err.status != MA_ENOTSUP ||
+                                    std::string_view(err.what()) != gpu::bounded_lookup_key)
+                                    throw;
+                            }
+                        }
+                    }
+                }
+#endif
+                if (!used_gpu_fused) {
+                    auto pos = compute_unique_lookup_positions(context, p, false);
+                    if (lrows > 0) {
+                        const int64_t* r_ptr = reinterpret_cast<const int64_t*>(read(pos.values.get(), context).data);
+                        uint64_t total_cap = 0;
+                        std::vector<uint64_t> byte_sizes(static_cast<size_t>(num_leases), 0);
+                        if (!skip_left) {
+                            for (size_t i = 0; i < n_left; ++i) {
+                                const uint64_t b = cpu::multiply(lrows, p.left.columns[i].schema->layout.byte_width,
+                                                                 "writable left join size overflow");
+                                byte_sizes[i] = b;
+                                total_cap = cpu::add(total_cap, padded_capacity(b, context),
+                                                     "writable left join capacity overflow");
+                            }
+                        }
+                        for (size_t j = 0; j < n_right; ++j) {
+                            const auto& col = p.right.columns[p.right_payloads[j]];
+                            const bool can_widen = (fill_modes[j] == MA_LOOKUP_FILL_SINT_F64 ||
+                                                    fill_modes[j] == MA_LOOKUP_FILL_UINT_F64);
+                            const bool do_widen = can_widen && (pos.nulls > 0 || total_nulls(col) > 0);
+                            widened[j] = do_widen ? 1 : 0;
+                            const uint64_t out_w = do_widen ? sizeof(double) : col.schema->layout.byte_width;
+                            const uint64_t b = cpu::multiply(lrows, out_w, "writable left join size overflow");
+                            byte_sizes[n_left + j] = b;
+                            total_cap = cpu::add(total_cap, padded_capacity(b, context),
+                                                 "writable left join capacity overflow");
+                        }
+                        auto res = reserve(context, total_cap);
+                        for (size_t i = 0; i < static_cast<size_t>(num_leases); ++i) {
+                            if (byte_sizes[i] > 0)
+                                owners[i]->values = allocate_reserved(context, res, byte_sizes[i], Fill::unfilled);
+                        }
+                        if (!skip_left) {
+                            for (size_t i = 0; i < n_left; ++i) {
+                                gather_fixed_into_buffer(context, p.left.columns[i], nullptr, lrows,
+                                                         mutable_data(owners[i]->values.get()));
+                            }
+                        }
+                        for (size_t j = 0; j < n_right; ++j) {
+                            gather_left_sentinel_cpu(context, p.right.columns[p.right_payloads[j]], r_ptr, lrows,
+                                                     fill_modes[j], widened[j] != 0,
+                                                     mutable_data(owners[n_left + j]->values.get()));
+                        }
+                    }
+                }
+                for (size_t j = 0; j < n_right; ++j) {
+                    if (widened[j]) {
+                        auto f64_sc = std::make_shared<Schema>(*export_root->children[n_left + j]);
+                        f64_sc->format = "g";
+                        f64_sc->layout = {LayoutKind::Fixed, sizeof(double)};
+                        f64_sc->flags &= ~ARROW_FLAG_NULLABLE;
+                        export_root->children[n_left + j] = std::move(f64_sc);
+                    }
+                }
+                if (out_schema) export_schema(export_root, out_schema);
+                for (size_t i = 0; i < owners.size(); ++i)
+                    out_leases[i] = owners[i].release();
+                *out_num_rows = p.left.rows;
+                gpu_scope.complete();
+            };
+            if (plan.on_gpu && execution == MA_EXECUTION_AUTO) {
+                try {
+                    run_left_sentinel(plan);
+                    return;
+                } catch (const Error& err) {
+                    if (!can_fallback_join_to_cpu(execution, err)) throw;
+                }
+                plan.on_gpu = false;
+            }
+            run_left_sentinel(plan);
+            return;
+        }
+
         if (plan.opts.kind == MA_JOIN_LEFT && !plan.right_payloads.empty())
             throw Error(MA_ENOTSUP, "writable join requires non-nullable fixed-width output columns");
 
@@ -2467,12 +2921,22 @@ ma_status ma_table_join_writable(ma_context* context, const ma_table* left, cons
                 for (int64_t i = 0; i < num_leases; ++i)
                     owners.push_back(std::make_unique<ma_writable_buffer>(context));
 
-                // Fast GPU Route: fused inner_gather_i32 directly into private leases!
-                if (auto fused = try_plan_fused_inner_i32(context, p)) {
+                // Fast GPU Route: fused inner_gather (i32 dense or i64 dense/sorted) directly into private leases!
+                if (auto fused = try_plan_fused_inner(context, p)) {
                     try {
+#if defined(MA_ENABLE_METAL)
+                        auto gathered = fused->is_i64
+                            ? gpu::inner_gather_i64(context, fused->keys.left_view, fused->keys.right_view,
+                                                    fused->payloads, fused->sides.data(),
+                                                    p.opts.null_keys == MA_NULL_KEYS_MATCH)
+                            : gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
+                                                    fused->cardinality, fused->payloads, fused->sides.data(),
+                                                    p.opts.null_keys == MA_NULL_KEYS_MATCH);
+#else
                         auto gathered = gpu::inner_gather_i32(context, fused->keys.left_view, fused->keys.right_view,
                                                               fused->cardinality, fused->payloads, fused->sides.data(),
                                                               p.opts.null_keys == MA_NULL_KEYS_MATCH);
+#endif
                         if (p.opts.max_output_rows > 0 && gathered.rows > p.opts.max_output_rows)
                             throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
                         for (size_t i = 0; i < owners.size(); ++i)

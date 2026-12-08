@@ -139,8 +139,9 @@ class FusedStarTests(unittest.TestCase):
                                        rechunk=False) for frame in (fact, dim))
                 dispatches = self.context.counters()["gpu_dispatches"]
                 result = self.compare(fact, dim)
-                # Dimension index, the dense attempt, and a single hash pass.
-                self.assertEqual(self.context.counters()["gpu_dispatches"] - dispatches, 3)
+                # Dim-side HLL skips the discarded dense pass when dim_hll <= 65,536 (2 vs 3 dispatches).
+                expected_dispatches = 2 if regions is not None and regions <= 65_536 else 3
+                self.assertEqual(self.context.counters()["gpu_dispatches"] - dispatches, expected_dispatches)
                 self.assertGreater(result.height, (regions or customers) // 2)
 
     def test_regions_hidden_from_the_size_estimate_grow_the_table(self):

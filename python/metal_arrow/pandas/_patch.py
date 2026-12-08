@@ -901,6 +901,254 @@ def _factorize(values, sort=False, use_na_sentinel=True, size_hint=None):
     return _run("numpy_factorize", encode, call)
 
 
+# -- accelerator mode: groupby agg & multi-key group compression (H8, ADR 0012) ------
+_GROUPBY_INT_KINDS = frozenset(("i", "u"))
+_GROUPBY_OPS = frozenset(("sum", "mean", "min", "max"))
+_GROUPBY_FLOAT_OPS = frozenset(("min", "max"))  # bit-exact vs pandas Kahan sum/mean
+
+
+def _compress_group_index(group_index, sort=True):
+    """Accelerate pandas multi-key compress_group_index via parallel counting or GPU factorize."""
+    original = _originals["numpy_group_compress"]
+    config = r.config
+    if (not sort or type(group_index) is not np.ndarray or group_index.ndim != 1
+            or "numpy_group_compress" not in _installed
+            or not r.routing() or "numpy_group_compress" not in config.operations
+            or r.active()
+            or group_index.dtype != np.dtype(np.int64)
+            or not group_index.flags.c_contiguous
+            or len(group_index) < max(config.min_rows["numpy_group_compress"], 1)
+            or len(group_index) >= (1 << 32)):
+        return original(group_index, sort=sort)
+    call = lambda: original(group_index, sort=sort)
+    count = len(group_index)
+    spans = _split(count, _THREAD_ROWS)
+
+    def compress():
+        bounds = _spread(lambda span: (int(group_index[span[0]:span[1]].min()),
+                                       int(group_index[span[0]:span[1]].max())), spans)
+        low, high = min(b[0] for b in bounds), max(b[1] for b in bounds)
+        if low < -1:
+            raise _Declined("group_index contains value < -1")
+        if high == -1:
+            return np.full(count, -1, dtype=np.int64), np.empty(0, dtype=np.int64)
+        extent = high - low + 1
+        # Narrow range: parallel counting pass (same cache-friendly strategy as _factorize).
+        if extent <= 2 * count:
+            present = np.zeros(extent, dtype=np.bool_)
+            if low == 0:
+                entries = lambda start, stop: group_index[start:stop]
+            else:
+                entries = lambda start, stop: np.subtract(group_index[start:stop], low, dtype=np.intp)
+
+            def mark(span):
+                for start in range(span[0], span[1], _KEY_BLOCK):
+                    at = entries(start, min(start + _KEY_BLOCK, span[1]))
+                    seen = present[at]
+                    if not seen.all():
+                        present[at[~seen]] = True
+
+            _spread(mark, spans)
+            has_neg = 1 if (low == -1 and bool(present[0])) else 0
+            pieces = _split(extent, _TABLE_PIECE)
+            found = _spread(lambda piece: int(np.count_nonzero(present[piece[0]:piece[1]])), pieces)
+            firsts = [sum(found[:i]) for i in range(len(found) + 1)]
+            uniques = np.empty(firsts[-1], dtype=np.int64)
+            rank = np.empty(extent, dtype=np.int32 if firsts[-1] <= _INT32_MAX else np.int64)
+
+            def number(index):
+                start, stop = pieces[index]
+                np.cumsum(present[start:stop], dtype=rank.dtype, out=rank[start:stop])
+                rank[start:stop] += firsts[index] - 1 - has_neg
+                uniques[firsts[index]:firsts[index + 1]] = np.flatnonzero(present[start:stop]) + (start + low)
+
+            _spread(number, range(len(pieces)))
+            codes = np.empty(count, dtype=np.int64)
+
+            def look_up(span):
+                for start in range(span[0], span[1], _KEY_BLOCK):
+                    stop = min(start + _KEY_BLOCK, span[1])
+                    codes[start:stop] = rank[entries(start, stop)]
+
+            _spread(look_up, spans)
+            obs = uniques[1:].copy() if has_neg else uniques
+            return codes, obs
+
+        # Wide range (e.g. multi-key cartesian product > 2*N): native GPU/parallel factorize.
+        import ctypes as c
+        context = get_context()
+        fn = getattr(context.lib, "ma_column_factorize", None)
+        if fn is None:
+            raise _Declined("ma_column_factorize unavailable")
+        route = _execution(context)
+        opts = _ffi.FactorizeOptions(
+            struct_size=c.sizeof(_ffi.FactorizeOptions),
+            abi_version=_ffi.ARROW_ABI_VERSION,
+            order=_ffi.FACTORIZE_SORTED,
+            null_policy=_ffi.NULLS_SENTINEL,
+            float_equivalence=_ffi.EQUIVALENCE_NUMERIC,
+            flags=0,
+        )
+        res = _ffi.FactorizeResult()
+        arr = pa.array(group_index, type=pa.int64(), from_pandas=False)
+        with _borrow(context) as ctx_h:
+            col_h, _ = context.import_array(arr, pa.field("", pa.int64(), nullable=False))
+            try:
+                context.check(fn(ctx_h or context.handle, col_h, c.byref(opts), route, c.byref(res)))
+            except NativeError as err:
+                if err.status in (_ffi.ENOTSUP, _ffi.EOOM, _ffi.EOVERFLOW):
+                    raise _Declined(str(err)) from None
+                raise
+            finally:
+                context.release("column", col_h)
+            try:
+                codes_pa = context.export_column(res.codes)
+                uniques_pa = context.export_column(res.uniques)
+            finally:
+                if res.codes:
+                    context.release("column", res.codes)
+                if res.uniques:
+                    context.release("column", res.uniques)
+                if res.representatives:
+                    context.release("column", res.representatives)
+        raw_codes = codes_pa.to_numpy(zero_copy_only=True)
+        raw_obs = uniques_pa.to_numpy(zero_copy_only=True)
+        has_neg = 1 if (low == -1 and len(raw_obs) > 0 and raw_obs[0] == -1) else 0
+        codes = np.empty(count, dtype=np.int64)
+
+        def copy_codes(span):
+            if has_neg:
+                np.subtract(raw_codes[span[0]:span[1]], 1, out=codes[span[0]:span[1]], dtype=np.int64)
+            else:
+                codes[span[0]:span[1]] = raw_codes[span[0]:span[1]]
+
+        _spread(copy_codes, spans)
+        obs = np.array(raw_obs[1:] if has_neg else raw_obs, dtype=np.int64, copy=True)
+        return codes, obs
+
+    return _run("numpy_group_compress", compress, call)
+
+
+def _groupby_cython_operation(self, kind, values, how, axis, min_count=-1, **kwargs):
+    """Accelerate BaseGrouper._cython_operation for exact numeric sum/mean/min/max via native engine."""
+    original = _originals["numpy_groupby_agg"]
+    call = lambda: original(self, kind, values, how, axis, min_count=min_count, **kwargs)
+    config = r.config
+    if (kind != "aggregate" or how not in _GROUPBY_OPS or min_count > 0
+            or "numpy_groupby_agg" not in _installed
+            or not r.routing() or "numpy_groupby_agg" not in config.operations
+            or r.active()
+            or type(values) is not np.ndarray):
+        return call()
+    if kwargs and kwargs != {"skipna": True}:
+        return call()
+    dtype = values.dtype
+    if not dtype.isnative:
+        return call()
+    is_int = dtype.kind in _GROUPBY_INT_KINDS
+    is_float = dtype.kind == "f" and dtype.itemsize in (4, 8)
+    if is_int:
+        # uint64 sum/mean can exceed signed int64; keep uint64 strictly on min/max or stock pandas.
+        if dtype == np.dtype(np.uint64) and how in ("sum", "mean"):
+            return call()
+    elif is_float:
+        # Only route float min/max (bit-exact vs pandas); keep float sum/mean on stock Kahan.
+        if how not in _GROUPBY_FLOAT_OPS:
+            return call()
+    else:
+        return call()
+
+    if values.ndim == 1 and axis == 0:
+        n_rows = values.shape[0]
+        col_arrays = [values] if values.flags.c_contiguous else None
+        is_2d = False
+    elif values.ndim == 2 and axis == 1 and 1 <= values.shape[0] <= 16 and values.flags.c_contiguous:
+        n_rows = values.shape[1]
+        col_arrays = [values[i] for i in range(values.shape[0])]
+        is_2d = True
+    else:
+        return call()
+
+    if col_arrays is None or n_rows < max(config.min_rows["numpy_groupby_agg"], 1) or n_rows >= (1 << 32):
+        return call()
+    comp_ids = self.ids
+    ngroups = int(self.ngroups)
+    if (type(comp_ids) is not np.ndarray or comp_ids.ndim != 1 or len(comp_ids) != n_rows
+            or ngroups <= 0 or ngroups >= (1 << 31)):
+        return call()
+
+    def run_agg():
+        from .._aggregate import group_aggregate
+        context = get_context()
+        route = _execution(context)
+        exec_name = "gpu" if route == _ffi.GPU else ("cpu" if route == _ffi.CPU else "auto")
+        if comp_ids.dtype == np.dtype(np.int32):
+            codes_i32 = comp_ids
+        else:
+            codes_i32 = comp_ids.astype(np.int32, copy=True)
+        has_na = bool(getattr(self, "has_dropped_na", False))
+        mask = (codes_i32 < 0) if has_na else None
+        key_arr = pa.array(codes_i32, mask=mask, type=pa.int32(), from_pandas=False)
+        cols = {"__k": key_arr}
+        agg_specs = {}
+        for i, arr in enumerate(col_arrays):
+            cname = f"__v{i}"
+            cols[cname] = pa.array(arr, from_pandas=False)
+            agg_specs[f"__o{i}"] = (cname, how)
+        # Integer sum in pandas wraps modulo dtype width; integer mean checks int64 overflow -> fallback.
+        overflow = "wrap" if (is_int and how == "sum") else "checked"
+        try:
+            tbl = group_aggregate(
+                pa.table(cols), "__k", agg_specs,
+                order="sorted", drop_null_keys=True,
+                overflow=overflow, float_equivalence="numeric",
+                max_cardinality=ngroups, execution=exec_name, output="arrow",
+            )
+        except NativeError as err:
+            if err.status in (_ffi.ENOTSUP, _ffi.EOOM, _ffi.EOVERFLOW):
+                raise _Declined(str(err)) from None
+            raise
+
+        out_keys = tbl.column(0).combine_chunks().to_numpy(zero_copy_only=False)
+        dense_exact = (len(out_keys) == ngroups)
+        if not dense_exact and is_int and how in ("min", "max"):
+            raise _Declined("unobserved integer groups in min/max")
+        if how == "mean":
+            out_dtype = np.dtype(np.float64)
+        elif is_int and how == "sum":
+            out_dtype = np.dtype(np.uint64 if dtype.kind == "u" else np.int64)
+        else:
+            out_dtype = dtype
+        fill_val = np.nan if (how == "mean" or is_float) else 0
+        results = []
+        for i in range(len(col_arrays)):
+            col_pa = tbl.column(1 + i).combine_chunks()
+            if is_float and col_pa.null_count:
+                col_pa = pc.fill_null(col_pa, pa.scalar(np.nan, type=col_pa.type))
+            elif how == "mean" and col_pa.null_count:
+                col_pa = pc.fill_null(col_pa, pa.scalar(np.nan, type=pa.float64()))
+            elif col_pa.null_count:
+                raise _Declined("unexpected null in integer group aggregate")
+            vals_np = col_pa.to_numpy(zero_copy_only=False)
+            if is_int and how == "sum" and dtype.kind == "u" and vals_np.dtype == np.dtype(np.int64):
+                vals_np = vals_np.view(np.uint64)
+            if dense_exact:
+                results.append(np.array(vals_np, dtype=out_dtype, copy=True))
+            else:
+                buf = np.full(ngroups, fill_val, dtype=out_dtype)
+                buf[out_keys] = vals_np.astype(out_dtype, copy=False)
+                results.append(buf)
+        stacked = np.ascontiguousarray(np.vstack(results)) if is_2d else results[0]
+        if is_int and how == "sum" and dtype.itemsize < 8:
+            # Match pandas 3.0 maybe_downcast_to_dtype: restore narrow int dtype iff all sums fit.
+            info = np.iinfo(dtype)
+            if stacked.size == 0 or (int(stacked.min()) >= info.min and int(stacked.max()) <= info.max):
+                stacked = stacked.astype(dtype, copy=False)
+        return stacked
+
+    return _run("numpy_groupby_agg", run_agg, call)
+
+
 # -- installation ----------------------------------------------------------------
 def _signatures_compatible(array, sorting):
     """Verify the 4 kept entry points match expected pandas 2.2+/3.x signatures."""
@@ -998,6 +1246,20 @@ def install_accelerator():
             _originals["numpy_factorize"] = algorithms.factorize
             _rebind("factorize", algorithms.factorize, _factorize)
             _installed.add("numpy_factorize")
+        import pandas.core.groupby.ops as groupby_ops
+        if "numpy_groupby_agg" not in _installed and _signature_is(
+                groupby_ops.BaseGrouper, "_cython_operation", "pandas.core.groupby.ops",
+                "(self, kind, values, how, axis, min_count=-1, **kwargs)"):
+            _originals["numpy_groupby_agg"] = groupby_ops.BaseGrouper._cython_operation
+            groupby_ops.BaseGrouper._cython_operation = _groupby_cython_operation
+            _installed.add("numpy_groupby_agg")
+        import pandas.core.sorting as sorting
+        if "numpy_group_compress" not in _installed and _signature_is(
+                sorting, "compress_group_index", "pandas.core.sorting",
+                "(group_index, sort=True)"):
+            _originals["numpy_group_compress"] = sorting.compress_group_index
+            _rebind("compress_group_index", sorting.compress_group_index, _compress_group_index)
+            _installed.add("numpy_group_compress")
 
 
 def accelerator_operations():
@@ -1031,4 +1293,9 @@ def uninstall():
             _rebind("get_join_indexers", _get_join_indexers, _originals["numpy_join"])
         if "numpy_factorize" in _installed:
             _rebind("factorize", _factorize, _originals["numpy_factorize"])
+        if "numpy_groupby_agg" in _installed:
+            import pandas.core.groupby.ops as groupby_ops
+            groupby_ops.BaseGrouper._cython_operation = _originals["numpy_groupby_agg"]
+        if "numpy_group_compress" in _installed:
+            _rebind("compress_group_index", _compress_group_index, _originals["numpy_group_compress"])
         _installed.clear()

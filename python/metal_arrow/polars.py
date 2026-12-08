@@ -564,8 +564,9 @@ def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="regi
     if not context.metal:
         raise ma.NativeError(_ffi.ENOTSUP, "fused_star_agg requires a Metal context")
     native = relational._native(context, "ma_chunked_fused_star_i64")
+    index_type = pl.get_index_type()
     with context.borrow() as ctx_handle, ExitStack() as resources:
-        inputs = [relational._acquire(context, resources, pa.chunked_array(column)) for column in columns]
+        inputs = [relational._acquire_by_buffer(context, resources, pa.chunked_array(column)) for column in columns]
         outputs = [c.c_void_p() for _ in range(4)]
         context.check(native(ctx_handle, *inputs, threshold, *(c.byref(out) for out in outputs)))
         for out in outputs:
@@ -573,8 +574,8 @@ def fused_star_agg(fact, dim, *, on="customer_id", amount="amount", region="regi
         result = []
         for name, out in zip((region, "rows", "valid", "revenue"), outputs):
             column = pl.from_arrow(context.export_column(out.value), rechunk=False)
-            if name in ("rows", "valid"):
-                column = column.cast(pl.get_index_type())
+            if name in ("rows", "valid") and column.dtype != index_type:
+                column = column.cast(index_type)
             result.append(column.rename(name))
         return pl.DataFrame(result)
 
