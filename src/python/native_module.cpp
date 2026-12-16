@@ -4328,10 +4328,243 @@ PyObject* py_dense_small_f64_sum_exact(PyObject*, PyObject* args) {
                              "", static_cast<Py_ssize_t>(0));
     }
     return Py_BuildValue("(iIy#y#)", static_cast<int>(MA_OK), eff_card,
-                         reinterpret_cast<const char*>(out_sums.data()),
+                         out_sums.empty() ? "" : reinterpret_cast<const char*>(out_sums.data()),
                          static_cast<Py_ssize_t>(out_sums.size() * sizeof(double)),
-                         reinterpret_cast<const char*>(out_counts.data()),
+                         out_counts.empty() ? "" : reinterpret_cast<const char*>(out_counts.data()),
                          static_cast<Py_ssize_t>(out_counts.size() * sizeof(uint32_t)));
+}
+
+template <typename CodeT>
+ma_status host_group_sum_codes_i32_impl(const CodeT* codes, const int32_t* values, uint32_t rows,
+                                        uint32_t card, bool pandas_minus1,
+                                        const uint8_t* k_valid, uint64_t k_bit_off,
+                                        const uint8_t* v_valid, uint64_t v_bit_off,
+                                        std::vector<uint8_t>& out_codes_bytes,
+                                        std::vector<int64_t>& out_sums) {
+    out_codes_bytes.clear();
+    out_sums.clear();
+    if (rows == 0u) return MA_OK;
+
+    const unsigned hw = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 16u);
+    if (card == 0u) {
+        if (!pandas_minus1 && k_valid == nullptr) return MA_EINVAL;
+        const uint32_t lanes = rows < 65536u ? 1u
+            : static_cast<uint32_t>(std::min<uint64_t>(hw, rows / 65536u));
+        const uint32_t chunk = static_cast<uint32_t>((uint64_t{rows} + lanes - 1u) / lanes);
+        std::atomic<bool> bad{false};
+        run_parallel_count(lanes, [&](size_t l) {
+            if (bad.load(std::memory_order_relaxed)) return;
+            const uint64_t lo = uint64_t(chunk) * l;
+            if (lo >= rows) return;
+            const uint64_t hi = std::min<uint64_t>(rows, lo + chunk);
+            for (uint64_t i = lo; i < hi; ++i) {
+                if (k_valid != nullptr) {
+                    const uint64_t kb = k_bit_off + i;
+                    if (((k_valid[kb >> 3] >> (kb & 7u)) & 1u) == 0u) continue;
+                }
+                if (pandas_minus1 && static_cast<int32_t>(codes[i]) == -1) continue;
+                bad.store(true, std::memory_order_relaxed);
+                return;
+            }
+        });
+        return bad.load(std::memory_order_relaxed) ? MA_EINVAL : MA_OK;
+    }
+
+    // Pad each lane's tables to 128-byte Apple Silicon cache-line boundaries to eliminate false sharing.
+    const size_t sum_stride = (static_cast<size_t>(card) + 15u) & ~size_t{15u};
+    const size_t first_stride = (static_cast<size_t>(card) + 31u) & ~size_t{31u};
+    const size_t bytes_per_lane = sum_stride * sizeof(int64_t) + first_stride * sizeof(uint32_t);
+    constexpr size_t kMaxScratchBytes = 16u << 20;
+    const uint32_t mem_lanes = static_cast<uint32_t>(std::max<size_t>(1u, kMaxScratchBytes / bytes_per_lane));
+    uint32_t lanes = 1u;
+    if (rows >= 65536u) {
+        const uint64_t row_lanes = rows / 65536u;
+        lanes = static_cast<uint32_t>(std::min<uint64_t>({hw, mem_lanes, row_lanes}));
+        if (lanes == 0u) lanes = 1u;
+    }
+    const uint32_t chunk = static_cast<uint32_t>((uint64_t{rows} + lanes - 1u) / lanes);
+
+    std::vector<int64_t> all_sums(static_cast<size_t>(lanes) * sum_stride, 0);
+    std::vector<uint32_t> all_first(static_cast<size_t>(lanes) * first_stride, UINT32_MAX);
+    std::atomic<bool> bad_code{false};
+
+    auto run_lane = [&](size_t l) {
+        if (bad_code.load(std::memory_order_relaxed)) return;
+        const uint64_t lo = uint64_t(chunk) * l;
+        if (lo >= rows) return;
+        const uint64_t hi = std::min<uint64_t>(rows, lo + chunk);
+        int64_t* const lsums = all_sums.data() + l * sum_stride;
+        uint32_t* const lfirst = all_first.data() + l * first_stride;
+
+        if (k_valid == nullptr && v_valid == nullptr) {
+            if (pandas_minus1) {
+                for (uint64_t i = lo; i < hi; ++i) {
+                    // Single local load of codes[i] guards bounds even under concurrent mutation (ADR 0022).
+                    const int32_t c = static_cast<int32_t>(codes[i]);
+                    const uint32_t uc = static_cast<uint32_t>(c);
+                    if (uc >= card) [[unlikely]] {
+                        if (c == -1) continue;
+                        bad_code.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    lsums[uc] += static_cast<int64_t>(values[i]);
+                    if (lfirst[uc] == UINT32_MAX) [[unlikely]] {
+                        lfirst[uc] = static_cast<uint32_t>(i);
+                    }
+                }
+            } else {
+                for (uint64_t i = lo; i < hi; ++i) {
+                    const int32_t c = static_cast<int32_t>(codes[i]);
+                    const uint32_t uc = static_cast<uint32_t>(c);
+                    if (uc >= card) [[unlikely]] {
+                        bad_code.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    lsums[uc] += static_cast<int64_t>(values[i]);
+                    if (lfirst[uc] == UINT32_MAX) [[unlikely]] {
+                        lfirst[uc] = static_cast<uint32_t>(i);
+                    }
+                }
+            }
+        } else {
+            for (uint64_t i = lo; i < hi; ++i) {
+                if (k_valid != nullptr) {
+                    const uint64_t kb = k_bit_off + i;
+                    if (((k_valid[kb >> 3] >> (kb & 7u)) & 1u) == 0u) continue;
+                }
+                const int32_t c = static_cast<int32_t>(codes[i]);
+                const uint32_t uc = static_cast<uint32_t>(c);
+                if (uc >= card) [[unlikely]] {
+                    if (pandas_minus1 && c == -1) continue;
+                    bad_code.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                if (lfirst[uc] == UINT32_MAX) [[unlikely]] {
+                    lfirst[uc] = static_cast<uint32_t>(i);
+                }
+                if (v_valid == nullptr) {
+                    lsums[uc] += static_cast<int64_t>(values[i]);
+                } else {
+                    const uint64_t vb = v_bit_off + i;
+                    if (((v_valid[vb >> 3] >> (vb & 7u)) & 1u) != 0u) {
+                        lsums[uc] += static_cast<int64_t>(values[i]);
+                    }
+                }
+            }
+        }
+    };
+
+    if (lanes == 1u) {
+        run_lane(0);
+    } else {
+        run_parallel_count(lanes, [&](size_t l) { run_lane(l); });
+    }
+    if (bad_code.load(std::memory_order_relaxed)) return MA_EINVAL;
+
+    struct GroupEntry {
+        uint32_t first;
+        uint32_t code;
+        int64_t sum;
+    };
+    std::vector<GroupEntry> entries;
+    entries.reserve(std::min<uint32_t>(card, 1024u));
+    for (uint32_t c = 0; c < card; ++c) {
+        uint32_t first_seen = UINT32_MAX;
+        int64_t total = 0;
+        for (uint32_t l = 0; l < lanes; ++l) {
+            const uint32_t f = all_first[size_t(l) * first_stride + c];
+            if (f != UINT32_MAX) {
+                if (first_seen == UINT32_MAX) first_seen = f;
+                total += all_sums[size_t(l) * sum_stride + c];
+            }
+        }
+        if (first_seen != UINT32_MAX) {
+            entries.push_back({first_seen, c, total});
+        }
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const GroupEntry& a, const GroupEntry& b) { return a.first < b.first; });
+
+    const size_t n_groups = entries.size();
+    out_codes_bytes.resize(n_groups * sizeof(CodeT));
+    out_sums.resize(n_groups);
+    auto* dst_codes = reinterpret_cast<CodeT*>(out_codes_bytes.data());
+    for (size_t g = 0; g < n_groups; ++g) {
+        dst_codes[g] = static_cast<CodeT>(entries[g].code);
+        out_sums[g] = entries[g].sum;
+    }
+    return MA_OK;
+}
+
+// Internal ADR-0022 parallel host single-code group_sum for non-resident mutable
+// foreign int8/int16/int32 codes + int32 values (first-observed order).
+PyObject* py_host_group_sum_codes_i32(PyObject*, PyObject* args) {
+    unsigned long long code_addr = 0, val_addr = 0, rows_ull = 0;
+    unsigned int card = 0, code_width = 0;
+    int pandas_minus1 = 0;
+    unsigned long long k_valid_addr = 0, k_bit_off = 0, v_valid_addr = 0, v_bit_off = 0;
+    if (!PyArg_ParseTuple(args, "KKKIIiKKKK",
+                          &code_addr, &val_addr, &rows_ull, &card, &code_width,
+                          &pandas_minus1, &k_valid_addr, &k_bit_off, &v_valid_addr, &v_bit_off)) {
+        return nullptr;
+    }
+    constexpr unsigned int kMaxCard = 65536u;
+    if (rows_ull > UINT32_MAX || card > kMaxCard ||
+        (code_width != 1u && code_width != 2u && code_width != 4u)) {
+        return Py_BuildValue("(iy#y#)", static_cast<int>(MA_ENOTSUP),
+                             "", static_cast<Py_ssize_t>(0), "", static_cast<Py_ssize_t>(0));
+    }
+    if (rows_ull > 0ull &&
+        (code_addr == 0ull || val_addr == 0ull ||
+         (code_addr % code_width) != 0ull || (val_addr % 4ull) != 0ull)) {
+        return Py_BuildValue("(iy#y#)", static_cast<int>(MA_ENOTSUP),
+                             "", static_cast<Py_ssize_t>(0), "", static_cast<Py_ssize_t>(0));
+    }
+
+    const auto rows = static_cast<uint32_t>(rows_ull);
+    const auto* values = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(val_addr));
+    const auto* k_valid = k_valid_addr ? reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(k_valid_addr)) : nullptr;
+    const auto* v_valid = v_valid_addr ? reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(v_valid_addr)) : nullptr;
+    const bool p_null = pandas_minus1 != 0;
+
+    ma_status status = MA_OK;
+    std::vector<uint8_t> out_codes_bytes;
+    std::vector<int64_t> out_sums;
+
+    Py_BEGIN_ALLOW_THREADS
+    try {
+        if (code_width == 1u) {
+            status = host_group_sum_codes_i32_impl(
+                reinterpret_cast<const int8_t*>(static_cast<uintptr_t>(code_addr)),
+                values, rows, card, p_null, k_valid, k_bit_off, v_valid, v_bit_off,
+                out_codes_bytes, out_sums);
+        } else if (code_width == 2u) {
+            status = host_group_sum_codes_i32_impl(
+                reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(code_addr)),
+                values, rows, card, p_null, k_valid, k_bit_off, v_valid, v_bit_off,
+                out_codes_bytes, out_sums);
+        } else {
+            status = host_group_sum_codes_i32_impl(
+                reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(code_addr)),
+                values, rows, card, p_null, k_valid, k_bit_off, v_valid, v_bit_off,
+                out_codes_bytes, out_sums);
+        }
+    } catch (const std::bad_alloc&) {
+        status = MA_EOOM;
+    } catch (...) {
+        status = MA_EBACKEND;
+    }
+    Py_END_ALLOW_THREADS
+
+    if (status != MA_OK) {
+        return Py_BuildValue("(iy#y#)", static_cast<int>(status),
+                             "", static_cast<Py_ssize_t>(0), "", static_cast<Py_ssize_t>(0));
+    }
+    return Py_BuildValue("(iy#y#)", static_cast<int>(MA_OK),
+                         out_codes_bytes.empty() ? "" : reinterpret_cast<const char*>(out_codes_bytes.data()),
+                         static_cast<Py_ssize_t>(out_codes_bytes.size()),
+                         out_sums.empty() ? "" : reinterpret_cast<const char*>(out_sums.data()),
+                         static_cast<Py_ssize_t>(out_sums.size() * sizeof(int64_t)));
 }
 
 // Parallel bit-exact Pandas 3.0.x Kahan summation for float64 / float32 groupby
@@ -5019,6 +5252,8 @@ PyMethodDef g_methods[] = {
     {"table_group_aggregate", py_table_group_aggregate, METH_VARARGS, "Call ma_table_group_aggregate."},
     {"dense_small_f64_sum_exact", py_dense_small_f64_sum_exact, METH_VARARGS,
      "Exact 64-row block pairwise f64 sum for small dense int32 keys (cardinality <= 256)."},
+    {"host_group_sum_codes_i32", py_host_group_sum_codes_i32, METH_VARARGS,
+     "Internal ADR-0022 parallel host single-code group_sum for int8/int16/int32 codes + int32 values."},
     {"pandas_groupby_kahan_exact", py_pandas_groupby_kahan_exact, METH_VARARGS,
      "Parallel bit-exact Pandas 3.0.x Kahan sum/mean for float64/float32 groupby."},
     {"table_join", py_table_join, METH_VARARGS, "Call ma_table_join."},

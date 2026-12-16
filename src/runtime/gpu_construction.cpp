@@ -66,6 +66,15 @@ void encode_scan_u32(Batch& batch, ma_context* context, const ScanU32& scan, Bin
 // low key_bits bits, digits XORed with flip. Uses uint32 tile offsets, internal
 // uint32 positions (inline u32->u64 widening on final pass when position_width
 // == 8), and omits final_keys writes.
+bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
+                          uint32_t value_width, const std::vector<uint32_t>& passes, const uint32_t* hist_dtop,
+                          const uint32_t* hist_d2, Binding source_keys, Binding source_values,
+                          const ma_buffer* target_keys, const ma_buffer* target_values, const ma_buffer* key_buf_a,
+                          const ma_buffer* key_buf_b, const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing,
+                          Binding offsets, Binding sums, Binding scan_flags, bool write_final_keys,
+                          bool widen_final_u64, bool has_tile_dtop, bool commit_cb3_async,
+                          const std::vector<const ma_buffer*>& async_outputs);
+
 BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, uint32_t key_width, uint32_t key_bits,
                       uint32_t flip, uint32_t position_width, uint64_t count) {
     const uint64_t tiles = groups(count, MA_RADIX_TILE);
@@ -83,6 +92,19 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
     }
     if (word(flags, context) & MA_GPU_ERROR_KEY_BITS) throw Error(MA_EINVAL, "sort key has bits above key_bits");
     const auto passes = radix_pass_digits(histogram, context, count, digits);
+    std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
+    std::array<uint32_t, MA_RADIX_BUCKETS> hist_d2{};
+    if (!passes.empty()) {
+        const uint8_t* hdata = read(histogram.get(), context).data;
+        std::memcpy(hist_dtop.data(),
+                    hdata + uint64_t{passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                    hist_dtop.size() * sizeof(uint32_t));
+        if (passes.size() >= 2u) {
+            std::memcpy(hist_d2.data(),
+                        hdata + uint64_t{passes[passes.size() - 2u]} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                        hist_d2.size() * sizeof(uint32_t));
+        }
+    }
     histogram.reset();
     const uint64_t key_bytes = multiply(count, key_width, "sort scratch size overflow");
     const uint64_t position_bytes = multiply(count, position_width, "sort output size overflow");
@@ -111,12 +133,19 @@ BufferPtr radix_order(ma_context* context, Binding keys, uint64_t key_offset, ui
     {
         Batch batch(context);
         const Binding scan_flags = bind_new(flags, context);
-        encode_radix_passes_u32(
-            batch, context, ext_params, key_width, sizeof(uint32_t), passes,
-            {keys, scan_flags, final_keys.get(), result.get(), key_scratch.get(), position_scratch.get(),
-             bind_new(offsets, context), bind_new(offset_sums, context), scan_flags, false, position_width == 8,
-             false});
-        batch.commit_async({result.get()});
+        const bool used_msd = try_run_msd_sort_u32(
+            batch, context, ext_params, key_width, sizeof(uint32_t), passes, hist_dtop.data(),
+            passes.size() >= 2u ? hist_d2.data() : nullptr, keys, scan_flags, nullptr, result.get(), final_keys.get(),
+            key_scratch.get(), position_scratch.get(), nullptr, bind_new(offsets, context),
+            bind_new(offset_sums, context), scan_flags, false, position_width == 8, false, true, {result.get()});
+        if (!used_msd) {
+            encode_radix_passes_u32(
+                batch, context, ext_params, key_width, sizeof(uint32_t), passes,
+                {keys, scan_flags, final_keys.get(), result.get(), key_scratch.get(), position_scratch.get(),
+                 bind_new(offsets, context), bind_new(offset_sums, context), scan_flags, false, position_width == 8,
+                 false});
+            batch.commit_async({result.get()});
+        }
     }
     return result;
 }
@@ -132,26 +161,49 @@ BufferPtr histogram(ma_context* context, const ma_fixed_width_view& keys, uint64
     require_gpu(context, count);
     const uint64_t bytes = multiply(bins, count_width, "histogram output size overflow");
     const MAHistogramParams params{count, first(keys, context), bins, count_width / 4, 0};
-    if (count) {
-        auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
+    if (!count) {
+        auto result = allocate(context, bytes, Fill::zero);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
+    const auto run_check_only = [&] {
         Batch batch(context);
         batch.dispatch(kernel("ma_histogram_check_k", width).c_str(), params,
                        {bind(keys.values, context), bind_new(flags, context)}, groups(count, MA_GPU_THREADS));
         batch.commit_and_wait();
-        if (word(flags, context) & MA_GPU_ERROR_RANGE) throw Error(MA_EINVAL, "histogram key is outside the bin count");
+        if (word(flags, context) & MA_GPU_ERROR_RANGE)
+            throw Error(MA_EINVAL, "histogram key is outside the bin count");
+    };
+    if (!bins) {
+        run_check_only();
+        throw Error(MA_EINVAL, "histogram key is outside the bin count");
     }
-    auto result = allocate(context, bytes, count ? Fill::device_zero : Fill::zero);
-    if (count) {
+    BufferPtr result;
+    try {
+        result = allocate(context, bytes, Fill::device_zero);
+    } catch (const Error& err) {
+        if (err.status != MA_EOOM) throw;
+        result.reset();
+        run_check_only();
+        throw;
+    }
+    {
         Batch batch(context);
         if (bins <= 2048u) {
             const uint64_t grid = std::min<uint64_t>(groups(count, MA_RADIX_TILE), histogram_groups);
-            batch.dispatch(kernel("ma_histogram_count_tg_k", width).c_str(), params,
-                           {bind(keys.values, context), bind_new(result, context)}, grid);
+            batch.dispatch(kernel("ma_histogram_check_count_tg_k", width).c_str(), params,
+                           {bind(keys.values, context), bind_new(result, context), bind_new(flags, context)}, grid);
         } else {
-            batch.dispatch(kernel("ma_histogram_count_k", width).c_str(), params,
-                           {bind(keys.values, context), bind_new(result, context)}, groups(count, MA_GPU_THREADS));
+            batch.dispatch(kernel("ma_histogram_check_count_k", width).c_str(), params,
+                           {bind(keys.values, context), bind_new(result, context), bind_new(flags, context)},
+                           groups(count, MA_GPU_THREADS));
         }
-        batch.commit_async({result.get()});
+        batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_RANGE) {
+        result.reset();
+        throw Error(MA_EINVAL, "histogram key is outside the bin count");
     }
     record_gpu(context, 1, 0, 0, 0);
     return result;
@@ -174,20 +226,45 @@ BufferPtr gather(ma_context* context, const ma_fixed_width_view& values, const m
     require_gpu(context, count);
     const uint64_t bytes = multiply(count, values.byte_width, "gather output size overflow");
     const MAIndexGatherParams params{count, first(indices, context), first(values, context), values.length};
-    if (count) {
-        auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
+    if (!count) {
+        auto result = allocate(context, bytes, Fill::unfilled);
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    auto flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
+    const auto run_check_only = [&] {
         Batch batch(context);
         batch.dispatch(kernel("ma_gather_check_i", indices.byte_width).c_str(), params,
                        {bind(indices.values, context), bind_new(flags, context)}, groups(count, MA_GPU_THREADS));
         batch.commit_and_wait();
-        if (word(flags, context) & MA_GPU_ERROR_RANGE) throw Error(MA_EINVAL, "gather index is outside the source range");
+        if (word(flags, context) & MA_GPU_ERROR_RANGE)
+            throw Error(MA_EINVAL, "gather index is outside the source range");
+    };
+    if (values.length == 0 || !values.values) {
+        run_check_only();
+        throw Error(MA_EINVAL, "gather index is outside the source range");
     }
-    auto result = allocate(context, bytes, count ? Fill::device_unfilled : Fill::unfilled);
-    if (count) {
+    BufferPtr result;
+    try {
+        result = allocate(context, bytes, Fill::device_unfilled);
+    } catch (const Error& err) {
+        if (err.status != MA_EOOM) throw;
+        result.reset();
+        run_check_only();
+        throw;
+    }
+    {
         Batch batch(context);
-        encode_gather(batch, params, indices.byte_width, values.byte_width, bind(indices.values, context),
-                      bind(values.values, context), bind_new(result, context));
-        batch.commit_async({result.get()});
+        const std::string name = kernel("ma_gather_check_i", indices.byte_width) + kernel("_w", values.byte_width);
+        batch.dispatch(name.c_str(), params,
+                       {bind(indices.values, context), bind(values.values, context), bind_new(result, context),
+                        bind_new(flags, context)},
+                       groups(count, MA_GPU_THREADS));
+        batch.commit_and_wait();
+    }
+    if (word(flags, context) & MA_GPU_ERROR_RANGE) {
+        result.reset();
+        throw Error(MA_EINVAL, "gather index is outside the source range");
     }
     record_gpu(context, 1, 0, 0, 0);
     return result;

@@ -63,6 +63,33 @@ public:
         check_params<Params>();
         dispatch(kernel, &params, sizeof(Params), buffers.data(), buffers.size(), threadgroups);
     }
+    // Dispatches a caller-owned validated pipeline state (e.g. X1 runtime JIT PSO),
+    // retaining it for the lifetime of this Batch so concurrent LRU eviction is safe.
+    void dispatch(MTL::ComputePipelineState* state, const void* params, size_t bytes,
+                  const Binding* buffers, size_t count, uint64_t threadgroups);
+    template<class Params>
+    void dispatch(MTL::ComputePipelineState* state, const Params& params, const std::vector<Binding>& buffers,
+                  uint64_t threadgroups) {
+        check_params<Params>();
+        dispatch(state, &params, sizeof(Params), buffers.data(), buffers.size(), threadgroups);
+    }
+    // Dispatches threadgroups whose (x, y, z) dimensions are read on the GPU from
+    // `indirect` at `indirect_offset` bytes (4-byte aligned, 12-byte
+    // MTLDispatchThreadgroupsIndirectArguments; {0, 1, 1} is a valid Metal no-op).
+    void dispatch_indirect(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,
+                           Binding indirect, uint64_t indirect_offset = 0);
+    template<class Params>
+    void dispatch_indirect(const char* kernel, const Params& params, std::initializer_list<Binding> buffers,
+                           Binding indirect, uint64_t indirect_offset = 0) {
+        check_params<Params>();
+        dispatch_indirect(kernel, &params, sizeof(Params), buffers.begin(), buffers.size(), indirect, indirect_offset);
+    }
+    template<class Params>
+    void dispatch_indirect(const char* kernel, const Params& params, const std::vector<Binding>& buffers,
+                           Binding indirect, uint64_t indirect_offset = 0) {
+        check_params<Params>();
+        dispatch_indirect(kernel, &params, sizeof(Params), buffers.data(), buffers.size(), indirect, indirect_offset);
+    }
     // Encodes an explicit device-side byte fill in the batch's blit pass before
     // its compute dispatches run.
     void fill(const ma_buffer* buffer, uint64_t byte_offset, uint64_t bytes, uint8_t value);
@@ -95,6 +122,7 @@ private:
         size_t binding_offset = 0;
         size_t binding_count = 0;
         uint64_t threadgroups = 0;
+        Binding indirect{}; // non-null buffer selects indirect threadgroup dispatch
     };
     struct RecordedUse {
         std::vector<MTL::Buffer*> buffers;
@@ -119,6 +147,7 @@ private:
     std::vector<RecordedUse> uses_;
     std::vector<BlitFill> explicit_fills_;
     std::vector<const ma_buffer*> explicit_buffers_;
+    std::vector<MTL::ComputePipelineState*> retained_pipelines_;
 #ifdef MA_BENCH_COMMAND_TIMELINE
     uint64_t end_encoding_ns_ = 0;
 #endif

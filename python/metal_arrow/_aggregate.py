@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 import ctypes as c
 import sys
+import threading
+import time
 
 import numpy as np
 import pyarrow as pa
@@ -269,7 +271,7 @@ def _finish(result, output):
 
 def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True,
                     overflow="checked", float_equivalence="numeric", max_cardinality=0,
-                    execution=None, output="arrow"):
+                    execution=None, output="arrow", fp_mode="exact"):
     """Aggregate observed key tuples via ma_table_group_aggregate."""
     if output not in _OUTPUT_MODES:
         raise ValueError("output must be 'arrow', 'pandas', 'metal' or 'table'")
@@ -279,6 +281,7 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
         raise ValueError("overflow must be 'checked' or 'wrap'")
     if float_equivalence not in ("bitwise", "numeric"):
         raise ValueError("float_equivalence must be 'bitwise' or 'numeric'")
+    abi_version, fp_flags = f.group_aggregate_fp_options(fp_mode)
     keys = _group_keys(by)
     if by is not None and not keys:
         raise ValueError("by must contain one or more distinct column names, or None for global aggregation")
@@ -290,7 +293,7 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
             keys, specs, measures, checked_only,
             order=order, drop_null_keys=drop_null_keys, overflow=overflow,
             float_equivalence=float_equivalence, max_cardinality=max_cardinality,
-            execution=execution,
+            execution=execution, fp_mode=fp_mode,
         )
         if output in ("metal", "table"):
             return res_tbl
@@ -397,10 +400,27 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
                         vbuf.size >= (v_chunk.offset + source.num_rows) * 8):
                     k_addr = kbuf.address + k_idx_chunk.offset * 4
                     v_addr = vbuf.address + v_chunk.offset * 8
-                    h3_st, eff_card, sums_b, cnts_b = context._native.raw.dense_small_f64_sum_exact(
-                        k_addr, v_addr, source.num_rows, card_limit
-                    )
-                    if h3_st == f.OK and 1 <= eff_card <= 256:
+                    # Q4-ex: fast O(1) leading/strided/trailing probe rejects high-cardinality
+                    # or NaN-containing inputs before snapshotting GPU columns.
+                    probe_limit = card_limit if card_limit > 0 else 256
+                    n_rows = source.num_rows
+                    lead = k_idx_chunk.slice(0, min(n_rows, 256)).to_numpy(zero_copy_only=False)
+                    probe_ok = bool(lead.min() >= 0 and lead.max() < probe_limit)
+                    if probe_ok and n_rows > 256:
+                        tail_off = max(256, n_rows - 64)
+                        tail = k_idx_chunk.slice(tail_off, n_rows - tail_off).to_numpy(zero_copy_only=False)
+                        probe_ok = bool(tail.min() >= 0 and tail.max() < probe_limit)
+                        if probe_ok:
+                            for pos in (n_rows >> 2, n_rows >> 1, (n_rows * 3) >> 2):
+                                kv = k_idx_chunk.slice(pos, 1).to_numpy(zero_copy_only=False)[0]
+                                if kv < 0 or kv >= probe_limit:
+                                    probe_ok = False
+                                    break
+                    if probe_ok:
+                        v_lead = v_chunk.slice(0, min(n_rows, 64)).to_numpy(zero_copy_only=False)
+                        if np.isnan(v_lead).any():
+                            probe_ok = False
+                    if probe_ok:
                         gpu_col_names = [n for n in col_names if n != f64_col_name]
                         gpu_slot_of = {n: i for i, n in enumerate(gpu_col_names)}
                         gpu_specs = []
@@ -415,68 +435,108 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
                             dummy_cnt = True
                             dummy_name = "__ma_h3_cnt__" if kname != "__ma_h3_cnt__" else "__ma_h3_cnt_2__"
                             gpu_specs.append((dummy_name, f.AGG_COUNT_ALL, None))
+                        gpu_out_names = [nm for nm, _, _ in gpu_specs]
+                        c_aggs_h3 = (f.AggSpec * len(gpu_specs))(*(
+                            f.AggSpec(
+                                struct_size=c.sizeof(f.AggSpec),
+                                abi_version=f.ARROW_ABI_VERSION,
+                                op=op_code,
+                                flags=0,
+                                column=-1 if col_x is None else gpu_slot_of[col_x],
+                                aux_column=-1,
+                            )
+                            for _, op_code, col_x in gpu_specs
+                        ))
+                        c_aggs_bytes = bytes(c_aggs_h3)
+                        opts_h3 = f.GroupAggregateOptions(
+                            struct_size=c.sizeof(f.GroupAggregateOptions),
+                            abi_version=f.ARROW_ABI_VERSION,
+                            order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
+                            overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
+                            float_equivalence=f.EQUIVALENCE_NUMERIC if float_equivalence == "numeric" else f.EQUIVALENCE_BITWISE,
+                            flags=f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0,
+                            max_cardinality=(int(max_cardinality) if int(max_cardinality) > 0
+                                             else (256 if pa.types.is_int32(kcol.type) else 0)),
+                        )
+                        opts_bytes = bytes(opts_h3)
+                        gpu_key_slots = [gpu_slot_of[kname]]
+                        gpu_res = None
+                        h3_st = f.ENOTSUP
+                        eff_card = 0
+                        sums_b = b""
+                        cnts_b = b""
                         with _borrow_context(context) as ctx_h, ExitStack() as resources:
                             ctx_handle = ctx_h or context.handle
                             handles = [_snapshot(context, selected[n], resources) for n in gpu_col_names]
-                            in_table = _named_table(context, resources, handles, gpu_col_names, source.num_rows)
-                            c_aggs_h3 = (f.AggSpec * len(gpu_specs))(*(
-                                f.AggSpec(
-                                    struct_size=c.sizeof(f.AggSpec),
-                                    abi_version=f.ARROW_ABI_VERSION,
-                                    op=op_code,
-                                    flags=0,
-                                    column=-1 if col_x is None else gpu_slot_of[col_x],
-                                    aux_column=-1,
+                            in_table = _named_table(context, resources, handles, gpu_col_names, n_rows)
+                            # Q4-ex: submit GPU ma_dense_reduce_small_nov BEFORE starting exact CPU H3
+                            # (both release the GIL) so Metal stays in boosted P-state and overlaps H3
+                            # with zero floating-point change.
+                            gpu_res_box = [None]
+                            gpu_exc_box = [None]
+                            gpu_started = threading.Event()
+
+                            def _run_gpu_nov():
+                                gpu_started.set()
+                                try:
+                                    gpu_res_box[0] = context._native.table_group_aggregate(
+                                        ctx_handle, in_table, gpu_key_slots, c_aggs_bytes,
+                                        gpu_out_names, opts_bytes, route,
+                                    )
+                                except BaseException as exc:
+                                    gpu_exc_box[0] = exc
+
+                            gpu_thread = threading.Thread(target=_run_gpu_nov, daemon=True)
+                            gpu_thread.start()
+                            try:
+                                gpu_started.wait()
+                                # Yield once so worker enters GIL-released native submission ahead of GCD H3.
+                                time.sleep(0)
+                                h3_st, eff_card, sums_b, cnts_b = context._native.raw.dense_small_f64_sum_exact(
+                                    k_addr, v_addr, n_rows, card_limit
                                 )
-                                for _, op_code, col_x in gpu_specs
-                            ))
-                            opts_h3 = f.GroupAggregateOptions(
-                                struct_size=c.sizeof(f.GroupAggregateOptions),
-                                abi_version=f.ARROW_ABI_VERSION,
-                                order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
-                                overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
-                                float_equivalence=f.EQUIVALENCE_NUMERIC if float_equivalence == "numeric" else f.EQUIVALENCE_BITWISE,
-                                flags=f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0,
-                                max_cardinality=(int(max_cardinality) if int(max_cardinality) > 0
-                                                 else (int(eff_card) if pa.types.is_int32(kcol.type) else 0)),
-                            )
-                            st, err, out_h_val = context._native.table_group_aggregate(
-                                ctx_handle, in_table, [gpu_slot_of[kname]], bytes(c_aggs_h3),
-                                [nm for nm, _, _ in gpu_specs], bytes(opts_h3), route,
-                            )
-                            context._raise_status(st, err)
-                            resources.callback(context.release, "table", out_h_val)
-                            meta = dict(source.schema.metadata or {})
-                            meta.pop(b"pandas", None)
-                            gpu_res = _export_native_table(context, out_h_val, meta or None)
-                        key_col_out = gpu_res.column(0)
-                        key_arr = key_col_out.combine_chunks() if key_col_out.num_chunks != 1 else key_col_out.chunk(0)
-                        codes_np = (key_arr.indices if pa.types.is_dictionary(key_arr.type) else key_arr).to_numpy(zero_copy_only=False)
-                        sums_all = np.frombuffer(sums_b, dtype=np.float64)
-                        cnts_all = np.frombuffer(cnts_b, dtype=np.uint32)
-                        sums_sel = sums_all[codes_np]
-                        cnts_sel = cnts_all[codes_np]
-                        out_fields = [gpu_res.schema.field(0)]
-                        out_arrays = [key_col_out]
-                        gpu_map = {gpu_res.schema.field(i).name: (gpu_res.schema.field(i), gpu_res.column(i))
-                                   for i in range(1, gpu_res.num_columns) if not dummy_cnt}
-                        for out_name, op_code, col_x, _ in specs:
-                            if out_name in f64_specs:
-                                if op_code == f.AGG_COUNT_VALID:
-                                    out_fields.append(pa.field(out_name, pa.int64(), nullable=False))
-                                    out_arrays.append(pa.array(cnts_sel.astype(np.int64, copy=True), type=pa.int64()))
-                                elif op_code == f.AGG_SUM:
-                                    out_fields.append(pa.field(out_name, pa.float64(), nullable=False))
-                                    out_arrays.append(pa.array(sums_sel.copy(), type=pa.float64()))
+                            finally:
+                                gpu_thread.join()
+                                if (gpu_res_box[0] is not None and gpu_res_box[0][0] == f.OK
+                                        and gpu_res_box[0][2]):
+                                    resources.callback(context.release, "table", gpu_res_box[0][2])
+                            if gpu_exc_box[0] is not None:
+                                raise gpu_exc_box[0]
+                            if h3_st == f.OK and 1 <= eff_card <= 256:
+                                st, err, out_h_val = gpu_res_box[0]
+                                context._raise_status(st, err)
+                                meta = dict(source.schema.metadata or {})
+                                meta.pop(b"pandas", None)
+                                gpu_res = _export_native_table(context, out_h_val, meta or None)
+                        if gpu_res is not None:
+                            key_col_out = gpu_res.column(0)
+                            key_arr = key_col_out.combine_chunks() if key_col_out.num_chunks != 1 else key_col_out.chunk(0)
+                            codes_np = (key_arr.indices if pa.types.is_dictionary(key_arr.type) else key_arr).to_numpy(zero_copy_only=False)
+                            sums_all = np.frombuffer(sums_b, dtype=np.float64)
+                            cnts_all = np.frombuffer(cnts_b, dtype=np.uint32)
+                            sums_sel = sums_all[codes_np]
+                            cnts_sel = cnts_all[codes_np]
+                            out_fields = [gpu_res.schema.field(0)]
+                            out_arrays = [key_col_out]
+                            gpu_map = {gpu_res.schema.field(i).name: (gpu_res.schema.field(i), gpu_res.column(i))
+                                       for i in range(1, gpu_res.num_columns) if not dummy_cnt}
+                            for out_name, op_code, col_x, _ in specs:
+                                if out_name in f64_specs:
+                                    if op_code == f.AGG_COUNT_VALID:
+                                        out_fields.append(pa.field(out_name, pa.int64(), nullable=False))
+                                        out_arrays.append(pa.array(cnts_sel.astype(np.int64, copy=True), type=pa.int64()))
+                                    elif op_code == f.AGG_SUM:
+                                        out_fields.append(pa.field(out_name, pa.float64(), nullable=False))
+                                        out_arrays.append(pa.array(sums_sel.copy(), type=pa.float64()))
+                                    else:
+                                        out_fields.append(pa.field(out_name, pa.float64(), nullable=True))
+                                        out_arrays.append(pa.array(sums_sel / cnts_sel.astype(np.float64), type=pa.float64()))
                                 else:
-                                    out_fields.append(pa.field(out_name, pa.float64(), nullable=True))
-                                    out_arrays.append(pa.array(sums_sel / cnts_sel.astype(np.float64), type=pa.float64()))
-                            else:
-                                fld, arr = gpu_map[out_name]
-                                out_fields.append(fld)
-                                out_arrays.append(arr)
-                        result = pa.Table.from_arrays(out_arrays, schema=pa.schema(out_fields, metadata=gpu_res.schema.metadata))
-                        return _finish(result, output)
+                                    fld, arr = gpu_map[out_name]
+                                    out_fields.append(fld)
+                                    out_arrays.append(arr)
+                            result = pa.Table.from_arrays(out_arrays, schema=pa.schema(out_fields, metadata=gpu_res.schema.metadata))
+                            return _finish(result, output)
     with _borrow_context(context) as ctx_h, ExitStack() as resources:
         ctx_handle = ctx_h or context.handle
         if col_names:
@@ -499,11 +559,11 @@ def group_aggregate(table, by, aggregates, *, order="first", drop_null_keys=True
         ))
         opts = f.GroupAggregateOptions(
             struct_size=c.sizeof(f.GroupAggregateOptions),
-            abi_version=f.ARROW_ABI_VERSION,
+            abi_version=abi_version,
             order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
             overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
             float_equivalence=f.EQUIVALENCE_NUMERIC if float_equivalence == "numeric" else f.EQUIVALENCE_BITWISE,
-            flags=f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0,
+            flags=(f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0) | fp_flags,
             max_cardinality=int(max_cardinality),
         )
         if _use_native_fn(context, "ma_table_group_aggregate"):

@@ -658,7 +658,7 @@ static inline bool ma_factorize_wide_equal(MAFactorizeKeyDesc desc, device const
 static inline void ma_factorize_eval_run_simd(constant MAFactorizeParams& p,
                                               device const MAFactorizeKeyDesc* keys,
                                               device const MAChunk* chunks,
-                                              device const ulong* sorted_rows,
+                                              device const uint* sorted_rows,
                                               uint idx,
                                               ushort lane,
                                               thread bool& out_excluded,
@@ -666,9 +666,9 @@ static inline void ma_factorize_eval_run_simd(constant MAFactorizeParams& p,
     const bool active = idx < p.rows;
     const bool num_flt = p.numeric_floats != 0u;
     const bool need_prev = active && idx > 0u;
-    const uint my_r = active ? uint(sorted_rows[idx]) : 0u;
+    const uint my_r = active ? sorted_rows[idx] : 0u;
     const uint shuf_prev_r = simd_shuffle_up(my_r, 1);
-    const uint prev_r = (lane > 0u) ? shuf_prev_r : (need_prev ? uint(sorted_rows[idx - 1u]) : 0u);
+    const uint prev_r = (lane > 0u) ? shuf_prev_r : (need_prev ? sorted_rows[idx - 1u] : 0u);
 
     bool my_any_miss = false;
     bool prev_any_miss = false;
@@ -728,7 +728,7 @@ static inline void ma_factorize_eval_run_simd(constant MAFactorizeParams& p,
 kernel void ma_factorize_mark_runs(constant MAFactorizeParams& p [[buffer(0)]],
                                    device const MAFactorizeKeyDesc* keys [[buffer(1)]],
                                    device const MAChunk* chunks [[buffer(2)]],
-                                   device const ulong* sorted_rows [[buffer(3)]],
+                                   device const uint* sorted_rows [[buffer(3)]],
                                    device uchar* excluded_flags [[buffer(4)]],
                                    device ulong* run_flags [[buffer(5)]],
                                    device atomic_uint* missing_total [[buffer(6)]],
@@ -753,7 +753,7 @@ kernel void ma_factorize_mark_runs(constant MAFactorizeParams& p [[buffer(0)]],
 kernel void ma_factorize_mark_runs_ballot(constant MAFactorizeParams& p [[buffer(0)]],
                                           device const MAFactorizeKeyDesc* keys [[buffer(1)]],
                                           device const MAChunk* chunks [[buffer(2)]],
-                                          device const ulong* sorted_rows [[buffer(3)]],
+                                          device const uint* sorted_rows [[buffer(3)]],
                                           device uint* run_words [[buffer(4)]],
                                           device uint* excl_words [[buffer(5)]],
                                           device uint* run_word_counts [[buffer(6)]],
@@ -782,24 +782,28 @@ kernel void ma_factorize_mark_runs_ballot(constant MAFactorizeParams& p [[buffer
     ma_add_count(excluded ? 1u : 0u, partials, missing_total, tid, lane, group);
 }
 
-// Zero-copy CSR finish when `missing == 0`: `sorted_rows` IS `seg_positions`.
+// CSR finish when `missing == 0`: widens u32 `sorted_rows` into u64 `seg_positions`
+// while collecting run offsets and representatives in 1 pass.
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_factorize_collect_csr_direct(constant MAFactorizeParams& p [[buffer(0)]],
-                                            device const ulong* sorted_rows [[buffer(1)]],
+                                            device const uint* sorted_rows [[buffer(1)]],
                                             device const uint* run_words [[buffer(2)]],
                                             device const uint* run_word_offsets [[buffer(3)]],
                                             device ulong* first_reps [[buffer(4)]],
                                             device ulong* seg_offsets [[buffer(5)]],
+                                            device ulong* seg_positions [[buffer(6)]],
                                             uint idx [[thread_position_in_grid]],
                                             ushort lane [[thread_index_in_simdgroup]]) {
     if (idx == 0u) seg_offsets[p.groups] = ulong(p.rows);
     if (idx >= p.rows) return;
+    const ulong src_row = ulong(sorted_rows[idx]);
+    seg_positions[idx] = src_row;
     const uint w = idx >> 5;
     const uint rword = run_words[w];
     if ((rword >> lane) & 1u) {
         const uint low_mask = (lane == 0u) ? 0u : ((1u << lane) - 1u);
         const ulong run_id = ulong(run_word_offsets[w] + popcount(rword & low_mask));
-        first_reps[run_id] = sorted_rows[idx];
+        first_reps[run_id] = src_row;
         seg_offsets[run_id] = ulong(idx);
     }
 }
@@ -808,7 +812,7 @@ kernel void ma_factorize_collect_csr_direct(constant MAFactorizeParams& p [[buff
 // `seg_positions`, `seg_offsets`, and `first_reps` in 1 pass (no 2nd sort!).
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_factorize_compact_csr(constant MAFactorizeParams& p [[buffer(0)]],
-                                     device const ulong* sorted_rows [[buffer(1)]],
+                                     device const uint* sorted_rows [[buffer(1)]],
                                      device const uint* run_words [[buffer(2)]],
                                      device const uint* excl_words [[buffer(3)]],
                                      device const uint* run_word_offsets [[buffer(4)]],
@@ -825,7 +829,7 @@ kernel void ma_factorize_compact_csr(constant MAFactorizeParams& p [[buffer(0)]]
     if ((eword >> lane) & 1u) return;
     const uint low_mask = (lane == 0u) ? 0u : ((1u << lane) - 1u);
     const ulong out_pos = ulong(active_word_offsets[w] + popcount((~eword) & low_mask));
-    const ulong src_row = sorted_rows[idx];
+    const ulong src_row = ulong(sorted_rows[idx]);
     seg_positions[out_pos] = src_row;
     const uint rword = run_words[w];
     if ((rword >> lane) & 1u) {
@@ -864,7 +868,7 @@ kernel void ma_factorize_compose_perm_u64(constant MAFactorizeParams& p [[buffer
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_factorize_collect_reps(constant MAFactorizeParams& p [[buffer(0)]],
-                                      device const ulong* sorted_rows [[buffer(1)]],
+                                      device const uint* sorted_rows [[buffer(1)]],
                                       device const uint* run_words [[buffer(2)]],
                                       device const uint* run_word_offsets [[buffer(3)]],
                                       device ulong* first_reps [[buffer(4)]],
@@ -875,7 +879,7 @@ kernel void ma_factorize_collect_reps(constant MAFactorizeParams& p [[buffer(0)]
     const uint rword = run_words[w];
     if ((rword >> lane) & 1u) {
         const uint low_mask = (lane == 0u) ? 0u : ((1u << lane) - 1u);
-        first_reps[run_word_offsets[w] + popcount(rword & low_mask)] = sorted_rows[idx];
+        first_reps[run_word_offsets[w] + popcount(rword & low_mask)] = ulong(sorted_rows[idx]);
     }
 }
 
@@ -909,7 +913,7 @@ kernel void ma_factorize_apply_perm_u64(constant MAFactorizeParams& p [[buffer(0
 
 [[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
 kernel void ma_factorize_scatter_codes(constant MAFactorizeParams& p [[buffer(0)]],
-                                       device const ulong* sorted_rows [[buffer(1)]],
+                                       device const uint* sorted_rows [[buffer(1)]],
                                        device const uint* excl_words [[buffer(2)]],
                                        device const uint* run_words [[buffer(3)]],
                                        device const uint* run_word_offsets [[buffer(4)]],
@@ -918,7 +922,7 @@ kernel void ma_factorize_scatter_codes(constant MAFactorizeParams& p [[buffer(0)
                                        uint idx [[thread_position_in_grid]],
                                        ushort lane [[thread_index_in_simdgroup]]) {
     if (idx >= p.rows) return;
-    const ulong r = sorted_rows[idx];
+    const ulong r = ulong(sorted_rows[idx]);
     const uint w = idx >> 5;
     if ((excl_words[w] >> lane) & 1u) {
         codes_values[r] = -1l;

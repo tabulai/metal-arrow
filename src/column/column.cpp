@@ -648,39 +648,46 @@ void copy_import_payload(uint8_t* destination, const void* source, size_t bytes,
     std::memcpy(destination, source, bytes);
 }
 
-std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& plan, Reservation& reservation,
-                                            bool gpu_execution = false) {
-    const bool gpu_key_snapshot = gpu_execution && selection::integer_storage(*plan.schema) && !extension(*plan.schema);
-    auto result=std::make_shared<ArrayData>();
-    result->schema=plan.schema;result->length=plan.length;result->null_count=plan.null_count;
-    result->copied_bytes=plan.copied; result->owned_capacity_bytes=plan.capacity;result->normalized_empty_arrays=plan.empty_arrays;
-    result->buffers.reserve(plan.buffers.size());
-    for (const auto& buffer:plan.buffers) {
-        if (!buffer.bytes) {result->buffers.emplace_back();continue;}
-        if (buffer.kind==BufferPlan::Kind::Retain) {result->buffers.push_back(buffer.retained);continue;}
-        // Copy, Bitmap and Offsets overwrite every logical byte, including the
-        // last partial bitmap byte. Keep zero fill only for Zero buffers.
-        const auto fill=buffer.kind==BufferPlan::Kind::Zero ? Fill::zero : Fill::unfilled;
-        auto output=allocate_reserved(ctx,reservation,buffer.bytes,fill);
-        auto* data=mutable_data(output.get());
-        if (buffer.kind==BufferPlan::Kind::Copy)
-            copy_import_payload(data,buffer.source,static_cast<size_t>(buffer.bytes),gpu_key_snapshot);
-        else if (buffer.kind==BufferPlan::Kind::Bitmap) {
-            const auto* source=static_cast<const uint8_t*>(buffer.source);
-            if (buffer.start%8==0) {
-                copy_import_payload(data,source+buffer.start/8,static_cast<size_t>(buffer.bytes),false);
-                if (buffer.count%8) data[buffer.bytes-1]&=static_cast<uint8_t>((1u<<(buffer.count%8))-1);
+struct MaterializeCopyTask {
+    const BufferPlan* plan;
+    uint8_t* data;
+    bool gpu_key_snapshot;
+};
+
+void execute_materialize_task(const MaterializeCopyTask& task, bool allow_nested_parallel) {
+    const BufferPlan& buffer = *task.plan;
+    uint8_t* data = task.data;
+    if (buffer.kind == BufferPlan::Kind::Copy) {
+        if (allow_nested_parallel) {
+            copy_import_payload(data, buffer.source, static_cast<size_t>(buffer.bytes), task.gpu_key_snapshot);
+        } else {
+            std::memcpy(data, buffer.source, static_cast<size_t>(buffer.bytes));
+        }
+    } else if (buffer.kind == BufferPlan::Kind::Bitmap) {
+        const auto* source = static_cast<const uint8_t*>(buffer.source);
+        if (buffer.start % 8 == 0) {
+            if (allow_nested_parallel) {
+                copy_import_payload(data, source + buffer.start / 8, static_cast<size_t>(buffer.bytes), false);
             } else {
-                cpu::BitWriter writer(data);
-                writer.copy(source,buffer.start,buffer.count);
-                writer.finish();
+                std::memcpy(data, source + buffer.start / 8, static_cast<size_t>(buffer.bytes));
             }
-        } else if (buffer.kind==BufferPlan::Kind::Offsets) {
-            const auto* src = static_cast<const uint8_t*>(buffer.source) + buffer.start * buffer.width;
-            if (buffer.base == 0) {
-                copy_import_payload(data, src, static_cast<size_t>(buffer.bytes), gpu_key_snapshot);
-            } else if (buffer.width == 4) {
-                const int32_t base32 = static_cast<int32_t>(buffer.base);
+            if (buffer.count % 8) data[buffer.bytes - 1] &= static_cast<uint8_t>((1u << (buffer.count % 8)) - 1);
+        } else {
+            cpu::BitWriter writer(data);
+            writer.copy(source, buffer.start, buffer.count);
+            writer.finish();
+        }
+    } else if (buffer.kind == BufferPlan::Kind::Offsets) {
+        const auto* src = static_cast<const uint8_t*>(buffer.source) + buffer.start * buffer.width;
+        if (buffer.base == 0) {
+            if (allow_nested_parallel) {
+                copy_import_payload(data, src, static_cast<size_t>(buffer.bytes), task.gpu_key_snapshot);
+            } else {
+                std::memcpy(data, src, static_cast<size_t>(buffer.bytes));
+            }
+        } else if (buffer.width == 4) {
+            const int32_t base32 = static_cast<int32_t>(buffer.base);
+            if (allow_nested_parallel) {
                 parallel::parallel_for(buffer.count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
                     for (uint64_t i = b; i < e; ++i) {
                         int32_t v;
@@ -690,7 +697,16 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
                     }
                 });
             } else {
-                const int64_t base64 = static_cast<int64_t>(buffer.base);
+                for (uint64_t i = 0; i < buffer.count; ++i) {
+                    int32_t v;
+                    std::memcpy(&v, src + i * 4, 4);
+                    v -= base32;
+                    std::memcpy(data + i * 4, &v, 4);
+                }
+            }
+        } else {
+            const int64_t base64 = static_cast<int64_t>(buffer.base);
+            if (allow_nested_parallel) {
                 parallel::parallel_for(buffer.count, 65536, [&](unsigned, uint64_t b, uint64_t e) {
                     for (uint64_t i = b; i < e; ++i) {
                         int64_t v;
@@ -699,12 +715,99 @@ std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& p
                         std::memcpy(data + i * 8, &v, 8);
                     }
                 });
+            } else {
+                for (uint64_t i = 0; i < buffer.count; ++i) {
+                    int64_t v;
+                    std::memcpy(&v, src + i * 8, 8);
+                    v -= base64;
+                    std::memcpy(data + i * 8, &v, 8);
+                }
             }
+        }
+    }
+}
+
+std::shared_ptr<const ArrayData> allocate_materialize_tree(ma_context* ctx, const ArrayPlan& plan,
+                                                           Reservation& reservation, bool gpu_execution,
+                                                           std::vector<MaterializeCopyTask>& tasks) {
+    // S1c: Extend gpu_key_snapshot from integer-only to all plain LayoutKind::Fixed
+    // buffers so f32/f64/timestamps parallelize starting at 8 MiB instead of 16 MiB.
+    const bool gpu_key_snapshot =
+        gpu_execution && plan.schema->layout.kind == LayoutKind::Fixed && !extension(*plan.schema);
+    auto result = std::make_shared<ArrayData>();
+    result->schema = plan.schema;
+    result->length = plan.length;
+    result->null_count = plan.null_count;
+    result->copied_bytes = plan.copied;
+    result->owned_capacity_bytes = plan.capacity;
+    result->normalized_empty_arrays = plan.empty_arrays;
+    result->buffers.reserve(plan.buffers.size());
+    for (const auto& buffer : plan.buffers) {
+        if (!buffer.bytes) {
+            result->buffers.emplace_back();
+            continue;
+        }
+        if (buffer.kind == BufferPlan::Kind::Retain) {
+            result->buffers.push_back(buffer.retained);
+            continue;
+        }
+        // Copy, Bitmap and Offsets overwrite every logical byte, including the
+        // last partial bitmap byte. Keep zero fill only for Zero buffers.
+        const auto fill = buffer.kind == BufferPlan::Kind::Zero ? Fill::zero : Fill::unfilled;
+        auto output = allocate_reserved(ctx, reservation, buffer.bytes, fill);
+        if (buffer.kind != BufferPlan::Kind::Zero) {
+            tasks.push_back(MaterializeCopyTask{&buffer, mutable_data(output.get()), gpu_key_snapshot});
         }
         result->buffers.emplace_back(std::move(output));
     }
-    for (const auto& child:plan.children) result->children.push_back(materialize(ctx,*child,reservation,gpu_execution));
-    if (plan.dictionary) result->dictionary=materialize(ctx,*plan.dictionary,reservation,gpu_execution);
+    result->children.reserve(plan.children.size());
+    for (const auto& child : plan.children) {
+        result->children.push_back(allocate_materialize_tree(ctx, *child, reservation, gpu_execution, tasks));
+    }
+    if (plan.dictionary) {
+        result->dictionary = allocate_materialize_tree(ctx, *plan.dictionary, reservation, gpu_execution, tasks);
+    }
+    return result;
+}
+
+std::shared_ptr<const ArrayData> materialize(ma_context* ctx, const ArrayPlan& plan, Reservation& reservation,
+                                             bool gpu_execution = false) {
+    // S1c: Pre-allocate every BufferPtr in deterministic DFS order first, then
+    // parallelize >= 2 sub-8 MiB copies (total >= 4 MiB) across GCD lanes.
+    std::vector<MaterializeCopyTask> tasks;
+    auto result = allocate_materialize_tree(ctx, plan, reservation, gpu_execution, tasks);
+    if (tasks.empty()) return result;
+    if (tasks.size() == 1) {
+        execute_materialize_task(tasks[0], true);
+        return result;
+    }
+#ifdef __APPLE__
+    constexpr uint64_t kSmallTaskCutoff = 8ull << 20;
+    constexpr uint64_t kParallelSmallMinTotal = 4ull << 20;
+    std::vector<MaterializeCopyTask> small_tasks;
+    std::vector<MaterializeCopyTask> large_tasks;
+    uint64_t small_total = 0;
+    for (const auto& task : tasks) {
+        if (task.plan->bytes < kSmallTaskCutoff) {
+            small_tasks.push_back(task);
+            small_total += task.plan->bytes;
+        } else {
+            large_tasks.push_back(task);
+        }
+    }
+    if (small_tasks.size() >= 2 && small_total >= kParallelSmallMinTotal && parallel::hardware_lanes() > 1) {
+        dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        dispatch_apply_f(small_tasks.size(), queue, &small_tasks, [](void* raw, size_t idx) {
+            const auto& batch = *static_cast<const std::vector<MaterializeCopyTask>*>(raw);
+            execute_materialize_task(batch[idx], false);
+        });
+    } else {
+        for (const auto& task : small_tasks) execute_materialize_task(task, true);
+    }
+    for (const auto& task : large_tasks) execute_materialize_task(task, true);
+#else
+    for (const auto& task : tasks) execute_materialize_task(task, true);
+#endif
     return result;
 }
 void release_array(ArrowArray& array) noexcept { if (array.release) {try {array.release(&array);}catch(...){} array.release=nullptr;} }
@@ -889,31 +992,46 @@ ma_status ma_column_import_integer_nocopy(ma_context* ctx, ArrowArray* array, Ar
     return ma_column_import_integer_nocopy_for_execution(ctx, array, schema, values_base, values_capacity,
                                                           validity_base, validity_capacity, MA_EXECUTION_CPU, out);
 }
-ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+static ma_status column_import_nocopy_impl(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
         const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
-        ma_execution execution, ma_column** out) {
+        ma_execution execution, bool integer_only, ma_column** out) {
     using namespace ma::detail;
     return api(ctx, [&] {
         const bool prefetch = cpu::gpu_route(execution);
-        if (!out || !array || !schema || array->length < 0) throw Error(MA_EINVAL, "invalid integer import arguments");
+        if (!out || !array || !schema || array->length < 0)
+            throw Error(MA_EINVAL, integer_only ? "invalid integer import arguments" : "invalid fixed import arguments");
         if (storage_kind(ctx) != MA_BUFFER_METAL) throw Error(MA_ENOTSUP, "no-copy import requires Metal storage");
         const auto type = clone_schema(schema);
-        if (!selection::integer_storage(*type) || extension(*type))
-            throw Error(MA_ENOTSUP, "no-copy import requires a plain integer key");
+        if (integer_only) {
+            if (!selection::integer_storage(*type) || extension(*type))
+                throw Error(MA_ENOTSUP, "no-copy import requires a plain integer key");
+        } else {
+            const auto kind = type->layout.kind;
+            if ((kind != LayoutKind::Fixed && kind != LayoutKind::Boolean) || type->dictionary || extension(*type))
+                throw Error(MA_ENOTSUP, "no-copy import requires a plain fixed-width or boolean column");
+        }
         if (!array->release || array->offset < 0 || array->n_buffers != 2 || !array->buffers)
-            throw Error(MA_EINVAL, "invalid Arrow integer array descriptor");
+            throw Error(MA_EINVAL, integer_only ? "invalid Arrow integer array descriptor"
+                                                : "invalid Arrow fixed array descriptor");
         check_native_array_process(array);
         const auto length = static_cast<uint64_t>(array->length);
         const auto offset = static_cast<uint64_t>(array->offset);
         const auto end_row = add(offset, length);
         if (end_row > INT64_MAX) throw Error(MA_EOVERFLOW, "Arrow offset plus length exceeds int64");
+        const bool is_bool = type->layout.kind == LayoutKind::Boolean;
         // Planner counts nulls by reading the bitmap. Verify the exact sliced
         // byte spans first, including a possibly partial first/last bitmap byte.
         if (length && array->buffers[0])
             require_witness(validity_base, validity_capacity, array->buffers[0], offset / 8, bits_size(end_row) - offset / 8);
-        if (length && array->buffers[1])
-            require_witness(values_base, values_capacity, array->buffers[1], mul(offset, type->layout.byte_width),
-                            mul(length, type->layout.byte_width));
+        if (length && array->buffers[1]) {
+            if (is_bool) {
+                require_witness(values_base, values_capacity, array->buffers[1], offset / 8,
+                                bits_size(end_row) - offset / 8);
+            } else if (type->layout.byte_width) {
+                require_witness(values_base, values_capacity, array->buffers[1], mul(offset, type->layout.byte_width),
+                                mul(length, type->layout.byte_width));
+            }
+        }
         Planner planner{ctx, 0, {}, false};
         const auto plan = planner.build(array, type, 0, length);
 
@@ -925,8 +1043,24 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
         data->buffers.resize(2);
         auto owner = std::make_shared<BorrowedArray>();
         const auto& values = plan->buffers[1];
-        if (values.bytes && (!values.source || reinterpret_cast<uintptr_t>(values.source) % type->layout.byte_width))
-            throw Error(MA_ENOTSUP, "no-copy import requires element-aligned integer values");
+        const uint8_t* value_ptr = nullptr;
+        if (values.bytes) {
+            if (!values.source)
+                throw Error(MA_ENOTSUP, integer_only ? "no-copy import requires element-aligned integer values"
+                                                     : "no-copy import requires a non-null values buffer");
+            if (is_bool) {
+                if (values.start % 8) throw Error(MA_ENOTSUP, "no-copy boolean values must start on a byte boundary");
+                value_ptr = address(values.source, values.start / 8, values.bytes);
+                if (values.count % 8 && (value_ptr[values.bytes - 1] >> (values.count % 8)))
+                    throw Error(MA_ENOTSUP, "no-copy boolean values require zero unused tail bits");
+            } else {
+                const uint64_t align = type->format.starts_with("w:") ? 1 : type->layout.byte_width;
+                if (align > 1 && reinterpret_cast<uintptr_t>(values.source) % align)
+                    throw Error(MA_ENOTSUP, integer_only ? "no-copy import requires element-aligned integer values"
+                                                         : "no-copy import requires element-aligned fixed values");
+                value_ptr = static_cast<const uint8_t*>(values.source);
+            }
+        }
         const auto& valid = plan->buffers[0];
         const uint8_t* bitmap = nullptr;
         if (valid.bytes) {
@@ -938,7 +1072,7 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
         // IPC commonly places the bitmap immediately before the values. A
         // first Metal registration can split the VM region of their shared
         // boundary page. Register adjoining spans of the same owner together.
-        const uint64_t v = reinterpret_cast<uintptr_t>(values.source);
+        const uint64_t v = reinterpret_cast<uintptr_t>(value_ptr);
         const uint64_t b = reinterpret_cast<uintptr_t>(bitmap);
         const auto v_end = add(v, values.bytes), b_end = add(b, valid.bytes);
         const auto page = static_cast<uint64_t>(getpagesize());
@@ -957,7 +1091,7 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
             data->buffers[1] = slice(v, values.bytes);
         } else {
             if (values.bytes)
-                data->buffers[1] = wrap_immutable(ctx, values.source, values.bytes, values_base, values_capacity,
+                data->buffers[1] = wrap_immutable(ctx, value_ptr, values.bytes, values_base, values_capacity,
                                                   owner, prefetch);
             if (bitmap)
                 data->buffers[0] = wrap_immutable(ctx, bitmap, valid.bytes, validity_base, validity_capacity,
@@ -971,6 +1105,24 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowAr
         release_schema(moved_schema);
         *out = column.release();
     });
+}
+ma_status ma_column_import_integer_nocopy_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_execution execution, ma_column** out) {
+    return column_import_nocopy_impl(ctx, array, schema, values_base, values_capacity, validity_base, validity_capacity,
+                                     execution, true, out);
+}
+ma_status ma_column_import_fixed_nocopy(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_column** out) {
+    return ma_column_import_fixed_nocopy_for_execution(ctx, array, schema, values_base, values_capacity,
+                                                       validity_base, validity_capacity, MA_EXECUTION_CPU, out);
+}
+ma_status ma_column_import_fixed_nocopy_for_execution(ma_context* ctx, ArrowArray* array, ArrowSchema* schema,
+        const void* values_base, uint64_t values_capacity, const void* validity_base, uint64_t validity_capacity,
+        ma_execution execution, ma_column** out) {
+    return column_import_nocopy_impl(ctx, array, schema, values_base, values_capacity, validity_base, validity_capacity,
+                                     execution, false, out);
 }
 void ma_column_retain(ma_column* value){if(value && value->pid==getpid())value->refs.fetch_add(1,std::memory_order_relaxed);}
 void ma_column_release(ma_column* value){if(value && value->pid==getpid() && value->refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete value;}

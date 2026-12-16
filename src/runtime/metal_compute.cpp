@@ -41,7 +41,9 @@ static_assert(sizeof(MAScanParams) == 32 && sizeof(MATakeParams) == 56 && sizeof
               sizeof(MAFilterNullColumn) == 16 && sizeof(MAFilterNullParams) == 24 &&
               sizeof(MAFilterScatterColumn) == 32 && sizeof(MAFilterScatterParams) == 24 &&
               sizeof(MASegmentGatherParams) == 24 && sizeof(MASortPackField) == 32 &&
-              sizeof(MASortPackParams) == 528,
+              sizeof(MASortPackParams) == 528 && sizeof(MARadixExtParams) == 56 &&
+              sizeof(MAMsdTask) == 16 && sizeof(MAMsdTile) == 16 &&
+              sizeof(MAMsdBucketMeta) == 16 && sizeof(MAMsdParams) == 40,
               "kernel parameter layouts changed: update ma_kernels.h and kernels together");
 
 namespace ma::detail::gpu {
@@ -256,6 +258,9 @@ Batch::~Batch() {
     if (::getpid() != metal_process) return;
     if (!committed_ && encoder_) encoder_->endEncoding();
     if (command_) command_->release();
+    for (MTL::ComputePipelineState* pso : retained_pipelines_) {
+        if (pso) pso->release();
+    }
 }
 void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,
                      uint64_t threadgroups) {
@@ -271,7 +276,54 @@ void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const
     if (bytes) std::memcpy(param_storage_.data() + param_offset, params, bytes);
     const size_t binding_offset = binding_storage_.size();
     binding_storage_.insert(binding_storage_.end(), buffers, buffers + count);
-    commands_.push_back({state, param_offset, bytes, binding_offset, count, threadgroups});
+    commands_.push_back({state, param_offset, bytes, binding_offset, count, threadgroups, {}});
+    ++dispatches_;
+}
+void Batch::dispatch(MTL::ComputePipelineState* state, const void* params, size_t bytes,
+                     const Binding* buffers, size_t count, uint64_t threadgroups) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (!state) throw Error(MA_EBACKEND, "GPU dispatch pipeline state is null");
+    if (count > max_bound_buffers) throw Error(MA_EBACKEND, "GPU dispatch binds more than 30 buffers");
+    if (bytes % 8 || bytes > max_params_bytes)
+        throw Error(MA_EBACKEND, "GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB");
+    if (!threadgroups) return;
+    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, "GPU dispatch exceeds the threadgroup grid limit");
+    retained_pipelines_.reserve(retained_pipelines_.size() + 1);
+    state->retain();
+    retained_pipelines_.push_back(state);
+    const size_t param_offset = param_storage_.size();
+    param_storage_.resize(param_offset + bytes);
+    if (bytes) std::memcpy(param_storage_.data() + param_offset, params, bytes);
+    const size_t binding_offset = binding_storage_.size();
+    binding_storage_.insert(binding_storage_.end(), buffers, buffers + count);
+    commands_.push_back({state, param_offset, bytes, binding_offset, count, threadgroups, {}});
+    ++dispatches_;
+}
+void Batch::dispatch_indirect(const char* kernel, const void* params, size_t bytes, const Binding* buffers,
+                              size_t count, Binding indirect, uint64_t indirect_offset) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (count > max_bound_buffers) throw Error(MA_EBACKEND, "GPU dispatch binds more than 30 buffers");
+    if (bytes % 8 || bytes > max_params_bytes)
+        throw Error(MA_EBACKEND, "GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB");
+    if (!indirect.buffer) throw Error(MA_EBACKEND, "GPU indirect dispatch requires an indirect argument buffer");
+    if (indirect_offset % 4 != 0)
+        throw Error(MA_EBACKEND, "GPU indirect dispatch offset must be 4-byte aligned");
+    uint64_t arg_end = 0;
+    if (ma_checked_add(indirect_offset, uint64_t{3 * sizeof(uint32_t)}, &arg_end) != MA_OK)
+        throw Error(MA_EBACKEND, "GPU indirect dispatch offset overflow");
+    if (indirect.handle && arg_end > device_view(indirect.handle, context_).size)
+        throw Error(MA_EBACKEND, "GPU indirect dispatch exceeds indirect buffer bounds");
+    uint64_t total_offset = 0;
+    if (ma_checked_add(indirect.offset, indirect_offset, &total_offset) != MA_OK)
+        throw Error(MA_EBACKEND, "GPU indirect dispatch offset overflow");
+    MTL::ComputePipelineState* state = pipeline(kernel);
+    const size_t param_offset = param_storage_.size();
+    param_storage_.resize(param_offset + bytes);
+    if (bytes) std::memcpy(param_storage_.data() + param_offset, params, bytes);
+    const size_t binding_offset = binding_storage_.size();
+    binding_storage_.insert(binding_storage_.end(), buffers, buffers + count);
+    commands_.push_back({state, param_offset, bytes, binding_offset, count, 0,
+                         Binding{indirect.buffer, total_offset, indirect.handle}});
     ++dispatches_;
 }
 void Batch::fill(const ma_buffer* buffer, uint64_t byte_offset, uint64_t bytes, uint8_t value) {
@@ -299,13 +351,16 @@ void Batch::encode_use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUs
 void Batch::barrier() {
     if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
     if (!concurrent_ || commands_.empty() || commands_.back().state == nullptr) return;
-    commands_.push_back({nullptr, 0, 0, 0, 0, 0});
+    commands_.push_back({nullptr, 0, 0, 0, 0, 0, {}});
 }
 Batch::BatchResourceLists Batch::collect_resources(const ma_buffer* const* outputs, size_t output_count) const {
     BatchResourceLists lists;
-    lists.bound.reserve(binding_storage_.size() + explicit_buffers_.size() + output_count);
+    lists.bound.reserve(binding_storage_.size() + explicit_buffers_.size() + output_count + commands_.size());
     for (const auto& b : binding_storage_) {
         if (b.handle) lists.bound.push_back(b.handle);
+    }
+    for (const auto& cmd : commands_) {
+        if (cmd.indirect.handle) lists.bound.push_back(cmd.indirect.handle);
     }
     for (const ma_buffer* b : explicit_buffers_) {
         if (b) lists.bound.push_back(b);
@@ -360,7 +415,12 @@ PreparedGpuBatch Batch::encode_batch(const BatchResourceLists& lists) {
         const Binding* buffers = binding_storage_.data() + cmd.binding_offset;
         for (size_t index = 0; index < cmd.binding_count; ++index)
             encoder_->setBuffer(buffers[index].buffer, static_cast<NS::UInteger>(buffers[index].offset), index + 1);
-        encoder_->dispatchThreadgroups(MTL::Size(cmd.threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
+        if (cmd.indirect.buffer) {
+            encoder_->dispatchThreadgroups(cmd.indirect.buffer, static_cast<NS::UInteger>(cmd.indirect.offset),
+                                           MTL::Size(MA_GPU_THREADS, 1, 1));
+        } else {
+            encoder_->dispatchThreadgroups(MTL::Size(cmd.threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
+        }
     }
 #ifdef MA_BENCH_COMMAND_TIMELINE
     end_encoding_ns_ = uptime_ns();

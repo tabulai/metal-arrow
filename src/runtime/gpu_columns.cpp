@@ -644,6 +644,8 @@ void fill_tree(const Out& out, const Segment& segment, const SegStateMap* seg_st
                 copy_kernel = off_w == 4 ? "ma_binary_copy_o4" : "ma_binary_copy_o8";
                 copy_grid = groups(out.length, MA_GPU_SIMD_GROUPS);
             }
+            // Concurrent materialize() batches must order scan apply -> out_off read.
+            batch.barrier();
             batch.dispatch(copy_kernel, cp, {indices, table, out_off, bind_new(out.buffers[2], context)}, copy_grid);
         }
     } else if (layout.kind == LayoutKind::List) {
@@ -751,7 +753,7 @@ std::vector<std::vector<ArrayPtr>> materialize(ma_context* context, std::vector<
             collect_out_buffers(outs[column][segment], async_outputs);
         }
     {
-        Batch batch(context);
+        Batch batch(context, true); // independent column/chunk outputs overlap concurrently
         batch.use(resources);
         std::vector<BufferPtr> desc_temps;
         // Fuse >= 2 typed fixed-width columns sharing the same segment into one
@@ -1192,7 +1194,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
             }
         }
         {
-            Batch batch(context);
+            Batch batch(context, true);
             batch.use(resources);
             if (scatter) {
                 if (scatter_columns) {
@@ -1229,6 +1231,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
                 batch.dispatch("ma_filter_word_compact", params,
                                {bind_new(chosen.entries, context), bind_new(selected_words, context),
                                 bind_new(positions, context), bind_new(global, context)}, groups(rows, MA_GPU_THREADS));
+                batch.barrier();
                 for (size_t column = 0; column < columns.size(); ++column)
                     fill(outs[column][0], segments[column][0], batch, context);
             }
@@ -1243,7 +1246,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
         return result;
     }
     {
-        Batch batch(context);
+        Batch batch(context, true);
         batch.use(resources);
         if (packed)
             batch.dispatch("ma_filter_word_compact", params,
@@ -1253,6 +1256,7 @@ Filtered filter_impl(ma_context* context, const std::vector<ChunkedView>& column
             batch.dispatch("ma_filter_compact", params,
                            {bind_new(chosen.entries, context), bind_new(positions, context), bind_new(global, context)},
                            groups(rows, MA_GPU_THREADS));
+        batch.barrier();
         for (size_t column = 0; column < columns.size(); ++column) {
             const auto& offsets = *columns[column].offsets;
             const size_t chunks = columns[column].chunks->size();
@@ -1472,6 +1476,168 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
     std::vector<std::vector<Segment>> segments(columns.size(), std::vector<Segment>(segment_count));
     std::vector<std::vector<Out>> outs(columns.size());
     for (auto& column : outs) column.resize(segment_count);
+
+    const auto throw_if_failed = [&] {
+        // A sequential scan stops at the first failing row, whatever the failure.
+        const uint32_t null_row = word(first, context, MA_FIRST_NULL), negative = word(first, context, MA_FIRST_NEGATIVE);
+        const uint32_t outside = word(first, context, MA_FIRST_OUTSIDE);
+        const uint32_t failed = std::min({null_row, negative, outside});
+        if (failed != UINT32_MAX) {
+            if (failed == null_row) throw Error(MA_EINVAL, "null take index would add a null to a non-nullable root field");
+            if (failed == negative) throw Error(MA_EINVAL, "take index is negative");
+            throw Error(MA_EINVAL, "take index is outside the logical values range");
+        }
+    };
+
+    const bool indices_non_null = !index_table.validity &&
+        std::all_of(indices.chunks->begin(), indices.chunks->end(), [](const ArrayPtr& a) {
+            return a->null_count == 0 && (a->buffers.empty() || !a->buffers[0]);
+        });
+    bool non_null_fixed_bool = index_rows > 0 && !columns.empty() && indices_non_null;
+    for (size_t c = 0; non_null_fixed_bool && c < columns.size(); ++c) {
+        const auto& sc = *columns[c].schema;
+        const auto kind = sc.layout.kind;
+        if (sc.dictionary || (kind != LayoutKind::Fixed && kind != LayoutKind::Boolean) || nodes[c].table.validity) {
+            non_null_fixed_bool = false;
+            break;
+        }
+        for (const auto& a : *columns[c].chunks) {
+            if (a->null_count != 0 || (!a->buffers.empty() && a->buffers[0])) {
+                non_null_fixed_bool = false;
+                break;
+            }
+        }
+    }
+    if (non_null_fixed_bool) {
+        const std::string check_name = std::string("ma_column_take_check_") + indices.schema->format[0];
+        const Binding index_entries = bind_new(index_table.entries, context);
+        auto clear_outputs = [&] {
+            for (auto& col_outs : outs)
+                for (auto& o : col_outs) o.buffers.clear();
+        };
+        for (size_t chunk = 0; chunk < segment_count; ++chunk) {
+            const auto& array = *(*indices.chunks)[chunk];
+            for (size_t column = 0; column < columns.size(); ++column) {
+                auto& segment = segments[column][chunk];
+                segment.indices = global.get();
+                segment.offset = static_cast<uint64_t>((*indices.offsets)[chunk]);
+                segment.rows = static_cast<uint64_t>(array.length);
+                segment.nulls = false;
+                if (!columns[column].chunks->empty()) segment.fallback = 0;
+                Out& out = outs[column][chunk];
+                out.node = &nodes[column];
+                out.length = segment.rows;
+                out.nulls = 0;
+            }
+        }
+        try {
+            for (size_t column = 0; column < columns.size(); ++column) {
+                for (size_t chunk = 0; chunk < segment_count; ++chunk) {
+                    plan(outs[column][chunk], segments[column][chunk], context);
+                    reserve_and_allocate(outs[column][chunk], context);
+                }
+            }
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            clear_outputs();
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(first.get(), 0, MA_FIRST_COUNT * sizeof(uint32_t), 0xff);
+            batch.dispatch(check_name.c_str(), params,
+                           {index_entries, bind_new(global, context), bind_new(first, context)},
+                           groups(index_rows, MA_GPU_THREADS));
+            batch.commit_and_wait();
+            throw_if_failed();
+            throw;
+        }
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(first.get(), 0, MA_FIRST_COUNT * sizeof(uint32_t), 0xff);
+            batch.dispatch(check_name.c_str(), params,
+                           {index_entries, bind_new(global, context), bind_new(first, context)},
+                           groups(index_rows, MA_GPU_THREADS));
+            std::vector<BufferPtr> desc_temps;
+            std::vector<std::vector<uint8_t>> handled(columns.size(), std::vector<uint8_t>(segment_count, 0));
+            auto is_multi_fixed = [](const Out& o) {
+                if (!o.length || o.buffers.size() < 2 || !o.buffers[1]) return false;
+                const auto& l = o.node->schema->layout;
+                return l.kind == LayoutKind::Fixed &&
+                       (l.byte_width == 1 || l.byte_width == 2 || l.byte_width == 4 || l.byte_width == 8 ||
+                        l.byte_width == 16);
+            };
+            if (columns.size() >= 2) {
+                for (size_t s = 0; s < segment_count; ++s) {
+                    const Segment& ref_seg = segments[0][s];
+                    if (!ref_seg.rows) continue;
+                    std::vector<size_t> cols;
+                    for (size_t c = 0; c < columns.size(); ++c)
+                        if (is_multi_fixed(outs[c][s])) cols.push_back(c);
+                    if (cols.size() < 2) continue;
+                    try {
+                        uint64_t chunk_entries = 0;
+                        for (size_t c : cols)
+                            chunk_entries = add(chunk_entries, std::max<uint32_t>(outs[c][s].node->table.count, 1),
+                                                "gather scratch size overflow");
+                        const uint64_t desc_bytes =
+                            multiply(cols.size(), sizeof(MAGatherColumn), "gather scratch size overflow");
+                        const uint64_t chunk_bytes =
+                            multiply(chunk_entries, sizeof(MAChunk), "gather scratch size overflow");
+                        auto desc_buf = allocate_scratch(
+                            context, add(desc_bytes, chunk_bytes, "gather scratch size overflow"), Fill::unfilled);
+                        auto* base_ptr = mutable_data(desc_buf.get());
+                        const uint64_t base_addr = address(desc_buf.get(), context);
+                        uint64_t cur_off = desc_bytes;
+                        std::vector<MTL::Buffer*> written;
+                        written.reserve(cols.size());
+                        for (size_t i = 0; i < cols.size(); ++i) {
+                            const Out& o = outs[cols[i]][s];
+                            const uint32_t cnt = o.node->table.count;
+                            const uint64_t copy_bytes = std::max<uint32_t>(cnt, 1) * sizeof(MAChunk);
+                            std::memcpy(base_ptr + cur_off, read(o.node->table.entries.get(), context).data,
+                                        copy_bytes);
+                            const auto* val_buf = o.buffers[1].get();
+                            const MAGatherColumn d{base_addr + cur_off, address(val_buf, context), 0ull, cnt,
+                                                   static_cast<uint32_t>(o.node->schema->layout.byte_width)};
+                            std::memcpy(base_ptr + i * sizeof(d), &d, sizeof(d));
+                            written.push_back(resource(val_buf, context));
+                            cur_off += copy_bytes;
+                        }
+                        batch.use({resource(desc_buf.get(), context)}, MTL::ResourceUsageRead);
+                        batch.use(written, MTL::ResourceUsageWrite);
+                        const MAGatherMultiParams mp{ref_seg.rows, ref_seg.offset, static_cast<uint32_t>(cols.size()),
+                                                     0u};
+                        batch.dispatch("ma_gather_columns_valid", mp,
+                                       {bind_new(ref_seg.indices, context), bind_new(desc_buf, context)},
+                                       groups(ref_seg.rows, MA_GPU_THREADS));
+                        desc_temps.push_back(std::move(desc_buf));
+                        for (size_t c : cols) handled[c][s] = 1;
+                    } catch (const Error& err) {
+                        if (err.status != MA_EOOM) throw;
+                    }
+                }
+            }
+            for (size_t column = 0; column < columns.size(); ++column)
+                for (size_t chunk = 0; chunk < segment_count; ++chunk)
+                    if (!handled[column][chunk]) fill(outs[column][chunk], segments[column][chunk], batch, context);
+            batch.commit_and_wait();
+        }
+        try {
+            throw_if_failed();
+        } catch (...) {
+            clear_outputs();
+            throw;
+        }
+        std::vector<std::vector<ArrayPtr>> result(columns.size());
+        for (size_t column = 0; column < columns.size(); ++column) {
+            result[column].reserve(segment_count);
+            for (size_t chunk = 0; chunk < segment_count; ++chunk)
+                result[column].push_back(build(outs[column][chunk], context));
+        }
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
     std::vector<MultiNullJob> multi_jobs;
     {
         Batch batch(context);
@@ -1514,15 +1680,7 @@ std::vector<std::vector<ArrayPtr>> take(ma_context* context, const std::vector<C
         batch.commit_and_wait();
     }
     finish_multi_null_jobs(multi_jobs, context);
-    // A sequential scan stops at the first failing row, whatever the failure.
-    const uint32_t null_row = word(first, context, MA_FIRST_NULL), negative = word(first, context, MA_FIRST_NEGATIVE);
-    const uint32_t outside = word(first, context, MA_FIRST_OUTSIDE);
-    const uint32_t failed = std::min({null_row, negative, outside});
-    if (failed != UINT32_MAX) {
-        if (failed == null_row) throw Error(MA_EINVAL, "null take index would add a null to a non-nullable root field");
-        if (failed == negative) throw Error(MA_EINVAL, "take index is negative");
-        throw Error(MA_EINVAL, "take index is outside the logical values range");
-    }
+    throw_if_failed();
     // Index chunk entries: nonempty chunks, in order.
     std::vector<std::optional<uint32_t>> entry_of(segment_count);
     for (uint32_t entry = 0; entry < index_table.count; ++entry) entry_of[index_table.chunks[entry]] = entry;
@@ -1923,6 +2081,18 @@ Encoded encode_packed_into(ma_context* context, Batch& batch, std::vector<MTL::B
 }
 } // namespace
 
+bool msd_predict_dtop(uint64_t count, uint32_t key_width, uint32_t total_digits) noexcept;
+bool msd_admitted(uint64_t count, uint32_t key_width, size_t active_digits, const uint32_t* hist_dtop,
+                  const uint32_t* hist_d2) noexcept;
+bool try_run_msd_sort_u32(Batch& batch, ma_context* context, const MARadixExtParams& params, uint32_t key_width,
+                          uint32_t value_width, const std::vector<uint32_t>& passes, const uint32_t* hist_dtop,
+                          const uint32_t* hist_d2, Binding source_keys, Binding source_values,
+                          const ma_buffer* target_keys, const ma_buffer* target_values, const ma_buffer* key_buf_a,
+                          const ma_buffer* key_buf_b, const ma_buffer* pos_buf_a, const ma_buffer* pos_buf_b_existing,
+                          Binding offsets, Binding sums, Binding scan_flags, bool write_final_keys,
+                          bool widen_final_u64, bool has_tile_dtop, bool commit_cb3_async,
+                          const std::vector<const ma_buffer*>& async_outputs);
+
 namespace {
 BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_t count, uint32_t null_placement,
                             bool widen_u64) {
@@ -1975,9 +2145,13 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             BufferPtr histogram;
             BufferPtr present;
             bool is_class_key = false;
-            bool has_d0 = false;
+            bool prefer_msd_dpred = true;
+            bool has_dpred = false;
+            uint32_t d_pred = 0;
             uint32_t digits = 0;
             std::vector<uint32_t> passes;
+            std::array<uint32_t, MA_RADIX_BUCKETS> hist_dtop{};
+            std::array<uint32_t, MA_RADIX_BUCKETS> hist_d2{};
         };
         const uint64_t tiles = groups(count, MA_RADIX_TILE);
         const MAScanParams scan = radix_offset_scan(tiles);
@@ -1988,7 +2162,9 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
         auto scan_flags = scratch(context, sizeof(uint32_t), Fill::zero);
         const Binding offsets_bind = bind_new(offsets, context);
 
-        Batch batch1(context);
+        // S5a: concurrent batch1 split into encode loop -> barrier() -> hist loop
+        // so independent columns encode and histogram concurrently without race.
+        Batch batch1(context, true);
         std::vector<MTL::Buffer*> resources;
         std::vector<BufferPtr> temporaries;
         std::vector<SlicePlan> plans;
@@ -2018,15 +2194,9 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 max_key_width = std::max(max_key_width, slice.width);
                 const uint32_t digits = (slice.bits + 7) / 8;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
-                auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-                const bool emit_d0 = plans.empty();
-                const MARadixExtParams hparams{count, 0, 0, 0ull, static_cast<uint32_t>(tiles), 0, slice.bits, digits,
-                                               emit_d0 ? MA_RADIX_FLAG_WRITE_D0 : 0u, 0u};
-                encode_global_histograms_ext(batch1, bind_new(slice.keys, context), slice.width, hparams,
-                                             bind_new(histogram, context), bind_new(hist_flags, context),
-                                             emit_d0 ? &offsets_bind : nullptr);
                 plans.push_back(
-                    {std::move(slice), nullptr, 0, 0, std::move(histogram), BufferPtr{}, false, emit_d0, digits, {}});
+                    {std::move(slice), nullptr, 0, 0, BufferPtr{}, BufferPtr{}, false, false, false, 0, digits, {}, {},
+                     {}});
                 i += pack_count;
                 continue;
             }
@@ -2035,16 +2205,20 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 const uint32_t bits = direct->width * 8u;
                 const uint32_t digits = direct->width;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
-                auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-                const bool emit_d0 = plans.empty();
-                const MARadixExtParams hparams{count, direct->offset, 0, direct->flip_mask,
-                                               static_cast<uint32_t>(tiles), 0, bits, digits,
-                                               emit_d0 ? MA_RADIX_FLAG_WRITE_D0 : 0u, 0u};
-                encode_global_histograms_ext(batch1, bind(direct->buffer, context), direct->width, hparams,
-                                             bind_new(histogram, context), bind_new(hist_flags, context),
-                                             emit_d0 ? &offsets_bind : nullptr);
-                plans.push_back({{BufferPtr{}, direct->width, bits}, direct->buffer, direct->offset, direct->flip_mask,
-                                 std::move(histogram), BufferPtr{}, false, emit_d0, digits, {}});
+                plans.push_back({{BufferPtr{}, direct->width, bits},
+                                 direct->buffer,
+                                 direct->offset,
+                                 direct->flip_mask,
+                                 BufferPtr{},
+                                 BufferPtr{},
+                                 false,
+                                 true,
+                                 false,
+                                 0,
+                                 digits,
+                                 {},
+                                 {},
+                                 {}});
                 ++i;
                 continue;
             }
@@ -2054,20 +2228,57 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                 max_key_width = std::max(max_key_width, slice.width);
                 const uint32_t digits = (slice.bits + 7) / 8;
                 max_possible_passes = std::max<size_t>(max_possible_passes, digits);
-                auto histogram = scratch(context, digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
-                const bool emit_d0 = plans.empty();
-                const MARadixExtParams hparams{count, 0, 0, 0ull, static_cast<uint32_t>(tiles), 0, slice.bits, digits,
-                                               emit_d0 ? MA_RADIX_FLAG_WRITE_D0 : 0u, 0u};
-                encode_global_histograms_ext(batch1, bind_new(slice.keys, context), slice.width, hparams,
-                                             bind_new(histogram, context), bind_new(hist_flags, context),
-                                             emit_d0 ? &offsets_bind : nullptr);
                 const bool is_ck = encoded.class_key && (idx + 1 == encoded.slices.size());
-                plans.push_back({std::move(slice), nullptr, 0, 0, std::move(histogram),
-                                 is_ck ? std::move(encoded.present) : BufferPtr{}, is_ck, emit_d0, digits, {}});
+                // Real-world floats cluster in a few exponent buckets in their top byte,
+                // so predict digit 0 (LSD) to avoid an extra ma_radix_tile pass when MSD declines.
+                const bool prefer_dtop = (active_keys[i]->spec.transform != Transform::Float);
+                plans.push_back({std::move(slice),
+                                 nullptr,
+                                 0,
+                                 0,
+                                 BufferPtr{},
+                                 is_ck ? std::move(encoded.present) : BufferPtr{},
+                                 is_ck,
+                                 prefer_dtop,
+                                 false,
+                                 0,
+                                 digits,
+                                 {},
+                                 {},
+                                 {}});
                 if (!is_ck && idx + 1 == encoded.slices.size() && encoded.present)
                     temporaries.push_back(std::move(encoded.present));
             }
             ++i;
+        }
+
+        batch1.barrier();
+        const Binding hist_flag_bind = bind_new(hist_flags, context);
+        for (size_t idx = 0; idx < plans.size(); ++idx) {
+            auto& plan = plans[idx];
+            const bool emit_dpred = (idx == 0);
+            const uint32_t d_pred =
+                (emit_dpred && plan.prefer_msd_dpred && msd_predict_dtop(count, plan.slice.width, plan.digits))
+                    ? (plan.digits - 1u)
+                    : 0u;
+            plan.has_dpred = emit_dpred;
+            plan.d_pred = d_pred;
+            plan.histogram = scratch(context, plan.digits * MA_RADIX_BUCKETS * sizeof(uint32_t), Fill::zero);
+            const Binding key_bind =
+                plan.raw_keys ? bind(plan.raw_keys, context) : bind_new(plan.slice.keys, context);
+            const MARadixExtParams hparams{count,
+                                           plan.key_offset,
+                                           0,
+                                           plan.flip_mask,
+                                           static_cast<uint32_t>(tiles),
+                                           d_pred,
+                                           plan.slice.bits,
+                                           plan.digits,
+                                           emit_dpred ? MA_RADIX_FLAG_WRITE_D0 : 0u,
+                                           0u};
+            encode_global_histograms_ext(batch1, key_bind, plan.slice.width, hparams,
+                                         bind_new(plan.histogram, context), hist_flag_bind,
+                                         emit_dpred ? &offsets_bind : nullptr);
         }
 
         const uint64_t max_key_bytes = multiply(count, max_key_width, "sort scratch size overflow");
@@ -2097,6 +2308,18 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
             if (plan.is_class_key && std::popcount(word(plan.present, context)) <= 1) continue;
             plan.present.reset();
             plan.passes = radix_pass_digits(plan.histogram, context, count, plan.digits);
+            if (!plan.passes.empty()) {
+                const uint8_t* hdata = read(plan.histogram.get(), context).data;
+                std::memcpy(plan.hist_dtop.data(),
+                            hdata + uint64_t{plan.passes.back()} * MA_RADIX_BUCKETS * sizeof(uint32_t),
+                            plan.hist_dtop.size() * sizeof(uint32_t));
+                if (plan.passes.size() >= 2u) {
+                    std::memcpy(plan.hist_d2.data(),
+                                hdata + uint64_t{plan.passes[plan.passes.size() - 2u]} * MA_RADIX_BUCKETS *
+                                            sizeof(uint32_t),
+                                plan.hist_d2.size() * sizeof(uint32_t));
+                }
+            }
             plan.histogram.reset();
             if (!plan.passes.empty()) active.push_back(std::move(plan));
         }
@@ -2129,9 +2352,16 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
         }
 
         {
-            Batch batch2(context);
+            std::optional<Batch> batch2;
+            bool batch2_has_work = false;
+            auto ensure_batch = [&]() -> Batch& {
+                if (!batch2) batch2.emplace(context);
+                batch2_has_work = true;
+                return *batch2;
+            };
             const Binding flag_bind = bind_new(scan_flags, context);
             const Binding sums_bind = bind_new(offset_sums, context);
+            BufferPtr msd_pos_extra;
             size_t done_passes = 0;
             const ma_buffer* cur_pos = nullptr;
             for (size_t m = 0; m < active.size(); ++m) {
@@ -2160,7 +2390,7 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                     const Binding orig_keys =
                         item.raw_keys ? bind(item.raw_keys, context) : bind_new(item.slice.keys, context);
                     const MAIndexGatherParams gp{count, 0, item.key_offset, count};
-                    encode_gather(batch2, gp, sizeof(uint32_t), item.slice.width, bind_new(cur_pos, context),
+                    encode_gather(ensure_batch(), gp, sizeof(uint32_t), item.slice.width, bind_new(cur_pos, context),
                                   orig_keys, bind_new(key_buf_a, context));
                     source_keys = bind_new(key_buf_a, context);
                     src_key_offset = 0;
@@ -2176,18 +2406,54 @@ BufferPtr sort_indices_impl(ma_context* context, std::vector<Key>& keys, uint64_
                         }
                     }
                 }
+                const uint32_t pred_shift = (m == 0 && item.has_dpred) ? item.d_pred : 0u;
                 const MARadixExtParams rparams{count, src_key_offset, 0, item.flip_mask,
-                                               static_cast<uint32_t>(tiles), 0, item.slice.bits, item.digits,
+                                               static_cast<uint32_t>(tiles), pred_shift, item.slice.bits, item.digits,
                                                m == 0 ? MA_RADIX_FLAG_IOTA_VALUES : 0u, 0u};
-                encode_radix_passes_u32(
-                    batch2, context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
-                    {source_keys, m == 0 ? flag_bind : bind_new(cur_pos, context), target_keys, target_pos,
-                     scratch_keys, scratch_pos, offsets_bind, sums_bind, flag_bind, false,
-                     is_last_slice && widen_u64, m == 0 && item.has_d0});
+                const Binding src_vals = m == 0 ? flag_bind : bind_new(cur_pos, context);
+                bool used_msd = false;
+                const uint32_t* h_d2 = pass_count >= 2u ? item.hist_d2.data() : nullptr;
+                if (msd_admitted(count, item.slice.width, pass_count, item.hist_dtop.data(), h_d2)) {
+                    bool have_pos_extra = (msd_pos_extra != nullptr);
+                    if (!have_pos_extra) {
+                        try {
+                            msd_pos_extra = scratch(context, internal_pos_bytes, Fill::scratch_uninitialized);
+                            have_pos_extra = true;
+                        } catch (const Error& err) {
+                            if (err.status != MA_EOOM) throw;
+                        }
+                    }
+                    if (have_pos_extra) {
+                        const ma_buffer* msd_key_a = (m == 0) ? key_buf_a.get() : key_buf_b.get();
+                        const ma_buffer* msd_key_b = (m == 0) ? key_buf_b.get() : key_buf_a.get();
+                        const ma_buffer* other_pos = (target_pos == pos_out.get()) ? pos_tmp.get() : pos_out.get();
+                        const ma_buffer* msd_pos_a = (cur_pos == other_pos) ? msd_pos_extra.get() : other_pos;
+                        const ma_buffer* msd_pos_b = (cur_pos == other_pos) ? other_pos : msd_pos_extra.get();
+                        const bool has_dtop = (m == 0 && item.has_dpred && item.passes.back() == item.d_pred);
+                        used_msd = try_run_msd_sort_u32(
+                            ensure_batch(), context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
+                            item.hist_dtop.data(), h_d2, source_keys, src_vals, nullptr, target_pos, msd_key_a,
+                            msd_key_b, msd_pos_a, msd_pos_b, offsets_bind, sums_bind, flag_bind, false,
+                            is_last_slice && widen_u64, has_dtop, is_last_slice, {pos_out.get()});
+                        if (used_msd) {
+                            batch2.reset();
+                            batch2_has_work = false;
+                        } else {
+                            msd_pos_extra.reset();
+                        }
+                    }
+                }
+                if (!used_msd) {
+                    const bool has_d0 = (m == 0 && item.has_dpred && item.passes[0] == item.d_pred);
+                    encode_radix_passes_u32(
+                        ensure_batch(), context, rparams, item.slice.width, sizeof(uint32_t), item.passes,
+                        {source_keys, src_vals, target_keys, target_pos, scratch_keys, scratch_pos, offsets_bind,
+                         sums_bind, flag_bind, false, is_last_slice && widen_u64, has_d0});
+                }
                 cur_pos = target_pos;
                 done_passes += pass_count;
             }
-            batch2.commit_async({pos_out.get()});
+            if (batch2 && batch2_has_work) batch2->commit_async({pos_out.get()});
         }
         record_gpu(context, 1, 0, 0, 0);
         return pos_out;
@@ -2234,29 +2500,115 @@ BufferPtr sort_indices_u32(ma_context* context, std::vector<Key>& keys, uint64_t
 Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema& schema) {
     const uint64_t count = rows.length(), width = schema.layout.byte_width;
     require_gpu(context, count);
+    if (count == 0) {
+        record_gpu(context, 1, 0, 0, 0);
+        return Inverted{};
+    }
     std::vector<MTL::Buffer*> resources;
     std::vector<const ArrayData*> arrays(rows.count);
-    for (size_t chunk = 0; chunk < rows.count; ++chunk) arrays[chunk] = rows.chunks[chunk].get();
+    // Verify unsliced chunk spans and exact normalized null_count before dropping null_counts.
+    bool exact_nulls_known = (rows.count == 0 || rows.offsets[0] == 0);
+    uint64_t known_nulls = 0;
+    for (size_t chunk = 0; chunk < rows.count; ++chunk) {
+        const ArrayData* arr = rows.chunks[chunk].get();
+        arrays[chunk] = arr;
+        const int64_t span = rows.offsets[chunk + 1] - rows.offsets[chunk];
+        if (!arr || arr->null_count < 0 || span != arr->length ||
+            (arr->null_count == 0 && !arr->buffers.empty() && arr->buffers[0])) {
+            exact_nulls_known = false;
+        } else if (exact_nulls_known) {
+            known_nulls = add(known_nulls, static_cast<uint64_t>(arr->null_count), "inversion null count overflow");
+        }
+    }
     const Table table = make_table(context, arrays, rows.offsets, width, resources);
     // Size `seen` to exact Arrow bitmap_bytes(count) so it can be stolen zero-copy
     // as `result.validity` when nulls > 0; the 64-byte zero padding covers the
     // final 32-bit atomic word safely and trailing bits >= count remain zero.
     const uint64_t bitmap_len = cpu::bitmap_bytes(count);
-    auto seen = allocate(context, bitmap_len, Fill::zero);
+    const uint64_t bytes = multiply(count, width, "inversion output size overflow");
+    auto seen = allocate(context, bitmap_len, Fill::device_zero);
     auto errors = allocate_scratch(context, MA_FIRST_COUNT * sizeof(uint32_t), Fill::unfilled);
+    const std::string check_kernel = std::string("ma_invert_rows_check_") + schema.format[0];
+    if (exact_nulls_known) {
+        const auto run_check_only = [&](uint64_t limit, bool clear_seen) {
+            const MAInvertParams params{count, limit, table.count, 1u}; // reserved=1 skips null_counts
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(errors.get(), 0, sizeof(uint32_t), 0x00);
+            batch.fill(errors.get(), sizeof(uint32_t), 2 * sizeof(uint32_t), 0xff);
+            if (clear_seen && bitmap_len) batch.fill(seen.get(), 0, bitmap_len, 0x00);
+            const Binding err_bind = bind_new(errors, context);
+            batch.dispatch(check_kernel.c_str(), params,
+                           {bind_new(table.entries, context), bind_new(seen, context), err_bind, err_bind},
+                           groups(limit, MA_GPU_THREADS));
+            batch.commit_and_wait();
+            return std::array<uint32_t, 3>{word(errors, context, 0), word(errors, context, MA_FIRST_NEGATIVE),
+                                           word(errors, context, MA_FIRST_OUTSIDE)};
+        };
+        const auto throw_if_invalid = [&](const std::array<uint32_t, 3>& res) {
+            const uint32_t flags = res[0], negative = res[1], outside = res[2];
+            const uint32_t failed = std::min(negative, outside);
+            if (!(flags & MA_GPU_ERROR_REPEAT) && failed == UINT32_MAX) return;
+            bool repeat = (flags & MA_GPU_ERROR_REPEAT) != 0;
+            if (repeat && failed != UINT32_MAX)
+                repeat = failed > 0 && (run_check_only(failed, true)[0] & MA_GPU_ERROR_REPEAT) != 0;
+            if (repeat) throw Error(MA_EINVAL, "permutation repeats an index");
+            throw Error(MA_EINVAL, failed == negative ? "permutation index is negative"
+                                                      : "permutation index is outside the logical rows");
+        };
+        BufferPtr values;
+        try {
+            const uint64_t capacity = bytes ? padded_capacity(bytes, context) : 0;
+            auto reservation = reserve(context, capacity);
+            if (bytes)
+                values = allocate_reserved(context, reservation, bytes,
+                                           known_nulls ? Fill::device_zero : Fill::device_unfilled);
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            values.reset();
+            throw_if_invalid(run_check_only(count, false));
+            throw;
+        }
+        {
+            const std::string cs_kernel = std::string("ma_invert_rows_check_scatter_") + schema.format[0];
+            const MAInvertParams params{count, count, table.count, 0u};
+            Batch batch(context);
+            batch.use(resources);
+            batch.fill(errors.get(), 0, sizeof(uint32_t), 0x00);
+            batch.fill(errors.get(), sizeof(uint32_t), 2 * sizeof(uint32_t), 0xff);
+            batch.dispatch(cs_kernel.c_str(), params,
+                           {bind_new(table.entries, context), bind_new(seen, context), bind_new(errors, context),
+                            bind_new(values, context)},
+                           groups(count, MA_GPU_THREADS));
+            batch.commit_and_wait();
+        }
+        const std::array<uint32_t, 3> res{word(errors, context, 0), word(errors, context, MA_FIRST_NEGATIVE),
+                                          word(errors, context, MA_FIRST_OUTSIDE)};
+        if ((res[0] & MA_GPU_ERROR_REPEAT) || std::min(res[1], res[2]) != UINT32_MAX) {
+            values.reset();
+            throw_if_invalid(res);
+        }
+        Inverted result{};
+        result.nulls = known_nulls;
+        result.values = std::move(values);
+        if (known_nulls) result.validity = std::move(seen);
+        else seen.reset();
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+
     auto null_counts = scratch(context, multiply(std::max<uint64_t>(groups(count, MA_GPU_THREADS), 1),
                                                  sizeof(uint32_t), "inversion scratch size overflow"),
                                Fill::unfilled);
-    const std::string check_kernel = std::string("ma_invert_rows_check_") + schema.format[0];
     bool clear = false;
     const auto check = [&](uint64_t limit) {
-        const uint32_t initial[MA_FIRST_COUNT] = {0, UINT32_MAX, UINT32_MAX};
-        std::memcpy(mutable_data(errors.get()), initial, sizeof(initial));
-        if (clear && bitmap_len) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(bitmap_len));
-        clear = true;
         const MAInvertParams params{count, limit, table.count, 0};
         Batch batch(context);
         batch.use(resources);
+        batch.fill(errors.get(), 0, sizeof(uint32_t), 0x00);
+        batch.fill(errors.get(), sizeof(uint32_t), 2 * sizeof(uint32_t), 0xff);
+        if (clear && bitmap_len) batch.fill(seen.get(), 0, bitmap_len, 0x00);
+        clear = true;
         batch.dispatch(check_kernel.c_str(), params,
                        {bind_new(table.entries, context), bind_new(seen, context), bind_new(errors, context),
                         bind_new(null_counts, context)},
@@ -2278,13 +2630,12 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
     const uint32_t failed = std::min(negative, outside);
     if ((flags & MA_GPU_ERROR_REPEAT) || failed != UINT32_MAX) {
         bool repeat = (flags & MA_GPU_ERROR_REPEAT) != 0;
-        if (repeat && failed != UINT32_MAX) repeat = (check(failed)[0] & MA_GPU_ERROR_REPEAT) != 0;
+        if (repeat && failed != UINT32_MAX) repeat = failed > 0 && (check(failed)[0] & MA_GPU_ERROR_REPEAT) != 0;
         if (repeat) throw Error(MA_EINVAL, "permutation repeats an index");
         throw Error(MA_EINVAL, failed == negative ? "permutation index is negative"
                                                   : "permutation index is outside the logical rows");
     }
     // Unwritten rows are null with a zero payload; steal `seen` zero-copy as validity.
-    const uint64_t bytes = multiply(count, width, "inversion output size overflow");
     const uint64_t capacity = bytes ? padded_capacity(bytes, context) : 0;
     auto reservation = reserve(context, capacity);
     Inverted result{};
@@ -2293,7 +2644,7 @@ Inverted invert_permutation(ma_context* context, const Rows& rows, const Schema&
         result.values = allocate_reserved(context, reservation, bytes, nulls ? Fill::device_zero : Fill::device_unfilled);
     if (nulls) result.validity = std::move(seen);
     else seen.reset();
-    if (count) {
+    {
         const MAInvertParams params{count, count, table.count, 0};
         Batch batch(context);
         batch.use(resources);

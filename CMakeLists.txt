@@ -40,6 +40,10 @@ set_target_properties(macore PROPERTIES OUTPUT_NAME metalarrow)
 target_include_directories(macore PUBLIC include)
 target_link_libraries(macore PRIVATE ma_contract Threads::Threads)
 target_compile_options(macore PRIVATE -Wall -Wextra -Wpedantic)
+option(MA_ENABLE_PARQUET "Build the optional Parquet reader against the local PyArrow libraries" OFF)
+if(MA_ENABLE_PARQUET)
+  add_subdirectory(src/parquet)
+endif()
 if(MA_ENABLE_METAL)
   if(NOT APPLE OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
     message(FATAL_ERROR "Shared Metal storage requires Apple Silicon macOS")
@@ -55,9 +59,13 @@ if(MA_ENABLE_METAL)
   set(MA_METAL_SOURCES src/kernels/scan.metal src/kernels/take.metal src/kernels/radix.metal
     src/kernels/permute.metal src/kernels/columns.metal src/kernels/construction.metal
     src/kernels/select.metal src/kernels/predicate.metal src/kernels/project.metal
+    src/kernels/expr_sinks.metal
     src/kernels/relational_join.metal src/kernels/relational_group.metal src/kernels/group_top2.metal
     src/kernels/group_range.metal src/kernels/dense_group_reduce.metal src/kernels/group_layout.metal
     src/kernels/group_correlation.metal)
+  if(MA_ENABLE_PARQUET)
+    list(APPEND MA_METAL_SOURCES src/kernels/price_totals.metal src/kernels/customer_counts.metal)
+  endif()
   # Every kernel header: an edit to any of them recompiles every kernel.
   file(GLOB MA_METAL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.h)
   set(_ma_air_files)
@@ -139,6 +147,15 @@ if(MA_ENABLE_METAL)
       file(REMOVE "${_ma_archive_header_tmp}")
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json")
+      # S5b-strip: feed metal-tt a stripped hot-only metallib linked solely from
+      # relational_join.air so the 14 fat GPU slices don't each embed the full 404-kernel MTLB.
+      set(_ma_archive_metallib ${CMAKE_CURRENT_BINARY_DIR}/kernels/metal_arrow_archive.metallib)
+      set(_ma_archive_air ${CMAKE_CURRENT_BINARY_DIR}/kernels/relational_join.air)
+      add_custom_command(OUTPUT ${_ma_archive_metallib}
+        COMMAND ${XCRUN} -sdk macosx metallib ${_ma_archive_air} -o ${_ma_archive_metallib}
+        DEPENDS ${_ma_archive_air}
+        COMMENT "Linking stripped metal_arrow_archive.metallib"
+        VERBATIM)
       add_custom_command(OUTPUT ${_ma_archive_stamp}
         BYPRODUCTS ${MA_PIPELINE_ARCHIVE}
         COMMAND ${CMAKE_COMMAND} -DXCRUN=${XCRUN} -DTARGET_VERSION=${_ma_archive_target}
@@ -146,7 +163,7 @@ if(MA_ENABLE_METAL)
                 -DDESCRIPTORS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/RelationalPipelines.mtlp-json
                 -DARCHIVE=${MA_PIPELINE_ARCHIVE} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PipelineArchive.cmake
         COMMAND ${CMAKE_COMMAND} -E touch ${_ma_archive_stamp}
-        DEPENDS ${MA_METALLIB} cmake/RelationalPipelines.mtlp-json cmake/PipelineArchive.cmake
+        DEPENDS ${_ma_archive_metallib} cmake/RelationalPipelines.mtlp-json cmake/PipelineArchive.cmake
         COMMENT "Precompiling relational Metal pipelines"
         VERBATIM)
       add_custom_target(ma_pipeline_archive DEPENDS ${_ma_archive_stamp})
@@ -166,9 +183,21 @@ if(MA_ENABLE_METAL)
       message(STATUS "metal-tt unavailable; retaining runtime Metal pipeline compilation")
     endif()
   endif()
+  # Wave 3D X1: generate verbatim helper slices of src/kernels/ma_msl.h at build time (zero drift).
+  set(MA_MSL_SLICES_H ${CMAKE_CURRENT_BINARY_DIR}/generated/ma_msl_slices.hpp)
+  add_custom_command(OUTPUT ${MA_MSL_SLICES_H}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/ma_msl.h
+            -DOUT=${MA_MSL_SLICES_H} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ExtractMslSlices.cmake
+    DEPENDS src/kernels/ma_msl.h cmake/ExtractMslSlices.cmake
+    COMMENT "Generating ma_msl_slices.hpp for X1 runtime MSL JIT"
+    VERBATIM)
+  add_custom_target(ma_msl_slices DEPENDS ${MA_MSL_SLICES_H})
+  add_dependencies(macore ma_msl_slices)
+  target_include_directories(macore PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
   target_sources(macore PRIVATE src/runtime/metal_storage.cpp src/runtime/metal_compute.cpp
     src/runtime/gpu_primitives.cpp src/runtime/gpu_columns.cpp src/runtime/gpu_construction.cpp
-    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp
+    src/runtime/gpu_filter_count.cpp src/runtime/gpu_project.cpp src/runtime/gpu_jit.cpp
+    src/runtime/gpu_expr_sinks.cpp
     src/runtime/gpu_relational_join.cpp src/runtime/gpu_relational_group.cpp
     src/runtime/gpu_group_top2.cpp src/runtime/gpu_group_range.cpp
     src/runtime/dense_group_reduce.cpp src/runtime/group_layout.cpp src/runtime/group_correlation.cpp
@@ -291,12 +320,20 @@ if(MA_ENABLE_METAL)
   add_executable(ma_fused_star_test tests/native/fused_star_test.cpp)
   target_link_libraries(ma_fused_star_test PRIVATE macore Threads::Threads)
   ma_add_gpu_test(fused_star ma_fused_star_test PLAIN VALIDATED)
+  add_executable(ma_expr_sinks_test tests/native/expr_sinks_test.cpp)
+  target_link_libraries(ma_expr_sinks_test PRIVATE macore Threads::Threads)
+  ma_add_gpu_test(expr_sinks ma_expr_sinks_test PLAIN POISONED VALIDATED)
   # Batch dispatch guards, through the core's internal C++ symbols.
   add_executable(ma_batch_guard_test tests/native/batch_guard_test.cpp)
   target_include_directories(ma_batch_guard_test PRIVATE src/runtime)
   target_include_directories(ma_batch_guard_test SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
   target_link_libraries(ma_batch_guard_test PRIVATE macore "-framework Metal" "-framework Foundation")
   ma_add_gpu_test(batch_guards ma_batch_guard_test PLAIN VALIDATED)
+  add_executable(ma_jit_test tests/native/jit_test.cpp)
+  target_include_directories(ma_jit_test PRIVATE src/runtime)
+  target_include_directories(ma_jit_test SYSTEM PRIVATE "${MA_METAL_CPP_DIR}")
+  target_link_libraries(ma_jit_test PRIVATE macore Threads::Threads "-framework Metal" "-framework Foundation")
+  ma_add_gpu_test(jit ma_jit_test PLAIN POISONED VALIDATED)
 endif()
 # ABI layout and conformance tests, and the kernel inventory (Metal builds).
 include(tests/native/x0_tests.cmake)

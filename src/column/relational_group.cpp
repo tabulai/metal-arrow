@@ -1376,6 +1376,9 @@ double median_vec(std::vector<double>& vals) {
 }
 
 std::pair<double, double> sample_var_sd(const std::vector<double>& vals) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
     double low = std::numeric_limits<double>::infinity(), high = -low;
     for (double x : vals) {
         low = std::min(low, x);
@@ -2771,7 +2774,17 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
         if ((num_keys > 0 && !keys) || (num_aggs > 0 && (!aggs || !agg_names)))
             throw Error(MA_EINVAL, "missing group keys or aggregation specs");
 
-        const auto& opts = checked_options(options, MA_ARROW_ABI_VERSION, MA_GROUP_DROP_NULL_KEYS);
+        if (!options || options->struct_size < sizeof(ma_group_aggregate_options))
+            throw Error(MA_EINVAL, "missing or short options struct");
+        uint32_t allowed_flags = MA_GROUP_DROP_NULL_KEYS;
+        if (options->abi_version == 2u) {
+            allowed_flags |= MA_GROUP_RELAXED_FP | MA_GROUP_UNORDERED_FP;
+        } else if (options->abi_version != MA_ARROW_ABI_VERSION) {
+            throw Error(MA_ENOTSUP, "unsupported options version, flags or reserved field");
+        }
+        if ((options->flags & ~allowed_flags) || options->reserved[0] || options->reserved[1])
+            throw Error(MA_ENOTSUP, "unsupported options version, flags or reserved field");
+        const auto& opts = *options;
         if (opts.order > MA_FACTORIZE_SORTED ||
             opts.overflow_mode > MA_OVERFLOW_WRAP ||
             opts.float_equivalence > MA_FLOAT_EQUIVALENCE_NUMERIC)
@@ -3397,10 +3410,16 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                         ((!dict_keys[0] || (source.columns[static_cast<size_t>(keys[0])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED)) &&
                          (!dict_keys[1] || (source.columns[static_cast<size_t>(keys[1])].schema->flags & ARROW_FLAG_DICTIONARY_ORDERED)));
                     if (c0 && c1 && uint64_t(*c0) * uint64_t(*c1) <= dense_domain_limit && order_ok) {
-                        // 1-pass atomic scatter is ONLY for order-invariant median-only;
-                        // keep strictly stable sort for std/var (sequential Kahan sensitivity).
+                        // Exact v1 keeps stable sort for std/var (sequential Kahan sensitivity).
+                        // Under abi_version=2 (ADR 0023): MA_GROUP_UNORDERED_FP enables 1-pass
+                        // atomic scatter for f64 (non-deterministic), while MA_GROUP_RELAXED_FP
+                        // uses order-invariant uint128 moments for i32 (deterministic).
+                        const bool relaxed_fp = (opts.flags & MA_GROUP_RELAXED_FP) != 0;
+                        const bool unordered_fp = (opts.flags & MA_GROUP_UNORDERED_FP) != 0;
                         const bool median_only = want_med && !want_sd && !want_var;
-                        auto layout = median_only
+                        const bool use_unordered =
+                            median_only || unordered_fp || (relaxed_fp && vc.schema->format == "i");
+                        auto layout = use_unordered
                             ? gpu::ordered_layout_unordered(context, *v0, *v1, *vv, *c0, *c1)
                             : gpu::ordered_layout(context, *v0, *v1, *vv, *c0, *c1);
                         const uint64_t obs = read(layout.offsets.get(), context).size / 8 - 1;
@@ -3412,7 +3431,8 @@ extern "C" ma_status ma_table_group_aggregate(ma_context* context, const ma_tabl
                         cpu::segment_median_stddev(context, off_v, nullptr, ord_v,
                                                    want_med ? &r_med : nullptr,
                                                    want_sd ? &r_sd : nullptr,
-                                                   want_var ? &r_var : nullptr);
+                                                   want_var ? &r_var : nullptr,
+                                                   relaxed_fp);
                         BufferPtr med_v(r_med.values), med_b(r_med.validity);
                         BufferPtr sd_v(r_sd.values), sd_b(r_sd.validity);
                         BufferPtr var_v(r_var.values), var_b(r_var.validity);

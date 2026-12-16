@@ -22,7 +22,7 @@
     {
       "id": "x0-invert-first-bitmap",
       "file": "src/runtime/gpu_columns.cpp",
-      "find": "    auto seen = allocate(context, bitmap_len, Fill::zero);",
+      "find": "    auto seen = allocate(context, bitmap_len, Fill::device_zero);",
       "replace": "    auto seen = allocate(context, bitmap_len, Fill::unfilled);",
       "tests": ["^gpu_columns$"],
       "note": "The first inversion check now relies on a zero-filled seen bitmap instead of a host memset; in a poisoned context unfilled storage starts every word at 0xA5A5A5A5, so half the targets (target 0 among them) read as already seen and a full permutation reports a repeat."
@@ -30,8 +30,8 @@
     {
       "id": "x0-invert-recheck-clear",
       "file": "src/runtime/gpu_columns.cpp",
-      "find": "        if (clear && bitmap_len) std::memset(mutable_data(seen.get()), 0, static_cast<size_t>(bitmap_len));",
-      "replace": "        (void)clear;",
+      "find": "            if (clear_seen && bitmap_len) batch.fill(seen.get(), 0, bitmap_len, 0x00);",
+      "replace": "            (void)clear_seen;",
       "tests": ["^gpu_columns$"],
       "note": "When a repeat and an out-of-range row both occur, the re-check over the rows before the out-of-range one must start from an empty bitmap; stale bits from the full check report a repeat that only occurs later."
     },
@@ -46,24 +46,24 @@
     {
       "id": "x0-guard-bound-buffers",
       "file": "src/runtime/metal_compute.cpp",
-      "find": "if (count > max_bound_buffers)",
-      "replace": "if (count > max_bound_buffers + 1)",
+      "find": "void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,\n                     uint64_t threadgroups) {\n    if (committed_) throw Error(MA_ESTATE, \"GPU batch used after commit\");\n    if (count > max_bound_buffers)",
+      "replace": "void Batch::dispatch(const char* kernel, const void* params, size_t bytes, const Binding* buffers, size_t count,\n                     uint64_t threadgroups) {\n    if (committed_) throw Error(MA_ESTATE, \"GPU batch used after commit\");\n    if (count > max_bound_buffers + 1)",
       "tests": ["^batch_guards$"],
       "note": "A dispatch with 31 buffers after the parameters would overrun the 31-entry argument table."
     },
     {
       "id": "x0-guard-params-multiple",
       "file": "src/runtime/metal_compute.cpp",
-      "find": "if (bytes % 8 || bytes > max_params_bytes)",
-      "replace": "if (bytes > max_params_bytes)",
+      "find": "    if (count > max_bound_buffers) throw Error(MA_EBACKEND, \"GPU dispatch binds more than 30 buffers\");\n    if (bytes % 8 || bytes > max_params_bytes)\n        throw Error(MA_EBACKEND, \"GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB\");\n    if (!threadgroups) return;\n    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, \"GPU dispatch exceeds the threadgroup grid limit\");\n    MTL::ComputePipelineState* state = pipeline(kernel);",
+      "replace": "    if (count > max_bound_buffers) throw Error(MA_EBACKEND, \"GPU dispatch binds more than 30 buffers\");\n    if (bytes > max_params_bytes)\n        throw Error(MA_EBACKEND, \"GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB\");\n    if (!threadgroups) return;\n    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, \"GPU dispatch exceeds the threadgroup grid limit\");\n    MTL::ComputePipelineState* state = pipeline(kernel);",
       "tests": ["^batch_guards$"],
       "note": "Parameters that are not a multiple of 8 bytes reach setBytes."
     },
     {
       "id": "x0-guard-params-size",
       "file": "src/runtime/metal_compute.cpp",
-      "find": "if (bytes % 8 || bytes > max_params_bytes)",
-      "replace": "if (bytes % 8 || bytes > max_params_bytes + 8)",
+      "find": "    if (count > max_bound_buffers) throw Error(MA_EBACKEND, \"GPU dispatch binds more than 30 buffers\");\n    if (bytes % 8 || bytes > max_params_bytes)\n        throw Error(MA_EBACKEND, \"GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB\");\n    if (!threadgroups) return;\n    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, \"GPU dispatch exceeds the threadgroup grid limit\");\n    MTL::ComputePipelineState* state = pipeline(kernel);",
+      "replace": "    if (count > max_bound_buffers) throw Error(MA_EBACKEND, \"GPU dispatch binds more than 30 buffers\");\n    if (bytes % 8 || bytes > max_params_bytes + 8)\n        throw Error(MA_EBACKEND, \"GPU dispatch parameters must be a multiple of 8 bytes and at most 4 KiB\");\n    if (!threadgroups) return;\n    if (threadgroups > UINT32_MAX) throw Error(MA_ENOTSUP, \"GPU dispatch exceeds the threadgroup grid limit\");\n    MTL::ComputePipelineState* state = pipeline(kernel);",
       "tests": ["^batch_guards$"],
       "note": "setBytes takes at most 4 KiB; 4104 bytes of parameters must be refused."
     },
@@ -127,8 +127,8 @@
     {
       "id": "x0-radix-offset-reset",
       "file": "src/runtime/gpu_primitives.cpp",
-      "find": "        step.key_offset = step.value_offset = 0;\n        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
-      "replace": "        step.value_offset = 0;\n        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
+      "find": "        step.key_offset = step.value_offset = params.out_offset;\n        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
+      "replace": "        step.value_offset = params.out_offset;\n        step.flags &= ~MA_RADIX_FLAG_IOTA_VALUES;",
       "tests": ["^gpu_primitives$", "^construction_shared_storage$"],
       "note": "After the first pass the keys live in new buffers bound at their start; keeping the input's element offset reads past the sorted keys."
     },

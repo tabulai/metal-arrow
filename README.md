@@ -20,8 +20,9 @@ the CPU), whose composition reproduces metal-graph's `Graph::build` byte for
 byte.
 Schemas, nested layouts, dictionaries and metadata survive owned snapshot
 imports, independently retained exports, native selection and table streams.
-GPU routes for strings, lists and factorization, measured AUTO routing and
-production consumer adapters are still to come.
+[Lazy joins and top-K queries](#lazy-joins-and-top-k-queries) can skip
+unused input columns and gather only the leading rows of a stable sort.
+Metal can gather string and list payloads. String sort keys still require CPU execution.
 
 **S0 is complete for two reference environments**: feasibility contracts,
 native interchange experiments and incumbent application baselines. The
@@ -196,6 +197,111 @@ permutation inversion serve graph-style buffers. See the [sorting contract](docs
 Factorization groups by sorting, not hashing, with explicit first/sorted order, null
 policy and PyArrow-bitwise or pandas-numeric float equivalence; dictionary
 encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factorization.md).
+
+## Direct Parquet reads
+
+An optional reader decodes projected columns into Metal Arrow's own buffers.
+It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
+The core and standard Python wheel keep their existing dependencies.
+To build the reader on Apple Silicon, use the same Python that runs your queries.
+
+```sh
+cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON \
+  -DMA_ENABLE_PARQUET=ON -DPython_EXECUTABLE="$(command -v python3)"
+cmake --build .build/s1 --target ma_parquet -j 6
+PYTHONPATH=python python3 -m unittest discover -s tests/s1 -p test_parquet_scan.py
+```
+
+```python
+import metal_arrow as ma
+from metal_arrow import parquet as mp
+
+items = ma.read_parquet(
+    "lineitem.parquet",
+    ["l_orderkey", "l_extendedprice", "l_shipmode"],
+    transforms={
+        "l_extendedprice": mp.unscaled(scale=2),
+        "l_shipmode": mp.is_in(["AIR", "AIR REG"]),
+    },
+)
+air_shipments = items.filter(ma.col("l_shipmode"))
+```
+
+Transforms replace the selected column in place in the output schema.
+For example, `unscaled(2)` returns 1234 for a price of 12.34. `whole(2)`
+returns 12 for 12.00 and rejects fractional values. Both check the scale
+and accept decimal precision up to 18. `date_days()` returns signed days
+since 1970-01-01. String operations include `equal`, `is_in`, `starts_with`,
+`ends_with`, `contains`, `contains_in_order` and `index_in`. The last
+returns the first zero-based label index or null for a miss.
+
+The direct path reads one local file with flat, non-null data. It supports
+signed int32, int64, date32, transformed INT64-backed decimals and transformed
+UTF-8 strings with up to 64 labels. It decodes row groups in parallel and
+reuses predicate results for repeated dictionary values. Other projections
+use PyArrow. `mp.native_available()` checks the local build. Pass
+`engine="native"` to require a direct scan or `engine="pyarrow"` to use
+the reference path. Rebuild the reader after changing Arrow C++ versions.
+
+`ma.dataset(path)` also uses direct reads for eligible integer and date
+projections on local files. Queries with a pushed-down filter, an explicit
+input schema, or partitioned inputs retain the PyArrow dataset scanner.
+
+## Lazy joins and top-K queries
+
+Use `ma.dataset` to keep a query lazy until `collect()` or `to_arrow()`.
+For example, with orders in Parquet and a customer dimension in an Arrow table,
+this query returns the order IDs and regions of the ten largest orders.
+
+```python
+import metal_arrow as ma
+
+query = (
+    ma.dataset("orders.parquet", execution="auto")
+    .join(customers, on="customer_id", how="inner")
+    .sort_by("amount", ascending=False)
+    .select("order_id", "region")
+    .head(10)
+)
+print(query.projected_columns)
+result = query.to_arrow()
+```
+
+The planner borrows two ideas from Quixote's
+[column pruning](https://github.com/kenn-io/quixote/pull/136) and
+[top-K planning](https://github.com/kenn-io/quixote/pull/128).
+No Quixote installation is needed.
+
+* The left scan skips unused columns across inner, left, semi and anti joins.
+  It keeps keys, filter and sort inputs, and columns that affect join suffixes.
+  If the planner cannot resolve the names safely, it reads the full schema.
+  `projected_columns` reports the requested scan columns or `None` for all.
+* A stable sort followed by `head(n)` or `slice(offset, length)` can gather
+  just the first `n` or `offset + length` rows, even through a column selection
+  or rename. Ties keep input order, and nulls and NaNs retain their sort
+  positions. Small single-key CPU queries can also avoid a full sort.
+  Metal still sorts the indices, then gathers only the requested prefix.
+
+To measure both changes locally, run
+`PYTHONPATH=python python3 bench/s1/dataset_planner.py --execution gpu`
+or use `--execution cpu`. The [benchmark](bench/s1/dataset_planner.py)
+compares warm runs against explicitly materializing the full sorted table
+or scanning all Parquet columns. It checks each result against PyArrow.
+
+The [TPC-H comparison on M4 Max](bench/results/tpch-parquet-m4-max-2026-12-16/README.md)
+covers all 22 queries at SF1 and SF10 with Metal Arrow, Quixote, DuckDB
+and Polars. It compares the new reader with the parallel PyArrow baseline
+and includes Parquet reads, input conversion and Arrow output.
+The [follow-up benchmark](bench/results/tpch-fused-m4-max-2026-12-16/README.md)
+measures the effect of combining Q1's price calculations and totals in
+one Metal kernel, retaining Q16's Parquet dictionaries and summing Q18's
+orders in key order. Both Metal Arrow configurations use the same reader.
+The [SF10 rerun on a quiet Mac](bench/results/tpch-idle-sf10-m4-max-2026-12-16/README.md)
+compares Metal Arrow with Quixote's hand-written plans and SQL across
+six runs with measured background CPU use.
+The [Q6 and Q13 results](bench/results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md)
+repeat this comparison after speeding up numeric dictionary decoding,
+ordered substring matching and both query plans.
 
 ## Pandas GPU examples
 

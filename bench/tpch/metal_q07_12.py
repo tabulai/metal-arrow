@@ -1,0 +1,175 @@
+"""Metal Arrow plans for TPC-H Q07–Q12 from Parquet."""
+
+import pyarrow as pa
+import pyarrow.compute as pc
+
+import metal_arrow as ma
+from metal_arrow import parquet as mp
+
+from .metal_common import day, finish, read, revenue
+
+
+def q07(root):
+    nations = read(root, "nation", "n_nationkey n_name")
+    countries = pa.array(["FRANCE", "GERMANY"])
+    nations = nations.filter(pc.is_in(nations.column("n_name").to_arrow(), value_set=countries))
+    keys = nations.select("n_nationkey")
+    suppliers = read(root, "supplier", "s_suppkey s_nationkey").join(
+        keys, "s_nationkey", right_on="n_nationkey", how="semi",
+    )
+    customers = read(root, "customer", "c_custkey c_nationkey").join(
+        keys, "c_nationkey", right_on="n_nationkey", how="semi",
+    )
+    orders = (
+        read(root, "orders", "o_orderkey o_custkey")
+        .join(customers, "o_custkey", right_on="c_custkey", uniqueness="build_unique")
+        .select("o_orderkey", "c_nationkey")
+    )
+    shipped = ma.col("l_shipdate")
+    totals = (
+        read(root, "lineitem", "l_suppkey l_orderkey l_shipdate l_extendedprice l_discount")
+        .filter((shipped >= day("1995-01-01")) & (shipped < day("1997-01-01")))
+        .join(suppliers, "l_suppkey", right_on="s_suppkey", uniqueness="build_unique")
+        .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
+        .filter(ma.col("s_nationkey") != ma.col("c_nationkey"))
+        .select("s_nationkey", "c_nationkey",
+                l_year=ma.if_else(shipped < day("1996-01-01"), 1995, 1996), revenue=revenue())
+        .groupby("s_nationkey", "c_nationkey", "l_year").sum("revenue")
+    )
+    # Resolve country names only after reducing to the directional year totals.
+    result = (
+        totals.join(nations, "s_nationkey", right_on="n_nationkey", execution="cpu")
+        .select("c_nationkey", "l_year", "revenue", supp_nation=ma.col("n_name"))
+        .join(nations, "c_nationkey", right_on="n_nationkey", execution="cpu")
+        .select("supp_nation", cust_nation=ma.col("n_name"), l_year="l_year", revenue="revenue")
+        .sort_by(["supp_nation", "cust_nation", "l_year"], execution="cpu")
+    )
+    return finish(result, revenue=4)
+
+
+def q08(root):
+    region = read(root, "region", "r_regionkey r_name", r_name=mp.equal("AMERICA"))
+    nations = read(root, "nation", "n_nationkey n_regionkey n_name", n_name=mp.equal("BRAZIL"))
+    american = nations.join(region.filter(ma.col("r_name")), "n_regionkey", right_on="r_regionkey", how="semi")
+    customers = read(root, "customer", "c_custkey c_nationkey").join(
+        american, "c_nationkey", right_on="n_nationkey", how="semi",
+    )
+    ordered = ma.col("o_orderdate")
+    orders = (
+        read(root, "orders", "o_orderkey o_orderdate o_custkey")
+        .filter((ordered >= day("1995-01-01")) & (ordered < day("1997-01-01")))
+        .join(customers, "o_custkey", right_on="c_custkey", how="semi")
+        .select("o_orderkey", o_year=ma.if_else(ordered < day("1996-01-01"), 1995, 1996))
+    )
+    suppliers = (
+        read(root, "supplier", "s_suppkey s_nationkey")
+        .join(nations, "s_nationkey", right_on="n_nationkey", uniqueness="build_unique")
+        .select("s_suppkey", is_brazil=ma.col("n_name"))
+    )
+    parts = read(root, "part", "p_partkey p_type", p_type=mp.equal("ECONOMY ANODIZED STEEL"))
+    totals = (
+        read(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount")
+        .join(parts.filter(ma.col("p_type")), "l_partkey", right_on="p_partkey", how="semi")
+        .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
+        .join(suppliers, "l_suppkey", right_on="s_suppkey", uniqueness="build_unique")
+        .select("o_year", brazil=ma.if_else(ma.col("is_brazil"), revenue(), 0), total=revenue())
+        .groupby("o_year", order="sorted").sum("brazil", "total")
+    )
+    # Compute the two ratios as doubles only after summing integer amounts.
+    return totals.project({
+        "o_year": "o_year",
+        "mkt_share": ma.col("brazil").cast_float64() / ma.col("total").cast_float64(),
+    }, execution="cpu").to_arrow()
+
+
+def q09(root):
+    parts = read(root, "part", "p_partkey p_name", p_name=mp.contains("green"))
+    costs = read(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost").join(
+        parts.filter(ma.col("p_name")), "ps_partkey", right_on="p_partkey", how="semi",
+    )
+    orders = read(root, "orders", "o_orderkey o_orderdate", o_orderdate=pc.year)
+    suppliers = read(root, "supplier", "s_suppkey s_nationkey")
+    totals = (
+        read(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount l_quantity")
+        .join(costs, ["l_partkey", "l_suppkey"], right_on=["ps_partkey", "ps_suppkey"],
+              uniqueness="build_unique")
+        .select("l_suppkey", "l_orderkey",
+                sum_profit=revenue() - ma.col("ps_supplycost") * ma.col("l_quantity") * 100)
+        .join(suppliers, "l_suppkey", right_on="s_suppkey", uniqueness="build_unique")
+        .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
+        .groupby("s_nationkey", "o_orderdate").sum("sum_profit")
+    )
+    nations = read(root, "nation", "n_nationkey n_name")
+    result = (
+        totals.join(nations, "s_nationkey", right_on="n_nationkey", execution="cpu")
+        .select(nation="n_name", o_year="o_orderdate", sum_profit="sum_profit")
+        .sort_by(["nation", ("o_year", "desc")], execution="cpu")
+    )
+    return finish(result, sum_profit=4)
+
+
+def q10(root):
+    ordered = ma.col("o_orderdate")
+    orders = (
+        read(root, "orders", "o_orderkey o_custkey o_orderdate")
+        .filter((ordered >= day("1993-10-01")) & (ordered < day("1994-01-01")))
+        .select("o_orderkey", "o_custkey")
+    )
+    # Each TPC-H customer determines its descriptive fields and nation.
+    # Group and rank by customer key before gathering the string payloads.
+    winners = (
+        read(root, "lineitem", "l_orderkey l_returnflag l_extendedprice l_discount",
+             l_returnflag=mp.equal("R"))
+        .filter(ma.col("l_returnflag"))
+        .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
+        .select(c_custkey="o_custkey", revenue=revenue())
+        .groupby("c_custkey").sum("revenue")
+        .top_k(20, ("revenue", "desc"), drop_null_order=False)
+    )
+    customers = read(root, "customer", "c_custkey c_name c_acctbal c_nationkey c_address c_phone c_comment")
+    nations = read(root, "nation", "n_nationkey n_name")
+    result = (
+        winners.join(customers, "c_custkey", uniqueness="build_unique", execution="cpu")
+        .join(nations, "c_nationkey", right_on="n_nationkey", uniqueness="build_unique", execution="cpu")
+        .select("c_custkey", "c_name", "revenue", "c_acctbal", "n_name", "c_address", "c_phone", "c_comment")
+    )
+    return finish(result, revenue=4, c_acctbal=2)
+
+
+def q11(root):
+    nation = read(root, "nation", "n_nationkey n_name", n_name=mp.equal("GERMANY"))
+    suppliers = read(root, "supplier", "s_suppkey s_nationkey").join(
+        nation.filter(ma.col("n_name")), "s_nationkey", right_on="n_nationkey", how="semi",
+    )
+    values = (
+        read(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost ps_availqty")
+        .join(suppliers, "ps_suppkey", right_on="s_suppkey", how="semi")
+        .select("ps_partkey", value=ma.col("ps_supplycost") * ma.col("ps_availqty"))
+        .groupby("ps_partkey").sum("value")
+    )
+    # For integer cents, value > total * 0.0001 is exactly value > floor(total / 10000).
+    total = values.groupby().sum("value").column("value").to_arrow()[0].as_py()
+    if total is not None:
+        values = values.filter(ma.col("value") > total // 10000)
+    return finish(values.sort_by("value", ascending=False), value=2)
+
+
+def q12(root):
+    modes = ["MAIL", "SHIP"]
+    orders = read(root, "orders", "o_orderkey o_orderpriority",
+                  o_orderpriority=mp.is_in(["1-URGENT", "2-HIGH"]))
+    high = ma.if_else(ma.col("o_orderpriority"), 1, 0)
+    received = ma.col("l_receiptdate")
+    committed = ma.col("l_commitdate")
+    result = (
+        read(root, "lineitem", "l_orderkey l_shipmode l_shipdate l_commitdate l_receiptdate",
+             l_shipmode=mp.index_in(modes))
+        .filter(ma.col("l_shipmode").is_valid() & (committed < received) & (ma.col("l_shipdate") < committed)
+                & (received >= day("1994-01-01")) & (received < day("1995-01-01")))
+        .select("l_orderkey", "l_shipmode")
+        .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
+        .select("l_shipmode", high_line_count=high, low_line_count=1 - high)
+        .groupby("l_shipmode", order="sorted").sum("high_line_count", "low_line_count")
+        .to_arrow()
+    )
+    return result.set_column(0, "l_shipmode", pc.take(modes, result["l_shipmode"]))

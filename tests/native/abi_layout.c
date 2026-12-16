@@ -457,6 +457,8 @@ PIN_VALUE(MA_EXPR_IF_ELSE, 25);
 PIN_VALUE(MA_EXPR_COALESCE, 26);
 PIN_VALUE(MA_GROUP_DROP_NULL_KEYS, 1u);
 PIN_VALUE(MA_TOP_K_DROP_NULL_ORDER, 2u);
+PIN_VALUE(MA_GROUP_RELAXED_FP, 4u);
+PIN_VALUE(MA_GROUP_UNORDERED_FP, 8u);
 PIN_VALUE(MA_AGG_COUNT_ALL, 0);
 PIN_VALUE(MA_AGG_COUNT_VALID, 1);
 PIN_VALUE(MA_AGG_SUM, 2);
@@ -481,5 +483,27 @@ PIN_VALUE(MA_JOIN_WRITABLE_RIGHT_INDEXER, 1u);
 PIN_VALUE(ARROW_FLAG_DICTIONARY_ORDERED, 1);
 PIN_VALUE(ARROW_FLAG_NULLABLE, 2);
 PIN_VALUE(ARROW_FLAG_MAP_KEYS_SORTED, 4);
+
+/* Additive C ABI v1 fused expression sink prototypes (S3). */
+typedef ma_status (*pin_table_filter_project)(ma_context*, const ma_table*, const ma_expr_node*, int64_t,
+                                              int64_t, uint32_t, const int64_t*, const char* const*, int64_t,
+                                              const ma_project_options*, ma_execution, ma_table**);
+typedef ma_status (*pin_table_filter_aggregate)(ma_context*, const ma_table*, const ma_expr_node*, int64_t,
+                                                int64_t, const int64_t*, const char* const*, int64_t,
+                                                const ma_agg_spec*, const char* const*, int64_t,
+                                                const ma_project_options*, const ma_group_aggregate_options*,
+                                                ma_execution, ma_table**);
+typedef ma_status (*pin_table_star_expr_aggregate)(ma_context*, const ma_table*, const ma_table*,
+                                                   int64_t, int64_t, int64_t, const char*,
+                                                   const ma_expr_node*, int64_t, int64_t,
+                                                   const ma_agg_spec*, const char* const*, int64_t,
+                                                   const ma_join_options*, const ma_project_options*,
+                                                   const ma_group_aggregate_options*, ma_execution, ma_table**);
+_Static_assert(_Generic(&ma_table_filter_project, pin_table_filter_project: 1, default: 0),
+               "ma_table_filter_project signature changed");
+_Static_assert(_Generic(&ma_table_filter_aggregate, pin_table_filter_aggregate: 1, default: 0),
+               "ma_table_filter_aggregate signature changed");
+_Static_assert(_Generic(&ma_table_star_expr_aggregate, pin_table_star_expr_aggregate: 1, default: 0),
+               "ma_table_star_expr_aggregate signature changed");
 
 int main(void) { return 0; }

@@ -1,0 +1,175 @@
+# Local TPC-H comparison
+
+Run the 22 DuckDB TPC-H extension queries over identical compressed Parquet
+files. See [the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
+[the Q1, Q16 and Q18 study](../results/tpch-fused-m4-max-2026-12-16/README.md),
+[the native scan results](../results/tpch-parquet-m4-max-2026-12-16/README.md)
+and [the original comparison](../results/tpch-m4-max-2026-12-16/README.md).
+This is an engineering comparison
+with fixed query parameters and warm filesystem caches. It does not measure
+the official TPC-H power and throughput metrics.
+
+## Plans and input
+
+* DuckDB and Quixote SQL receive the same SQL from `tpch_queries()`.
+  DuckDB uses Parquet views. Quixote registers files with the TPC-H primary
+  keys, as in its [SQL benchmark](https://github.com/kenn-io/quixote/blob/1c91c98072e07932882e57e5f60553c4664ec02a/benchmarks/tpch/eval.py).
+* Quixote plans and Polars use the [Quixote query builders](https://github.com/kenn-io/quixote/tree/1c91c98072e07932882e57e5f60553c4664ec02a/benchmarks/tpch)
+  unmodified. Polars uses its default collect engine.
+* Metal Arrow runs hand-written plans on the local native build. Each
+  scan reads only the specified Parquet columns. The timed adapter converts
+  date32 to days, DECIMAL(15,2) to exact hundredths and dbgen quantities
+  to whole units. It also handles string predicates and label encoding.
+  The plans use Metal Arrow joins, filters, grouping, reductions and sorting.
+  CPU operations are allowed for unsupported layouts and small result sets.
+  The benchmark requires a Metal context and records actual GPU dispatches.
+* `metal_parallel` spreads independent input conversions over up to 16
+  workers. `metal` performs the same conversions serially. Both have
+  multithreaded Parquet reads and the same relational plans. Q16 needs
+  global category codes, so it encodes each column as a whole.
+* `metal_scan` uses [direct Parquet reads](../../README.md#direct-parquet-reads)
+  for eligible projections. It requires the native reader. For reads
+  needing raw strings or custom conversions it runs the same parallel
+  PyArrow path as `metal_parallel`. The harness records both read counts
+  and counts the fused scan once, separate from fallback read, conversion
+  and import times. Both configurations now encode Q4 priorities and use
+  a Boolean priority predicate on Q12.
+* `metal_optimized` changes five plans relative to `metal_scan` on the
+  same build. Q1 combines the date predicate and fixed-point aggregates
+  in one Metal dispatch. Q6 filters the sale date, discount and quantity
+  while summing price times discount. Q13 counts qualifying orders by
+  customer and then counts customers in each bin, including zero orders.
+  If the customer keys are not dense and sorted from 1, or a customer
+  has more than 255 qualifying orders, Q13 uses a normal left join.
+  Q16 reads brand and type dictionaries, remaps
+  their indices to global sort order and tests excluded labels once.
+  Q18 checks the order of the keys while summing adjacent rows on the
+  CPU, emits only qualifying orders and delays the customer join until
+  after the top 100. The general group-by handles unsorted input.
+
+The integer expressions assume the non-null, scale-2 dbgen schema, whole
+quantities and valid primary and foreign keys. Tested scales are 1 and 10.
+Do not extrapolate the integer range to larger scales, especially for Q1.
+Q11 retains DuckDB's fixed 0.0001 coefficient and returns zero rows at SF10.
+
+## Reproduce on an Apple Silicon Mac
+
+Use Python 3.13 with the [native Metal build](../../README.md#build-and-test-the-native-foundation)
+in `.build/s1`. From the repository root, prepare an isolated local environment
+and the upstream query builders. The generator needs the DuckDB 1.5.5
+`tpch` extension. Install it once if it is missing.
+
+```sh
+python3 -m venv .build/tpch/venv
+source .build/tpch/venv/bin/activate
+python -m pip install 'numpy==2.5.2' 'pyarrow==20.0.0' 'duckdb==1.5.5' 'quixote-engine==0.5.1'
+python -m pip install --target .build/tpch/peers 'duckdb==2.0.1' 'polars==2.2.0'
+cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON \
+    -DMA_ENABLE_PARQUET=ON -DPython_EXECUTABLE="$(command -v python)"
+cmake --build .build/s1 --target ma_parquet -j 6
+python -c "import duckdb; duckdb.install_extension('tpch')"
+git clone https://github.com/kenn-io/quixote.git .build/tpch/upstream
+git -C .build/tpch/upstream checkout --detach 1c91c98072e07932882e57e5f60553c4664ec02a
+for sf in 1 10; do
+    python -m bench.tpch.generate ".build/tpch/sf$sf" --sf "$sf"
+done
+```
+
+Data generation uses DuckDB 1.5.5 to create the eight tables and independent
+answers from its in-memory dbgen tables. The timed DuckDB is 2.0.1, matching
+Quixote's comparison. All engines read the same files written with Zstd
+and a 65,536-row group target. Each configuration runs in a separate process.
+
+```sh
+export PYTHONPATH=python:.build/tpch/peers:.build/tpch/upstream
+export MA_LIBRARY="$PWD/.build/s1/libmetalarrow.dylib"
+```
+
+### Compare the optimized plans
+
+The interleaved schedule keeps one process per configuration and allows
+only one at a time to execute. It rotates the starting engine after each
+trial of the same query. The second schedule runs each engine's complete
+suite in its own process with consecutive trials. Keep the outputs separate
+to check how sensitive the ranking is to scheduling and machine load.
+
+```sh
+for sf in 1 10; do
+    python -m bench.tpch.compare ".build/tpch/sf$sf" \
+        --threads 16 --repeats 5 --out ".build/tpch/optimized/sf$sf"
+done
+for sf in 1 10; do
+    for engine in metal_scan quixote metal_optimized quixote_sql duckdb polars; do
+        python -m bench.tpch.run "$engine" ".build/tpch/sf$sf" --threads 16 --repeats 5 \
+            --out ".build/tpch/optimized/blocked/sf$sf/$engine.json"
+    done
+done
+```
+
+### Repeat SF10 on a quiet Mac
+
+The [Q6 and Q13 comparison](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md)
+follows the [previous idle run](../results/tpch-idle-sf10-m4-max-2026-12-16/README.md) and
+uses the three configurations `metal_optimized`,
+`quixote` and `quixote_sql`. It runs all 22 queries with both schedules,
+rotating which configuration goes first across three rounds. Use a new
+output directory for each experiment. Rerunning with the same directory
+skips completed rounds.
+
+```sh
+python -m pip install 'psutil==7.0.0'
+python -m bench.tpch.idle .build/tpch/sf10 --out .build/tpch/quiet --threads 16
+```
+
+Each attempt waits for 30 seconds averaging at least 90% CPU idle with no
+five-second sample below 85%. During execution the monitor samples process
+CPU times every two seconds and excludes the benchmark process group.
+If other processes average over 10% of total CPU capacity or exceed 20%
+in any interval of at least a second, the entire three-engine attempt is
+retained and repeated, up to five attempts per schedule per round.
+`load.json` records the measurements and acceptance decision alongside
+the timing files. This CPU check can miss short-lived processes and
+does not measure unrelated GPU work or thermal throttling.
+
+### Reproduce the earlier scan comparison
+
+```sh
+run_tpch_round() {
+    sf=$1
+    directory=$2
+    shift 2
+    for engine in "$@"; do
+        python -m bench.tpch.run "$engine" ".build/tpch/sf$sf" \
+            --threads 16 --repeats 5 --out ".build/tpch/results/$directory/$engine.json" || return 1
+    done
+}
+for sf in 1 10; do
+    run_tpch_round "$sf" "sf$sf" metal_parallel quixote metal_scan quixote_sql duckdb polars
+done
+run_tpch_round 10 sf10/round2 quixote_sql metal_scan polars duckdb quixote metal_parallel
+run_tpch_round 10 sf10/round3 duckdb polars metal_parallel quixote metal_scan quixote_sql
+```
+
+### Timing and validation
+
+The timer includes building each plan, scanning files, adapter work and
+materializing an Arrow result. Runtime setup, table registration, data
+generation and validation are outside the timer. Each query gets one
+warm-up and five timed executions per round. Only the earlier scan study
+pools 15 SF10 trials across three rounds with different engine orders. Each invocation
+is checked against the reference for shape, value and order, allowing
+reordering inside tied sort keys. Numeric values compare exactly except
+the floating means and ratios in Q1, Q8, Q14 and Q17, with absolute and
+relative tolerances of 1e-7. Column aliases and physical types may differ.
+A failed comparison sets a nonzero exit status and suppresses the total.
+
+The reported time is the sum of 22 median wall times. Input timings include
+the synchronous time spent inside the Metal Arrow adapter. They help locate
+costs but cannot isolate device kernel time or overlapping host and GPU work.
+
+To recreate the chart and CSV after both scales finish, install Matplotlib
+and run `python -m bench.tpch.summarize .build/tpch/optimized`. Use
+`.build/tpch/optimized/blocked` for consecutive trials or
+`.build/tpch/results` for the earlier scan comparison. The breakdown
+uses the actual trial with the median elapsed time for each query, so use
+an odd number of repeats.

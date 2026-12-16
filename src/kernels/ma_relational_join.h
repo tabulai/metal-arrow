@@ -10,21 +10,96 @@
 //   validity:       1 int64 positions, 2 byte-packed Arrow validity
 //   gather:         1 probe, 2 build, 3 index, 4 payload chunk table,
 //                   5 int64 values, 6 byte-packed validity, 7 zeroed null count
+// Index mode values for MALeftLookupParams.index_mode (stays 56 B).
+#define MA_LOOKUP_INDEX_DENSE  0u
+#define MA_LOOKUP_INDEX_SORTED 1u
+#define MA_LOOKUP_INDEX_HASH64 2u
+#define MA_LOOKUP_INDEX_HASH32 3u
+
 struct MALeftLookupParams {
     ma_u64 probe_rows;
     ma_u64 build_rows;
-    ma_u64 dense_slots;
+    ma_u64 dense_slots;       // dense slot count (mode 0) or power-of-two hash slots (modes 2, 3)
     ma_u32 probe_chunks;
     ma_u32 build_chunks;
     ma_u32 null_row_plus_one; // zero when build has no null (or match_nulls == 0)
-    ma_u32 sorted;            // 0: uint32 dense slots, 1: uint64 sorted positions
+    ma_u32 index_mode;        // 0: dense uint32, 1: sorted uint64, 2: Slot A hash64, 3: Slot A32 hash32
     ma_u32 payload_chunks;
     ma_u32 key_width;
     ma_u32 match_nulls;       // 1: MA_NULL_KEYS_MATCH, 0: MA_NULL_KEYS_NEVER
-    ma_u32 build_nulls;       // null build rows placed at end when sorted == 1
+    ma_u32 build_nulls;       // null build rows placed at end when index_mode == 1
+};
+#ifdef __METAL_VERSION__
+using ma_join_atomic_u32 = metal::atomic_uint;
+#else
+using ma_join_atomic_u32 = uint32_t;
+#endif
+
+// Open-addressed hash slots (slots = max(16, bit_ceil(2 * build_rows)), build_rows <= 2^30).
+// All device atomics are 32-bit atomic_uint with memory_order_relaxed (MSL 3.1 / Apple7 safe).
+
+// Slot A (16 B = uint4): single-key 64b BUILD_UNIQUE & sparse fused_star dim.
+//   tag0: (uint(key)       & 0x3fffffu) | 0x80000000u  (22b + valid bit)
+//   tag1: (uint(key >> 22) & 0x3fffffu) | 0x80000000u  (22b + valid bit)
+//   tag2: (uint(key >> 44) & 0xfffffu)  | 0x80000000u  (20b + valid bit)
+//   val_or_row: lookup: row+1u; star: bit-31 inline region [0, 2^30) OR row+1u (bit31=0)
+struct MAUniqueHashSlot64 {
+    ma_join_atomic_u32 tag0;
+    ma_join_atomic_u32 tag1;
+    ma_join_atomic_u32 tag2;
+    ma_join_atomic_u32 val_or_row;
+};
+
+// Slot A32 (8 B = uint2): sparse i32 BUILD_UNIQUE.
+// On build collision, compare immutable build[owner-1] (key_bits == 0 is ambiguous
+// vs unwritten under memory_order_relaxed); trust inline key_bits only post-barrier on probe.
+struct MAUniqueHashSlot32 {
+    ma_join_atomic_u32 owner_plus_1;
+    ma_join_atomic_u32 key_bits;
+};
+
+// Slot B (16 B = uint4): general K-key >64b / Decimal128/256 (BUILD_UNIQUE & BUILD_ANY).
+// Keeps owner_plus_1 at word 0 and count at word 3 so existing 3-tier CSR kernels apply directly.
+struct MAMultiKeyHashSlot {
+    ma_join_atomic_u32 owner_plus_1; // 0 = empty, else build_row + 1u (monotone single-word CAS)
+    ma_join_atomic_u32 fp0_tag;      // (uint(h_fp)       & 0x7fffffffu) | 0x80000000u
+    ma_join_atomic_u32 fp1_tag;      // (uint(h_fp >> 31) & 0x7fffffffu) | 0x80000000u (62b fp)
+    ma_join_atomic_u32 count;        // BUILD_ANY bucket count
+};
+
+// Slot C (32 B = 2x uint4): 2-key <=128b (2xi64, i64+f64) and single 16B key (Decimal128).
+// Aligned to 32 B (4 slots per 128 B cache line, zero line straddling).
+struct MAHashSlot128 {
+    ma_join_atomic_u32 owner_plus_1;
+    ma_join_atomic_u32 fp0_tag;
+    ma_join_atomic_u32 count;
+    ma_join_atomic_u32 null_mask;    // K-bit null mask: (NULL, 5) != (0, 5) != (NULL, 6)
+    ma_join_atomic_u32 k0_lo;
+    ma_join_atomic_u32 k0_hi;
+    ma_join_atomic_u32 k1_lo;
+    ma_join_atomic_u32 k1_hi;
+};
+
+struct MAMultiKeyHashParams {
+    ma_u64 probe_rows;
+    ma_u64 build_rows;
+    ma_u64 slots;
+    ma_u32 num_keys;
+    ma_u32 kind;         // MA_JOIN_KIND_*
+    ma_u32 match_nulls;  // 1: MA_NULL_KEYS_MATCH, 0: MA_NULL_KEYS_NEVER
+    ma_u32 unique_build; // 1: BUILD_UNIQUE (sets MA_GPU_ERROR_REPEAT), 0: BUILD_ANY
+    ma_u32 write_slots;  // 1: write build_slot[row] for INNER/LEFT BUILD_ANY CSR scatter
+    ma_u32 reserved;
 };
 #ifndef __METAL_VERSION__
 static_assert(sizeof(MALeftLookupParams) == 56);
+static_assert(sizeof(MAUniqueHashSlot64) == 16);
+static_assert(sizeof(MAUniqueHashSlot32) == 8);
+static_assert(sizeof(MAMultiKeyHashSlot) == 16);
+static_assert(sizeof(MAHashSlot128) == 32);
+static_assert(sizeof(MAMultiKeyHashParams) == 48);
+static_assert(sizeof(MALeftLookupParams) % 8 == 0 && sizeof(MALeftLookupParams) <= 4096);
+static_assert(sizeof(MAMultiKeyHashParams) % 8 == 0 && sizeof(MAMultiKeyHashParams) <= 4096);
 #endif
 
 // Fused star bindings: 1 fact key, 2 amount, 3 dimension key, 4 region

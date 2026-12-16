@@ -40,6 +40,16 @@ struct ma_writable_buffer {
 #if defined(MA_ENABLE_METAL)
 #include "../runtime/gpu_scan_u32.hpp"
 namespace ma::detail::gpu {
+LookupBuffers left_lookup_i64_skip_dense(ma_context*, const ChunkedView& probe, const ChunkedView& build,
+                                         const ChunkedView* payload, bool match_nulls, bool need_validity);
+LookupBuffers multikey_unique_lookup(ma_context*, const std::vector<ChunkedView>& left_cols,
+                                     const std::vector<ChunkedView>& right_cols,
+                                     uint64_t probe_rows, uint64_t build_rows,
+                                     bool match_nulls, bool need_validity);
+MultimapJoinBuffers multikey_multimap_join(ma_context*, const std::vector<ChunkedView>& left_cols,
+                                           const std::vector<ChunkedView>& right_cols,
+                                           uint64_t probe_rows, uint64_t build_rows,
+                                           uint32_t kind, bool match_nulls, uint64_t max_output_rows);
 InnerGatherBuffers anti_gather_i32(ma_context*, const ChunkedView& probe, const ChunkedView& build,
                                    uint32_t cardinality, const std::vector<ChunkedView>& payloads,
                                    const uint32_t* sides, bool match_nulls);
@@ -223,7 +233,9 @@ std::vector<ResolvedKeyChunk> resolve_key_chunks(ma_context* context, const Rows
         if (!array.length) continue;
         const auto start = static_cast<uint64_t>(rows.offsets[chunk]);
         const auto len = static_cast<uint64_t>(array.length);
-        const uint8_t* validity = array.null_count ? read(array.buffers[0].get(), context).data : nullptr;
+        const uint8_t* validity = (!array.buffers.empty() && array.buffers[0] && array.null_count)
+            ? read(array.buffers[0].get(), context).data
+            : nullptr;
         const uint8_t* values = array.buffers.size() > 1 && array.buffers[1]
             ? read(array.buffers[1].get(), context).data
             : nullptr;
@@ -237,7 +249,9 @@ void visit_keys(ma_context* context, const Rows& rows, Visitor visit) {
     for (size_t chunk = 0; chunk < rows.count; ++chunk) {
         const auto& array = *rows.chunks[chunk];
         if (!array.length) continue;
-        const uint8_t* validity = array.null_count ? read(array.buffers[0].get(), context).data : nullptr;
+        const uint8_t* validity = (!array.buffers.empty() && array.buffers[0] && array.null_count)
+            ? read(array.buffers[0].get(), context).data
+            : nullptr;
         const uint8_t* values = read(array.buffers[1].get(), context).data;
         visit(static_cast<uint64_t>(rows.offsets[chunk]), static_cast<uint64_t>(array.length), values, validity);
     }
@@ -1359,6 +1373,20 @@ std::optional<gpu::PackedJoinKeyPair> try_gpu_pack_plan_keys(ma_context* ctx, co
     return gpu::try_pack_join_keys(ctx, l_views, r_views, lrows, rrows, match_nulls);
 }
 
+#if defined(MA_ENABLE_METAL)
+// Verify normalize_key_pair decoded all dictionaries (no residual multi-chunk dictionary/ranks indirection).
+bool can_use_multikey_gpu_hash(const CombinedJoinKeys& ck) {
+    if (ck.columns.empty() || ck.has_bytes_key) return false;
+    for (size_t k = 0; k < ck.columns.size(); ++k) {
+        if (ck.columns[k].schema->dictionary || ck.keys[k].spec.kind == Kind::Dictionary ||
+            ck.keys[k].ranks != nullptr) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 gpu::LookupBuffers compute_unique_lookup_positions(ma_context* ctx, const JoinPlan& plan, bool need_validity) {
     const auto lrows = static_cast<uint64_t>(plan.left.rows);
     const auto rrows = static_cast<uint64_t>(plan.right.rows);
@@ -1371,8 +1399,21 @@ gpu::LookupBuffers compute_unique_lookup_positions(ma_context* ctx, const JoinPl
         if (plan.on_gpu) {
             if (!lk.schema->dictionary && !rk.schema->dictionary) {
                 if (lk.schema->format == "i" && rk.schema->format == "i") {
-                    if (const auto card = dense_i32_cardinality_of(ctx, rk, 0))
-                        return gpu::left_lookup_i32(ctx, lk, rk, *card, match_nulls, need_validity);
+                    const auto card = dense_i32_cardinality_of(ctx, rk, 0);
+#if defined(MA_ENABLE_METAL)
+                    return gpu::left_lookup_i32(ctx, lk, rk, card.value_or(0u), match_nulls, need_validity);
+#else
+                    if (card) return gpu::left_lookup_i32(ctx, lk, rk, *card, match_nulls, need_validity);
+#endif
+                } else if (lk.schema->format == "I" && rk.schema->format == "I") {
+#if defined(MA_ENABLE_METAL)
+                    auto lp = reinterpret_as_signed(ctx, lk);
+                    auto rp = reinterpret_as_signed(ctx, rk);
+                    const auto rv = chunked_data(rp.get(), ctx);
+                    const auto card = dense_i32_cardinality_of(ctx, rv, 0);
+                    return gpu::left_lookup_i32(ctx, chunked_data(lp.get(), ctx), rv, card.value_or(0u),
+                                                match_nulls, need_validity);
+#endif
                 } else if (lk.schema->format == "l" && rk.schema->format == "l") {
                     return gpu::left_lookup_i64(ctx, lk, rk, nullptr, match_nulls, need_validity);
                 } else if (lk.schema->format == "L" && rk.schema->format == "L") {
@@ -1401,13 +1442,35 @@ gpu::LookupBuffers compute_unique_lookup_positions(ma_context* ctx, const JoinPl
 
     if (plan.on_gpu) {
         if (auto packed = try_gpu_pack_plan_keys(ctx, plan)) {
+#if defined(MA_ENABLE_METAL)
+            return gpu::left_lookup_i64_skip_dense(ctx, chunked_data(packed->left.get(), ctx),
+                                                   chunked_data(packed->right.get(), ctx), nullptr,
+                                                   match_nulls, need_validity);
+#else
             return gpu::left_lookup_i64(ctx, chunked_data(packed->left.get(), ctx),
                                         chunked_data(packed->right.get(), ctx), nullptr, match_nulls, need_validity);
+#endif
         }
     }
 
     auto ck = prepare_combined_keys(ctx, plan);
     if (plan.on_gpu && !ck.has_bytes_key) {
+#if defined(MA_ENABLE_METAL)
+        if (can_use_multikey_gpu_hash(ck) && rrows <= (uint64_t{1} << 30)) {
+            std::vector<ChunkedView> lviews, rviews;
+            lviews.reserve(ck.columns.size());
+            rviews.reserve(ck.columns.size());
+            for (const auto& col : ck.columns) {
+                lviews.push_back(chunked_data(col.left_norm.get(), ctx));
+                rviews.push_back(chunked_data(col.right_norm.get(), ctx));
+            }
+            try {
+                return gpu::multikey_unique_lookup(ctx, lviews, rviews, lrows, rrows, match_nulls, need_validity);
+            } catch (const Error& err) {
+                if (err.status != MA_EOOM) throw;
+            }
+        }
+#endif
         auto eq = gpu::equiv_join_keys(ctx, ck.keys, lrows, rrows, match_nulls);
         return gpu::left_lookup_i64(ctx, chunked_data(eq.left.get(), ctx),
                                     chunked_data(eq.right.get(), ctx), nullptr, match_nulls,
@@ -2010,6 +2073,25 @@ OwnedIndexers compute_join_indexers(ma_context* ctx, const JoinPlan& plan) {
 
     auto ck = prepare_combined_keys(ctx, plan);
     if (plan.on_gpu && !ck.has_bytes_key) {
+#if defined(MA_ENABLE_METAL)
+        if (can_use_multikey_gpu_hash(ck) && rrows <= (uint64_t{1} << 30)) {
+            std::vector<ChunkedView> lviews, rviews;
+            lviews.reserve(ck.columns.size());
+            rviews.reserve(ck.columns.size());
+            for (const auto& col : ck.columns) {
+                lviews.push_back(chunked_data(col.left_norm.get(), ctx));
+                rviews.push_back(chunked_data(col.right_norm.get(), ctx));
+            }
+            try {
+                return build_indexers_from_multimap(
+                    ctx, plan,
+                    gpu::multikey_multimap_join(ctx, lviews, rviews, lrows, rrows, plan.opts.kind,
+                                                match_nulls, plan.opts.max_output_rows));
+            } catch (const Error& err) {
+                if (err.status != MA_EOOM) throw;
+            }
+        }
+#endif
         auto eq = gpu::equiv_join_keys(ctx, ck.keys, lrows, rrows, match_nulls);
         return build_indexers_from_multimap(
             ctx, plan, gpu::multimap_join(ctx, chunked_data(eq.left.get(), ctx),
@@ -2249,8 +2331,13 @@ std::optional<FusedInnerPlan> try_plan_fused_inner(ma_context* ctx, const JoinPl
     if (!fast) return std::nullopt;
     if (fast->left_view.schema->format == "i") {
         const auto card = dense_i32_cardinality_of(ctx, fast->right_view, fast->dense_i32_cardinality);
+#if defined(MA_ENABLE_METAL)
+        // cardinality == 0 signals sparse i32 -> skip dense and build Slot A32 directly.
+        return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), card.value_or(0u), false, is_anti};
+#else
         if (!card) return std::nullopt;
         return FusedInnerPlan{std::move(*fast), std::move(payloads), std::move(sides), *card, false, is_anti};
+#endif
     }
 #if defined(MA_ENABLE_METAL)
     if (fast->left_view.schema->format == "l") {
@@ -2550,14 +2637,15 @@ ma_status ma_table_join(ma_context* context, const ma_table* left, const ma_tabl
                                 }
 #if defined(MA_ENABLE_METAL)
                                 else {
-                                    std::optional<uint64_t> dense_slots;
+                                    uint64_t dense_slots = 0;
                                     if (is_i64) {
                                         dense_slots = rrows;
                                     } else if (auto card = dense_i32_cardinality_of(
                                                    context, fast->right_view, fast->dense_i32_cardinality)) {
                                         dense_slots = *card;
                                     }
-                                    if (dense_slots) {
+                                    // dense_slots == 0 on i32 signals sparse key -> Slot A32 hash directly.
+                                    {
                                         std::vector<ChunkedView> rviews;
                                         rviews.reserve(p.right_payloads.size());
                                         for (size_t rj : p.right_payloads) rviews.push_back(p.right.columns[rj]);
@@ -2569,7 +2657,7 @@ ma_status ma_table_join(ma_context* context, const ma_table* left, const ma_tabl
                                         try {
                                             gpu::left_lookup_gather_multi(
                                                 context, fast->left_view, fast->right_view,
-                                                is_i64 ? 8u : 4u, *dense_slots,
+                                                is_i64 ? 8u : 4u, dense_slots,
                                                 rviews, fmodes, match_nulls, false,
                                                 vals, valid, nulls, widened, unmatched);
                                             const size_t n_left = p.left.columns.size();
@@ -2816,12 +2904,13 @@ ma_status ma_table_join_writable(ma_context* context, const ma_table* left, cons
                                                                  p.right.columns[rk_idx],
                                                                  (*p.right.handles)[rk_idx].get())) {
                         const bool is_i64 = (fast->left_view.schema->format == "l");
-                        std::optional<uint64_t> dense_slots;
+                        uint64_t dense_slots = 0;
                         if (is_i64) dense_slots = rrows;
                         else if (auto card = dense_i32_cardinality_of(
                                      context, fast->right_view, fast->dense_i32_cardinality))
                             dense_slots = *card;
-                        if (dense_slots) {
+                        // dense_slots == 0 on i32 signals sparse key -> Slot A32 hash directly.
+                        {
                             std::vector<ChunkedView> rviews;
                             rviews.reserve(n_right);
                             for (size_t rj : p.right_payloads) rviews.push_back(p.right.columns[rj]);
@@ -2831,7 +2920,7 @@ ma_status ma_table_join_writable(ma_context* context, const ma_table* left, cons
                             try {
                                 gpu::left_lookup_gather_multi(
                                     context, fast->left_view, fast->right_view,
-                                    is_i64 ? 8u : 4u, *dense_slots,
+                                    is_i64 ? 8u : 4u, dense_slots,
                                     rviews, fill_modes, p.opts.null_keys == MA_NULL_KEYS_MATCH, false,
                                     vals, valid, nulls, widened, unmatched);
                                 for (size_t j = 0; j < n_right; ++j)

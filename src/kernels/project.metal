@@ -1,562 +1,7 @@
 // Vectorized multi-output SSA expression evaluation, fused filter word
 // generation, predicate counting, and specialized register-only binary kernels
 // over MAChunk tables.
-#include "ma_msl.h"
-#include "project.h"
-
-static inline bool ma_proj_is_unsigned(uint t) { return t >= MA_PTYPE_U8 && t <= MA_PTYPE_U64; }
-static inline bool ma_proj_is_float(uint t) { return t == MA_PTYPE_F32 || t == MA_PTYPE_F64; }
-
-static inline uint ma_canon_f32(uint u) {
-    return (u & 0x7fffffffu) > 0x7f800000u ? 0x7fc00000u : u;
-}
-
-static inline ulong ma_canon_f64(ulong u) {
-    return (u & 0x7ffffffffffffffful) > 0x7ff0000000000000ul ? 0x7ff8000000000000ul : u;
-}
-
-static inline ulong ma_norm_int_reg(ulong bits, uint t) {
-    switch (t) {
-    case MA_PTYPE_BOOL: return bits & 1ul;
-    case MA_PTYPE_I8:   return as_type<ulong>(long(char(uchar(bits))));
-    case MA_PTYPE_I16:  return as_type<ulong>(long(short(ushort(bits))));
-    case MA_PTYPE_I32:  return as_type<ulong>(long(int(uint(bits))));
-    case MA_PTYPE_I64:  return bits;
-    case MA_PTYPE_U8:   return ulong(uchar(bits));
-    case MA_PTYPE_U16:  return ulong(ushort(bits));
-    case MA_PTYPE_U32:  return ulong(uint(bits));
-    default:            return bits;
-    }
-}
-
-static inline void ma_proj_store_bitmap_word(device uchar* dst, ulong byte_first, ulong byte_count, uint vote) {
-    if (byte_first + 4ul <= byte_count &&
-        ((reinterpret_cast<uintptr_t>(dst + byte_first) & uintptr_t(3u)) == 0u)) {
-        *(device uint*)(dst + byte_first) = vote;
-        return;
-    }
-    for (uint b = 0u; b < 4u && byte_first + b < byte_count; ++b)
-        dst[byte_first + b] = uchar((vote >> (b * 8u)) & 0xffu);
-}
-
-static inline bool ma_proj_valid(device const MAChunk* chunks, uint count, ulong row, thread uint& ci, thread ulong& local) {
-    if (!count) return false;
-    ci = count == 1u ? 0u : ma_find(chunks, count, row);
-    device const MAChunk& chunk = chunks[ci];
-    local = row - chunk.first;
-    return !chunk.validity || ma_bit(chunk.validity, local);
-}
-
-static inline ulong ma_proj_load_reg(device const MAChunk& chunk, ulong local, uint t) {
-    switch (t) {
-    case MA_PTYPE_BOOL: return ma_bit(chunk.values, local) ? 1ul : 0ul;
-    case MA_PTYPE_I8:   return as_type<ulong>(long(((device const char*)chunk.values)[local]));
-    case MA_PTYPE_I16:  return as_type<ulong>(long(((device const short*)chunk.values)[local]));
-    case MA_PTYPE_I32:  return as_type<ulong>(long(((device const int*)chunk.values)[local]));
-    case MA_PTYPE_I64:  return ((device const ulong*)chunk.values)[local];
-    case MA_PTYPE_U8:   return ulong(((device const uchar*)chunk.values)[local]);
-    case MA_PTYPE_U16:  return ulong(((device const ushort*)chunk.values)[local]);
-    case MA_PTYPE_U32:  return ulong(((device const uint*)chunk.values)[local]);
-    case MA_PTYPE_U64:  return ((device const ulong*)chunk.values)[local];
-    case MA_PTYPE_F32:  return ulong(((device const uint*)chunk.values)[local]);
-    case MA_PTYPE_F64:  return ((device const ulong*)chunk.values)[local];
-    default:            return 0ul;
-    }
-}
-
-static inline ulong ma_reg_to_f64_bits(ulong bits, uint t) {
-    if (t == MA_PTYPE_F64) return bits;
-    if (t == MA_PTYPE_F32) return ma_f32_to_f64_bits(uint(bits));
-    if (t == MA_PTYPE_BOOL || ma_proj_is_unsigned(t)) return ma_u64_to_f64_bits(bits);
-    return ma_i64_to_f64_bits(as_type<long>(bits));
-}
-
-static inline uint ma_reg_to_f32_bits(ulong bits, uint t) {
-    if (t == MA_PTYPE_F32) return uint(bits);
-    if (t == MA_PTYPE_F64) return ma_f64_to_f32_bits(bits);
-    if (t == MA_PTYPE_BOOL || ma_proj_is_unsigned(t)) return ma_u64_to_f32_bits(bits);
-    return ma_i64_to_f32_bits(as_type<long>(bits));
-}
-
-static inline ulong ma_convert_promoted(ulong bits, uint src_t, uint out_t) {
-    if (src_t == out_t) return bits;
-    if (out_t == MA_PTYPE_F64) return ma_canon_f64(ma_reg_to_f64_bits(bits, src_t));
-    if (out_t == MA_PTYPE_F32) return ulong(ma_canon_f32(ma_reg_to_f32_bits(bits, src_t)));
-    return bits;
-}
-
-static inline ulong ma_f64_trunc_i64(ulong bits, bool checked, ushort err_tok, thread ushort& dst_err) {
-    if (bits == 0xc3e0000000000000ul) return 0x8000000000000000ul;
-    const bool neg = (bits >> 63) != 0ul;
-    const uint exp = uint((bits >> 52) & 0x7fful);
-    const ulong frac = bits & 0x000ffffffffffffful;
-    if (exp >= 1086u) {
-        if (checked) dst_err = min(dst_err, err_tok);
-        return 0ul;
-    }
-    if (exp < 1023u) return 0ul;
-    const uint p = exp - 1023u;
-    const ulong sig = (1ul << 52) | frac;
-    const ulong mag = p >= 52u ? (sig << (p - 52u)) : (sig >> (52u - p));
-    return neg ? (0ul - mag) : mag;
-}
-
-static inline bool ma_f32_cmp(uint a_bits, uint b_bits, uint op) {
-    const uint a_abs = a_bits & 0x7fffffffu;
-    const uint b_abs = b_bits & 0x7fffffffu;
-    if (a_abs > 0x7f800000u || b_abs > 0x7f800000u) return op == MA_POP_NE;
-    const uint an = a_abs == 0u ? 0u : a_bits;
-    const uint bn = b_abs == 0u ? 0u : b_bits;
-    const int ak = (an >> 31) ? ~as_type<int>(a_abs) : as_type<int>(a_abs);
-    const int bk = (bn >> 31) ? ~as_type<int>(b_abs) : as_type<int>(b_abs);
-    switch (op) {
-    case MA_POP_EQ: return ak == bk;
-    case MA_POP_NE: return ak != bk;
-    case MA_POP_LT: return ak < bk;
-    case MA_POP_LE: return ak <= bk;
-    case MA_POP_GT: return ak > bk;
-    default:        return ak >= bk;
-    }
-}
-
-static inline bool ma_f64_cmp(ulong a_bits, ulong b_bits, uint op) {
-    const ulong a_abs = a_bits & 0x7ffffffffffffffful;
-    const ulong b_abs = b_bits & 0x7ffffffffffffffful;
-    if (a_abs > 0x7ff0000000000000ul || b_abs > 0x7ff0000000000000ul) return op == MA_POP_NE;
-    const ulong an = a_abs == 0ul ? 0ul : a_bits;
-    const ulong bn = b_abs == 0ul ? 0ul : b_bits;
-    const long ak = (an >> 63) ? ~as_type<long>(a_abs) : as_type<long>(a_abs);
-    const long bk = (bn >> 63) ? ~as_type<long>(b_abs) : as_type<long>(b_abs);
-    switch (op) {
-    case MA_POP_EQ: return ak == bk;
-    case MA_POP_NE: return ak != bk;
-    case MA_POP_LT: return ak < bk;
-    case MA_POP_LE: return ak <= bk;
-    case MA_POP_GT: return ak > bk;
-    default:        return ak >= bk;
-    }
-}
-
-static inline bool ma_proj_signed_fits(long v, uint out_type) {
-    switch (out_type) {
-    case MA_PTYPE_I8:  return v >= -128l && v <= 127l;
-    case MA_PTYPE_I16: return v >= -32768l && v <= 32767l;
-    case MA_PTYPE_I32: return v >= -2147483648l && v <= 2147483647l;
-    default:           return true;
-    }
-}
-
-static inline bool ma_proj_unsigned_fits(ulong v, uint out_type) {
-    switch (out_type) {
-    case MA_PTYPE_U8:  return v <= 255ul;
-    case MA_PTYPE_U16: return v <= 65535ul;
-    case MA_PTYPE_U32: return v <= 4294967295ul;
-    default:           return true;
-    }
-}
-
-static inline long ma_proj_signed_min(uint out_type) {
-    switch (out_type) {
-    case MA_PTYPE_I8:  return -128l;
-    case MA_PTYPE_I16: return -32768l;
-    case MA_PTYPE_I32: return -2147483648l;
-    default:           return (-9223372036854775807l - 1l);
-    }
-}
-
-static inline void ma_proj_write_scalar(device uchar* out_values, ulong row, uint out_type, ulong bits) {
-    switch (out_type) {
-    case MA_PTYPE_I8:
-    case MA_PTYPE_U8:  out_values[row] = uchar(bits); break;
-    case MA_PTYPE_I16:
-    case MA_PTYPE_U16: ((device ushort*)out_values)[row] = ushort(bits); break;
-    case MA_PTYPE_I32:
-    case MA_PTYPE_U32:
-    case MA_PTYPE_F32: ((device uint*)out_values)[row] = uint(bits); break;
-    case MA_PTYPE_I64:
-    case MA_PTYPE_U64:
-    case MA_PTYPE_F64: ((device ulong*)out_values)[row] = bits; break;
-    default: break;
-    }
-}
-
-// Switch-indexed scalar GPR register files eliminate 160 B/thread alloca spills
-// for common 1..4 and 5..8 register expression graphs.
-template <bool TrackErr>
-struct MARegFile4 {
-    ulong b0, b1, b2, b3;
-    ulong errs;
-    uint valid;
-
-    inline void init(uint) {
-        b0 = 0ul; b1 = 0ul; b2 = 0ul; b3 = 0ul;
-        errs = 0xfffffffffffffffful;
-        valid = 0u;
-    }
-    inline ulong get_b(uint r) const {
-        switch (r) {
-        case 0u: return b0;
-        case 1u: return b1;
-        case 2u: return b2;
-        default: return b3;
-        }
-    }
-    inline void set_b(uint r, ulong v) {
-        switch (r) {
-        case 0u: b0 = v; break;
-        case 1u: b1 = v; break;
-        case 2u: b2 = v; break;
-        default: b3 = v; break;
-        }
-    }
-    inline ushort get_e(uint r) const {
-        if (!TrackErr) return 0xffffu;
-        return ushort((errs >> ((r & 3u) * 16u)) & 0xfffful);
-    }
-    inline void set_e(uint r, ushort e) {
-        if (!TrackErr) return;
-        const uint sh = (r & 3u) * 16u;
-        errs = (errs & ~(0xfffful << sh)) | (ulong(e) << sh);
-    }
-};
-
-template <bool TrackErr>
-struct MARegFile8 {
-    ulong b0, b1, b2, b3, b4, b5, b6, b7;
-    ulong e_lo, e_hi;
-    uint valid;
-
-    inline void init(uint) {
-        b0 = 0ul; b1 = 0ul; b2 = 0ul; b3 = 0ul;
-        b4 = 0ul; b5 = 0ul; b6 = 0ul; b7 = 0ul;
-        e_lo = 0xfffffffffffffffful;
-        e_hi = 0xfffffffffffffffful;
-        valid = 0u;
-    }
-    inline ulong get_b(uint r) const {
-        switch (r) {
-        case 0u: return b0;
-        case 1u: return b1;
-        case 2u: return b2;
-        case 3u: return b3;
-        case 4u: return b4;
-        case 5u: return b5;
-        case 6u: return b6;
-        default: return b7;
-        }
-    }
-    inline void set_b(uint r, ulong v) {
-        switch (r) {
-        case 0u: b0 = v; break;
-        case 1u: b1 = v; break;
-        case 2u: b2 = v; break;
-        case 3u: b3 = v; break;
-        case 4u: b4 = v; break;
-        case 5u: b5 = v; break;
-        case 6u: b6 = v; break;
-        default: b7 = v; break;
-        }
-    }
-    inline ushort get_e(uint r) const {
-        if (!TrackErr) return 0xffffu;
-        const ulong w = (r < 4u) ? e_lo : e_hi;
-        return ushort((w >> ((r & 3u) * 16u)) & 0xfffful);
-    }
-    inline void set_e(uint r, ushort e) {
-        if (!TrackErr) return;
-        const uint sh = (r & 3u) * 16u;
-        if (r < 4u) e_lo = (e_lo & ~(0xfffful << sh)) | (ulong(e) << sh);
-        else        e_hi = (e_hi & ~(0xfffful << sh)) | (ulong(e) << sh);
-    }
-};
-
-struct MARegFile16 {
-    ulong bits[MA_PROJECT_MAX_REGS];
-    ushort err[MA_PROJECT_MAX_REGS];
-    uint valid;
-
-    inline void init(uint num_regs) {
-        valid = 0u;
-        const uint n = (num_regs > 0u && num_regs < MA_PROJECT_MAX_REGS) ? num_regs : MA_PROJECT_MAX_REGS;
-        for (uint r = 0u; r < n; ++r) {
-            bits[r] = 0ul;
-            err[r] = 0xffffu;
-        }
-    }
-    inline ulong get_b(uint r) const { return bits[r]; }
-    inline void set_b(uint r, ulong v) { bits[r] = v; }
-    inline ushort get_e(uint r) const { return err[r]; }
-    inline void set_e(uint r, ushort e) { err[r] = e; }
-};
-
-template <typename RegFile, bool TrackErr>
-static inline void ma_eval_ssa(ulong row, uint num_insts, uint num_regs, bool checked_arg,
-                               device const MAChunk* all_chunks,
-                               constant MAProjectInputDesc* inputs,
-                               constant MAProjectInst* insts,
-                               thread RegFile& rf) {
-    const bool checked = TrackErr && checked_arg;
-    rf.init(num_regs);
-
-    for (uint pc = 0; pc < num_insts; ++pc) {
-        const MAProjectInst inst = insts[pc];
-        const uint op    = inst.op_regs & 0xffu;
-        const uint dst   = (inst.op_regs >> 8) & 0x3fu;
-        const uint r0    = (inst.op_regs >> 14) & 0x3fu;
-        const uint r1    = (inst.op_regs >> 20) & 0x3fu;
-        const uint r2    = (inst.op_regs >> 26) & 0x3fu;
-        const uint out_t = inst.types & 0xffu;
-        const uint t0    = (inst.types >> 8) & 0xffu;
-        const uint t1    = (inst.types >> 16) & 0xffu;
-        const uint t2    = (inst.types >> 24) & 0xffu;
-
-        bool valid = false;
-        ulong out_bits = 0ul;
-        ushort dst_err = 0xffffu;
-        const ushort div0_tok = ushort(pc << 1);
-        const ushort ovf_tok  = ushort((pc << 1) | 1u);
-
-        if (op == MA_POP_COLUMN) {
-            const MAProjectInputDesc inp = inputs[uint(inst.imm)];
-            device const MAChunk* ch = all_chunks + inp.chunk_offset;
-            uint ci = 0u;
-            ulong loc = 0ul;
-            if (ma_proj_valid(ch, inp.chunk_count, row, ci, loc)) {
-                valid = true;
-                if (inp.ptype != MA_PTYPE_VALIDITY_ONLY) {
-                    out_bits = ma_proj_load_reg(ch[ci], loc, inp.ptype);
-                }
-            }
-        } else if (op == MA_POP_SCALAR_I64 || op == MA_POP_SCALAR_F64 || op == MA_POP_SCALAR_BOOL) {
-            valid = true;
-            out_bits = op == MA_POP_SCALAR_BOOL ? (inst.imm & 1ul) : inst.imm;
-        } else if (op == MA_POP_IS_NULL || op == MA_POP_IS_VALID) {
-            dst_err = rf.get_e(r0);
-            if (!TrackErr || dst_err == 0xffffu) {
-                const bool lv = ((rf.valid >> r0) & 1u) != 0u;
-                valid = true;
-                out_bits = (op == MA_POP_IS_NULL) ? (lv ? 0ul : 1ul) : (lv ? 1ul : 0ul);
-            }
-        } else if (op == MA_POP_IF_ELSE) {
-            dst_err = rf.get_e(r0);
-            if ((!TrackErr || dst_err == 0xffffu) && ((rf.valid >> r0) & 1u) != 0u) {
-                const bool cond = rf.get_b(r0) != 0ul;
-                const uint br = cond ? r1 : r2;
-                const uint bt = cond ? t1 : t2;
-                dst_err = rf.get_e(br);
-                if ((!TrackErr || dst_err == 0xffffu) && ((rf.valid >> br) & 1u) != 0u) {
-                    valid = true;
-                    out_bits = ma_convert_promoted(rf.get_b(br), bt, out_t);
-                }
-            }
-        } else if (op == MA_POP_COALESCE) {
-            dst_err = rf.get_e(r0);
-            if (!TrackErr || dst_err == 0xffffu) {
-                if (((rf.valid >> r0) & 1u) != 0u) {
-                    valid = true;
-                    out_bits = ma_convert_promoted(rf.get_b(r0), t0, out_t);
-                } else {
-                    dst_err = rf.get_e(r1);
-                    if ((!TrackErr || dst_err == 0xffffu) && ((rf.valid >> r1) & 1u) != 0u) {
-                        valid = true;
-                        out_bits = ma_convert_promoted(rf.get_b(r1), t1, out_t);
-                    }
-                }
-            }
-        } else if (op == MA_POP_AND || op == MA_POP_OR) {
-            dst_err = TrackErr ? min(rf.get_e(r0), rf.get_e(r1)) : ushort(0xffffu);
-            if (!TrackErr || dst_err == 0xffffu) {
-                const bool lv = ((rf.valid >> r0) & 1u) != 0u;
-                const bool rv = ((rf.valid >> r1) & 1u) != 0u;
-                const bool lb = lv && (rf.get_b(r0) != 0ul);
-                const bool rb = rv && (rf.get_b(r1) != 0ul);
-                if (op == MA_POP_AND) {
-                    if ((lv && !lb) || (rv && !rb)) { valid = true; out_bits = 0ul; }
-                    else if (lv && rv) { valid = true; out_bits = 1ul; }
-                } else {
-                    if ((lv && lb) || (rv && rb)) { valid = true; out_bits = 1ul; }
-                    else if (lv && rv) { valid = true; out_bits = 0ul; }
-                }
-            }
-        } else if (op == MA_POP_NEG || op == MA_POP_NOT || op == MA_POP_CAST_I64 ||
-                   op == MA_POP_CAST_F64 || op == MA_POP_CAST_BOOL ||
-                   op == MA_POP_CAST_INT32 || op == MA_POP_CAST_FLOAT32) {
-            dst_err = rf.get_e(r0);
-            if ((!TrackErr || dst_err == 0xffffu) && ((rf.valid >> r0) & 1u) != 0u) {
-                valid = true;
-                const ulong v0 = rf.get_b(r0);
-                if (op == MA_POP_NOT) {
-                    out_bits = (v0 == 0ul) ? 1ul : 0ul;
-                } else if (op == MA_POP_NEG) {
-                    if (out_t == MA_PTYPE_F64) {
-                        out_bits = v0 ^ 0x8000000000000000ul;
-                    } else if (out_t == MA_PTYPE_F32) {
-                        out_bits = ulong(uint(v0) ^ 0x80000000u);
-                    } else {
-                        const long a = as_type<long>(v0);
-                        if (checked && a == ma_proj_signed_min(out_t)) dst_err = min(dst_err, ovf_tok);
-                        out_bits = ma_norm_int_reg(0ul - as_type<ulong>(a), out_t);
-                    }
-                } else if (op == MA_POP_CAST_BOOL) {
-                    if (t0 == MA_PTYPE_F64) out_bits = ((v0 & 0x7ffffffffffffffful) != 0ul) ? 1ul : 0ul;
-                    else if (t0 == MA_PTYPE_F32) out_bits = ((uint(v0) & 0x7fffffffu) != 0u) ? 1ul : 0ul;
-                    else out_bits = (v0 != 0ul) ? 1ul : 0ul;
-                } else if (op == MA_POP_CAST_I64) {
-                    if (ma_proj_is_float(t0)) {
-                        out_bits = ma_f64_trunc_i64(ma_reg_to_f64_bits(v0, t0), checked, ovf_tok, dst_err);
-                    } else if (t0 == MA_PTYPE_U64) {
-                        if (checked && v0 > 9223372036854775807ul) dst_err = min(dst_err, ovf_tok);
-                        out_bits = v0;
-                    } else {
-                        out_bits = v0;
-                    }
-                } else if (op == MA_POP_CAST_INT32) {
-                    if (ma_proj_is_float(t0)) {
-                        ushort trunc_err = 0xffffu;
-                        const long tv = as_type<long>(ma_f64_trunc_i64(ma_reg_to_f64_bits(v0, t0), true, ovf_tok, trunc_err));
-                        if (trunc_err != 0xffffu || tv < -2147483648l || tv > 2147483647l) {
-                            if (checked) dst_err = min(dst_err, ovf_tok);
-                            out_bits = 0ul;
-                        } else {
-                            out_bits = as_type<ulong>(tv);
-                        }
-                    } else if (ma_proj_is_unsigned(t0)) {
-                        if (v0 > 2147483647ul && checked) dst_err = min(dst_err, ovf_tok);
-                        out_bits = ma_norm_int_reg(v0, MA_PTYPE_I32);
-                    } else {
-                        const long s = as_type<long>(v0);
-                        if ((s < -2147483648l || s > 2147483647l) && checked) dst_err = min(dst_err, ovf_tok);
-                        out_bits = ma_norm_int_reg(v0, MA_PTYPE_I32);
-                    }
-                } else if (op == MA_POP_CAST_FLOAT32) {
-                    out_bits = ulong(ma_canon_f32(ma_reg_to_f32_bits(v0, t0)));
-                } else { // MA_POP_CAST_F64
-                    out_bits = ma_canon_f64(ma_reg_to_f64_bits(v0, t0));
-                }
-            }
-        } else {
-            // Binary arithmetic and comparisons.
-            dst_err = TrackErr ? min(rf.get_e(r0), rf.get_e(r1)) : ushort(0xffffu);
-            if ((!TrackErr || dst_err == 0xffffu) && ((rf.valid >> r0) & 1u) != 0u && ((rf.valid >> r1) & 1u) != 0u) {
-                valid = true;
-                const ulong v0 = rf.get_b(r0);
-                const ulong v1 = rf.get_b(r1);
-                if (op >= MA_POP_EQ && op <= MA_POP_GE) {
-                    bool cmp = false;
-                    if (t2 == MA_PTYPE_F64) {
-                        cmp = ma_f64_cmp(ma_reg_to_f64_bits(v0, t0), ma_reg_to_f64_bits(v1, t1), op);
-                    } else if (t2 == MA_PTYPE_F32) {
-                        cmp = ma_f32_cmp(ma_reg_to_f32_bits(v0, t0), ma_reg_to_f32_bits(v1, t1), op);
-                    } else if (t2 == MA_PTYPE_U64 || t2 == MA_PTYPE_BOOL) {
-                        switch (op) {
-                        case MA_POP_EQ: cmp = v0 == v1; break;
-                        case MA_POP_NE: cmp = v0 != v1; break;
-                        case MA_POP_LT: cmp = v0 < v1; break;
-                        case MA_POP_LE: cmp = v0 <= v1; break;
-                        case MA_POP_GT: cmp = v0 > v1; break;
-                        default:        cmp = v0 >= v1; break;
-                        }
-                    } else {
-                        const long a = as_type<long>(v0);
-                        const long b = as_type<long>(v1);
-                        switch (op) {
-                        case MA_POP_EQ: cmp = a == b; break;
-                        case MA_POP_NE: cmp = a != b; break;
-                        case MA_POP_LT: cmp = a < b; break;
-                        case MA_POP_LE: cmp = a <= b; break;
-                        case MA_POP_GT: cmp = a > b; break;
-                        default:        cmp = a >= b; break;
-                        }
-                    }
-                    out_bits = cmp ? 1ul : 0ul;
-                } else if (out_t == MA_PTYPE_F64) {
-                    const ulong a = ma_reg_to_f64_bits(v0, t0);
-                    const ulong b = ma_reg_to_f64_bits(v1, t1);
-                    ulong r = 0ul;
-                    switch (op) {
-                    case MA_POP_ADD: r = ma_f64_add(a, b); break;
-                    case MA_POP_SUB: r = ma_f64_sub(a, b); break;
-                    case MA_POP_MUL: r = ma_f64_mul(a, b); break;
-                    default:         r = ma_f64_div(a, b); break;
-                    }
-                    out_bits = ma_canon_f64(r);
-                } else if (out_t == MA_PTYPE_F32) {
-                    const uint a = ma_reg_to_f32_bits(v0, t0);
-                    const uint b = ma_reg_to_f32_bits(v1, t1);
-                    uint r = 0u;
-                    switch (op) {
-                    case MA_POP_ADD: r = ma_f32_add_ieee(a, b); break;
-                    case MA_POP_SUB: r = ma_f32_sub_ieee(a, b); break;
-                    case MA_POP_MUL: r = ma_f32_mul_ieee(a, b); break;
-                    default:         r = ma_f32_div_ieee(a, b); break;
-                    }
-                    out_bits = ulong(ma_canon_f32(r));
-                } else if (ma_proj_is_unsigned(out_t)) {
-                    const ulong a = v0;
-                    const ulong b = v1;
-                    ulong r = 0ul;
-                    bool ovf = false;
-                    if (op == MA_POP_ADD) {
-                        r = a + b;
-                        ovf = (r < a) || !ma_proj_unsigned_fits(r, out_t);
-                    } else if (op == MA_POP_SUB) {
-                        r = a - b;
-                        ovf = (a < b) || !ma_proj_unsigned_fits(r, out_t);
-                    } else if (op == MA_POP_MUL) {
-                        r = a * b;
-                        ovf = (mulhi(a, b) != 0ul) || !ma_proj_unsigned_fits(r, out_t);
-                    } else {
-                        if (b == 0ul) {
-                            if (checked) dst_err = min(dst_err, div0_tok);
-                            valid = false;
-                        } else {
-                            r = a / b;
-                        }
-                    }
-                    if (checked && ovf) dst_err = min(dst_err, ovf_tok);
-                    out_bits = valid ? ma_norm_int_reg(r, out_t) : 0ul;
-                } else {
-                    const long a = as_type<long>(v0);
-                    const long b = as_type<long>(v1);
-                    long r = 0l;
-                    bool ovf = false;
-                    if (op == MA_POP_ADD) {
-                        r = as_type<long>(as_type<ulong>(a) + as_type<ulong>(b));
-                        ovf = (((a ^ r) & (b ^ r)) < 0l) || !ma_proj_signed_fits(r, out_t);
-                    } else if (op == MA_POP_SUB) {
-                        r = as_type<long>(as_type<ulong>(a) - as_type<ulong>(b));
-                        ovf = (((a ^ b) & (a ^ r)) < 0l) || !ma_proj_signed_fits(r, out_t);
-                    } else if (op == MA_POP_MUL) {
-                        r = as_type<long>(as_type<ulong>(a) * as_type<ulong>(b));
-                        ovf = (mulhi(a, b) != (r >> 63)) || !ma_proj_signed_fits(r, out_t);
-                    } else {
-                        if (b == 0l) {
-                            if (checked) dst_err = min(dst_err, div0_tok);
-                            valid = false;
-                        } else if (a == ma_proj_signed_min(out_t) && b == -1l) {
-                            if (checked) ovf = true;
-                            r = a;
-                        } else {
-                            r = a / b;
-                        }
-                    }
-                    if (checked && ovf) dst_err = min(dst_err, ovf_tok);
-                    out_bits = valid ? ma_norm_int_reg(as_type<ulong>(r), out_t) : 0ul;
-                }
-            }
-        }
-
-        if (TrackErr && dst_err != 0xffffu) valid = false;
-        rf.set_e(dst, dst_err);
-        if (valid) {
-            rf.valid |= (1u << dst);
-            rf.set_b(dst, out_bits);
-        } else {
-            rf.valid &= ~(1u << dst);
-            rf.set_b(dst, 0ul);
-        }
-    }
-}
+#include "project_eval.h"
 
 template <typename RegFile, bool TrackErr>
 static inline void ma_project_fused_impl(constant MAProjectFusedParams& p,
@@ -700,7 +145,7 @@ template <typename RegFile, bool TrackErr>
 static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
                                              device const MAChunk* all_chunks,
                                              device uint* words,
-                                             device ulong* counts,
+                                             device uint* counts_raw,
                                              device uchar* mask_validity,
                                              device atomic_uint* status_words,
                                              device const MAChunk* null_cols,
@@ -734,7 +179,7 @@ static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
     const uint valid_vote = need_valid_vote ? uint(ulong(simd_ballot(in_range && pred_valid))) : bits;
 
     uint max_div0 = 0u, max_ovf = 0u, max_null = 0u;
-    if (p.has_status != 0u) {
+    if ((p.has_status & (MA_PROJECT_STATUS_ERRORS | MA_PROJECT_STATUS_NULL_EMIT)) != 0u) {
         const uint inv_row = in_range ? ~uint(row) : 0u;
         if (TrackErr && (p.has_status & MA_PROJECT_STATUS_ERRORS)) {
             max_div0 = simd_max((in_range && row_err != 0xffffu && (row_err & 1u) == 0u) ? inv_row : 0u);
@@ -751,8 +196,13 @@ static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
     const ulong byte_first = w * 4ul;
     if (lane == 0) {
         if (first_row < p.rows) {
+            const uint cnt = popcount(bits);
             words[w] = bits;
-            counts[w] = ulong(popcount(bits));
+            if ((p.has_status & MA_PROJECT_STATUS_COUNTS_U32) != 0u) {
+                counts_raw[w] = cnt;
+            } else {
+                ((device ulong*)counts_raw)[w] = ulong(cnt);
+            }
             if (p.write_mask_validity != 0u) {
                 ma_proj_store_bitmap_word(mask_validity, byte_first, byte_count, valid_vote);
             }
@@ -781,7 +231,7 @@ static inline void ma_expr_filter_words_impl(constant MAExprFilterParams& p,
 kernel void ma_expr_filter_words_r4(constant MAExprFilterParams& p [[buffer(0)]],
                                     device const MAChunk* all_chunks [[buffer(1)]],
                                     device uint* words [[buffer(2)]],
-                                    device ulong* counts [[buffer(3)]],
+                                    device uint* counts [[buffer(3)]],
                                     device uchar* mask_validity [[buffer(4)]],
                                     device atomic_uint* status_words [[buffer(5)]],
                                     device const MAChunk* null_cols [[buffer(6)]],
@@ -799,7 +249,7 @@ kernel void ma_expr_filter_words_r4(constant MAExprFilterParams& p [[buffer(0)]]
 kernel void ma_expr_filter_words_r4_err(constant MAExprFilterParams& p [[buffer(0)]],
                                         device const MAChunk* all_chunks [[buffer(1)]],
                                         device uint* words [[buffer(2)]],
-                                        device ulong* counts [[buffer(3)]],
+                                        device uint* counts [[buffer(3)]],
                                         device uchar* mask_validity [[buffer(4)]],
                                         device atomic_uint* status_words [[buffer(5)]],
                                         device const MAChunk* null_cols [[buffer(6)]],
@@ -817,7 +267,7 @@ kernel void ma_expr_filter_words_r4_err(constant MAExprFilterParams& p [[buffer(
 kernel void ma_expr_filter_words_r8(constant MAExprFilterParams& p [[buffer(0)]],
                                     device const MAChunk* all_chunks [[buffer(1)]],
                                     device uint* words [[buffer(2)]],
-                                    device ulong* counts [[buffer(3)]],
+                                    device uint* counts [[buffer(3)]],
                                     device uchar* mask_validity [[buffer(4)]],
                                     device atomic_uint* status_words [[buffer(5)]],
                                     device const MAChunk* null_cols [[buffer(6)]],
@@ -835,7 +285,7 @@ kernel void ma_expr_filter_words_r8(constant MAExprFilterParams& p [[buffer(0)]]
 kernel void ma_expr_filter_words_r8_err(constant MAExprFilterParams& p [[buffer(0)]],
                                         device const MAChunk* all_chunks [[buffer(1)]],
                                         device uint* words [[buffer(2)]],
-                                        device ulong* counts [[buffer(3)]],
+                                        device uint* counts [[buffer(3)]],
                                         device uchar* mask_validity [[buffer(4)]],
                                         device atomic_uint* status_words [[buffer(5)]],
                                         device const MAChunk* null_cols [[buffer(6)]],
@@ -853,7 +303,7 @@ kernel void ma_expr_filter_words_r8_err(constant MAExprFilterParams& p [[buffer(
 kernel void ma_expr_filter_words(constant MAExprFilterParams& p [[buffer(0)]],
                                  device const MAChunk* all_chunks [[buffer(1)]],
                                  device uint* words [[buffer(2)]],
-                                 device ulong* counts [[buffer(3)]],
+                                 device uint* counts [[buffer(3)]],
                                  device uchar* mask_validity [[buffer(4)]],
                                  device atomic_uint* status_words [[buffer(5)]],
                                  device const MAChunk* null_cols [[buffer(6)]],
@@ -1183,4 +633,245 @@ kernel void ma_project_bin_i32_v4(constant MAProjectBinParams& p [[buffer(0)]],
             atomic_fetch_max_explicit(&status_words[1], max_ovf, memory_order_relaxed);
         }
     }
+}
+
+// ---- S3-f32: Precompiled pure float32 float4 bytecode evaluator -------------
+// Zero f64 and zero integer division in call graph. Runs hardware float4
+// straight through for normal values (-fno-fast-math -ffp-contract=off) and
+// falls back per 4-row tile (or tail row) to exact IEEE-754 RNE scalar ops
+// whenever any input or intermediate touches zero, subnormal, Inf, or NaN.
+
+static inline uint ma_fmul32_soft(uint ua, uint ub) {
+    const uint sign = (ua ^ ub) & 0x80000000u;
+    const uint ea = (ua >> 23) & 0xffu;
+    const uint eb = (ub >> 23) & 0xffu;
+    const uint fa = ua & 0x7fffffu;
+    const uint fb = ub & 0x7fffffu;
+    if (ea == 0xffu || eb == 0xffu) {
+        if ((ea == 0xffu && fa != 0u) || (eb == 0xffu && fb != 0u)) return 0x7fc00000u;
+        if ((ea == 0u && fa == 0u) || (eb == 0u && fb == 0u)) return 0x7fc00000u;
+        return sign | 0x7f800000u;
+    }
+    if ((ea == 0u && fa == 0u) || (eb == 0u && fb == 0u)) return sign;
+    int exp_a = int(ea);
+    int exp_b = int(eb);
+    uint ma = fa;
+    uint mb = fb;
+    if (ea == 0u) {
+        const uint sh = uint(clz(fa)) - 8u;
+        ma = fa << sh;
+        exp_a = 1 - int(sh);
+    } else {
+        ma |= 0x800000u;
+    }
+    if (eb == 0u) {
+        const uint sh = uint(clz(fb)) - 8u;
+        mb = fb << sh;
+        exp_b = 1 - int(sh);
+    } else {
+        mb |= 0x800000u;
+    }
+    ulong prod = ulong(ma) * ulong(mb);
+    int exp_r = exp_a + exp_b - 127;
+    if (prod >= (1ul << 47)) {
+        const ulong sticky = prod & 1ul;
+        prod = (prod >> 1) | sticky;
+        exp_r += 1;
+    }
+    if (exp_r >= 255) return sign | 0x7f800000u;
+    if (exp_r > 0) {
+        uint sig = uint(prod >> 23);
+        const uint rem = uint(prod & 0x7ffffful);
+        if (rem > 0x400000u || (rem == 0x400000u && (sig & 1u) != 0u)) {
+            ++sig;
+            if (sig == 0x01000000u) {
+                sig >>= 1;
+                ++exp_r;
+                if (exp_r >= 255) return sign | 0x7f800000u;
+            }
+        }
+        return sign | (uint(exp_r) << 23) | (sig & 0x7fffffu);
+    }
+    if (exp_r <= -24) return sign;
+    const uint shift = uint(24 - exp_r); // 24..47
+    const uint sig = uint(prod >> shift);
+    const ulong low = prod & ((1ul << shift) - 1ul);
+    const ulong half_bit = 1ul << (shift - 1u);
+    const bool up = (low > half_bit) || (low == half_bit && (sig & 1u) != 0u);
+    return sign | (sig + (up ? 1u : 0u));
+}
+
+static inline uint ma_f32_mul_pure_ieee(uint ua, uint ub) {
+    const uint mag_a = ua & 0x7fffffffu;
+    const uint mag_b = ub & 0x7fffffffu;
+    if ((mag_a == 0u && mag_b < 0x7f800000u) || (mag_b == 0u && mag_a < 0x7f800000u))
+        return (ua ^ ub) & 0x80000000u;
+    if ((mag_a - 0x00800000u) < 0x7f000000u && (mag_b - 0x00800000u) < 0x7f000000u) {
+        const uint ur = as_type<uint>(as_type<float>(ua) * as_type<float>(ub));
+        if (((ur & 0x7fffffffu) - 0x00800000u) < 0x7f000000u) return ur;
+    }
+    return ma_fmul32_soft(ua, ub);
+}
+
+struct MAF32RegFile4 {
+    float4 r0, r1, r2, r3;
+    inline void init() { r0 = 0.0f; r1 = 0.0f; r2 = 0.0f; r3 = 0.0f; }
+    inline float4 get(uint r) const {
+        switch (r) {
+        case 0u: return r0;
+        case 1u: return r1;
+        case 2u: return r2;
+        default: return r3;
+        }
+    }
+    inline void set(uint r, float4 v) {
+        switch (r) {
+        case 0u: r0 = v; break;
+        case 1u: r1 = v; break;
+        case 2u: r2 = v; break;
+        default: r3 = v; break;
+        }
+    }
+};
+
+struct MAF32RegFile8 {
+    float4 r0, r1, r2, r3, r4, r5, r6, r7;
+    inline void init() {
+        r0 = 0.0f; r1 = 0.0f; r2 = 0.0f; r3 = 0.0f;
+        r4 = 0.0f; r5 = 0.0f; r6 = 0.0f; r7 = 0.0f;
+    }
+    inline float4 get(uint r) const {
+        switch (r) {
+        case 0u: return r0;
+        case 1u: return r1;
+        case 2u: return r2;
+        case 3u: return r3;
+        case 4u: return r4;
+        case 5u: return r5;
+        case 6u: return r6;
+        default: return r7;
+        }
+    }
+    inline void set(uint r, float4 v) {
+        switch (r) {
+        case 0u: r0 = v; break;
+        case 1u: r1 = v; break;
+        case 2u: r2 = v; break;
+        case 3u: r3 = v; break;
+        case 4u: r4 = v; break;
+        case 5u: r5 = v; break;
+        case 6u: r6 = v; break;
+        default: r7 = v; break;
+        }
+    }
+};
+
+static __attribute__((noinline)) void ma_f32v4_eval_exact_row(constant MAProjectF32V4Params& p, ulong row) {
+    uint s[8];
+    for (uint i = 0u; i < 8u; ++i) s[i] = 0u;
+    for (uint pc = 0u; pc < p.num_insts; ++pc) {
+        const MAProjectF32V4Inst ins = p.insts[pc];
+        const uint op  = ins.op_regs & 0xffu;
+        const uint dst = (ins.op_regs >> 8) & 0x7u;
+        const uint r0  = (ins.op_regs >> 14) & 0x7u;
+        const uint r1  = (ins.op_regs >> 20) & 0x7u;
+        uint res = 0u;
+        switch (op) {
+        case MA_F32V4_OP_COLUMN: res = ((device const uint*)p.inputs[ins.imm])[row]; break;
+        case MA_F32V4_OP_SCALAR: res = ins.imm; break;
+        case MA_F32V4_OP_NEG:    res = s[r0] ^ 0x80000000u; break;
+        case MA_F32V4_OP_CANON:  res = ma_canon_f32(s[r0]); break;
+        case MA_F32V4_OP_ADD:    res = ma_canon_f32(ma_f32_add_ieee(s[r0], s[r1])); break;
+        case MA_F32V4_OP_SUB:    res = ma_canon_f32(ma_f32_sub_ieee(s[r0], s[r1])); break;
+        case MA_F32V4_OP_MUL:    res = ma_canon_f32(ma_f32_mul_pure_ieee(s[r0], s[r1])); break;
+        default:                 res = ma_canon_f32(ma_f32_div_ieee(s[r0], s[r1])); break;
+        }
+        s[dst] = res;
+    }
+    for (uint k = 0u; k < p.num_outputs; ++k) {
+        ((device uint*)p.outputs[k])[row] = s[p.out_regs[k] & 0x7u];
+    }
+}
+
+static inline uint4 ma_f32v4_non_normal(uint4 u) {
+    return select(uint4(0u), uint4(1u), ((u & 0x7fffffffu) - 0x00800000u) >= 0x7f000000u);
+}
+
+static __attribute__((noinline)) uint4 ma_f32v4_div_exact(uint4 a, uint4 b) {
+    return uint4(ma_canon_f32(ma_f32_div_ieee(a.x, b.x)),
+                 ma_canon_f32(ma_f32_div_ieee(a.y, b.y)),
+                 ma_canon_f32(ma_f32_div_ieee(a.z, b.z)),
+                 ma_canon_f32(ma_f32_div_ieee(a.w, b.w)));
+}
+
+template <typename RegFile>
+static inline void ma_project_fused_f32_v4_impl(constant MAProjectF32V4Params& p, uint gid) {
+    const ulong base = ulong(gid) * 4ul;
+    if (base >= p.rows) return;
+    if (base + 4ul <= p.rows) {
+        RegFile rf;
+        rf.init();
+        uint4 bad = uint4(0u);
+        for (uint pc = 0u; pc < p.num_insts; ++pc) {
+            const MAProjectF32V4Inst ins = p.insts[pc];
+            const uint op  = ins.op_regs & 0xffu;
+            const uint dst = (ins.op_regs >> 8) & 0x7u;
+            const uint r0  = (ins.op_regs >> 14) & 0x7u;
+            const uint r1  = (ins.op_regs >> 20) & 0x7u;
+            if (op == MA_F32V4_OP_COLUMN) {
+                const uint4 u = ((device const uint4*)p.inputs[ins.imm])[gid];
+                bad |= ma_f32v4_non_normal(u);
+                rf.set(dst, as_type<float4>(u));
+            } else if (op == MA_F32V4_OP_SCALAR) {
+                const uint4 u = uint4(ins.imm);
+                bad |= ma_f32v4_non_normal(u);
+                rf.set(dst, as_type<float4>(u));
+            } else if (op == MA_F32V4_OP_NEG) {
+                const uint4 u = as_type<uint4>(rf.get(r0)) ^ 0x80000000u;
+                rf.set(dst, as_type<float4>(u));
+            } else if (op == MA_F32V4_OP_CANON) {
+                const uint4 u = as_type<uint4>(rf.get(r0));
+                bad |= ma_f32v4_non_normal(u);
+                rf.set(dst, as_type<float4>(u));
+            } else if (op == MA_F32V4_OP_ADD) {
+                const float4 r = rf.get(r0) + rf.get(r1);
+                bad |= ma_f32v4_non_normal(as_type<uint4>(r));
+                rf.set(dst, r);
+            } else if (op == MA_F32V4_OP_SUB) {
+                const float4 r = rf.get(r0) - rf.get(r1);
+                bad |= ma_f32v4_non_normal(as_type<uint4>(r));
+                rf.set(dst, r);
+            } else if (op == MA_F32V4_OP_MUL) {
+                const float4 r = rf.get(r0) * rf.get(r1);
+                bad |= ma_f32v4_non_normal(as_type<uint4>(r));
+                rf.set(dst, r);
+            } else { // MA_F32V4_OP_DIV
+                const uint4 r = ma_f32v4_div_exact(as_type<uint4>(rf.get(r0)), as_type<uint4>(rf.get(r1)));
+                bad |= ma_f32v4_non_normal(r);
+                rf.set(dst, as_type<float4>(r));
+            }
+        }
+        if ((bad.x | bad.y | bad.z | bad.w) == 0u) {
+            for (uint k = 0u; k < p.num_outputs; ++k) {
+                ((device uint4*)p.outputs[k])[gid] = as_type<uint4>(rf.get(p.out_regs[k]));
+            }
+            return;
+        }
+        for (uint i = 0u; i < 4u; ++i) ma_f32v4_eval_exact_row(p, base + i);
+        return;
+    }
+    const uint rem = uint(p.rows - base);
+    for (uint i = 0u; i < rem; ++i) ma_f32v4_eval_exact_row(p, base + i);
+}
+
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
+kernel void ma_project_fused_f32_v4_r4(constant MAProjectF32V4Params& p [[buffer(0)]],
+                                       uint gid [[thread_position_in_grid]]) {
+    ma_project_fused_f32_v4_impl<MAF32RegFile4>(p, gid);
+}
+
+[[max_total_threads_per_threadgroup(MA_GPU_THREADS)]]
+kernel void ma_project_fused_f32_v4_r8(constant MAProjectF32V4Params& p [[buffer(0)]],
+                                       uint gid [[thread_position_in_grid]]) {
+    ma_project_fused_f32_v4_impl<MAF32RegFile8>(p, gid);
 }

@@ -61,6 +61,8 @@ their check flags, with one exception: the GPU integer segment-sum overflow
 check needs the per-block partials, so under a budget that admits the output but
 not that scratch it can return `MA_EOOM` where the CPU returns `MA_EOVERFLOW`.
 
+*Exact input-sized outputs*: A GPU route whose exact final output byte sizes and schema/dictionary retention follow strictly from input metadata (`length`, `byte_width`, exact `ArrayData::null_count`, scalar options) may reserve and write outputs inside the check command buffer under three invariants: (1) upper-bound over-allocation and post-trim remain prohibited; (2) on `MA_EOOM` during output reservation, the route executes a minimal check-only pass so `MA_EINVAL`/`MA_EOVERFLOW` precedence over `MA_EOOM` is identical to CPU; (3) the batch waits synchronously before returning, and on any failure drops outputs unpublished with zero change to `owned_bytes`/`reserved_bytes`/`allocation_count`. **Sole observable delta**: `ma_memory_info.peak_bytes` may transiently include the exact output capacity during a failing data-check call when the budget admitted it.
+
 **`ma_cpu_histogram`.** Unsigned 4/8-byte keys give `bins` counts in 4- or
 8-byte unsigned storage. A 4-byte count needs keys->length ≤ UINT32_MAX. A key
 at or past `bins` is `MA_EINVAL`; `bins = 0` admits only empty keys. Counts are

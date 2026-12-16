@@ -17,6 +17,9 @@
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #endif
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace ma::detail::cpu {
 namespace {
@@ -175,6 +178,9 @@ double median_of(double* values, uint64_t count) {
 }
 
 template<class Term> double compensated_sum(uint64_t count, Term term) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
     double total = 0, error = 0;
     for (uint64_t i = 0; i < count; ++i) {
         const double adjusted = term(i) - error;
@@ -185,7 +191,251 @@ template<class Term> double compensated_sum(uint64_t count, Term term) {
     return total;
 }
 
+[[gnu::always_inline]] inline void neumaier_add(double& sum, double& comp, double x) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const double t = sum + x;
+    if (std::abs(sum) >= std::abs(x)) comp += (sum - t) + x;
+    else comp += (x - t) + sum;
+    sum = t;
+}
+
+#if defined(__aarch64__) || defined(__ARM_NEON)
+[[gnu::always_inline]] inline void kahan_neon_step(float64x2_t& s, float64x2_t& c, float64x2_t x) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const float64x2_t y = vsubq_f64(x, c);
+    const float64x2_t t = vaddq_f64(s, y);
+    c = vsubq_f64(vsubq_f64(t, s), y);
+    s = t;
+}
+#endif
+
+// FP-A1 (ADR 0023): deterministic 4x2 (8-lane) NEON Kahan summation with
+// fp contract disabled and Neumaier lane reduction.
+double relaxed_sum_shifted(const double* values, uint64_t count, double center) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double s_arr[8]{}, c_arr[8]{};
+    uint64_t i = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const float64x2_t vcenter = vdupq_n_f64(center);
+    float64x2_t s0 = vdupq_n_f64(0.0), c0 = vdupq_n_f64(0.0);
+    float64x2_t s1 = vdupq_n_f64(0.0), c1 = vdupq_n_f64(0.0);
+    float64x2_t s2 = vdupq_n_f64(0.0), c2 = vdupq_n_f64(0.0);
+    float64x2_t s3 = vdupq_n_f64(0.0), c3 = vdupq_n_f64(0.0);
+    for (; i + 8 <= count; i += 8) {
+        kahan_neon_step(s0, c0, vsubq_f64(vld1q_f64(values + i + 0), vcenter));
+        kahan_neon_step(s1, c1, vsubq_f64(vld1q_f64(values + i + 2), vcenter));
+        kahan_neon_step(s2, c2, vsubq_f64(vld1q_f64(values + i + 4), vcenter));
+        kahan_neon_step(s3, c3, vsubq_f64(vld1q_f64(values + i + 6), vcenter));
+    }
+    vst1q_f64(s_arr + 0, s0); vst1q_f64(c_arr + 0, c0);
+    vst1q_f64(s_arr + 2, s1); vst1q_f64(c_arr + 2, c1);
+    vst1q_f64(s_arr + 4, s2); vst1q_f64(c_arr + 4, c2);
+    vst1q_f64(s_arr + 6, s3); vst1q_f64(c_arr + 6, c3);
+#else
+    for (; i + 8 <= count; i += 8) {
+        for (int k = 0; k < 8; ++k) {
+            const double y = (values[i + k] - center) - c_arr[k];
+            const double t = s_arr[k] + y;
+            c_arr[k] = (t - s_arr[k]) - y;
+            s_arr[k] = t;
+        }
+    }
+#endif
+    double total = 0.0, comp = 0.0;
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, s_arr[k]);
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, -c_arr[k]);
+    for (; i < count; ++i) neumaier_add(total, comp, values[i] - center);
+    return total + comp;
+}
+
+double relaxed_sum_sq_shifted(const double* values, uint64_t count, double center, double mean) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double s_arr[8]{}, c_arr[8]{};
+    uint64_t i = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const float64x2_t vcenter = vdupq_n_f64(center);
+    const float64x2_t vmean = vdupq_n_f64(mean);
+    float64x2_t s0 = vdupq_n_f64(0.0), c0 = vdupq_n_f64(0.0);
+    float64x2_t s1 = vdupq_n_f64(0.0), c1 = vdupq_n_f64(0.0);
+    float64x2_t s2 = vdupq_n_f64(0.0), c2 = vdupq_n_f64(0.0);
+    float64x2_t s3 = vdupq_n_f64(0.0), c3 = vdupq_n_f64(0.0);
+    for (; i + 8 <= count; i += 8) {
+        const float64x2_t r0 = vsubq_f64(vsubq_f64(vld1q_f64(values + i + 0), vcenter), vmean);
+        const float64x2_t r1 = vsubq_f64(vsubq_f64(vld1q_f64(values + i + 2), vcenter), vmean);
+        const float64x2_t r2 = vsubq_f64(vsubq_f64(vld1q_f64(values + i + 4), vcenter), vmean);
+        const float64x2_t r3 = vsubq_f64(vsubq_f64(vld1q_f64(values + i + 6), vcenter), vmean);
+        kahan_neon_step(s0, c0, vmulq_f64(r0, r0));
+        kahan_neon_step(s1, c1, vmulq_f64(r1, r1));
+        kahan_neon_step(s2, c2, vmulq_f64(r2, r2));
+        kahan_neon_step(s3, c3, vmulq_f64(r3, r3));
+    }
+    vst1q_f64(s_arr + 0, s0); vst1q_f64(c_arr + 0, c0);
+    vst1q_f64(s_arr + 2, s1); vst1q_f64(c_arr + 2, c1);
+    vst1q_f64(s_arr + 4, s2); vst1q_f64(c_arr + 4, c2);
+    vst1q_f64(s_arr + 6, s3); vst1q_f64(c_arr + 6, c3);
+#else
+    for (; i + 8 <= count; i += 8) {
+        for (int k = 0; k < 8; ++k) {
+            const double r = (values[i + k] - center) - mean;
+            const double y = (r * r) - c_arr[k];
+            const double t = s_arr[k] + y;
+            c_arr[k] = (t - s_arr[k]) - y;
+            s_arr[k] = t;
+        }
+    }
+#endif
+    double total = 0.0, comp = 0.0;
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, s_arr[k]);
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, -c_arr[k]);
+    for (; i < count; ++i) {
+        const double r = (values[i] - center) - mean;
+        neumaier_add(total, comp, r * r);
+    }
+    const double sum = total + comp;
+    return sum < 0.0 ? 0.0 : sum;
+}
+
+double relaxed_sum_scaled(const double* values, uint64_t count, double center, double scale) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double s_arr[8]{}, c_arr[8]{};
+    uint64_t i = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const float64x2_t vcenter = vdupq_n_f64(center);
+    const float64x2_t vscale = vdupq_n_f64(scale);
+    float64x2_t s0 = vdupq_n_f64(0.0), c0 = vdupq_n_f64(0.0);
+    float64x2_t s1 = vdupq_n_f64(0.0), c1 = vdupq_n_f64(0.0);
+    float64x2_t s2 = vdupq_n_f64(0.0), c2 = vdupq_n_f64(0.0);
+    float64x2_t s3 = vdupq_n_f64(0.0), c3 = vdupq_n_f64(0.0);
+    for (; i + 8 <= count; i += 8) {
+        kahan_neon_step(s0, c0, vdivq_f64(vsubq_f64(vld1q_f64(values + i + 0), vcenter), vscale));
+        kahan_neon_step(s1, c1, vdivq_f64(vsubq_f64(vld1q_f64(values + i + 2), vcenter), vscale));
+        kahan_neon_step(s2, c2, vdivq_f64(vsubq_f64(vld1q_f64(values + i + 4), vcenter), vscale));
+        kahan_neon_step(s3, c3, vdivq_f64(vsubq_f64(vld1q_f64(values + i + 6), vcenter), vscale));
+    }
+    vst1q_f64(s_arr + 0, s0); vst1q_f64(c_arr + 0, c0);
+    vst1q_f64(s_arr + 2, s1); vst1q_f64(c_arr + 2, c1);
+    vst1q_f64(s_arr + 4, s2); vst1q_f64(c_arr + 4, c2);
+    vst1q_f64(s_arr + 6, s3); vst1q_f64(c_arr + 6, c3);
+#else
+    for (; i + 8 <= count; i += 8) {
+        for (int k = 0; k < 8; ++k) {
+            const double y = (values[i + k] - center) / scale - c_arr[k];
+            const double t = s_arr[k] + y;
+            c_arr[k] = (t - s_arr[k]) - y;
+            s_arr[k] = t;
+        }
+    }
+#endif
+    double total = 0.0, comp = 0.0;
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, s_arr[k]);
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, -c_arr[k]);
+    for (; i < count; ++i) neumaier_add(total, comp, (values[i] - center) / scale);
+    return total + comp;
+}
+
+double relaxed_sum_sq_scaled(const double* values, uint64_t count, double center, double scale, double mean) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    double s_arr[8]{}, c_arr[8]{};
+    uint64_t i = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const float64x2_t vcenter = vdupq_n_f64(center);
+    const float64x2_t vscale = vdupq_n_f64(scale);
+    const float64x2_t vmean = vdupq_n_f64(mean);
+    float64x2_t s0 = vdupq_n_f64(0.0), c0 = vdupq_n_f64(0.0);
+    float64x2_t s1 = vdupq_n_f64(0.0), c1 = vdupq_n_f64(0.0);
+    float64x2_t s2 = vdupq_n_f64(0.0), c2 = vdupq_n_f64(0.0);
+    float64x2_t s3 = vdupq_n_f64(0.0), c3 = vdupq_n_f64(0.0);
+    for (; i + 8 <= count; i += 8) {
+        const float64x2_t r0 = vsubq_f64(vdivq_f64(vsubq_f64(vld1q_f64(values + i + 0), vcenter), vscale), vmean);
+        const float64x2_t r1 = vsubq_f64(vdivq_f64(vsubq_f64(vld1q_f64(values + i + 2), vcenter), vscale), vmean);
+        const float64x2_t r2 = vsubq_f64(vdivq_f64(vsubq_f64(vld1q_f64(values + i + 4), vcenter), vscale), vmean);
+        const float64x2_t r3 = vsubq_f64(vdivq_f64(vsubq_f64(vld1q_f64(values + i + 6), vcenter), vscale), vmean);
+        kahan_neon_step(s0, c0, vmulq_f64(r0, r0));
+        kahan_neon_step(s1, c1, vmulq_f64(r1, r1));
+        kahan_neon_step(s2, c2, vmulq_f64(r2, r2));
+        kahan_neon_step(s3, c3, vmulq_f64(r3, r3));
+    }
+    vst1q_f64(s_arr + 0, s0); vst1q_f64(c_arr + 0, c0);
+    vst1q_f64(s_arr + 2, s1); vst1q_f64(c_arr + 2, c1);
+    vst1q_f64(s_arr + 4, s2); vst1q_f64(c_arr + 4, c2);
+    vst1q_f64(s_arr + 6, s3); vst1q_f64(c_arr + 6, c3);
+#else
+    for (; i + 8 <= count; i += 8) {
+        for (int k = 0; k < 8; ++k) {
+            const double r = (values[i + k] - center) / scale - mean;
+            const double y = (r * r) - c_arr[k];
+            const double t = s_arr[k] + y;
+            c_arr[k] = (t - s_arr[k]) - y;
+            s_arr[k] = t;
+        }
+    }
+#endif
+    double total = 0.0, comp = 0.0;
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, s_arr[k]);
+    for (int k = 0; k < 8; ++k) neumaier_add(total, comp, -c_arr[k]);
+    for (; i < count; ++i) {
+        const double r = (values[i] - center) / scale - mean;
+        neumaier_add(total, comp, r * r);
+    }
+    const double sum = total + comp;
+    return sum < 0.0 ? 0.0 : sum;
+}
+
+std::pair<double, double> sample_spread_relaxed(const double* values, uint64_t count, double low, double high) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    if (!std::isfinite(low) || !std::isfinite(high)) return {quiet_nan, quiet_nan};
+    if (low == high) return {0., 0.};
+    const double center = std::midpoint(low, high);
+    const double spread = std::max(high - center, center - low);
+    if (!(spread > 0x1p400 || spread < 0x1p-400)) {
+        const double mean = relaxed_sum_shifted(values, count, center) / static_cast<double>(count);
+        const double norm_var = relaxed_sum_sq_shifted(values, count, center, mean) / static_cast<double>(count - 1);
+        return {std::sqrt(norm_var), norm_var};
+    }
+    const double scale = spread;
+    const double mean = relaxed_sum_scaled(values, count, center, scale) / static_cast<double>(count);
+    const double norm_var = relaxed_sum_sq_scaled(values, count, center, scale, mean) / static_cast<double>(count - 1);
+    const double sd = scale * std::sqrt(norm_var);
+    const double var = (scale * scale) * norm_var;
+    return {sd, var};
+}
+
+// FP-A3 (ADR 0023): exact unsigned __int128 moments for int32 (n <= UINT32_MAX).
+// Signed __int128 overflows at n = 2^32-1, d = 2^32-1; unsigned __int128 bounds
+// n * xx < 2^126 and sx^2 < 2^126 with exact non-negative difference by Cauchy-Schwarz.
+std::pair<double, double> sample_spread_i32_moments(uint64_t n, int64_t sx, unsigned __int128 xx) noexcept {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    if (n < 2) return {0., 0.};
+    const unsigned __int128 abs_sx =
+        sx < 0 ? (static_cast<unsigned __int128>(-(sx + 1)) + 1u)
+               : static_cast<unsigned __int128>(sx);
+    const unsigned __int128 num = static_cast<unsigned __int128>(n) * xx - abs_sx * abs_sx;
+    if (num == 0) return {0., 0.};
+    const unsigned __int128 den = static_cast<unsigned __int128>(n) * static_cast<unsigned __int128>(n - 1);
+    const double var = static_cast<double>(num) / static_cast<double>(den);
+    return {std::sqrt(var), var};
+}
+
 std::pair<double, double> sample_spread(const double* values, uint64_t count, double low, double high) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
     if (!std::isfinite(low) || !std::isfinite(high)) return {quiet_nan, quiet_nan};
     if (low == high) return {0., 0.};
     // A shifted two-pass mean retains the spread of closely spaced values at
@@ -279,7 +529,7 @@ struct Output {
 void segment_median_stddev(ma_context* ctx, const ma_fixed_width_view& offsets,
                            const ma_fixed_width_view* positions, const ma_fixed_width_view& values,
                            ma_fixed_width_result* median, ma_fixed_width_result* stddev,
-                           ma_fixed_width_result* variance) {
+                           ma_fixed_width_result* variance, bool relaxed_fp) {
     if (!median && !stddev && !variance)
         throw Error(MA_EINVAL, "request at least one segment result");
     const auto bounds = index_view(ctx, &offsets);
@@ -360,11 +610,31 @@ void segment_median_stddev(ma_context* ctx, const ma_fixed_width_view& offsets,
             auto process_group = [&](double* work, uint64_t group, uint64_t begin, uint64_t end) -> bool {
                 uint64_t n = 0;
                 double low = std::numeric_limits<double>::infinity(), high = -low;
+                const bool use_i32_moments =
+                    std::is_same_v<T, int32_t> && relaxed_fp && need_spread && (end - begin) <= UINT32_MAX;
+                int64_t sx = 0;
+                unsigned __int128 xx = 0;
                 if constexpr (Direct && !HasValid) {
                     const uint64_t len = end - begin;
                     if constexpr (std::is_same_v<T, int32_t>) {
                         n = len;
-                        if (need_spread && len > 0) {
+                        if (use_i32_moments) {
+                            if (medians) {
+                                for (uint64_t i = 0; i < len; ++i) {
+                                    const int32_t v = at<int32_t>(src_base, begin + i);
+                                    const int64_t v64 = static_cast<int64_t>(v);
+                                    work[i] = static_cast<double>(v);
+                                    sx += v64;
+                                    xx += static_cast<uint64_t>(v64 * v64);
+                                }
+                            } else {
+                                for (uint64_t i = 0; i < len; ++i) {
+                                    const int64_t v64 = static_cast<int64_t>(at<int32_t>(src_base, begin + i));
+                                    sx += v64;
+                                    xx += static_cast<uint64_t>(v64 * v64);
+                                }
+                            }
+                        } else if (need_spread && len > 0) {
                             int32_t ilo = std::numeric_limits<int32_t>::max();
                             int32_t ihi = std::numeric_limits<int32_t>::lowest();
                             for (uint64_t i = 0; i < len; ++i) {
@@ -408,20 +678,41 @@ void segment_median_stddev(ma_context* ctx, const ma_fixed_width_view& offsets,
                         if constexpr (HasValid) {
                             if (!source.valid(row)) continue;
                         }
-                        const double x = static_cast<double>(at<T>(src_base, row));
-                        if constexpr (!std::is_same_v<T, int32_t>) {
+                        if constexpr (std::is_same_v<T, int32_t>) {
+                            const int32_t v = at<int32_t>(src_base, row);
+                            if (use_i32_moments) {
+                                const int64_t v64 = static_cast<int64_t>(v);
+                                if (medians) work[n] = static_cast<double>(v);
+                                ++n;
+                                sx += v64;
+                                xx += static_cast<uint64_t>(v64 * v64);
+                                continue;
+                            }
+                            const double x = static_cast<double>(v);
+                            work[n++] = x;
+                            if (need_spread) {
+                                low = std::min(low, x);
+                                high = std::max(high, x);
+                            }
+                        } else {
+                            const double x = at<double>(src_base, row);
                             if (std::isnan(x)) continue;
-                        }
-                        work[n++] = x;
-                        if (need_spread) {
-                            low = std::min(low, x);
-                            high = std::max(high, x);
+                            work[n++] = x;
+                            if (need_spread) {
+                                low = std::min(low, x);
+                                high = std::max(high, x);
+                            }
                         }
                     }
                 }
                 observations[group] = static_cast<uint8_t>(std::min<uint64_t>(n, 2));
                 if (need_spread) {
-                    const auto [s, v] = n < 2 ? std::pair{0., 0.} : sample_spread(work, n, low, high);
+                    const auto [s, v] = n < 2
+                        ? std::pair{0., 0.}
+                        : (use_i32_moments
+                               ? sample_spread_i32_moments(n, sx, xx)
+                               : (relaxed_fp ? sample_spread_relaxed(work, n, low, high)
+                                             : sample_spread(work, n, low, high)));
                     if (deviations) deviations[group] = s;
                     if (variances) variances[group] = v;
                 }

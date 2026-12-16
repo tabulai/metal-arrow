@@ -1,0 +1,1455 @@
+{
+  "engine": "metal_optimized",
+  "version": "0.1.0.dev0",
+  "python": "3.13.3",
+  "pyarrow": "20.0.0",
+  "threads": 16,
+  "repeats": 5,
+  "dataset": {
+    "scale": 10,
+    "duckdb": "1.5.5",
+    "rows": {
+      "customer": 1500000,
+      "lineitem": 59986052,
+      "nation": 25,
+      "orders": 15000000,
+      "part": 2000000,
+      "partsupp": 8000000,
+      "region": 5,
+      "supplier": 100000
+    }
+  },
+  "queries": {
+    "1": {
+      "rows": 4,
+      "ms": [
+        88.351208,
+        82.137166,
+        83.024583,
+        82.996625,
+        83.003291
+      ],
+      "gpu_dispatches": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 81.658
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 75.500125
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 76.175833
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 76.320625
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 76.267458
+        }
+      ],
+      "warmup_ms": 149.852667,
+      "median_ms": 83.003291
+    },
+    "2": {
+      "rows": 100,
+      "ms": [
+        35.71525,
+        34.54275,
+        34.551,
+        35.652875,
+        33.972542
+      ],
+      "gpu_dispatches": [
+        30,
+        30,
+        30,
+        30,
+        30
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "input_ms": [
+        {
+          "parquet": 10.631709,
+          "conversion": 1.501832,
+          "import": 3.833917,
+          "scan": 11.250251
+        },
+        {
+          "parquet": 10.374375,
+          "conversion": 1.475208,
+          "import": 3.401626,
+          "scan": 10.921541
+        },
+        {
+          "parquet": 10.35775,
+          "conversion": 1.450834,
+          "import": 3.110125,
+          "scan": 10.939958
+        },
+        {
+          "parquet": 10.452375,
+          "conversion": 1.467291,
+          "import": 3.193584,
+          "scan": 10.970624
+        },
+        {
+          "parquet": 10.405125,
+          "conversion": 1.396835,
+          "import": 3.135707,
+          "scan": 10.831833
+        }
+      ],
+      "warmup_ms": 48.922125,
+      "median_ms": 34.551
+    },
+    "3": {
+      "rows": 10,
+      "ms": [
+        108.34875,
+        105.95175,
+        106.271833,
+        106.202791,
+        106.440375
+      ],
+      "gpu_dispatches": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 89.124583
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 86.898499
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 87.144543
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 87.451625
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 87.369333
+        }
+      ],
+      "warmup_ms": 132.95525,
+      "median_ms": 106.271833
+    },
+    "4": {
+      "rows": 5,
+      "ms": [
+        74.964958,
+        75.29025,
+        76.403458,
+        75.041208,
+        74.645792
+      ],
+      "gpu_dispatches": [
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 40.057124
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 39.908458
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 41.147292
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 39.885833
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 39.948209
+        }
+      ],
+      "warmup_ms": 80.03,
+      "median_ms": 75.041208
+    },
+    "5": {
+      "rows": 5,
+      "ms": [
+        137.852916,
+        138.355833,
+        142.575166,
+        139.317333,
+        139.508458
+      ],
+      "gpu_dispatches": [
+        43,
+        43,
+        43,
+        43,
+        43
+      ],
+      "native_scans": [
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.337833,
+          "conversion": 0.017292,
+          "import": 0.042208,
+          "scan": 122.5285
+        },
+        {
+          "parquet": 0.315875,
+          "conversion": 0.015833,
+          "import": 0.040042,
+          "scan": 122.9595
+        },
+        {
+          "parquet": 0.323833,
+          "conversion": 0.015208,
+          "import": 0.037584,
+          "scan": 127.159708
+        },
+        {
+          "parquet": 0.327166,
+          "conversion": 0.0165,
+          "import": 0.038292,
+          "scan": 123.930415
+        },
+        {
+          "parquet": 0.315167,
+          "conversion": 0.015,
+          "import": 0.037875,
+          "scan": 123.965418
+        }
+      ],
+      "warmup_ms": 140.278292,
+      "median_ms": 139.317333
+    },
+    "6": {
+      "rows": 1,
+      "ms": [
+        87.978,
+        88.229417,
+        88.200125,
+        89.450625,
+        89.494667
+      ],
+      "gpu_dispatches": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 58.166459
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 58.645917
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 58.362
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 58.434041
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 58.401
+        }
+      ],
+      "warmup_ms": 97.364041,
+      "median_ms": 88.229417
+    },
+    "7": {
+      "rows": 4,
+      "ms": [
+        150.34875,
+        150.768458,
+        151.147875,
+        152.449208,
+        151.887708
+      ],
+      "gpu_dispatches": [
+        101,
+        101,
+        101,
+        101,
+        101
+      ],
+      "native_scans": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.410667,
+          "conversion": 0.016833,
+          "import": 0.043167,
+          "scan": 127.121165
+        },
+        {
+          "parquet": 0.41775,
+          "conversion": 0.014916,
+          "import": 0.037375,
+          "scan": 127.843834
+        },
+        {
+          "parquet": 0.380542,
+          "conversion": 0.014958,
+          "import": 0.037083,
+          "scan": 128.024166
+        },
+        {
+          "parquet": 0.407125,
+          "conversion": 0.014583,
+          "import": 0.037292,
+          "scan": 129.318499
+        },
+        {
+          "parquet": 0.369666,
+          "conversion": 0.013709,
+          "import": 0.041041,
+          "scan": 128.668875
+        }
+      ],
+      "warmup_ms": 165.191958,
+      "median_ms": 151.147875
+    },
+    "8": {
+      "rows": 2,
+      "ms": [
+        183.778458,
+        183.009625,
+        183.540791,
+        184.358291,
+        184.184125
+      ],
+      "gpu_dispatches": [
+        71,
+        71,
+        71,
+        71,
+        71
+      ],
+      "native_scans": [
+        7,
+        7,
+        7,
+        7,
+        7
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 168.231082
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 167.560333
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 167.757375
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 168.829127
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 168.636249
+        }
+      ],
+      "warmup_ms": 194.0565,
+      "median_ms": 183.778458
+    },
+    "9": {
+      "rows": 175,
+      "ms": [
+        230.579833,
+        226.836292,
+        226.065417,
+        227.192167,
+        227.935709
+      ],
+      "gpu_dispatches": [
+        83,
+        83,
+        83,
+        83,
+        83
+      ],
+      "native_scans": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "fallback_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "input_ms": [
+        {
+          "parquet": 13.421291,
+          "conversion": 2.678292,
+          "import": 6.568542,
+          "scan": 173.286792
+        },
+        {
+          "parquet": 13.016959,
+          "conversion": 2.640708,
+          "import": 5.0455,
+          "scan": 171.975666
+        },
+        {
+          "parquet": 12.600291,
+          "conversion": 2.261875,
+          "import": 5.009292,
+          "scan": 171.91425
+        },
+        {
+          "parquet": 12.712291,
+          "conversion": 2.336292,
+          "import": 5.185792,
+          "scan": 172.857458
+        },
+        {
+          "parquet": 12.980708,
+          "conversion": 2.532958,
+          "import": 5.115251,
+          "scan": 172.8625
+        }
+      ],
+      "warmup_ms": 273.3645,
+      "median_ms": 227.192167
+    },
+    "10": {
+      "rows": 20,
+      "ms": [
+        144.585042,
+        144.394708,
+        145.151708,
+        143.57475,
+        144.516792
+      ],
+      "gpu_dispatches": [
+        56,
+        56,
+        56,
+        56,
+        56
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "input_ms": [
+        {
+          "parquet": 21.67075,
+          "conversion": 0.541125,
+          "import": 9.799292,
+          "scan": 89.165792
+        },
+        {
+          "parquet": 21.660542,
+          "conversion": 0.560999,
+          "import": 8.633833,
+          "scan": 88.845291
+        },
+        {
+          "parquet": 21.887542,
+          "conversion": 0.549958,
+          "import": 8.479876,
+          "scan": 89.986167
+        },
+        {
+          "parquet": 22.197209,
+          "conversion": 0.577832,
+          "import": 8.312584,
+          "scan": 89.453624
+        },
+        {
+          "parquet": 21.935458,
+          "conversion": 0.524126,
+          "import": 8.298666,
+          "scan": 90.193333
+        }
+      ],
+      "warmup_ms": 155.711292,
+      "median_ms": 144.516792
+    },
+    "11": {
+      "rows": 0,
+      "ms": [
+        18.620666,
+        18.594083,
+        18.072292,
+        18.797625,
+        18.255375
+      ],
+      "gpu_dispatches": [
+        37,
+        37,
+        37,
+        37,
+        37
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 12.763833
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 12.8965
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 12.791916
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 13.046166
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 12.788999
+        }
+      ],
+      "warmup_ms": 19.683417,
+      "median_ms": 18.594083
+    },
+    "12": {
+      "rows": 2,
+      "ms": [
+        82.966292,
+        83.338667,
+        82.981167,
+        82.9725,
+        83.001792
+      ],
+      "gpu_dispatches": [
+        14,
+        14,
+        14,
+        14,
+        14
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 49.549125
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 49.756708
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 49.467376
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 49.510501
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 49.373125
+        }
+      ],
+      "warmup_ms": 94.7695,
+      "median_ms": 82.981167
+    },
+    "13": {
+      "rows": 45,
+      "ms": [
+        131.870667,
+        135.524667,
+        132.97175,
+        129.562959,
+        132.805292
+      ],
+      "gpu_dispatches": [
+        46,
+        46,
+        46,
+        46,
+        46
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 112.781959
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 117.179084
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 114.412751
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 111.662458
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 113.518875
+        }
+      ],
+      "warmup_ms": 138.38775,
+      "median_ms": 132.805292
+    },
+    "14": {
+      "rows": 1,
+      "ms": [
+        114.113541,
+        114.05575,
+        114.253458,
+        113.710791,
+        115.315833
+      ],
+      "gpu_dispatches": [
+        33,
+        33,
+        33,
+        33,
+        33
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 99.28675
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 99.137416
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 99.652791
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 98.818333
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 100.373417
+        }
+      ],
+      "warmup_ms": 122.768875,
+      "median_ms": 114.113541
+    },
+    "15": {
+      "rows": 1,
+      "ms": [
+        120.724,
+        120.090125,
+        119.898125,
+        119.906417,
+        120.157
+      ],
+      "gpu_dispatches": [
+        66,
+        66,
+        66,
+        66,
+        66
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 3.505334,
+          "conversion": 0.026083,
+          "import": 0.36925,
+          "scan": 100.708667
+        },
+        {
+          "parquet": 3.583583,
+          "conversion": 0.025792,
+          "import": 0.374375,
+          "scan": 99.888917
+        },
+        {
+          "parquet": 3.525375,
+          "conversion": 0.024125,
+          "import": 0.409458,
+          "scan": 99.937291
+        },
+        {
+          "parquet": 3.596,
+          "conversion": 0.024958,
+          "import": 0.338459,
+          "scan": 99.816292
+        },
+        {
+          "parquet": 3.583917,
+          "conversion": 0.025375,
+          "import": 0.353,
+          "scan": 99.949917
+        }
+      ],
+      "warmup_ms": 122.935792,
+      "median_ms": 120.090125
+    },
+    "16": {
+      "rows": 27840,
+      "ms": [
+        25.086541,
+        25.152,
+        25.744833,
+        25.499834,
+        25.346375
+      ],
+      "gpu_dispatches": [
+        286,
+        286,
+        286,
+        286,
+        286
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 2.760875,
+          "conversion": 1.430583,
+          "import": 0.9285,
+          "scan": 9.372875
+        },
+        {
+          "parquet": 2.65275,
+          "conversion": 1.202208,
+          "import": 0.944459,
+          "scan": 9.298416
+        },
+        {
+          "parquet": 2.827416,
+          "conversion": 1.240292,
+          "import": 0.949583,
+          "scan": 9.342209
+        },
+        {
+          "parquet": 2.737625,
+          "conversion": 1.20625,
+          "import": 0.966875,
+          "scan": 9.402917
+        },
+        {
+          "parquet": 2.837083,
+          "conversion": 1.205792,
+          "import": 0.942,
+          "scan": 9.321666
+        }
+      ],
+      "warmup_ms": 32.012292,
+      "median_ms": 25.346375
+    },
+    "17": {
+      "rows": 1,
+      "ms": [
+        102.804542,
+        108.199458,
+        104.381084,
+        105.53525,
+        104.811208
+      ],
+      "gpu_dispatches": [
+        38,
+        38,
+        38,
+        38,
+        38
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 94.333875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 99.565458
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 95.910458
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 96.998042
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 96.240916
+        }
+      ],
+      "warmup_ms": 98.498292,
+      "median_ms": 104.811208
+    },
+    "18": {
+      "rows": 100,
+      "ms": [
+        72.999834,
+        74.131792,
+        73.552291,
+        74.045458,
+        73.010833
+      ],
+      "gpu_dispatches": [
+        18,
+        18,
+        18,
+        18,
+        18
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 3.782667,
+          "conversion": 0.029333,
+          "import": 2.085083,
+          "scan": 56.833625
+        },
+        {
+          "parquet": 3.895208,
+          "conversion": 0.052583,
+          "import": 2.2645,
+          "scan": 57.518084
+        },
+        {
+          "parquet": 3.584958,
+          "conversion": 0.028792,
+          "import": 2.013167,
+          "scan": 57.198876
+        },
+        {
+          "parquet": 3.665875,
+          "conversion": 0.0525,
+          "import": 2.196833,
+          "scan": 57.87175
+        },
+        {
+          "parquet": 3.40475,
+          "conversion": 0.035708,
+          "import": 2.101,
+          "scan": 57.464
+        }
+      ],
+      "warmup_ms": 76.798875,
+      "median_ms": 73.552291
+    },
+    "19": {
+      "rows": 1,
+      "ms": [
+        125.811042,
+        126.269542,
+        127.826791,
+        127.161292,
+        127.33625
+      ],
+      "gpu_dispatches": [
+        47,
+        47,
+        47,
+        47,
+        47
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 113.00725
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 113.637917
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 115.233875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 114.433666
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 114.436292
+        }
+      ],
+      "warmup_ms": 135.004958,
+      "median_ms": 127.161292
+    },
+    "20": {
+      "rows": 1804,
+      "ms": [
+        136.635041,
+        136.973209,
+        137.279417,
+        137.722708,
+        137.805209
+      ],
+      "gpu_dispatches": [
+        140,
+        140,
+        140,
+        140,
+        140
+      ],
+      "native_scans": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 3.43925,
+          "conversion": 0.030208,
+          "import": 0.339417,
+          "scan": 113.585125
+        },
+        {
+          "parquet": 3.422375,
+          "conversion": 0.02975,
+          "import": 0.333833,
+          "scan": 113.753999
+        },
+        {
+          "parquet": 3.466041,
+          "conversion": 0.025625,
+          "import": 0.329875,
+          "scan": 114.039875
+        },
+        {
+          "parquet": 3.398208,
+          "conversion": 0.023458,
+          "import": 0.3,
+          "scan": 114.568333
+        },
+        {
+          "parquet": 3.487583,
+          "conversion": 0.025667,
+          "import": 0.299583,
+          "scan": 114.441041
+        }
+      ],
+      "warmup_ms": 147.861792,
+      "median_ms": 137.279417
+    },
+    "21": {
+      "rows": 100,
+      "ms": [
+        124.684334,
+        123.323083,
+        123.101708,
+        129.464958,
+        124.985417
+      ],
+      "gpu_dispatches": [
+        92,
+        92,
+        92,
+        92,
+        92
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 1.365292,
+          "conversion": 0.019667,
+          "import": 0.214666,
+          "scan": 81.458417
+        },
+        {
+          "parquet": 1.405583,
+          "conversion": 0.018417,
+          "import": 0.205291,
+          "scan": 81.210458
+        },
+        {
+          "parquet": 1.365583,
+          "conversion": 0.018833,
+          "import": 0.195917,
+          "scan": 81.495249
+        },
+        {
+          "parquet": 1.357375,
+          "conversion": 0.018167,
+          "import": 0.213583,
+          "scan": 87.522376
+        },
+        {
+          "parquet": 1.358917,
+          "conversion": 0.019541,
+          "import": 0.181917,
+          "scan": 82.009166
+        }
+      ],
+      "warmup_ms": 136.282083,
+      "median_ms": 124.684334
+    },
+    "22": {
+      "rows": 7,
+      "ms": [
+        32.356625,
+        32.450084,
+        32.2365,
+        32.024458,
+        32.63175
+      ],
+      "gpu_dispatches": [
+        216,
+        216,
+        216,
+        216,
+        216
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 5.9635,
+          "conversion": 3.578833,
+          "import": 0.75025,
+          "scan": 9.931167
+        },
+        {
+          "parquet": 5.876792,
+          "conversion": 3.589625,
+          "import": 0.740708,
+          "scan": 10.082334
+        },
+        {
+          "parquet": 5.859625,
+          "conversion": 3.512,
+          "import": 0.734541,
+          "scan": 9.890792
+        },
+        {
+          "parquet": 5.864375,
+          "conversion": 3.377083,
+          "import": 0.713833,
+          "scan": 9.990125
+        },
+        {
+          "parquet": 5.834334,
+          "conversion": 3.893083,
+          "import": 0.752833,
+          "scan": 10.206833
+        }
+      ],
+      "warmup_ms": 39.002458,
+      "median_ms": 32.356625
+    }
+  },
+  "total_ms": 2326.825124
+}

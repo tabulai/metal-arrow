@@ -1,13 +1,14 @@
 {
   "libraries": {
     "paths": [
-      {"label": "metal_arrow", "path": "metal_arrow.metallib"}
+      {"label": "metal_arrow_archive", "path": "metal_arrow_archive.metallib"}
     ]
   },
   "pipelines": {
     "compute_pipelines": [
-      {"compute_function": "alias:metal_arrow#ma_lookup_build_dense"},
-      {"compute_function": "alias:metal_arrow#ma_star_i64_dense"}
+      {"compute_function": "alias:metal_arrow_archive#ma_lookup_build_dense"},
+      {"compute_function": "alias:metal_arrow_archive#ma_star_build_dense"},
+      {"compute_function": "alias:metal_arrow_archive#ma_star_i64_dense"}
     ]
   }
 }

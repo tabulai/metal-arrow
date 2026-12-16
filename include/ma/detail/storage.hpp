@@ -70,6 +70,7 @@ uint64_t available_headroom_bytes(ma_context*) noexcept;
 struct BufferResidency {
     bool metal_owned = false;
     bool async_in_flight = false;
+    bool host_ready = false;
     uint64_t size = 0;
 };
 BufferResidency buffer_residency(const ma_buffer*) noexcept;

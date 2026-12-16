@@ -210,13 +210,22 @@ class PolarsEngineTests(unittest.TestCase):
             "match null keys": {"nulls_equal": True},
             "inner join": {"how": "inner"},
         }
+        accelerated_by_star_expr = {
+            "inclusive bound",
+            "different reduction",
+            "count another column",
+            "different reduction order",
+            "inner join",
+        }
+        has_metal = get_context().metal
         for case, options in cases.items():
             with self.subTest(case=case):
                 query = star(self.fact, self.dim, **options)
                 with patch.object(mp, "fused_star_agg") as kernel:
                     assert_frame_equal(query.collect(engine=self.engine), query.collect(), check_exact=True)
                 kernel.assert_not_called()
-                self.assertEqual(self.engine.last_execution["backend"], "polars")
+                expected_backend = "metal" if (has_metal and case in accelerated_by_star_expr) else "polars"
+                self.assertEqual(self.engine.last_execution["backend"], expected_backend)
                 self.assertTrue(self.engine.last_execution["reason"])
 
     def test_other_dtypes_and_file_scans_delegate(self):
@@ -526,7 +535,9 @@ class PolarsEngineTests(unittest.TestCase):
             assert_frame_equal(query.collect(engine=self.engine), expected[1], check_exact=True)
         kernel.assert_called_once()
         self.assertEqual(len(calls), 2)
-        self.assertEqual(self.engine.last_execution["backend"], "polars")
+        # Second collection changes the fact filter shape; S3 generalized star_expr_agg
+        # handles compound fact predicates on Metal without reusing fused_star_agg.
+        self.assertEqual(self.engine.last_execution["backend"], "metal" if get_context().metal else "polars")
 
     def test_each_collection_uses_the_fact_rows_from_its_own_plan(self):
         facts = self.fact, self.fact.with_columns(pl.col("amount") * 10)
@@ -644,11 +655,18 @@ class PolarsEngineTests(unittest.TestCase):
             "drop the sum": groups.drop("revenue").sort("region_id"),
             "empty limit after the aggregation": groups.head(0),
         }
+        accelerated_by_star_expr = {
+            "two fact filters",
+            "select without the sum",
+            "drop the sum",
+        }
+        has_metal = get_context().metal
         for name, plan in plans.items():
             with self.subTest(plan=name), patch.object(mp, "fused_star_agg") as kernel:
                 assert_frame_equal(plan.collect(engine=self.engine), plan.collect(), check_exact=True)
                 kernel.assert_not_called()
-                self.assertEqual(self.engine.last_execution["backend"], "polars")
+                expected_backend = "metal" if (has_metal and name in accelerated_by_star_expr) else "polars"
+                self.assertEqual(self.engine.last_execution["backend"], expected_backend)
                 self.assertTrue(self.engine.last_execution["reason"])
 
     def test_panic_on_error_mode_keeps_every_claimed_query_on_polars(self):

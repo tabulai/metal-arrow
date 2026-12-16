@@ -2,7 +2,7 @@
 Arrow C Device, and DLPack (v0.8 & v1.0) zero-copy protocols."""
 
 from collections import namedtuple
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import ExitStack
 import ctypes as c
 from functools import cache, partial
@@ -17,7 +17,6 @@ import pyarrow.compute as pc
 
 from . import _ffi as f
 from ._aggregate import (
-    _BINARY_AGGS,
     _UNARY_AGGS,
     _arrow_dictionary_to_categorical,
     _finish as _finish_agg,
@@ -1219,6 +1218,7 @@ class GroupBy:
         float_equivalence="numeric",
         max_cardinality=0,
         execution=None,
+        fp_mode="exact",
     ):
         if order not in ("first", "sorted"):
             raise ValueError("order must be 'first' or 'sorted'")
@@ -1226,6 +1226,7 @@ class GroupBy:
             raise ValueError("overflow must be 'checked' or 'wrap'")
         if float_equivalence not in ("bitwise", "numeric"):
             raise ValueError("float_equivalence must be 'bitwise' or 'numeric'")
+        f.group_aggregate_fp_options(fp_mode)
         self._table = table_obj
         self._keys = _group_keys(by)
         for k in self._keys:
@@ -1236,8 +1237,9 @@ class GroupBy:
         self._float_equivalence = float_equivalence
         self._max_cardinality = int(max_cardinality)
         self._execution = execution
+        self._fp_mode = fp_mode
 
-    def agg(self, aggregates=None, *, execution=None, **named_aggregates) -> "Table":
+    def agg(self, aggregates=None, *, execution=None, fp_mode=None, **named_aggregates) -> "Table":
         merged = _normalize_agg_mapping(aggregates, named_aggregates, self._table.schema, self._keys)
         specs, measures, checked_only = _parse_aggregates(self._keys, merged)
         return self._table._group_aggregate_specs(
@@ -1251,6 +1253,7 @@ class GroupBy:
             float_equivalence=self._float_equivalence,
             max_cardinality=self._max_cardinality,
             execution=self._execution if execution is None else execution,
+            fp_mode=self._fp_mode if fp_mode is None else fp_mode,
         )
 
     def _default_measure_cols(self, cols, *, numeric_only=True):
@@ -1936,6 +1939,7 @@ class Table:
         float_equivalence="numeric",
         max_cardinality=0,
         execution=None,
+        fp_mode="exact",
     ) -> GroupBy:
         if not by or by == (None,):
             by_arg = None
@@ -1952,6 +1956,7 @@ class Table:
             float_equivalence=float_equivalence,
             max_cardinality=max_cardinality,
             execution=execution,
+            fp_mode=fp_mode,
         )
 
     def _group_aggregate_specs(
@@ -1967,6 +1972,7 @@ class Table:
         float_equivalence="numeric",
         max_cardinality=0,
         execution=None,
+        fp_mode="exact",
     ) -> "Table":
         for name in checked_only:
             _index(self, name)
@@ -1976,13 +1982,14 @@ class Table:
 
         route = execution_route(self._context, execution)
         native = _native(self._context, "ma_table_group_aggregate")
+        abi_version, fp_flags = f.group_aggregate_fp_options(fp_mode)
         opts = f.GroupAggregateOptions(
             struct_size=c.sizeof(f.GroupAggregateOptions),
-            abi_version=f.ARROW_ABI_VERSION,
+            abi_version=abi_version,
             order=f.FACTORIZE_FIRST if order == "first" else f.FACTORIZE_SORTED,
             overflow_mode=f.OVERFLOW_CHECKED if overflow == "checked" else f.OVERFLOW_WRAP,
             float_equivalence=f.EQUIVALENCE_NUMERIC if float_equivalence == "numeric" else f.EQUIVALENCE_BITWISE,
-            flags=f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0,
+            flags=(f.GROUP_DROP_NULL_KEYS if drop_null_keys else 0) | fp_flags,
             max_cardinality=int(max_cardinality),
         )
         agg_names = [out_name for out_name, _, _, _ in specs]
@@ -2054,6 +2061,9 @@ class Table:
             return res_tbl
 
     def sort_by(self, by, *, ascending=True, nulls="last", execution=None) -> "Table":
+        return self._sort_by(by, ascending=ascending, nulls=nulls, execution=execution, prefix=None)
+
+    def _sort_by(self, by, *, ascending, nulls, execution, prefix) -> "Table":
         if nulls not in ("first", "last"):
             raise ValueError("nulls must be 'first' or 'last'")
         null_place = f.AT_START if nulls == "first" else f.AT_END
@@ -2095,6 +2105,25 @@ class Table:
             else:
                 raise TypeError(f"invalid sort key {item!r}")
             sort_keys.append(f.SortKey(col_idx, order_dir, 0))
+
+        # The lazy planner can bound a sort followed by head or slice. Use
+        # the same key validation and directions as an unrestricted sort.
+        # Top-K requires distinct names and keys, and K=0 skips sorting
+        # altogether (including validation of the requested device route).
+        if prefix is not None and 0 < prefix < self.num_rows:
+            names = self.column_names
+            if (len(set(names)) == len(names)
+                    and len({key.column for key in sort_keys}) == len(sort_keys)):
+                order_by = [(names[key.column], key.order == f.ASCENDING) for key in sort_keys]
+                try:
+                    return self.top_k(
+                        prefix, order_by, drop_null_order=False, nulls=nulls, execution=execution,
+                    )
+                except NativeError as err:
+                    # A full sort may still work with a different scratch
+                    # budget or with separate sort and take device routes.
+                    if err.status not in (f.ENOTSUP, f.EOOM):
+                        raise
 
         c_keys = (f.SortKey * len(sort_keys))(*sort_keys)
         route = execution_route(self._context, execution)

@@ -1,5 +1,6 @@
 #include "gpu_internal.hpp"
 #include "gpu_scan_u32.hpp"
+#include "metal_device.hpp"
 #include "../kernels/ma_relational_join.h"
 #include "ma/detail/relational_join.hpp"
 #include "ma/detail/parallel.hpp"
@@ -16,42 +17,94 @@
 namespace ma::detail::gpu {
 namespace {
 BufferPtr build_index(ma_context* context, const ChunkedView& build, const Table& table,
-                      const std::vector<MTL::Buffer*>& resources, MALeftLookupParams& params) {
-    // Int64 lookup tries the ordinary shuffled dimension [0, build_rows).
-    // The int32 entry point supplies a bounded domain that may contain holes.
+                      const std::vector<MTL::Buffer*>& resources, MALeftLookupParams& params,
+                      bool skip_dense = false) {
+    // Int64 lookup tries the ordinary shuffled dimension [0, build_rows) unless skip_dense.
+    // The int32 entry point supplies a bounded domain (or 0 to skip dense for sparse keys).
+    // On MA_GPU_ERROR_RANGE or skip_dense: build Slot A (16 B, i64) or Slot A32 (8 B, i32),
+    // catching MA_EOOM to fall back to stable sort_indices (index_mode = 1).
     // A one-word dummy is bound but never indexed for an empty build side.
-    auto index = scratch(context, sizeof(uint32_t) * std::max<uint64_t>(1, params.dense_slots),
-                         params.build_rows ? Fill::device_zero : Fill::zero);
-    if (!params.build_rows) return index;
-    auto state = scratch(context, 2 * sizeof(uint32_t), Fill::device_zero); // flags, null row + 1
-    const auto group_count = groups(params.build_rows, MA_GPU_THREADS);
-    {
-        Batch batch(context);
-        batch.use(resources);
-        batch.dispatch("ma_lookup_build_dense", params,
-                       {bind_new(table.entries, context), bind_new(index, context), bind_new(state, context)},
-                       group_count);
-        batch.commit_and_wait();
+    if (!params.build_rows) {
+        return scratch(context, sizeof(uint32_t) * std::max<uint64_t>(1, params.dense_slots), Fill::zero);
     }
-    const auto flags = word(state, context);
-    if (flags & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
-    params.null_row_plus_one = word(state, context, 1);
-    if (!(flags & MA_GPU_ERROR_RANGE)) return index;
-    if (params.key_width == 4) throw Error(MA_ENOTSUP, bounded_lookup_key);
+    const uint64_t orig_dense_slots = params.dense_slots;
+    const auto group_count = groups(params.build_rows, MA_GPU_THREADS);
+    BufferPtr index;
+    if (!skip_dense && params.dense_slots > 0) {
+        index = scratch(context, sizeof(uint32_t) * params.dense_slots, Fill::device_zero);
+        auto state = scratch(context, 2 * sizeof(uint32_t), Fill::device_zero); // flags, null row + 1
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch("ma_lookup_build_dense", params,
+                           {bind_new(table.entries, context), bind_new(index, context), bind_new(state, context)},
+                           group_count);
+            batch.commit_and_wait();
+        }
+        const auto flags = word(state, context);
+        if (flags & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+        params.null_row_plus_one = word(state, context, 1);
+        if (!(flags & MA_GPU_ERROR_RANGE)) return index;
+        index.reset();
+    }
 
-    // Arbitrary signed/sparse values: reuse the stable GPU sort rather than
-    // reserving storage proportional to a possibly 2^64-wide key range.
-    index.reset();
-    params.sorted = 1;
+    // Open-addressed hash table: Slot A (16 B) for i64, Slot A32 (8 B) for i32.
+    if (params.build_rows <= (uint64_t{1} << 30)) {
+        const uint64_t slots = std::max<uint64_t>(16, std::bit_ceil(params.build_rows * 2));
+        const uint64_t slot_bytes = (params.key_width == 4)
+            ? sizeof(MAUniqueHashSlot32) : sizeof(MAUniqueHashSlot64);
+        try {
+            index = scratch(context, cpu::multiply(slots, slot_bytes, "lookup hash table size overflow"),
+                            Fill::device_zero);
+            auto hash_state = scratch(context, 2 * sizeof(uint32_t), Fill::device_zero);
+            params.dense_slots = slots;
+            params.index_mode = (params.key_width == 4) ? MA_LOOKUP_INDEX_HASH32 : MA_LOOKUP_INDEX_HASH64;
+            {
+                Batch batch(context);
+                batch.use(resources);
+                batch.dispatch(params.key_width == 4 ? "ma_lookup_build_hash32" : "ma_lookup_build_hash64",
+                               params,
+                               {bind_new(table.entries, context), bind_new(index, context),
+                                bind_new(hash_state, context)},
+                               group_count);
+                batch.commit_and_wait();
+            }
+            const auto hflags = word(hash_state, context);
+            if (hflags & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+            params.null_row_plus_one = word(hash_state, context, 1);
+            return index;
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            index.reset();
+        }
+    }
+
+    // OOM (or build_rows > 2^30) fallback: reuse the stable GPU sort + adjacent uniqueness check.
+    if (params.match_nulls && params.build_nulls > 1) {
+        throw Error(MA_ENOTSUP, duplicate_lookup_key);
+    }
+    params.dense_slots = orig_dense_slots;
+    params.index_mode = MA_LOOKUP_INDEX_SORTED;
     std::vector<Key> keys{{rows_of(build), spec_of(*build.schema), build.schema.get()}};
     index = sort_indices(context, keys, params.build_rows, MA_NULLS_AT_END);
-    Batch check(context);
-    check.use(resources);
-    check.dispatch("ma_lookup_check_sorted", params,
-                   {bind_new(table.entries, context), bind_new(index, context), bind_new(state, context)},
-                   group_count);
-    check.commit_and_wait();
-    if (word(state, context) & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+    auto check_state = scratch(context, sizeof(uint32_t), Fill::device_zero);
+    {
+        Batch check(context);
+        check.use(resources);
+        check.dispatch("ma_lookup_check_sorted", params,
+                       {bind_new(table.entries, context), bind_new(index, context),
+                        bind_new(check_state, context)},
+                       group_count);
+        check.commit_and_wait();
+    }
+    if (word(check_state, context) & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+    if (params.match_nulls && params.build_nulls == 1 && params.null_row_plus_one == 0) {
+        uint64_t null_row = 0;
+        std::memcpy(&null_row,
+                    read(index.get(), context).data + (params.build_rows - 1) * sizeof(uint64_t),
+                    sizeof(null_row));
+        params.null_row_plus_one = static_cast<uint32_t>(null_row + 1);
+    }
     return index;
 }
 uint64_t count_nulls_u64(const ChunkedView& col) {
@@ -65,7 +118,7 @@ uint32_t count_nulls(const ChunkedView& col) {
 
 LookupBuffers left_lookup(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                           const ChunkedView* payload, uint32_t width, uint64_t dense_slots,
-                          bool match_nulls, bool need_validity) {
+                          bool match_nulls, bool need_validity, bool skip_dense = false) {
     const uint64_t probe_rows = probe.offsets->back(), build_rows = build.offsets->back();
     require_gpu(context, std::max(probe_rows, build_rows));
     LookupBuffers result;
@@ -75,9 +128,9 @@ LookupBuffers left_lookup(ma_context* context, const ChunkedView& probe, const C
     }
     std::vector<MTL::Buffer*> resources;
     const auto build_table = make_table(context, arrays_of(*build.chunks), build.offsets->data(), width, resources);
-    MALeftLookupParams params{probe_rows, build_rows, dense_slots, 0, build_table.count, 0, 0, 0,
-                              width, match_nulls ? 1u : 0u, count_nulls(build)};
-    auto index = build_index(context, build, build_table, resources, params);
+    MALeftLookupParams params{probe_rows, build_rows, dense_slots, 0, build_table.count, 0,
+                              MA_LOOKUP_INDEX_DENSE, 0, width, match_nulls ? 1u : 0u, count_nulls(build)};
+    auto index = build_index(context, build, build_table, resources, params, skip_dense);
     if (probe_rows) {
         // The build passed uniqueness, so exactly one output slot per probe.
         const auto probe_table = make_table(context, arrays_of(*probe.chunks), probe.offsets->data(), width, resources);
@@ -147,14 +200,19 @@ LookupBuffers left_lookup_i64(ma_context* context, const ChunkedView& probe, con
     return left_lookup(context, probe, build, payload, 8, slots, match_nulls, need_validity);
 }
 
+LookupBuffers left_lookup_i64_skip_dense(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
+                                         const ChunkedView* payload, bool match_nulls, bool need_validity) {
+    return left_lookup(context, probe, build, payload, 8, 0, match_nulls, need_validity, true);
+}
+
 LookupBuffers left_lookup_i32(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                               uint32_t cardinality, bool match_nulls) {
-    return left_lookup(context, probe, build, nullptr, 4, cardinality, match_nulls, true);
+    return left_lookup(context, probe, build, nullptr, 4, cardinality, match_nulls, true, cardinality == 0);
 }
 
 LookupBuffers left_lookup_i32(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                               uint32_t cardinality, bool match_nulls, bool need_validity) {
-    return left_lookup(context, probe, build, nullptr, 4, cardinality, match_nulls, need_validity);
+    return left_lookup(context, probe, build, nullptr, 4, cardinality, match_nulls, need_validity, cardinality == 0);
 }
 
 void left_lookup_gather_multi(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
@@ -180,9 +238,10 @@ void left_lookup_gather_multi(ma_context* context, const ChunkedView& probe, con
 
     std::vector<MTL::Buffer*> resources;
     const auto build_table = make_table(context, arrays_of(*build.chunks), build.offsets->data(), key_width, resources);
-    MALeftLookupParams lookup{probe_rows, build_rows, dense_slots, 0, build_table.count, 0, 0, 0,
-                              key_width, match_nulls ? 1u : 0u, count_nulls(build)};
-    auto index = build_index(context, build, build_table, resources, lookup);
+    MALeftLookupParams lookup{probe_rows, build_rows, dense_slots, 0, build_table.count, 0,
+                              MA_LOOKUP_INDEX_DENSE, 0, key_width, match_nulls ? 1u : 0u, count_nulls(build)};
+    const bool skip_dense = (key_width == 4 && dense_slots == 0);
+    auto index = build_index(context, build, build_table, resources, lookup, skip_dense);
     if (!probe_rows || ncols == 0) {
         record_gpu(context, 1, 0, 0, 0);
         return;
@@ -313,7 +372,16 @@ void left_lookup_gather_multi(ma_context* context, const ChunkedView& probe, con
 }
 
 namespace {
-constexpr uint64_t apple9_gather_cap_bytes = uint64_t{12} << 20;
+uint64_t gpu_gather_cap_bytes() {
+    static const uint64_t cap = []() -> uint64_t {
+        const auto& dev = shared_device();
+        if (dev && dev->device && dev->device->supportsFamily(MTL::GPUFamilyApple9)) {
+            return uint64_t{12} << 20;
+        }
+        return uint64_t{2} << 20;
+    }();
+    return cap;
+}
 
 InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                                      uint32_t key_width, uint64_t dense_slots,
@@ -331,11 +399,12 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
     result.values.resize(payloads.size());
     std::vector<MTL::Buffer*> resources;
     const auto build_table = make_table(context, arrays_of(*build.chunks), build.offsets->data(), key_width, resources);
-    MALeftLookupParams params{probe_rows, build_rows, dense_slots, 0, build_table.count, 0, 0, 0,
-                              key_width, match_nulls ? 1u : 0u, count_nulls(build)};
+    MALeftLookupParams params{probe_rows, build_rows, dense_slots, 0, build_table.count, 0,
+                              MA_LOOKUP_INDEX_DENSE, 0, key_width, match_nulls ? 1u : 0u, count_nulls(build)};
     // The complete RHS is validated before any output allocation, even when
-    // the probe is empty. An invalid dense domain never reaches a probe.
-    auto index = build_index(context, build, build_table, resources, params);
+    // the probe is empty. Sparse i32 (dense_slots == 0) builds Slot A32 directly.
+    const bool skip_dense = (key_width == 4 && dense_slots == 0);
+    auto index = build_index(context, build, build_table, resources, params, skip_dense);
     if (!probe_rows || !build_rows) {
         record_gpu(context, 1, 0, 0, 0);
         return result;
@@ -346,12 +415,20 @@ InnerGatherBuffers inner_gather_impl(ma_context* context, const ChunkedView& pro
     auto selected = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
     auto offsets = scratch(context, (words + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
 
-    // Save sequential u32 matched_row[P] when the dense index exceeds Apple9's
-    // 12 MiB gather cache cap (J5!) or when probing a sorted index (avoids 2nd O(log B) search).
-    // SEMI/ANTI joins have zero right-side payloads and never need a re-probe or saved matches.
+    // Save sequential u32 matched_row[P] when the dense/hash index exceeds the GPU
+    // family gather cache cap (12 MiB on Apple9+, 2 MiB on Apple7/8) or when probing
+    // a sorted index (avoids 2nd O(log B) search). SEMI/ANTI have zero right payloads.
     BufferPtr matched_rows;
+    uint64_t index_bytes = 0;
+    if (params.index_mode == MA_LOOKUP_INDEX_DENSE) {
+        index_bytes = params.dense_slots * sizeof(uint32_t);
+    } else if (params.index_mode == MA_LOOKUP_INDEX_HASH32) {
+        index_bytes = params.dense_slots * sizeof(MAUniqueHashSlot32);
+    } else if (params.index_mode == MA_LOOKUP_INDEX_HASH64) {
+        index_bytes = params.dense_slots * sizeof(MAUniqueHashSlot64);
+    }
     const bool want_save = any_right &&
-        (params.sorted != 0 || dense_slots * sizeof(uint32_t) > apple9_gather_cap_bytes);
+        (params.index_mode == MA_LOOKUP_INDEX_SORTED || index_bytes > gpu_gather_cap_bytes());
     if (want_save) {
         try {
             matched_rows = scratch(context, cpu::multiply(probe_rows, sizeof(uint32_t), "inner gather match size overflow"),
@@ -556,6 +633,284 @@ CompactIndexersBuffers compact_unique_lookup(ma_context* context, const ma_buffe
     return result;
 }
 
+namespace {
+MultimapJoinBuffers empty_build_multimap(ma_context* context, uint64_t probe_rows, uint32_t kind,
+                                         uint64_t max_output_rows) {
+    MultimapJoinBuffers result;
+    if (kind == MA_JOIN_INNER || kind == MA_JOIN_SEMI) {
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
+    }
+    if (max_output_rows > 0 && probe_rows > max_output_rows)
+        throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+    if (kind == MA_JOIN_ANTI) {
+        result.rows = probe_rows;
+        result.left_indices = iota_i64(context, probe_rows);
+        return result;
+    }
+    result.rows = probe_rows;
+    result.right_nulls = probe_rows;
+    const uint64_t idx_bytes = cpu::multiply(probe_rows, sizeof(int64_t), "join indexer size overflow");
+    const uint64_t val_bytes = cpu::bitmap_bytes(probe_rows);
+    uint64_t cap = cpu::multiply(padded_capacity(idx_bytes, context), 2, "join indexer capacity overflow");
+    cap = cpu::add(cap, padded_capacity(val_bytes, context), "join indexer capacity overflow");
+    auto res = reserve(context, cap);
+    result.left_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
+    result.right_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
+    result.right_validity = allocate_reserved(context, res, val_bytes, Fill::device_zero);
+    {
+        Batch batch(context);
+        batch.fill(result.right_indices.get(), 0, idx_bytes, 0xff);
+        batch.dispatch("ma_join_iota_i64", MALookupCompactParams{probe_rows, 0, 0},
+                       {bind_new(result.left_indices, context)}, groups(probe_rows, MA_GPU_THREADS));
+        batch.commit_async({result.left_indices.get(), result.right_indices.get(), result.right_validity.get()});
+    }
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
+MultimapJoinBuffers finish_multimap_csr(ma_context* context, MAMultimapParams params, uint32_t kind,
+                                        uint64_t max_output_rows, bool is_slot128,
+                                        BufferPtr& table, BufferPtr& build_slot, BufferPtr& match_slot,
+                                        BufferPtr& emit_counts, BufferPtr& out_offsets,
+                                        BufferPtr& unmatched_buf, BufferPtr& max_count_buf,
+                                        BufferPtr& scan_flags) {
+    const uint64_t probe_rows = params.probe_rows;
+    const uint64_t build_rows = params.build_rows;
+    const uint64_t slots = params.slots;
+    if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW) {
+        if (max_output_rows > 0 && max_output_rows <= UINT32_MAX)
+            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+        const auto* ec = reinterpret_cast<const uint32_t*>(read(emit_counts.get(), context).data);
+        unsigned __int128 exact = 0;
+        for (uint64_t r = 0; r < probe_rows; ++r) exact += ec[r];
+        if (exact > static_cast<unsigned __int128>(std::numeric_limits<int64_t>::max()))
+            throw Error(MA_EOVERFLOW, "join output exceeds INT64_MAX rows");
+        if (max_output_rows > 0 && exact > max_output_rows)
+            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+        throw Error(MA_ENOTSUP, "GPU join supports fewer than 2^32 output rows");
+    }
+    const uint64_t out_rows = word(out_offsets, context, probe_rows);
+    if (max_output_rows > 0 && out_rows > max_output_rows)
+        throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+    const uint64_t unmatched_left = (kind == MA_JOIN_LEFT) ? word(unmatched_buf, context) : 0;
+    const uint32_t max_bucket = word(max_count_buf, context);
+
+    emit_counts.reset();
+    max_count_buf.reset();
+
+    MultimapJoinBuffers result;
+    if (!out_rows) {
+        return result;
+    }
+
+    result.rows = out_rows;
+    result.right_nulls = unmatched_left;
+    const uint64_t idx_bytes = cpu::multiply(out_rows, sizeof(int64_t), "join indexer size overflow");
+    const bool write_val = (kind == MA_JOIN_LEFT && unmatched_left > 0);
+    const uint64_t val_bytes = write_val ? cpu::bitmap_bytes(out_rows) : 0;
+    uint64_t cap = cpu::multiply(padded_capacity(idx_bytes, context), 2, "join indexer capacity overflow");
+    if (write_val) cap = cpu::add(cap, padded_capacity(val_bytes, context), "join indexer capacity overflow");
+
+    params.out_rows = out_rows;
+    params.write_validity = write_val ? 1u : 0u;
+
+    auto allocate_outputs = [&](Reservation& res) {
+        result.left_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
+        result.right_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
+        if (write_val) result.right_validity = allocate_reserved(context, res, val_bytes, Fill::device_unfilled);
+        std::vector<const ma_buffer*> async_outs{result.left_indices.get(), result.right_indices.get()};
+        if (result.right_validity) async_outs.push_back(result.right_validity.get());
+        return async_outs;
+    };
+
+    const bool all_unmatched = (kind == MA_JOIN_LEFT && unmatched_left == out_rows);
+    if (all_unmatched || max_bucket <= 1u) {
+        build_slot.reset();
+        if (all_unmatched || slots < 0x80000000ull) table.reset();
+        auto res = reserve(context, cap);
+        auto async_outs = allocate_outputs(res);
+        params.unique_buckets = 1u;
+        Batch batch(context);
+        batch.dispatch("ma_join_multimap_expand", params,
+                       {bind_new(out_offsets, context),
+                        bind_new(match_slot, context),
+                        bind_new(table ? table : unmatched_buf, context),
+                        bind_new(result.left_indices, context),
+                        bind_new(result.right_indices, context),
+                        bind_new(write_val ? result.right_validity : result.left_indices, context),
+                        bind_new(unmatched_buf, context)},
+                       groups(out_rows, MA_GPU_THREADS));
+        batch.commit_async(async_outs);
+        return result;
+    }
+
+    const char* widen_kernel = is_slot128 ? "ma_join_mk_widen_counts_128" : "ma_join_multimap_widen_counts";
+    const char* sort_kernel = is_slot128 ? "ma_join_mk_sort_buckets_128" : "ma_join_multimap_sort_buckets";
+
+    auto counts_u32 = scratch(context, (slots + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto bucket_offsets = scratch(context, (slots + 2) * sizeof(uint32_t), Fill::scratch_uninitialized);
+    auto bucket_scan = prepare_scan_u32(context, slots + 1, true);
+    BufferPtr sorted_build_rows;
+
+    if (max_bucket <= 1024u) {
+        // Tier 2 (2..1024): 1-pass atomic cursor scatter + per-bucket ascending sort (skew-safe, exact stability).
+        auto cursors = scratch(context, (slots + 1) * sizeof(uint32_t), Fill::device_zero);
+        sorted_build_rows = scratch(context, build_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+
+        std::optional<Reservation> fused_res;
+        try {
+            fused_res.emplace(reserve(context, cap));
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+        }
+        if (fused_res) {
+            auto async_outs = allocate_outputs(*fused_res);
+            params.unique_buckets = 0u;
+            Batch batch(context);
+            batch.dispatch(widen_kernel, params,
+                           {bind_new(table, context), bind_new(counts_u32, context)},
+                           groups(slots + 1, MA_GPU_THREADS));
+            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
+                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
+            batch.dispatch("ma_join_multimap_scatter_csr", params,
+                           {bind_new(build_slot, context), bind_new(bucket_offsets, context),
+                            bind_new(cursors, context), bind_new(sorted_build_rows, context)},
+                           groups(build_rows, MA_GPU_THREADS));
+            batch.dispatch(sort_kernel, params,
+                           {bind_new(table, context), bind_new(bucket_offsets, context),
+                            bind_new(sorted_build_rows, context)},
+                           groups(slots + 1, MA_GPU_THREADS));
+            batch.dispatch("ma_join_multimap_expand", params,
+                           {bind_new(out_offsets, context),
+                            bind_new(match_slot, context),
+                            bind_new(sorted_build_rows, context),
+                            bind_new(result.left_indices, context),
+                            bind_new(result.right_indices, context),
+                            bind_new(write_val ? result.right_validity : result.left_indices, context),
+                            bind_new(bucket_offsets, context)},
+                           groups(out_rows, MA_GPU_THREADS));
+            batch.commit_async(async_outs);
+            return result;
+        }
+        // Tight-budget path: finish CSR build and release scratch before reserving outputs.
+        {
+            Batch batch(context);
+            batch.dispatch(widen_kernel, params,
+                           {bind_new(table, context), bind_new(counts_u32, context)},
+                           groups(slots + 1, MA_GPU_THREADS));
+            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
+                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
+            batch.dispatch("ma_join_multimap_scatter_csr", params,
+                           {bind_new(build_slot, context), bind_new(bucket_offsets, context),
+                            bind_new(cursors, context), bind_new(sorted_build_rows, context)},
+                           groups(build_rows, MA_GPU_THREADS));
+            batch.dispatch(sort_kernel, params,
+                           {bind_new(table, context), bind_new(bucket_offsets, context),
+                            bind_new(sorted_build_rows, context)},
+                           groups(slots + 1, MA_GPU_THREADS));
+            batch.commit_and_wait();
+        }
+        table.reset();
+        counts_u32.reset();
+        cursors.reset();
+        build_slot.reset();
+    } else {
+        // Tier 3 (> 1024): extreme skew fallback to existing stable radix_order.
+        {
+            Batch batch(context);
+            batch.dispatch(widen_kernel, params,
+                           {bind_new(table, context), bind_new(counts_u32, context)},
+                           groups(slots + 1, MA_GPU_THREADS));
+            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
+                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
+            batch.commit_and_wait();
+        }
+        table.reset();
+        counts_u32.reset();
+        const uint32_t key_bits = std::max<uint32_t>(1, static_cast<uint32_t>(std::bit_width(slots + 1)));
+        sorted_build_rows = radix_order(context, bind_new(build_slot, context), 0, 4, key_bits, 0, 4, build_rows);
+        build_slot.reset();
+    }
+
+    auto res = reserve(context, cap);
+    auto async_outs = allocate_outputs(res);
+    params.unique_buckets = 0u;
+    {
+        Batch batch(context);
+        batch.dispatch("ma_join_multimap_expand", params,
+                       {bind_new(out_offsets, context),
+                        bind_new(match_slot, context),
+                        bind_new(sorted_build_rows, context),
+                        bind_new(result.left_indices, context),
+                        bind_new(result.right_indices, context),
+                        bind_new(write_val ? result.right_validity : result.left_indices, context),
+                        bind_new(bucket_offsets, context)},
+                       groups(out_rows, MA_GPU_THREADS));
+        batch.commit_async(async_outs);
+    }
+    return result;
+}
+
+struct PreparedMkFields {
+    std::vector<Table> tables;
+    BufferPtr buf;
+};
+
+PreparedMkFields make_mk_fields(ma_context* context, const std::vector<ChunkedView>& cols,
+                                std::vector<MTL::Buffer*>& resources) {
+    PreparedMkFields out;
+    out.tables.reserve(cols.size());
+    std::vector<MAJoinKeyField> descriptors;
+    descriptors.reserve(cols.size());
+    for (const auto& col : cols) {
+        const Schema& sc = *col.schema;
+        if (sc.layout.kind == LayoutKind::Null) {
+            descriptors.push_back({0, 0, 0, MA_JOIN_KEY_NULL, 0, 0, 0, 0, 0});
+            continue;
+        }
+        const auto spec = identity_spec_of(sc);
+        const uint32_t transform = spec.transform == Transform::Signed  ? MA_JOIN_KEY_SIGNED
+                                 : spec.transform == Transform::Float   ? MA_JOIN_KEY_FLOAT
+                                 : spec.transform == Transform::Boolean ? MA_JOIN_KEY_BOOLEAN
+                                                                        : MA_JOIN_KEY_UNSIGNED;
+        const uint64_t width = spec.transform == Transform::Boolean ? 1 : spec.width;
+        out.tables.push_back(make_table(context, arrays_of(*col.chunks), col.offsets->data(),
+                                        std::min<uint64_t>(width, 8), resources));
+        const auto& tbl = out.tables.back();
+        resources.push_back(resource(tbl.entries.get(), context));
+        descriptors.push_back({address(tbl.entries.get(), context), tbl.count,
+                               static_cast<uint32_t>(width), transform, 0, 0, 0, 0, 0});
+    }
+    out.buf = allocate_scratch(context, descriptors.size() * sizeof(MAJoinKeyField), Fill::unfilled);
+    std::memcpy(mutable_data(out.buf.get()), descriptors.data(), descriptors.size() * sizeof(MAJoinKeyField));
+    return out;
+}
+
+bool can_use_slot_c(const std::vector<ChunkedView>& cols) {
+    auto col_le8_ok = [](const Schema& sc) {
+        if (sc.layout.kind == LayoutKind::Null || sc.layout.kind == LayoutKind::Boolean) return true;
+        if (sc.layout.kind != LayoutKind::Fixed) return false;
+        const auto spec = identity_spec_of(sc);
+        if (spec.kind != Kind::Fixed) return false;
+        const uint64_t w = spec.width;
+        if (spec.transform == Transform::Float) return w == 4 || w == 8;
+        return w == 1 || w == 2 || w == 4 || w == 8;
+    };
+    if (cols.size() == 1) {
+        const Schema& sc = *cols[0].schema;
+        if (sc.layout.kind == LayoutKind::Fixed && sc.layout.byte_width == 16) {
+            return identity_spec_of(sc).kind == Kind::Fixed;
+        }
+        return col_le8_ok(sc);
+    }
+    if (cols.size() == 2) {
+        return col_le8_ok(*cols[0].schema) && col_le8_ok(*cols[1].schema);
+    }
+    return false;
+}
+} // namespace
+
 MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe, const ChunkedView& build,
                                   uint32_t width, uint32_t kind, bool match_nulls,
                                   uint64_t max_output_rows) {
@@ -574,36 +929,7 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
         return result;
     }
     if (!build_rows) {
-        if (kind == MA_JOIN_INNER || kind == MA_JOIN_SEMI) {
-            record_gpu(context, 1, 0, 0, 0);
-            return result;
-        }
-        if (max_output_rows > 0 && probe_rows > max_output_rows)
-            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
-        if (kind == MA_JOIN_ANTI) {
-            result.rows = probe_rows;
-            result.left_indices = iota_i64(context, probe_rows);
-            return result;
-        }
-        result.rows = probe_rows;
-        result.right_nulls = probe_rows;
-        const uint64_t idx_bytes = cpu::multiply(probe_rows, sizeof(int64_t), "join indexer size overflow");
-        const uint64_t val_bytes = cpu::bitmap_bytes(probe_rows);
-        uint64_t cap = cpu::multiply(padded_capacity(idx_bytes, context), 2, "join indexer capacity overflow");
-        cap = cpu::add(cap, padded_capacity(val_bytes, context), "join indexer capacity overflow");
-        auto res = reserve(context, cap);
-        result.left_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
-        result.right_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
-        result.right_validity = allocate_reserved(context, res, val_bytes, Fill::device_zero);
-        {
-            Batch batch(context);
-            batch.fill(result.right_indices.get(), 0, idx_bytes, 0xff);
-            batch.dispatch("ma_join_iota_i64", MALookupCompactParams{probe_rows, 0, 0},
-                           {bind_new(result.left_indices, context)}, groups(probe_rows, MA_GPU_THREADS));
-            batch.commit_async({result.left_indices.get(), result.right_indices.get(), result.right_validity.get()});
-        }
-        record_gpu(context, 1, 0, 0, 0);
-        return result;
+        return empty_build_multimap(context, probe_rows, kind, max_output_rows);
     }
 
     const bool write_slots = (kind == MA_JOIN_INNER || kind == MA_JOIN_LEFT);
@@ -691,178 +1017,288 @@ MultimapJoinBuffers multimap_join(ma_context* context, const ChunkedView& probe,
         batch.commit_and_wait();
     }
 
-    if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW) {
-        if (max_output_rows > 0 && max_output_rows <= UINT32_MAX)
-            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
-        // Exact 64-bit total on >2^32 row overflow (each per-row count <= build_rows <= 2^30).
-        const auto* ec = reinterpret_cast<const uint32_t*>(read(emit_counts.get(), context).data);
-        unsigned __int128 exact = 0;
-        for (uint64_t r = 0; r < probe_rows; ++r) exact += ec[r];
-        if (exact > static_cast<unsigned __int128>(std::numeric_limits<int64_t>::max()))
-            throw Error(MA_EOVERFLOW, "join output exceeds INT64_MAX rows");
-        if (max_output_rows > 0 && exact > max_output_rows)
-            throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
-        throw Error(MA_ENOTSUP, "GPU join supports fewer than 2^32 output rows");
+    result = finish_multimap_csr(context, params, kind, max_output_rows, false,
+                                 table, build_slot, match_slot, emit_counts, out_offsets,
+                                 unmatched_buf, max_count_buf, scan_flags);
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
+// Multi-key (>64b / Decimal128/256) BUILD_UNIQUE open-addressed GPU hash lookup.
+// OOM fallback chain: Slot C (32 B) -> catch(MA_EOOM) -> Slot B (16 B) -> rethrow MA_EOOM.
+LookupBuffers multikey_unique_lookup(ma_context* context, const std::vector<ChunkedView>& left_cols,
+                                     const std::vector<ChunkedView>& right_cols,
+                                     uint64_t probe_rows, uint64_t build_rows,
+                                     bool match_nulls, bool need_validity) {
+    require_gpu(context, std::max(probe_rows, build_rows));
+    LookupBuffers result;
+    if (!probe_rows && !build_rows) {
+        record_gpu(context, 1, 0, 0, 0);
+        return result;
     }
-    const uint64_t out_rows = word(out_offsets, context, probe_rows);
-    if (max_output_rows > 0 && out_rows > max_output_rows)
-        throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
-    const uint64_t unmatched_left = (kind == MA_JOIN_LEFT) ? word(unmatched_buf, context) : 0;
-    const uint32_t max_bucket = word(max_count_buf, context);
+    if (build_rows > (uint64_t{1} << 30)) {
+        throw Error(MA_EOOM, "multi-key hash table exceeds 2^30 build rows");
+    }
 
-    emit_counts.reset();
-    max_count_buf.reset();
+    const uint32_t num_keys = static_cast<uint32_t>(left_cols.size());
+    std::vector<MTL::Buffer*> resources;
+    const auto build_fields = make_mk_fields(context, right_cols, resources);
+    PreparedMkFields probe_fields;
+    if (probe_rows) {
+        probe_fields = make_mk_fields(context, left_cols, resources);
+    }
 
-    if (!out_rows) {
+    // Empty build with non-empty probe: probe a tiny 16-slot zeroed Slot B table
+    // so positions are -1, nulls == probe_rows, and dispatch accounting stays uniform.
+    if (!build_rows) {
+        const uint64_t slots = 16;
+        auto table = scratch(context, slots * sizeof(MAMultiKeyHashSlot), Fill::device_zero);
+        result.values = allocate(context, cpu::multiply(probe_rows, sizeof(int64_t), "lookup size overflow"),
+                                 Fill::device_unfilled);
+        auto null_count = scratch(context, sizeof(uint32_t), Fill::device_zero);
+        const MAMultiKeyHashParams p{probe_rows, 0, slots, num_keys, MA_JOIN_KIND_LEFT,
+                                     match_nulls ? 1u : 0u, 1u, 0u, 0u};
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch("ma_join_mk_probe_unique_general", p,
+                           {bind_new(probe_fields.buf, context), bind_new(build_fields.buf, context),
+                            bind_new(table, context), bind_new(result.values, context),
+                            bind_new(null_count, context)},
+                           groups(probe_rows, MA_GPU_THREADS));
+            batch.commit_and_wait();
+        }
+        result.nulls = word(null_count, context);
+        table.reset();
+        if (result.nulls && need_validity) {
+            const uint64_t bytes = cpu::bitmap_bytes(probe_rows);
+            result.validity = allocate(context, bytes, Fill::device_unfilled);
+            MALeftLookupParams vp{};
+            vp.probe_rows = probe_rows;
+            Batch batch(context);
+            batch.dispatch("ma_lookup_validity", vp,
+                           {bind_new(result.values, context), bind_new(result.validity, context)},
+                           groups(bytes, MA_GPU_THREADS));
+            batch.commit_async({result.validity.get()});
+        }
         record_gpu(context, 1, 0, 0, 0);
         return result;
     }
 
-    result.rows = out_rows;
-    result.right_nulls = unmatched_left;
-    const uint64_t idx_bytes = cpu::multiply(out_rows, sizeof(int64_t), "join indexer size overflow");
-    const bool write_val = (kind == MA_JOIN_LEFT && unmatched_left > 0);
-    const uint64_t val_bytes = write_val ? cpu::bitmap_bytes(out_rows) : 0;
-    uint64_t cap = cpu::multiply(padded_capacity(idx_bytes, context), 2, "join indexer capacity overflow");
-    if (write_val) cap = cpu::add(cap, padded_capacity(val_bytes, context), "join indexer capacity overflow");
+    const uint64_t slots = std::max<uint64_t>(16, std::bit_ceil(build_rows * 2));
+    const bool try_slot_c = can_use_slot_c(right_cols) && build_rows <= (uint64_t{1} << 29);
 
-    params.out_rows = out_rows;
-    params.write_validity = write_val ? 1u : 0u;
-
-    auto allocate_outputs = [&](Reservation& res) {
-        result.left_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
-        result.right_indices = allocate_reserved(context, res, idx_bytes, Fill::device_unfilled);
-        if (write_val) result.right_validity = allocate_reserved(context, res, val_bytes, Fill::device_unfilled);
-        std::vector<const ma_buffer*> async_outs{result.left_indices.get(), result.right_indices.get()};
-        if (result.right_validity) async_outs.push_back(result.right_validity.get());
-        return async_outs;
+    auto run_attempt = [&](bool use_slot_c) -> LookupBuffers {
+        const uint64_t slot_bytes = use_slot_c ? sizeof(MAHashSlot128) : sizeof(MAMultiKeyHashSlot);
+        auto table = scratch(context, cpu::multiply(slots, slot_bytes, "multi-key hash table size overflow"),
+                             Fill::device_zero);
+        auto state = scratch(context, sizeof(uint32_t), Fill::device_zero);
+        const MAMultiKeyHashParams p{probe_rows, build_rows, slots, num_keys, MA_JOIN_KIND_LEFT,
+                                     match_nulls ? 1u : 0u, 1u, 0u, 0u};
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch(use_slot_c ? "ma_join_mk_build_128" : "ma_join_mk_build_general", p,
+                           {bind_new(build_fields.buf, context), bind_new(table, context),
+                            bind_new(state, context), bind_new(state, context)},
+                           groups(build_rows, MA_GPU_THREADS));
+            batch.commit_and_wait();
+        }
+        if (word(state, context) & MA_GPU_ERROR_REPEAT) {
+            throw Error(MA_ENOTSUP, duplicate_lookup_key);
+        }
+        LookupBuffers local_res;
+        if (probe_rows) {
+            local_res.values = allocate(context, cpu::multiply(probe_rows, sizeof(int64_t), "lookup size overflow"),
+                                        Fill::device_unfilled);
+            auto null_count = scratch(context, sizeof(uint32_t), Fill::device_zero);
+            {
+                Batch batch(context);
+                batch.use(resources);
+                if (use_slot_c) {
+                    batch.dispatch("ma_join_mk_probe_unique_128", p,
+                                   {bind_new(probe_fields.buf, context), bind_new(table, context),
+                                    bind_new(local_res.values, context), bind_new(null_count, context)},
+                                   groups(probe_rows, MA_GPU_THREADS));
+                } else {
+                    batch.dispatch("ma_join_mk_probe_unique_general", p,
+                                   {bind_new(probe_fields.buf, context), bind_new(build_fields.buf, context),
+                                    bind_new(table, context), bind_new(local_res.values, context),
+                                    bind_new(null_count, context)},
+                                   groups(probe_rows, MA_GPU_THREADS));
+                }
+                batch.commit_and_wait();
+            }
+            local_res.nulls = word(null_count, context);
+        }
+        return local_res;
     };
 
-    const bool all_unmatched = (kind == MA_JOIN_LEFT && unmatched_left == out_rows);
-    if (all_unmatched || max_bucket <= 1u) {
-        // Tier 1 (max_bucket <= 1): when slots < 2^31, match_slot already carries
-        // bit-31-tagged (owner - 1), so release `table` before reserving outputs.
-        build_slot.reset();
-        if (all_unmatched || slots < 0x80000000ull) table.reset();
-        auto res = reserve(context, cap);
-        auto async_outs = allocate_outputs(res);
-        params.unique_buckets = 1u;
-        Batch batch(context);
-        batch.dispatch("ma_join_multimap_expand", params,
-                       {bind_new(out_offsets, context),
-                        bind_new(match_slot, context),
-                        bind_new(table ? table : unmatched_buf, context),
-                        bind_new(result.left_indices, context),
-                        bind_new(result.right_indices, context),
-                        bind_new(write_val ? result.right_validity : result.left_indices, context),
-                        bind_new(unmatched_buf, context)},
-                       groups(out_rows, MA_GPU_THREADS));
-        batch.commit_async(async_outs);
-        record_gpu(context, 1, 0, 0, 0);
-        return result;
-    }
-
-    auto counts_u32 = scratch(context, (slots + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
-    auto bucket_offsets = scratch(context, (slots + 2) * sizeof(uint32_t), Fill::scratch_uninitialized);
-    auto bucket_scan = prepare_scan_u32(context, slots + 1, true);
-    BufferPtr sorted_build_rows;
-
-    if (max_bucket <= 1024u) {
-        // Tier 2 (2..1024): 1-pass atomic cursor scatter + per-bucket ascending sort (skew-safe, exact stability).
-        auto cursors = scratch(context, (slots + 1) * sizeof(uint32_t), Fill::device_zero);
-        sorted_build_rows = scratch(context, build_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
-
-        std::optional<Reservation> fused_res;
+    if (try_slot_c) {
         try {
-            fused_res.emplace(reserve(context, cap));
+            result = run_attempt(true);
         } catch (const Error& err) {
             if (err.status != MA_EOOM) throw;
+            result = run_attempt(false);
         }
-        if (fused_res) {
-            auto async_outs = allocate_outputs(*fused_res);
-            params.unique_buckets = 0u;
-            Batch batch(context);
-            batch.dispatch("ma_join_multimap_widen_counts", params,
-                           {bind_new(table, context), bind_new(counts_u32, context)},
-                           groups(slots + 1, MA_GPU_THREADS));
-            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
-                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
-            batch.dispatch("ma_join_multimap_scatter_csr", params,
-                           {bind_new(build_slot, context), bind_new(bucket_offsets, context),
-                            bind_new(cursors, context), bind_new(sorted_build_rows, context)},
-                           groups(build_rows, MA_GPU_THREADS));
-            batch.dispatch("ma_join_multimap_sort_buckets", params,
-                           {bind_new(table, context), bind_new(bucket_offsets, context),
-                            bind_new(sorted_build_rows, context)},
-                           groups(slots + 1, MA_GPU_THREADS));
-            batch.dispatch("ma_join_multimap_expand", params,
-                           {bind_new(out_offsets, context),
-                            bind_new(match_slot, context),
-                            bind_new(sorted_build_rows, context),
-                            bind_new(result.left_indices, context),
-                            bind_new(result.right_indices, context),
-                            bind_new(write_val ? result.right_validity : result.left_indices, context),
-                            bind_new(bucket_offsets, context)},
-                           groups(out_rows, MA_GPU_THREADS));
-            batch.commit_async(async_outs);
-            record_gpu(context, 1, 0, 0, 0);
-            return result;
-        }
-        // Tight-budget path: finish CSR build and release scratch before reserving outputs.
-        {
-            Batch batch(context);
-            batch.dispatch("ma_join_multimap_widen_counts", params,
-                           {bind_new(table, context), bind_new(counts_u32, context)},
-                           groups(slots + 1, MA_GPU_THREADS));
-            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
-                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
-            batch.dispatch("ma_join_multimap_scatter_csr", params,
-                           {bind_new(build_slot, context), bind_new(bucket_offsets, context),
-                            bind_new(cursors, context), bind_new(sorted_build_rows, context)},
-                           groups(build_rows, MA_GPU_THREADS));
-            batch.dispatch("ma_join_multimap_sort_buckets", params,
-                           {bind_new(table, context), bind_new(bucket_offsets, context),
-                            bind_new(sorted_build_rows, context)},
-                           groups(slots + 1, MA_GPU_THREADS));
-            batch.commit_and_wait();
-        }
-        table.reset();
-        counts_u32.reset();
-        cursors.reset();
-        build_slot.reset();
     } else {
-        // Tier 3 (> 1024): extreme skew fallback to existing stable radix_order.
-        {
-            Batch batch(context);
-            batch.dispatch("ma_join_multimap_widen_counts", params,
-                           {bind_new(table, context), bind_new(counts_u32, context)},
-                           groups(slots + 1, MA_GPU_THREADS));
-            encode_scan_u32(batch, context, bucket_scan, bind_new(counts_u32, context),
-                            bind_new(bucket_offsets, context), bind_new(scan_flags, context));
-            batch.commit_and_wait();
-        }
-        table.reset();
-        counts_u32.reset();
-        const uint32_t key_bits = std::max<uint32_t>(1, static_cast<uint32_t>(std::bit_width(slots + 1)));
-        sorted_build_rows = radix_order(context, bind_new(build_slot, context), 0, 4, key_bits, 0, 4, build_rows);
-        build_slot.reset();
+        result = run_attempt(false);
     }
 
-    auto res = reserve(context, cap);
-    auto async_outs = allocate_outputs(res);
-    params.unique_buckets = 0u;
-    {
+    if (probe_rows && result.nulls && need_validity) {
+        const uint64_t bytes = cpu::bitmap_bytes(probe_rows);
+        result.validity = allocate(context, bytes, Fill::device_unfilled);
+        MALeftLookupParams vp{};
+        vp.probe_rows = probe_rows;
         Batch batch(context);
-        batch.dispatch("ma_join_multimap_expand", params,
-                       {bind_new(out_offsets, context),
-                        bind_new(match_slot, context),
-                        bind_new(sorted_build_rows, context),
-                        bind_new(result.left_indices, context),
-                        bind_new(result.right_indices, context),
-                        bind_new(write_val ? result.right_validity : result.left_indices, context),
-                        bind_new(bucket_offsets, context)},
-                       groups(out_rows, MA_GPU_THREADS));
-        batch.commit_async(async_outs);
+        batch.dispatch("ma_lookup_validity", vp,
+                       {bind_new(result.values, context), bind_new(result.validity, context)},
+                       groups(bytes, MA_GPU_THREADS));
+        batch.commit_async({result.validity.get()});
+    }
+    record_gpu(context, 1, 0, 0, 0);
+    return result;
+}
+
+// Multi-key (>64b / Decimal128/256) BUILD_ANY open-addressed GPU hash join feeding 3-tier CSR.
+// OOM fallback chain: Slot C (32 B) -> catch(MA_EOOM) -> Slot B (16 B) -> rethrow MA_EOOM.
+MultimapJoinBuffers multikey_multimap_join(ma_context* context, const std::vector<ChunkedView>& left_cols,
+                                           const std::vector<ChunkedView>& right_cols,
+                                           uint64_t probe_rows, uint64_t build_rows,
+                                           uint32_t kind, bool match_nulls, uint64_t max_output_rows) {
+    require_gpu(context, std::max(probe_rows, build_rows));
+    if (!probe_rows) {
+        record_gpu(context, 1, 0, 0, 0);
+        return {};
+    }
+    if (!build_rows) {
+        return empty_build_multimap(context, probe_rows, kind, max_output_rows);
+    }
+    if (build_rows > (uint64_t{1} << 30)) {
+        throw Error(MA_EOOM, "multi-key hash table exceeds 2^30 build rows");
+    }
+
+    const uint32_t num_keys = static_cast<uint32_t>(left_cols.size());
+    std::vector<MTL::Buffer*> resources;
+    const auto build_fields = make_mk_fields(context, right_cols, resources);
+    const auto probe_fields = make_mk_fields(context, left_cols, resources);
+
+    const bool write_slots = (kind == MA_JOIN_INNER || kind == MA_JOIN_LEFT);
+    const uint64_t slots = std::max<uint64_t>(16, std::bit_ceil(build_rows * 2));
+    // Gate Slot C to build_rows <= 2^29 so slots <= 2^30 < 0x80000000 (Tier 1 bit-31 inline owner).
+    const bool try_slot_c = can_use_slot_c(right_cols) && build_rows <= (uint64_t{1} << 29);
+
+    auto run_attempt = [&](bool use_slot_c) -> MultimapJoinBuffers {
+        const uint64_t slot_bytes = use_slot_c ? sizeof(MAHashSlot128) : sizeof(MAMultiKeyHashSlot);
+        auto table = scratch(context, cpu::multiply(slots + 1, slot_bytes, "multi-key multimap size overflow"),
+                             Fill::device_zero);
+        auto max_count_buf = scratch(context, sizeof(uint32_t), Fill::device_zero);
+        auto scan_flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
+        const MAMultiKeyHashParams mkp{probe_rows, build_rows, slots, num_keys, kind,
+                                       match_nulls ? 1u : 0u, 0u, write_slots ? 1u : 0u, 0u};
+        const MAMultimapParams mmp{probe_rows, build_rows, 0, slots, 0, 0,
+                                   8u, kind, match_nulls ? 1u : 0u, write_slots ? 1u : 0u, 0u, 0u};
+
+        if (!write_slots) {
+            const uint64_t words = groups(probe_rows, 32);
+            auto selected = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+            auto word_counts = scratch(context, words * sizeof(uint32_t), Fill::scratch_uninitialized);
+            auto word_offsets = scratch(context, (words + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+            const auto word_scan = prepare_scan_u32(context, words, true);
+            {
+                Batch batch(context);
+                batch.use(resources);
+                batch.dispatch(use_slot_c ? "ma_join_mk_build_128" : "ma_join_mk_build_general", mkp,
+                               {bind_new(build_fields.buf, context), bind_new(table, context),
+                                bind_new(max_count_buf, context), bind_new(max_count_buf, context)},
+                               groups(build_rows, MA_GPU_THREADS));
+                if (use_slot_c) {
+                    batch.dispatch("ma_join_mk_probe_semi_128", mkp,
+                                   {bind_new(probe_fields.buf, context), bind_new(table, context),
+                                    bind_new(selected, context), bind_new(word_counts, context)},
+                                   groups(probe_rows, MA_GPU_THREADS));
+                } else {
+                    batch.dispatch("ma_join_mk_probe_semi_general", mkp,
+                                   {bind_new(probe_fields.buf, context), bind_new(build_fields.buf, context),
+                                    bind_new(table, context), bind_new(selected, context),
+                                    bind_new(word_counts, context)},
+                                   groups(probe_rows, MA_GPU_THREADS));
+                }
+                encode_scan_u32(batch, context, word_scan, bind_new(word_counts, context),
+                                bind_new(word_offsets, context), bind_new(scan_flags, context));
+                batch.commit_and_wait();
+            }
+            if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW)
+                throw Error(MA_EOVERFLOW, "join output row count overflow");
+            const uint64_t out_rows = word(word_offsets, context, words);
+            if (max_output_rows > 0 && out_rows > max_output_rows)
+                throw Error(MA_EOVERFLOW, "join output exceeds max_output_rows");
+            if (out_rows > UINT32_MAX)
+                throw Error(MA_ENOTSUP, "GPU join supports fewer than 2^32 output rows");
+            table.reset();
+            word_counts.reset();
+            max_count_buf.reset();
+            MultimapJoinBuffers out;
+            if (!out_rows) return out;
+            out.rows = out_rows;
+            const uint64_t idx_bytes = cpu::multiply(out_rows, sizeof(int64_t), "join indexer size overflow");
+            out.left_indices = allocate(context, idx_bytes, Fill::device_unfilled);
+            {
+                Batch batch(context);
+                batch.dispatch("ma_join_multimap_semi_scatter", mmp,
+                               {bind_new(selected, context), bind_new(word_offsets, context),
+                                bind_new(out.left_indices, context)},
+                               groups(probe_rows, MA_GPU_THREADS));
+                batch.commit_async({out.left_indices.get()});
+            }
+            return out;
+        }
+
+        auto unmatched_buf = scratch(context, sizeof(uint32_t), Fill::device_zero);
+        auto build_slot = scratch(context, build_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+        auto match_slot = scratch(context, probe_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+        auto emit_counts = scratch(context, probe_rows * sizeof(uint32_t), Fill::scratch_uninitialized);
+        auto out_offsets = scratch(context, (probe_rows + 1) * sizeof(uint32_t), Fill::scratch_uninitialized);
+        const auto out_scan = prepare_scan_u32(context, probe_rows, true);
+        {
+            Batch batch(context);
+            batch.use(resources);
+            batch.dispatch(use_slot_c ? "ma_join_mk_build_128" : "ma_join_mk_build_general", mkp,
+                           {bind_new(build_fields.buf, context), bind_new(table, context),
+                            bind_new(build_slot, context), bind_new(max_count_buf, context)},
+                           groups(build_rows, MA_GPU_THREADS));
+            if (use_slot_c) {
+                batch.dispatch("ma_join_mk_probe_count_128", mkp,
+                               {bind_new(probe_fields.buf, context), bind_new(table, context),
+                                bind_new(match_slot, context), bind_new(emit_counts, context),
+                                bind_new(unmatched_buf, context)},
+                               groups(probe_rows, MA_GPU_THREADS));
+            } else {
+                batch.dispatch("ma_join_mk_probe_count_general", mkp,
+                               {bind_new(probe_fields.buf, context), bind_new(build_fields.buf, context),
+                                bind_new(table, context), bind_new(match_slot, context),
+                                bind_new(emit_counts, context), bind_new(unmatched_buf, context)},
+                               groups(probe_rows, MA_GPU_THREADS));
+            }
+            encode_scan_u32(batch, context, out_scan, bind_new(emit_counts, context),
+                            bind_new(out_offsets, context), bind_new(scan_flags, context));
+            batch.commit_and_wait();
+        }
+        return finish_multimap_csr(context, mmp, kind, max_output_rows, use_slot_c,
+                                   table, build_slot, match_slot, emit_counts, out_offsets,
+                                   unmatched_buf, max_count_buf, scan_flags);
+    };
+
+    MultimapJoinBuffers result;
+    if (try_slot_c) {
+        try {
+            result = run_attempt(true);
+        } catch (const Error& err) {
+            if (err.status != MA_EOOM) throw;
+            result = run_attempt(false);
+        }
+    } else {
+        result = run_attempt(false);
     }
     record_gpu(context, 1, 0, 0, 0);
     return result;
@@ -1037,7 +1473,7 @@ EquivJoinKeys equiv_join_keys(ma_context* context, std::vector<Key>& combined_ke
                 wrap_i64_chunked(context, 0, 0, nullptr, nullptr), 0};
     }
 
-    auto perm = sort_indices(context, combined_keys, total_rows, MA_NULLS_AT_END);
+    auto perm = sort_indices_u32(context, combined_keys, total_rows, MA_NULLS_AT_END);
 
     std::vector<MTL::Buffer*> resources;
     std::vector<Table> tables;
@@ -1065,12 +1501,12 @@ EquivJoinKeys equiv_join_keys(ma_context* context, std::vector<Key>& combined_ke
     auto fields_buf = allocate_scratch(context, descriptors.size() * sizeof(MAJoinKeyField), Fill::unfilled);
     std::memcpy(mutable_data(fields_buf.get()), descriptors.data(), descriptors.size() * sizeof(MAJoinKeyField));
 
-    auto starts = scratch(context, total_rows * sizeof(uint64_t), Fill::device_unfilled);
-    auto prefix = scratch(context, (total_rows + 1) * sizeof(uint64_t), Fill::device_unfilled);
+    auto starts = scratch(context, total_rows * sizeof(uint32_t), Fill::device_unfilled);
+    auto prefix = scratch(context, (total_rows + 1) * sizeof(uint32_t), Fill::device_unfilled);
     auto missing = scratch(context, total_rows * sizeof(uint8_t), Fill::device_unfilled);
     auto scan_flags = scratch(context, sizeof(uint32_t), Fill::device_zero);
     auto null_counts = scratch(context, 2 * sizeof(uint32_t), Fill::device_zero);
-    const auto scan = prepare_scan(context, total_rows);
+    const auto scan = prepare_scan_u32(context, total_rows, true);
 
     const uint64_t l_bytes = left_rows * sizeof(int64_t);
     const uint64_t r_bytes = right_rows * sizeof(int64_t);
@@ -1090,8 +1526,8 @@ EquivJoinKeys equiv_join_keys(ma_context* context, std::vector<Key>& combined_ke
                        {bind_new(fields_buf, context), bind_new(perm, context),
                         bind_new(starts, context), bind_new(missing, context)},
                        groups(total_rows, MA_GPU_THREADS));
-        encode_scan(batch, context, scan, bind_new(starts, context),
-                    bind_new(prefix, context), bind_new(scan_flags, context));
+        encode_scan_u32(batch, context, scan, bind_new(starts, context),
+                        bind_new(prefix, context), bind_new(scan_flags, context));
         batch.dispatch("ma_join_scatter_codes", params,
                        {bind_new(perm, context), bind_new(prefix, context), bind_new(missing, context),
                         bind_new(left_vals ? left_vals : null_counts, context),
@@ -1100,9 +1536,10 @@ EquivJoinKeys equiv_join_keys(ma_context* context, std::vector<Key>& combined_ke
                        groups(total_rows, MA_GPU_THREADS));
         batch.commit_and_wait();
     }
+    if (word(scan_flags, context) & MA_GPU_ERROR_OVERFLOW)
+        throw Error(MA_EOVERFLOW, "join equivalence scan overflow");
 
-    uint64_t uniques = 0;
-    std::memcpy(&uniques, read(prefix.get(), context).data + total_rows * sizeof(uint64_t), sizeof(uniques));
+    const uint64_t uniques = word(prefix, context, total_rows);
     const uint64_t left_nulls = word(null_counts, context, 0);
     const uint64_t right_nulls = word(null_counts, context, 1);
 
@@ -1279,18 +1716,64 @@ StarGroups scan_star(ma_context* context, const ChunkedView& fact_keys, const Ch
             }
         } else {
             index.reset();
-            lookup.sorted = 1;
-            std::vector<Key> keys{{rows_of(dim_keys), spec_of(*dim_keys.schema), dim_keys.schema.get()}};
-            index = sort_indices(context, keys, dims, MA_NULLS_AT_END);
-            auto check_state = scratch(context, sizeof(uint32_t), Fill::device_zero);
-            Batch check(context);
-            check.use(resources);
-            check.dispatch("ma_lookup_check_sorted", lookup,
-                           {bind_new(dim_table.entries, context), bind_new(index, context),
-                            bind_new(check_state, context)},
-                           group_count);
-            check.commit_and_wait();
-            if (word(check_state, context) & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+            state.reset();
+            bool built_hash = false;
+            if (dims <= (uint64_t{1} << 30)) {
+                const uint64_t slots = std::max<uint64_t>(16, std::bit_ceil(dims * 2));
+                try {
+                    index = scratch(context, cpu::multiply(slots, sizeof(MAUniqueHashSlot64),
+                                                           "star hash table size overflow"),
+                                    Fill::device_zero);
+                    auto hstate = scratch(context, (2 + MA_STAR_SKETCH) * sizeof(uint32_t), Fill::device_zero);
+                    lookup.dense_slots = slots;
+                    lookup.index_mode = MA_LOOKUP_INDEX_HASH64;
+                    const MAFusedStarParams hparams{lookup, 0, 0, region_table.count, MA_STAR_DENSE_SLOTS, 0};
+                    {
+                        Batch batch(context);
+                        batch.use(resources);
+                        batch.dispatch("ma_lookup_build_hash64", lookup,
+                                       {bind_new(dim_table.entries, context), bind_new(index, context),
+                                        bind_new(hstate, context)},
+                                       group_count);
+                        batch.dispatch("ma_star_build_hash", hparams,
+                                       {bind_new(region_table.entries, context), bind_new(index, context),
+                                        bind_new(hstate, context)},
+                                       groups(slots, MA_GPU_THREADS));
+                        batch.commit_and_wait();
+                    }
+                    const auto hflags = word(hstate, context);
+                    if (hflags & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+                    lookup.payload_chunks = 1u; // enable 1-hop bit-31 tag decode
+                    result.tagged = true;
+                    if (hflags & MA_STAR_DIM_HAS_OUTSIDE) {
+                        dim_has_outside = true;
+                        dim_has_dense = (hflags & MA_STAR_DIM_HAS_DENSE) != 0;
+                        const auto* dim_regs = reinterpret_cast<const uint32_t*>(read(hstate.get(), context).data) + 2;
+                        dim_hll_est = estimate_star_regions(dim_regs);
+                    }
+                    built_hash = true;
+                } catch (const Error& err) {
+                    if (err.status != MA_EOOM) throw;
+                    index.reset();
+                }
+            }
+            if (!built_hash) {
+                lookup.dense_slots = dims;
+                lookup.index_mode = MA_LOOKUP_INDEX_SORTED;
+                lookup.payload_chunks = 0u;
+                result.tagged = false;
+                std::vector<Key> keys{{rows_of(dim_keys), spec_of(*dim_keys.schema), dim_keys.schema.get()}};
+                index = sort_indices(context, keys, dims, MA_NULLS_AT_END);
+                auto check_state = scratch(context, sizeof(uint32_t), Fill::device_zero);
+                Batch check(context);
+                check.use(resources);
+                check.dispatch("ma_lookup_check_sorted", lookup,
+                               {bind_new(dim_table.entries, context), bind_new(index, context),
+                                bind_new(check_state, context)},
+                               group_count);
+                check.commit_and_wait();
+                if (word(check_state, context) & MA_GPU_ERROR_REPEAT) throw Error(MA_ENOTSUP, duplicate_lookup_key);
+            }
         }
     } else {
         // Empty dimension or wide rebuild (dims >= 2^31): untagged row + 1 format.

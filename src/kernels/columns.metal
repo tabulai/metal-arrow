@@ -654,9 +654,34 @@ inline void ma_invert_rows_check(constant MAInvertParams& p, device const MAChun
             }
         }
     }
-    ma_block_sum(null_row, null_counts, parts, tile, tid, lane, group);
+    if (!p.reserved) ma_block_sum(null_row, null_counts, parts, tile, tid, lane, group);
 }
-#define MA_INVERT_CHECK(NAME, TYPE)                                                                          \
+// Fused check + scatter (S4b): write out[target] only on the unique first claim
+// of seen[target] so duplicate indices never race.
+template <typename I, typename U>
+inline void ma_invert_rows_check_scatter(constant MAInvertParams& p, device const MAChunk* chunks,
+                                         device atomic_uint* seen, device atomic_uint* errors,
+                                         device U* out, uint row) {
+    if (row >= p.limit) return;
+    device const MAChunk& chunk = chunks[p.chunks == 1u ? 0u : ma_find(chunks, p.chunks, row)];
+    const ulong local = row - chunk.first;
+    if (!ma_valid(chunk, local)) return;
+    const I index = ((device const I*)chunk.values)[local];
+    if (index < I(0)) {
+        atomic_fetch_min_explicit(&errors[MA_FIRST_NEGATIVE], row, memory_order_relaxed);
+    } else if (ulong(index) >= p.rows) {
+        atomic_fetch_min_explicit(&errors[MA_FIRST_OUTSIDE], row, memory_order_relaxed);
+    } else {
+        const ulong target = ulong(index);
+        const uint bit = 1u << uint(target & 31);
+        if (atomic_fetch_or_explicit(&seen[target >> 5], bit, memory_order_relaxed) & bit) {
+            atomic_fetch_or_explicit(&errors[0], MA_GPU_ERROR_REPEAT, memory_order_relaxed);
+        } else {
+            out[target] = U(row);
+        }
+    }
+}
+#define MA_INVERT_CHECK(NAME, CS_NAME, TYPE, UTYPE)                                                          \
     kernel void NAME(constant MAInvertParams& p [[buffer(0)]], device const MAChunk* chunks [[buffer(1)]],   \
                      device atomic_uint* seen [[buffer(2)]], device atomic_uint* errors [[buffer(3)]],       \
                      device uint* null_counts [[buffer(4)]], uint row [[thread_position_in_grid]],           \
@@ -664,15 +689,20 @@ inline void ma_invert_rows_check(constant MAInvertParams& p, device const MAChun
                      ushort lane [[thread_index_in_simdgroup]], ushort group [[simdgroup_index_in_threadgroup]]) { \
         threadgroup uint parts[MA_GPU_SIMD_GROUPS];                                                          \
         ma_invert_rows_check<TYPE>(p, chunks, seen, errors, null_counts, parts, row, tile, tid, lane, group); \
+    }                                                                                                        \
+    kernel void CS_NAME(constant MAInvertParams& p [[buffer(0)]], device const MAChunk* chunks [[buffer(1)]],\
+                        device atomic_uint* seen [[buffer(2)]], device atomic_uint* errors [[buffer(3)]],    \
+                        device UTYPE* out [[buffer(4)]], uint row [[thread_position_in_grid]]) {             \
+        ma_invert_rows_check_scatter<TYPE, UTYPE>(p, chunks, seen, errors, out, row);                        \
     }
-MA_INVERT_CHECK(ma_invert_rows_check_c, char)
-MA_INVERT_CHECK(ma_invert_rows_check_C, uchar)
-MA_INVERT_CHECK(ma_invert_rows_check_s, short)
-MA_INVERT_CHECK(ma_invert_rows_check_S, ushort)
-MA_INVERT_CHECK(ma_invert_rows_check_i, int)
-MA_INVERT_CHECK(ma_invert_rows_check_I, uint)
-MA_INVERT_CHECK(ma_invert_rows_check_l, long)
-MA_INVERT_CHECK(ma_invert_rows_check_L, ulong)
+MA_INVERT_CHECK(ma_invert_rows_check_c, ma_invert_rows_check_scatter_c, char, uchar)
+MA_INVERT_CHECK(ma_invert_rows_check_C, ma_invert_rows_check_scatter_C, uchar, uchar)
+MA_INVERT_CHECK(ma_invert_rows_check_s, ma_invert_rows_check_scatter_s, short, ushort)
+MA_INVERT_CHECK(ma_invert_rows_check_S, ma_invert_rows_check_scatter_S, ushort, ushort)
+MA_INVERT_CHECK(ma_invert_rows_check_i, ma_invert_rows_check_scatter_i, int, uint)
+MA_INVERT_CHECK(ma_invert_rows_check_I, ma_invert_rows_check_scatter_I, uint, uint)
+MA_INVERT_CHECK(ma_invert_rows_check_l, ma_invert_rows_check_scatter_l, long, ulong)
+MA_INVERT_CHECK(ma_invert_rows_check_L, ma_invert_rows_check_scatter_L, ulong, ulong)
 
 // out[index] = row, in the index width; checked indices are in range and distinct.
 template <typename T>

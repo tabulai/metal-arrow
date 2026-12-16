@@ -5,6 +5,7 @@
 // message. Contexts poison unwritten output; ctest also runs this under the
 // Metal API and shader validators.
 #include "arrow_test_support.hpp"
+#include "ma/detail/gpu.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1405,8 +1406,20 @@ void command_buffer_counts(ma_context* ctx) {
     };
     ma_chunked_column* chunked = nullptr;
     ma_column* column = nullptr;
-    // Index checks and null counts; gathers.
+    // Nullable take stays 2 CBs (check+null counts; gather). Non-null fixed/bool take is 1 CB (S4b).
     CHECK(committed([&] { return ma_chunked_take(ctx, values.handle, selection.handle, MA_EXECUTION_GPU, &chunked); }) == 2);
+    ma_chunked_release(chunked);
+    Source dense_indices = fixed("l", 40000, 0.0);
+    for (int64_t row = 0; row < dense_indices.length; ++row) {
+        const int64_t index = static_cast<int64_t>(draw(static_cast<uint64_t>(rows)));
+        std::memcpy(dense_indices.values.data() + row * 8, &index, 8);
+    }
+    Collection dense_selection(ctx, dense_indices, 2);
+    CHECK(committed([&] { return ma_chunked_take(ctx, complete.handle, dense_selection.handle, MA_EXECUTION_GPU, &chunked); }) == 1);
+    ma_chunked_release(chunked);
+    Source dense_bool = boolean(rows, 0.0);
+    Collection complete_bool(ctx, dense_bool, 2);
+    CHECK(committed([&] { return ma_chunked_take(ctx, complete_bool.handle, dense_selection.handle, MA_EXECUTION_GPU, &chunked); }) == 1);
     ma_chunked_release(chunked);
     // Flags and their scan; compaction and null counts; gathers.
     CHECK(committed([&] { return ma_chunked_filter(ctx, values.handle, chosen.handle, MA_NULL_SELECTION_DROP, MA_EXECUTION_GPU, &chunked); }) == 3);
@@ -1419,8 +1432,14 @@ void command_buffer_counts(ma_context* ctx) {
     ma_column_release(column);
     CHECK(committed([&] { return ma_chunked_sort_indices(ctx, complete.handle, 0, 0, MA_EXECUTION_GPU, &column); }) == 2);
     ma_column_release(column);
-    // Range and repeat checks; scatter.
-    CHECK(committed([&] { return ma_chunked_invert_permutation(ctx, inverse.handle, MA_EXECUTION_GPU, &column); }) == 2);
+    // S4b: fused range/repeat checks and race-free scatter in 1 CB.
+    CHECK(committed([&] { return ma_chunked_invert_permutation(ctx, inverse.handle, MA_EXECUTION_GPU, &column); }) == 1);
+    ma_column_release(column);
+    Source nullable_order = order;
+    nullable_order.validity.assign(static_cast<size_t>((rows + 7) / 8), 0xff);
+    nullable_order.validity[0] = 0xfe; // row 0 null
+    Collection nullable_inverse(ctx, nullable_order, 2);
+    CHECK(committed([&] { return ma_chunked_invert_permutation(ctx, nullable_inverse.handle, MA_EXECUTION_GPU, &column); }) == 1);
     ma_column_release(column);
 }
 
@@ -1681,6 +1700,205 @@ void release_prefetched_integer_import() {
     CHECK(counters(ctx).gpu_command_buffers == 0);
     CHECK(munmap(values, values_bytes + bitmap_bytes) == 0);
     ma_context_release(ctx);
+}
+
+void s1a_fixed_nocopy_and_s4b_edges() {
+    current = "S1a fixed/bool nocopy import";
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    auto* mem = static_cast<uint8_t*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    CHECK(mem != MAP_FAILED);
+    auto* ctx = gpu_context();
+
+    // f32 and f64 succeed via fixed_nocopy; integer_nocopy still rejects f64 with exact message.
+    {
+        auto* f64 = reinterpret_cast<double*>(mem);
+        for (int i = 0; i < 8; ++i) f64[i] = i * 1.5;
+        Fixture f64_int("g", 8, {nullptr, f64}, 0);
+        ma_column* out = nullptr;
+        CHECK(ma_column_import_integer_nocopy(ctx, &f64_int.array, &f64_int.schema, mem, page, nullptr, 0, &out) == MA_ENOTSUP);
+        char msg[256]{};
+        ma_context_error_copy(ctx, msg, sizeof(msg));
+        CHECK(std::string(msg) == "no-copy import requires a plain integer key");
+        CHECK(!out && f64_int.array.release && f64_int.schema.release);
+
+        Fixture f64_fix("g", 8, {nullptr, f64}, 0);
+        CHECK(ma_column_import_fixed_nocopy_for_execution(ctx, &f64_fix.array, &f64_fix.schema,
+                                                          mem, page, nullptr, 0, MA_EXECUTION_GPU, &out) == MA_OK);
+        CHECK(out && !f64_fix.array.release);
+        ma_column_info info{sizeof(info), MA_ARROW_ABI_VERSION};
+        CHECK(ma_column_get_info(out, &info) == MA_OK && info.length == 8 && info.copied_bytes == 0);
+        ma_column_release(out);
+
+        auto* f32 = reinterpret_cast<float*>(mem);
+        for (int i = 0; i < 8; ++i) f32[i] = i * 0.25f;
+        Fixture f32_fix("f", 8, {nullptr, f32}, 0);
+        CHECK(ma_column_import_fixed_nocopy(ctx, &f32_fix.array, &f32_fix.schema, mem, page, nullptr, 0, &out) == MA_OK);
+        CHECK(out);
+        ma_column_release(out);
+    }
+    // Boolean: byte-aligned offset with zero tail bits succeeds; unaligned offset or dirty tail rejected.
+    {
+        std::memset(mem, 0, page);
+        mem[0] = 0xff;
+        mem[1] = 0x15; // bits 0, 2, 4 set; bits 5..7 zero for length 5 at offset 8
+        Fixture b_ok("b", 5, {nullptr, mem}, 0);
+        b_ok.array.offset = 8;
+        ma_column* out = nullptr;
+        CHECK(ma_column_import_fixed_nocopy(ctx, &b_ok.array, &b_ok.schema, mem, page, nullptr, 0, &out) == MA_OK);
+        CHECK(out);
+        ArrowArray exp_arr{};
+        ArrowSchema exp_sch{};
+        CHECK(ma_column_export(out, &exp_arr, &exp_sch) == MA_OK);
+        CHECK(exp_arr.length == 5 && exp_arr.offset == 0 &&
+              static_cast<const uint8_t*>(exp_arr.buffers[1])[0] == 0x15);
+        exp_arr.release(&exp_arr);
+        exp_sch.release(&exp_sch);
+        ma_column_release(out);
+
+        Fixture b_unaligned("b", 5, {nullptr, mem}, 0);
+        b_unaligned.array.offset = 3;
+        out = nullptr;
+        CHECK(ma_column_import_fixed_nocopy(ctx, &b_unaligned.array, &b_unaligned.schema, mem, page, nullptr, 0, &out) == MA_ENOTSUP);
+        CHECK(!out);
+
+        mem[1] = 0x95; // bit 7 dirty for length 5
+        Fixture b_dirty("b", 5, {nullptr, mem}, 0);
+        b_dirty.array.offset = 8;
+        CHECK(ma_column_import_fixed_nocopy(ctx, &b_dirty.array, &b_dirty.schema, mem, page, nullptr, 0, &out) == MA_ENOTSUP);
+        CHECK(!out);
+    }
+    // FixedSizeBinary (w:3): alignment is 1 (odd pointer offset allowed).
+    {
+        uint8_t* unaligned = mem + 1;
+        for (int i = 0; i < 9; ++i) unaligned[i] = static_cast<uint8_t>(0x30 + i);
+        Fixture fsb("w:3", 3, {nullptr, unaligned}, 0);
+        ma_column* out = nullptr;
+        CHECK(ma_column_import_fixed_nocopy(ctx, &fsb.array, &fsb.schema, mem, page, nullptr, 0, &out) == MA_OK);
+        CHECK(out);
+        ma_column_release(out);
+    }
+    // Variable-width string rejected with MA_ENOTSUP.
+    {
+        int32_t offs[2] = {0, 1};
+        const char ch = 'a';
+        Fixture str("u", 1, {nullptr, offs, &ch}, 0);
+        ma_column* out = nullptr;
+        CHECK(ma_column_import_fixed_nocopy(ctx, &str.array, &str.schema, offs, sizeof(offs), nullptr, 0, &out) == MA_ENOTSUP);
+        CHECK(!out);
+    }
+    // Sliced nullable Arrow column invert_permutation (TRAP #3) and duplicate/tie-break (TRAP #2).
+    current = "S4b column invert edge cases";
+    {
+        std::vector<int32_t> vals{99, 99, 2, 0, 1, 99};
+        std::vector<uint8_t> vbits{0xff};
+        Fixture sliced("i", 3, {vbits.data(), vals.data()}, 0);
+        sliced.array.offset = 2; // logical [2, 0, 1]
+        auto* col = import(ctx, sliced);
+        CHECK(both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+            return ma_column_invert_permutation(ctx, col, run, out);
+        }) == MA_OK);
+        ma_column_release(col);
+
+        // Sliced nullable Arrow column containing an actual null inside the slice.
+        std::vector<int32_t> nvals{99, 99, 2, -999, 0, 99};
+        std::vector<uint8_t> nvbits{0b11110111u}; // bit 3 (logical row 1) is null
+        Fixture nsliced("i", 3, {nvbits.data(), nvals.data()}, 1);
+        nsliced.array.offset = 2; // logical [2, null, 0] -> inverse [2, null, 0]
+        auto* ncol = import(ctx, nsliced);
+        CHECK(both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+            return ma_column_invert_permutation(ctx, ncol, run, out);
+        }) == MA_OK);
+        ma_column_release(ncol);
+
+        // Unnormalized null_count (-1) across >1 GPU tile exercises !exact_nulls_known
+        // per-tile null summation (tile 0 + tile 1) in gpu::invert_permutation.
+        {
+            constexpr int64_t n = 300;
+            std::vector<int32_t> pvals(static_cast<size_t>(n));
+            for (int64_t i = 0; i < n; ++i) pvals[static_cast<size_t>(i)] = static_cast<int32_t>(n - 1 - i);
+            std::vector<uint8_t> pbits(static_cast<size_t>((n + 7) / 8), 0xffu);
+            auto clear_bit = [&](int64_t r) {
+                pbits[static_cast<size_t>(r >> 3)] &= static_cast<uint8_t>(~(1u << (r & 7)));
+                pvals[static_cast<size_t>(r)] = -777; // ignored null payload
+            };
+            clear_bit(1);   // tile 0 null -> target 298 unwritten
+            clear_bit(7);   // tile 0 null -> target 292 unwritten
+            clear_bit(270); // tile 1 null -> target 29 unwritten
+            Fixture pfx("i", n, {pbits.data(), pvals.data()}, 3);
+            auto* pcol = import(ctx, pfx);
+            auto copy = std::make_shared<ma::detail::ArrayData>(*ma::detail::column_data(pcol, ctx));
+            copy->null_count = -1; // force !exact_nulls_known fallback
+            const std::shared_ptr<const ma::detail::ArrayData> chunks[1] = {copy};
+            const int64_t offs[2] = {0, n};
+            const ma::detail::Rows rows{chunks, offs, 1};
+            auto inv = ma::detail::gpu::invert_permutation(ctx, rows, *copy->schema);
+            CHECK(inv.nulls == 3u);
+            CHECK(inv.validity != nullptr && inv.values != nullptr);
+            const uint8_t* vdata = ma::detail::read(inv.validity.get(), ctx).data;
+            const auto* odata = reinterpret_cast<const int32_t*>(ma::detail::read(inv.values.get(), ctx).data);
+            for (int64_t t = 0; t < n; ++t) {
+                const bool expect_null = (t == n - 1 - 1 || t == n - 1 - 7 || t == n - 1 - 270);
+                const bool got_valid = ((vdata[static_cast<size_t>(t >> 3)] >> (t & 7)) & 1u) != 0u;
+                CHECK(got_valid == !expect_null);
+                CHECK(odata[t] == (expect_null ? 0 : static_cast<int32_t>(n - 1 - t)));
+            }
+            ma_column_release(pcol);
+
+            // Also verify !exact_nulls_known re-check clears seen bitmap on negative-before-repeat.
+            std::vector<int32_t> bad_vals{0, -1, 2, 2, 1};
+            std::vector<uint8_t> bad_bits{0b00011111u};
+            Fixture bfx("i", 5, {bad_bits.data(), bad_vals.data()}, 0);
+            auto* bcol = import(ctx, bfx);
+            auto bcopy = std::make_shared<ma::detail::ArrayData>(*ma::detail::column_data(bcol, ctx));
+            bcopy->null_count = -1;
+            const std::shared_ptr<const ma::detail::ArrayData> bchunks[1] = {bcopy};
+            const int64_t boffs[2] = {0, 5};
+            const ma::detail::Rows brows{bchunks, boffs, 1};
+            bool threw_neg = false;
+            try {
+                (void)ma::detail::gpu::invert_permutation(ctx, brows, *bcopy->schema);
+            } catch (const ma::detail::Error& e) {
+                threw_neg = (e.status == MA_EINVAL && std::string_view(e.what()).find("negative") != std::string_view::npos);
+            }
+            CHECK(threw_neg);
+            ma_column_release(bcol);
+        }
+
+        std::vector<int32_t> rep_before_neg{0, 1, 1, -2, 2};
+        Fixture rf("i", 5, {nullptr, rep_before_neg.data()}, 0);
+        auto* rf_col = import(ctx, rf);
+        CHECK(both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+            return ma_column_invert_permutation(ctx, rf_col, run, out);
+        }) == MA_EINVAL);
+        ma_column_release(rf_col);
+
+        std::vector<int32_t> neg_before_rep{0, -1, 2, 2, 1};
+        Fixture nf("i", 5, {nullptr, neg_before_rep.data()}, 0);
+        auto* nf_col = import(ctx, nf);
+        CHECK(both<ma_column>(ctx, [&](ma_execution run, ma_column** out) {
+            return ma_column_invert_permutation(ctx, nf_col, run, out);
+        }) == MA_EINVAL);
+        ma_column_release(nf_col);
+    }
+    // S4b column invert_permutation MA_EINVAL beats MA_EOOM under tight budget.
+    {
+        const int64_t rows = 16384; // 128 KiB (8 pages) input & output
+        std::vector<int64_t> bad(static_cast<size_t>(rows));
+        std::iota(bad.begin(), bad.end(), int64_t{0});
+        bad[500] = -7;
+        auto* tight = gpu_context(MA_BUFFER_METAL, 13 * page);
+        Fixture f("l", rows, {nullptr, bad.data()}, 0);
+        auto* col = import(tight, f);
+        const auto base = memory(tight);
+        ma_column* out = nullptr;
+        CHECK(ma_column_invert_permutation(tight, col, MA_EXECUTION_GPU, &out) == MA_EINVAL);
+        CHECK(!out);
+        CHECK(memory(tight).owned_bytes == base.owned_bytes && memory(tight).reserved_bytes == 0);
+        ma_column_release(col);
+        ma_context_release(tight);
+    }
+    ma_context_release(ctx);
+    CHECK(munmap(mem, 2 * page) == 0);
 }
 
 void abi_v1_table_routes(ma_context* ctx) {
@@ -2613,6 +2831,7 @@ int main() {
     predicate_count_budget();
     immutable_integer_import();
     release_prefetched_integer_import();
+    s1a_fixed_nocopy_and_s4b_edges();
     abi_v1_table_routes(ctx);
     zero_host_fill_bytes_on_warm_gpu_routes(ctx);
     multikey_sort_fusion_and_budget_fallback(ctx);

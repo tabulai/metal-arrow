@@ -24,6 +24,11 @@ struct Workload {
     bool async_gpu_resident = false;
     bool metal_owned_resident = false;
     uint64_t extra_gpu_scratch_bytes = 0;
+    bool saw_f32_input = false;
+    bool saw_non_f32_input = false;
+    // Hook for S3-f32 (ma_project_fused_f32_v4) and X1 JIT fast paths: set true
+    // when a multi-op pure-f32 expression matches a vectorized/JIT GPU kernel.
+    bool has_fast_f32_gpu_path = false;
 };
 
 void inspect_buffer(const ma_buffer* buffer, Workload& workload) noexcept;

@@ -89,6 +89,23 @@ ma_status ma_column_import_integer_nocopy_for_execution(ma_context*, struct Arro
                                         const void* values_base, uint64_t values_capacity,
                                         const void* validity_base, uint64_t validity_capacity,
                                         ma_execution, ma_column** out);
+/* Strict Metal no-copy import for plain fixed-width and Boolean columns
+ * (non-dictionary, non-extension). Same immutable-owner witness contract as
+ * ma_column_import_integer_nocopy: neither writeable=False views nor POSIX
+ * MAP_PRIVATE mappings alone prove immutability; the producer witness covering
+ * the complete page-rounded span in one readable VM region is mandatory.
+ * FixedSizeBinary requires alignment 1; other fixed types require natural
+ * element alignment. Boolean values require offset % 8 == 0 and zero unused
+ * trailing bits. */
+ma_status ma_column_import_fixed_nocopy(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                        const void* values_base, uint64_t values_capacity,
+                                        const void* validity_base, uint64_t validity_capacity, ma_column** out);
+/* Same ownership and validation rules. MA_EXECUTION_GPU also permits a
+ * best-effort residency request bounded by the runtime slot and byte caps. */
+ma_status ma_column_import_fixed_nocopy_for_execution(ma_context*, struct ArrowArray*, struct ArrowSchema*,
+                                        const void* values_base, uint64_t values_capacity,
+                                        const void* validity_base, uint64_t validity_capacity,
+                                        ma_execution, ma_column** out);
 void ma_column_retain(ma_column*);
 void ma_column_release(ma_column*);
 ma_status ma_column_get_info(const ma_column*, ma_column_info* out);
@@ -558,10 +575,14 @@ ma_status ma_table_filter_expr(ma_context*, const ma_table*, const ma_expr_node*
 ma_status ma_table_count_expr(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
                               int64_t predicate_node, const ma_project_options*, ma_execution, uint64_t* out);
 
-/* Shared group/order flags for ma_table_top_k and ma_table_group_aggregate. */
+/* Shared group/order flags for ma_table_top_k and ma_table_group_aggregate.
+ * MA_GROUP_RELAXED_FP and MA_GROUP_UNORDERED_FP require
+ * ma_group_aggregate_options.abi_version == 2 (ADR 0023). */
 enum {
     MA_GROUP_DROP_NULL_KEYS = 1u,
-    MA_TOP_K_DROP_NULL_ORDER = 2u
+    MA_TOP_K_DROP_NULL_ORDER = 2u,
+    MA_GROUP_RELAXED_FP = 1u << 2,
+    MA_GROUP_UNORDERED_FP = 1u << 3
 };
 
 /* Global (num_group_keys == 0) or grouped (num_group_keys >= 1) stable Top-K
@@ -641,11 +662,11 @@ typedef struct ma_agg_spec {
 } ma_agg_spec;
 typedef struct ma_group_aggregate_options {
     uint32_t struct_size;
-    uint32_t abi_version;       /* MA_ARROW_ABI_VERSION */
+    uint32_t abi_version;       /* 1 (MA_ARROW_ABI_VERSION, exact FP) or 2 (opt-in FP flags, ADR 0023) */
     uint32_t order;             /* ma_factorize_order */
     uint32_t overflow_mode;     /* ma_overflow_mode */
     uint32_t float_equivalence; /* ma_float_equivalence */
-    uint32_t flags;             /* 0 or MA_GROUP_DROP_NULL_KEYS */
+    uint32_t flags;             /* v1: subset of MA_GROUP_DROP_NULL_KEYS; v2: also MA_GROUP_RELAXED_FP | MA_GROUP_UNORDERED_FP */
     uint64_t max_cardinality;   /* 0 for unbounded, or explicit [0, max_cardinality) domain */
     uint64_t reserved[2];       /* zero */
 } ma_group_aggregate_options;
@@ -714,6 +735,53 @@ ma_status ma_table_join_writable(ma_context*, const ma_table* left, const ma_tab
                                  const ma_join_options*, ma_execution,
                                  struct ArrowSchema* out_schema, ma_writable_buffer** out_leases,
                                  int64_t num_leases, int64_t* out_num_rows);
+
+/* ---- Additive C ABI v1 fused expression sinks (S3) ------------------------ */
+
+/* Fused filter -> project over a flat DAG of ma_expr_node values. Evaluates
+ * nodes[predicate_node] (Boolean) on every input row; semantics, error/overflow
+ * precedence, null_selection (DROP / EMIT_NULL), and output schemas/names match
+ * ma_table_filter_expr followed by ma_table_project on the filtered table. */
+ma_status ma_table_filter_project(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                                  int64_t predicate_node, uint32_t null_selection,
+                                  const int64_t* output_nodes, const char* const* output_names,
+                                  int64_t num_outputs, const ma_project_options*,
+                                  ma_execution, ma_table** out);
+
+/* Fused optional filter (predicate_node == -1 for unfiltered, else Boolean node
+ * with DROP null semantics) -> computed key/value projection -> global
+ * (num_keys == 0, emitting 1 row) or grouped (num_keys >= 1) aggregation.
+ * aggs[i].column and aux_column reference node indices in nodes[0..num_nodes)
+ * (or -1 where unused, e.g. COUNT_ALL). Output column names (key_names followed
+ * by agg_names) must be non-NULL and distinct. Semantics and error precedence
+ * match ma_table_filter_expr (DROP) -> ma_table_project -> ma_table_group_aggregate. */
+ma_status ma_table_filter_aggregate(ma_context*, const ma_table*, const ma_expr_node* nodes, int64_t num_nodes,
+                                    int64_t predicate_node,
+                                    const int64_t* key_nodes, const char* const* key_names, int64_t num_keys,
+                                    const ma_agg_spec* aggs, const char* const* agg_names, int64_t num_aggs,
+                                    const ma_project_options* expr_options,
+                                    const ma_group_aggregate_options* agg_options,
+                                    ma_execution, ma_table** out);
+
+/* Fused optional fact filter (predicate_node == -1 or Boolean node referencing
+ * only fact columns [0, fact.num_columns)) -> unique-right equi-join
+ * (MA_JOIN_INNER or MA_JOIN_LEFT, MA_JOIN_BUILD_UNIQUE) -> grouped aggregation
+ * by dim[dim_region_column] (named region_name). Inside nodes, MA_EXPR_COLUMN
+ * with lhs in [0, F) references fact column lhs, and lhs in [F, F + D)
+ * references dim column lhs - F (allowed only in aggregate expressions, reading
+ * NULL on unmatched LEFT join rows). aggs[i].column and aux_column reference
+ * node indices in nodes[0..num_nodes) (or -1 for COUNT_ALL). Duplicate active
+ * dim keys return MA_ENOTSUP (even when fact is empty). */
+ma_status ma_table_star_expr_aggregate(ma_context*, const ma_table* fact, const ma_table* dim,
+                                       int64_t fact_key_column, int64_t dim_key_column,
+                                       int64_t dim_region_column, const char* region_name,
+                                       const ma_expr_node* nodes, int64_t num_nodes,
+                                       int64_t predicate_node,
+                                       const ma_agg_spec* aggs, const char* const* agg_names, int64_t num_aggs,
+                                       const ma_join_options* join_options,
+                                       const ma_project_options* expr_options,
+                                       const ma_group_aggregate_options* agg_options,
+                                       ma_execution, ma_table** out);
 
 #ifdef __cplusplus
 }

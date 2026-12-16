@@ -42,6 +42,17 @@ The deployment target defaults to 15.0 (`CMakeLists.txt:4-6`). The Metal
 compiler defaults to fast math, so `-fno-fast-math -ffp-contract=off` is part of
 the exactness contract (ADR 0003). No source overrides these flags.
 
+*Wave 3D `X1` opt-in exception*: Under `MA_JIT=1` or `MA_JIT=auto` (default `MA_JIT=0`),
+`src/runtime/gpu_jit.cpp` may asynchronously compile specialized projection kernels via
+`MTL::Device::newLibrary` into a bounded in-memory LRU cache (`cap = 256`, `max_pending = 8`).
+Every generated shader embeds verbatim build-generated slices of `src/kernels/ma_msl.h`
+(`cmake/ExtractMslSlices.cmake`), starts with `#pragma clang fp contract(off)` on line 1,
+sets `LanguageVersion3_1` + `MathModeSafe` + `MathFloatingPointFunctionsPrecise`, interpolates
+zero user strings (`<= 64 KiB`, constants via `lits[64]` excluded from the structural SHA-256 key),
+and enforces the same runtime pipeline invariants (`width == 32`, `maxThreads >= 256`,
+`staticTG <= 16 KiB` plain / `32 KiB` validated) before insertion into the cache. See the
+Wave 3D amendment in [ADR 0003](../adr/0003-synchronous-gpu-routes.md).
+
 - Sources are listed in `MA_METAL_SOURCES` (`CMakeLists.txt:39-40`). An unlisted
   source is not built.
 - Headers are globbed into `MA_METAL_HEADERS` (every `src/kernels/*.h`, with

@@ -676,15 +676,21 @@ void command_buffer_counts() {
     Input offset_input(context.handle, raw(offsets), 8);
     const auto ok = [&](auto&& run) { CHECK(both(context.handle, run).status == MA_OK); };
     {
-        const auto scope = expect_command_buffers(2); // range check; counts
+        const auto scope = expect_command_buffers(1); // S4b fused check + count (global)
         ok([&](ma_execution mode) { return histogram(context.handle, key_input.view, vertices, 4, mode); });
+    }
+    {
+        const auto tg_keys = random_values<uint32_t>(rng, count, 512);
+        Input tg_input(context.handle, raw(tg_keys), 4);
+        const auto scope = expect_command_buffers(1); // S4b fused check + count (TG)
+        ok([&](ma_execution mode) { return histogram(context.handle, tg_input.view, 512, 4, mode); });
     }
     {
         const auto scope = expect_command_buffers(2); // digit histograms; radix passes
         ok([&](ma_execution mode) { return positions(context.handle, key_input.view, 13, 0, 8, mode); });
     }
     {
-        const auto scope = expect_command_buffers(2); // index check; gather
+        const auto scope = expect_command_buffers(1); // S4b fused check + gather
         ok([&](ma_execution mode) { return gather(context.handle, weight_input.view, key_input.view, mode); });
     }
     {
@@ -847,6 +853,38 @@ void device_fills_and_tight_budget_invalid_inputs() {
         expect(both(tight_f32.handle, [&](ma_execution mode) {
             return reduce(tight_f32.handle, off_f32.view, val_f32.view, segment_options(MA_SEGMENT_SUM, MA_VALUE_FLOAT32, 0), mode);
         }), MA_EINVAL, "segment offsets decrease");
+    }
+    // S4b TRAP #1: k8 histogram keys with upper 32 bits non-zero must not truncate to uint32.
+    {
+        Context ctx;
+        std::vector<uint64_t> hi_keys(4096, 5ull);
+        hi_keys[2049] = (1ull << 33) | 5ull;
+        Input hi_in(ctx.handle, raw(hi_keys), 8);
+        expect(both(ctx.handle, [&](ma_execution mode) {
+            return histogram(ctx.handle, hi_in.view, 1024, 4, mode); // TG path (bins <= 2048)
+        }), MA_EINVAL, "histogram key is outside the bin count");
+        expect(both(ctx.handle, [&](ma_execution mode) {
+            return histogram(ctx.handle, hi_in.view, 4096, 8, mode); // global path (bins > 2048)
+        }), MA_EINVAL, "histogram key is outside the bin count");
+    }
+    // S4b: MA_EINVAL beats MA_EOOM when speculative histogram/gather output exceeds budget.
+    {
+        std::vector<uint64_t> bad_keys(256, 1ull);
+        bad_keys[123] = 999999ull;
+        Context tight_hist(4 * page); // fits input + 1-word flag, rejects 65536*8 = 512 KiB output
+        Input bad_in(tight_hist.handle, raw(bad_keys), 8);
+        expect(both(tight_hist.handle, [&](ma_execution mode) {
+            return histogram(tight_hist.handle, bad_in.view, 65536, 8, mode);
+        }), MA_EINVAL, "histogram key is outside the bin count");
+
+        std::vector<uint64_t> src_vals(16, 42ull);
+        std::vector<uint32_t> bad_idx(16384, 0u); // 64 KiB (4 pages) input, 128 KiB (8 pages) u64 output
+        bad_idx[9000] = 16u;
+        Context tight_gather(8 * page); // fits inputs (5 pages) + flag (1 page), rejects 8-page output
+        Input sv(tight_gather.handle, raw(src_vals), 8), bi(tight_gather.handle, raw(bad_idx), 4);
+        expect(both(tight_gather.handle, [&](ma_execution mode) {
+            return gather(tight_gather.handle, sv.view, bi.view, mode);
+        }), MA_EINVAL, "gather index is outside the source range");
     }
 }
 } // namespace

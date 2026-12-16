@@ -903,6 +903,116 @@ void project_options(const Fixtures& f) {
         CHECK(count.untouched());
         return st;
     });
+
+    // Additive C ABI v1 fused expression sinks (S3).
+    const int64_t fp_out_node = 0;
+    const char* fp_out_name = "v";
+    const Entry fp_entry{"ma_table_filter_project", f.ctx, true, true};
+    const auto fp_opts_call = [&](const ma_project_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_project(f.ctx, f.table, bool_nodes, 2, 1, MA_NULL_SELECTION_DROP,
+                                           &fp_out_node, &fp_out_name, 1, opts, mode, out);
+        });
+    };
+    tag_probes(fp_entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, fp_opts_call);
+    changed(fp_entry, "options.flags", MA_ENOTSUP, valid_opts, [](ma_project_options& v) { v.flags = 1; }, fp_opts_call);
+    changed(fp_entry, "options.overflow_mode 2", MA_ENOTSUP, valid_opts,
+            [](ma_project_options& v) { v.overflow_mode = 2; }, fp_opts_call);
+    probe(fp_entry, "null_selection 2", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_project(f.ctx, f.table, bool_nodes, 2, 1, 2u,
+                                           &fp_out_node, &fp_out_name, 1, &valid_opts, mode, out);
+        });
+    });
+    probe(fp_entry, "non-Boolean predicate_node", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_project(f.ctx, f.table, bool_nodes, 2, 0, MA_NULL_SELECTION_DROP,
+                                           &fp_out_node, &fp_out_name, 1, &valid_opts, mode, out);
+        });
+    });
+
+    const ma_agg_spec s3_agg{sizeof(ma_agg_spec), MA_ARROW_ABI_VERSION, MA_AGG_SUM, 0, 0, -1, {0, 0}};
+    const char* s3_kname = "k";
+    const char* s3_aname = "s";
+    const ma_group_aggregate_options s3_aopts{sizeof(ma_group_aggregate_options), MA_ARROW_ABI_VERSION,
+                                              MA_FACTORIZE_FIRST, MA_OVERFLOW_CHECKED,
+                                              MA_FLOAT_EQUIVALENCE_NUMERIC, 0, 0, {0, 0}};
+    const Entry fa_entry{"ma_table_filter_aggregate", f.ctx, true, true};
+    const auto fa_eopts_call = [&](const ma_project_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_aggregate(f.ctx, f.table, bool_nodes, 2, 1, &out_node, &s3_kname, 1,
+                                             &s3_agg, &s3_aname, 1, opts, &s3_aopts, mode, out);
+        });
+    };
+    const auto fa_aopts_call = [&](const ma_group_aggregate_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_aggregate(f.ctx, f.table, bool_nodes, 2, -1, nullptr, nullptr, 0,
+                                             &s3_agg, &s3_aname, 1, &valid_opts, opts, mode, out);
+        });
+    };
+    tag_probes(fa_entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, fa_eopts_call);
+    tag_probes(fa_entry, s3_aopts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, fa_aopts_call);
+    changed(fa_entry, "agg_opts.flags 2", MA_ENOTSUP, s3_aopts,
+            [](ma_group_aggregate_options& v) { v.flags = 2; }, fa_aopts_call);
+    changed(fa_entry, "agg_opts.order 2", MA_ENOTSUP, s3_aopts,
+            [](ma_group_aggregate_options& v) { v.order = 2; }, fa_aopts_call);
+    probe(fa_entry, "duplicate key/agg name", MA_EINVAL, [&](ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_filter_aggregate(f.ctx, f.table, bool_nodes, 2, -1, &out_node, &s3_aname, 1,
+                                             &s3_agg, &s3_aname, 1, &valid_opts, &s3_aopts, mode, out);
+        });
+    });
+
+    const int32_t dkeys[] = {5, 7};
+    Producer dprod("i", dkeys, 2);
+    dprod.schema.name = "dk";
+    dprod.schema.flags = 0;
+    ma_column* dcol = nullptr;
+    CHECK(ma_column_import(f.ctx, &dprod.array, &dprod.schema, nullptr, &dcol) == MA_OK);
+    ArrowSchema dfield{};
+    CHECK(ma_column_export_schema(dcol, &dfield) == MA_OK);
+    ma_chunked_column* dck = nullptr;
+    CHECK(ma_chunked_create(f.ctx, &dfield, &dcol, 1, &dck) == MA_OK);
+    ArrowSchema* dch[] = {&dfield};
+    ArrowSchema droot{};
+    droot.format = "+s";
+    droot.n_children = 1;
+    droot.children = dch;
+    droot.release = [](ArrowSchema* self) { self->release = nullptr; };
+    ma_table* dtable = nullptr;
+    CHECK(ma_table_create(f.ctx, &droot, &dck, 1, 2, &dtable) == MA_OK);
+    dfield.release(&dfield);
+    ma_chunked_release(dck);
+    ma_column_release(dcol);
+
+    const ma_join_options s3_jopts{sizeof(ma_join_options), MA_ARROW_ABI_VERSION, MA_JOIN_LEFT,
+                                   MA_NULL_KEYS_NEVER, MA_JOIN_BUILD_UNIQUE, 0, 0, {0, 0}};
+    const Entry se_entry{"ma_table_star_expr_aggregate", f.ctx, true, true};
+    const auto se_jopts_call = [&](const ma_join_options* opts, ma_execution mode) {
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_star_expr_aggregate(f.ctx, f.table, dtable, 0, 0, 0, "reg",
+                                                bool_nodes, 2, 1, &s3_agg, &s3_aname, 1,
+                                                opts, &valid_opts, &s3_aopts, mode, out);
+        });
+    };
+    tag_probes(se_entry, s3_jopts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, se_jopts_call);
+    changed(se_entry, "join.kind SEMI", MA_ENOTSUP, s3_jopts, [](ma_join_options& v) { v.kind = MA_JOIN_SEMI; },
+            se_jopts_call);
+    changed(se_entry, "join.uniqueness ANY", MA_ENOTSUP, s3_jopts,
+            [](ma_join_options& v) { v.uniqueness = MA_JOIN_BUILD_ANY; }, se_jopts_call);
+    changed(se_entry, "join.flags 1", MA_ENOTSUP, s3_jopts, [](ma_join_options& v) { v.flags = 1; }, se_jopts_call);
+    probe(se_entry, "dim column in predicate", MA_EINVAL, [&](ma_execution mode) {
+        const ma_expr_node bad_pred[2] = {
+            {sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_COLUMN, 0, 1, -1, 0, {0, 0}},
+            {sizeof(ma_expr_node), MA_ARROW_ABI_VERSION, MA_EXPR_IS_VALID, 0, 0, -1, 0, {0, 0}},
+        };
+        return produce<ma_table*>([&](ma_table** out) {
+            return ma_table_star_expr_aggregate(f.ctx, f.table, dtable, 0, 0, 0, "reg",
+                                                bad_pred, 2, 1, &s3_agg, &s3_aname, 1,
+                                                &s3_jopts, &valid_opts, &s3_aopts, mode, out);
+        });
+    });
+    ma_table_release(dtable);
 }
 
 void top_k_options(const Fixtures& f) {
@@ -948,8 +1058,45 @@ void group_aggregate_options(const Fixtures& f) {
             return ma_table_group_aggregate(f.ctx, f.table, &gkey, 1, &valid_agg, &agg_name, 1, opts, mode, out);
         });
     };
-    tag_probes(entry, valid_opts, MA_ARROW_ABI_VERSION, MA_EINVAL, MA_ENOTSUP, opts_call);
-    changed(entry, "options.flags 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    probe(entry, "valid v1", MA_OK, [&](ma_execution mode) { return opts_call(&valid_opts, mode); });
+    probe(entry, "NULL", MA_EINVAL, [&](ma_execution mode) { return opts_call(nullptr, mode); });
+    changed(entry, "struct_size - 1", MA_EINVAL, valid_opts,
+            [](ma_group_aggregate_options& v) { v.struct_size = sizeof(ma_group_aggregate_options) - 1; }, opts_call);
+    changed(entry, "struct_size 0", MA_EINVAL, valid_opts,
+            [](ma_group_aggregate_options& v) { v.struct_size = 0; }, opts_call);
+    changed(entry, "abi_version 0", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.abi_version = 0; }, opts_call);
+    changed(entry, "abi_version 3", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.abi_version = 3; }, opts_call);
+    {
+        Padded<ma_group_aggregate_options> padded{};
+        padded.value = valid_opts;
+        padded.value.struct_size = sizeof(padded);
+        probe(entry, "struct_size + 16, zero tail", MA_OK, [&](ma_execution mode) { return opts_call(&padded.value, mode); });
+    }
+    // v1 rejects undefined flags AND v2-only FP flags (ADR 0023).
+    changed(entry, "v1 options.flags 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    changed(entry, "v1 options.flags RELAXED_FP", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_RELAXED_FP; }, opts_call);
+    changed(entry, "v1 options.flags UNORDERED_FP", MA_ENOTSUP, valid_opts,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_UNORDERED_FP; }, opts_call);
+    // v2 accepts MA_GROUP_RELAXED_FP and MA_GROUP_UNORDERED_FP, rejects unknown bits.
+    ma_group_aggregate_options valid_v2 = valid_opts;
+    valid_v2.abi_version = 2;
+    probe(entry, "valid v2 flags=0", MA_OK, [&](ma_execution mode) { return opts_call(&valid_v2, mode); });
+    changed(entry, "v2 RELAXED_FP", MA_OK, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_RELAXED_FP; }, opts_call);
+    changed(entry, "v2 UNORDERED_FP", MA_OK, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = MA_GROUP_UNORDERED_FP; }, opts_call);
+    changed(entry, "v2 all valid flags", MA_OK, valid_v2,
+            [](ma_group_aggregate_options& v) {
+                v.flags = MA_GROUP_DROP_NULL_KEYS | MA_GROUP_RELAXED_FP | MA_GROUP_UNORDERED_FP;
+            },
+            opts_call);
+    changed(entry, "v2 options.flags 2", MA_ENOTSUP, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = 2; }, opts_call);
+    changed(entry, "v2 options.flags 16", MA_ENOTSUP, valid_v2,
+            [](ma_group_aggregate_options& v) { v.flags = 1u << 4; }, opts_call);
     changed(entry, "options.reserved[0]", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.reserved[0] = 1; }, opts_call);
     changed(entry, "options.reserved[1]", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.reserved[1] = 1; }, opts_call);
     changed(entry, "options.order 2", MA_ENOTSUP, valid_opts, [](ma_group_aggregate_options& v) { v.order = 2; }, opts_call);

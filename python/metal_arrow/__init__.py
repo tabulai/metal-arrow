@@ -42,6 +42,7 @@ __all__ = [
     "from_pandas",
     "from_dlpack",
     "dataset",
+    "read_parquet",
     "Expr",
     "col",
     "lit",
@@ -71,6 +72,7 @@ __all__ = [
 
 # Keep the table/IO bridges off the startup path of queries on Polars frames.
 _EXPORT_MODULES = {
+    "read_parquet": ".parquet",
     **dict.fromkeys(("Dataset", "DatasetGroupBy", "dataset"), "._dataset"),
     **dict.fromkeys(("BufferInfo", "Column", "GroupBy", "Table", "column", "from_arrow",
                      "from_dlpack", "from_pandas", "from_polars", "table"), "._table"),

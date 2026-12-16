@@ -203,13 +203,18 @@ class StarQualificationTests(unittest.TestCase):
     def test_similar_revenue_projections_delegate(self):
         fact, dim = sparse_frames()
         amount = pl.col("amount")
-        for aggs in ([amount.max()], [pl.len(), pl.col("customer_id").sum()],
-                     [amount.filter(pl.col("customer_id").is_not_null()).sum()]):
+        has_metal = get_context().metal
+        for aggs, star_expr_ok in (
+            ([amount.max()], True),
+            ([pl.len(), pl.col("customer_id").sum()], True),
+            ([amount.filter(pl.col("customer_id").is_not_null()).sum()], False),
+        ):
             query = star(fact, dim, aggs=aggs)
             with self.subTest(expressions=aggs), patch.object(mp, "fused_star_agg") as kernel:
                 assert_frame_equal(query.collect(engine=self.engine), query.collect(), check_exact=True)
                 kernel.assert_not_called()
-                self.assertEqual(self.engine.last_execution["backend"], "polars")
+                expected_backend = "metal" if (has_metal and star_expr_ok) else "polars"
+                self.assertEqual(self.engine.last_execution["backend"], expected_backend)
 
     def test_physical_dispatch_on_sparse_nullable_chunked_inputs(self):
         context = self._require_context(metal=True)
