@@ -6,7 +6,7 @@ import metal_arrow as ma
 from metal_arrow import parquet as mp
 from metal_arrow._price_totals import try_discount_total, try_price_totals
 
-from .metal_common import day, finish, read, revenue
+from .metal_common import day, finish, prefetch, read, read_matching, revenue
 
 
 def q01(root, *, fused=False):
@@ -69,35 +69,47 @@ def _nations(root, name):
 
 
 def q02(root):
+    # Decode the largest input while the dimensions are read and filtered.
+    supply = prefetch(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost")
+    # Reading the p_mfgr strings would force the PyArrow path for all parts.
+    # Rank the offers first and fetch the strings for the 100 winners only.
     parts = (
-        read(root, "part", "p_partkey p_size p_type p_mfgr", p_type=mp.ends_with("BRASS"))
-        .filter((ma.col("p_size") == 15) & ma.col("p_type"), execution="cpu")
-        .select("p_partkey", "p_mfgr")
+        read(root, "part", "p_partkey p_size p_type", p_type=mp.ends_with("BRASS"))
+        .filter((ma.col("p_size") == 15) & ma.col("p_type"))
+        .select("p_partkey")
     )
     suppliers = (
         read(root, "supplier", "s_suppkey s_acctbal s_name s_nationkey s_address s_phone s_comment")
         .join(_nations(root, "EUROPE"), "s_nationkey", right_on="n_nationkey", execution="cpu")
     )
     offers = (
-        read(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost")
+        supply.result()
         .join(parts.select("p_partkey"), "ps_partkey", right_on="p_partkey", how="semi")
         .join(suppliers.select("s_suppkey"), "ps_suppkey", right_on="s_suppkey", how="semi")
     )
     # Keep all suppliers tied at minimum cost. Gather descriptions only for winners.
     cheapest = offers.groupby("ps_partkey").min("ps_supplycost")
-    result = (
+    order = [("s_acctbal", "desc"), "n_name", "s_name", "p_partkey"]
+    winners = (
         offers.join(cheapest, ["ps_partkey", "ps_supplycost"], how="semi")
         .join(suppliers, "ps_suppkey", right_on="s_suppkey", execution="cpu")
-        .join(parts, "ps_partkey", right_on="p_partkey", execution="cpu")
-        .select("s_acctbal", "s_name", "n_name", ma.col("ps_partkey").alias("p_partkey"),
-                "p_mfgr", "s_address", "s_phone", "s_comment")
-        .top_k(100, [("s_acctbal", "desc"), "n_name", "s_name", "p_partkey"], execution="cpu")
+        .select("s_acctbal", "s_name", "n_name", "s_address", "s_phone", "s_comment",
+                p_partkey=ma.col("ps_partkey"))
+        .top_k(100, order, execution="cpu")
+    )
+    makers = read_matching(root, "part", "p_partkey p_mfgr", "p_partkey",
+                           winners.column("p_partkey").to_arrow().to_numpy())
+    result = (
+        winners.join(makers, "p_partkey", uniqueness="build_unique", execution="cpu")
+        .select("s_acctbal", "s_name", "n_name", "p_partkey", "p_mfgr", "s_address", "s_phone", "s_comment")
+        .top_k(100, order, execution="cpu")
     )
     return finish(result, s_acctbal=2)
 
 
 def q03(root):
     cutoff = day("1995-03-15")
+    lines = prefetch(root, "lineitem", "l_orderkey l_shipdate l_extendedprice l_discount")
     customers = read(root, "customer", "c_custkey c_mktsegment", c_mktsegment=mp.equal("BUILDING"))
     orders = (
         read(root, "orders", "o_custkey o_orderkey o_orderdate o_shippriority")
@@ -106,7 +118,7 @@ def q03(root):
         .select("o_orderkey", "o_orderdate", "o_shippriority")
     )
     result = (
-        read(root, "lineitem", "l_orderkey l_shipdate l_extendedprice l_discount")
+        lines.result()
         .filter(ma.col("l_shipdate") > cutoff)
         .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
         .select("l_orderkey", "o_orderdate", "o_shippriority", revenue=revenue())
@@ -118,30 +130,32 @@ def q03(root):
 
 
 def q04(root):
+    lines = prefetch(root, "lineitem", "l_orderkey l_commitdate l_receiptdate")
     ordered = ma.col("o_orderdate")
     priorities = ["1-URGENT", "2-HIGH", "3-MEDIUM", "4-NOT SPECIFIED", "5-LOW"]
     orders = (
         read(root, "orders", "o_orderkey o_orderdate o_orderpriority",
              o_orderpriority=mp.index_in(priorities))
-        .filter((ordered >= day("1993-07-01")) & (ordered < day("1993-10-01")), execution="cpu")
+        .filter((ordered >= day("1993-07-01")) & (ordered < day("1993-10-01")))
         .select("o_orderkey", "o_orderpriority")
     )
     # Restrict line items to the target quarter before building the EXISTS set.
     late = (
-        read(root, "lineitem", "l_orderkey l_commitdate l_receiptdate")
+        lines.result()
         .join(orders.select("o_orderkey"), "l_orderkey", right_on="o_orderkey", how="semi")
         .filter(ma.col("l_commitdate") < ma.col("l_receiptdate"))
         .select("l_orderkey")
     )
     counts = (
-        orders.join(late, "o_orderkey", right_on="l_orderkey", how="semi", execution="cpu")
-        .groupby("o_orderpriority", order="sorted", execution="cpu").agg(order_count=("*", "count_all"))
+        orders.join(late, "o_orderkey", right_on="l_orderkey", how="semi")
+        .groupby("o_orderpriority", order="sorted").agg(order_count=("*", "count_all"))
         .to_arrow()
     )
     return counts.set_column(0, "o_orderpriority", pc.take(priorities, counts["o_orderpriority"]))
 
 
 def q05(root):
+    lines = prefetch(root, "lineitem", "l_orderkey l_suppkey l_extendedprice l_discount")
     nations = _nations(root, "ASIA")
     customers = read(root, "customer", "c_custkey c_nationkey").join(
         nations.select("n_nationkey"), "c_nationkey", right_on="n_nationkey", how="semi",
@@ -155,7 +169,7 @@ def q05(root):
     )
     suppliers = read(root, "supplier", "s_suppkey s_nationkey")
     result = (
-        read(root, "lineitem", "l_orderkey l_suppkey l_extendedprice l_discount")
+        lines.result()
         .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
         .join(suppliers, ["l_suppkey", "c_nationkey"], right_on=["s_suppkey", "s_nationkey"], how="semi")
         .select("c_nationkey", revenue=revenue())

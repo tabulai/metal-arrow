@@ -706,6 +706,144 @@ try_extract_integer_predicate(const TableView& source, const std::vector<NodePla
     return std::make_pair(col_idx, gpu::IntegerPredicate{cmp_op, static_cast<uint64_t>(lit)});
 }
 
+// AND-only predicates over single-chunk columns evaluate in one GPU pass
+// instead of the general register VM. Leaves are integer comparisons with an
+// in-range literal or a column of the same type, is_valid(column), and a
+// Boolean column or its negation. In DROP mode a row is kept exactly when
+// every leaf is true and non-null, which is SQL's AND under Kleene logic.
+struct ConjunctionPlan {
+    std::vector<size_t> columns;   // source column per input
+    std::vector<uint32_t> kinds;   // gpu::conj_* input kinds
+    std::vector<gpu::ConjunctionTerm> terms;
+};
+
+std::optional<ConjunctionPlan>
+try_extract_conjunction(const TableView& source, const std::vector<NodePlan>& plans, size_t predicate_node) {
+    if (!source.rows) return std::nullopt;
+    ConjunctionPlan out;
+    auto integer_kind = [](uint32_t ptype) -> std::optional<uint32_t> {
+        switch (ptype) {
+        case MA_PTYPE_I8: return gpu::conj_i8;
+        case MA_PTYPE_U8: return gpu::conj_u8;
+        case MA_PTYPE_I16: return gpu::conj_i16;
+        case MA_PTYPE_U16: return gpu::conj_u16;
+        case MA_PTYPE_I32: return gpu::conj_i32;
+        case MA_PTYPE_U32: return gpu::conj_u32;
+        case MA_PTYPE_I64: return gpu::conj_i64;
+        default: return std::nullopt;
+        }
+    };
+    // Register a source column, upgrading a validity-only input when a later
+    // leaf needs its values. Returns the input index.
+    auto input = [&](const NodePlan& node, uint32_t kind) -> std::optional<uint32_t> {
+        if (node.spec.op != MA_EXPR_COLUMN) return std::nullopt;
+        const auto col = static_cast<size_t>(node.spec.lhs);
+        const auto& column = source.columns[col];
+        const auto& schema = *column.schema;
+        if (schema.dictionary || extension(schema)) return std::nullopt;
+        const auto layout = schema.layout.kind;
+        if (kind == gpu::conj_none) {
+            if (layout != LayoutKind::Fixed && layout != LayoutKind::Boolean && layout != LayoutKind::Binary)
+                return std::nullopt;
+        } else if (kind == gpu::conj_bool ? layout != LayoutKind::Boolean : !integer_storage(schema)) {
+            return std::nullopt;
+        }
+        size_t nonempty = 0;
+        for (const auto& chunk : *column.chunks) nonempty += chunk->length != 0;
+        if (nonempty != 1) return std::nullopt;
+        for (size_t i = 0; i < out.columns.size(); ++i) {
+            if (out.columns[i] != col) continue;
+            if (out.kinds[i] == gpu::conj_none) out.kinds[i] = kind;
+            else if (kind != gpu::conj_none && out.kinds[i] != kind) return std::nullopt;
+            return static_cast<uint32_t>(i);
+        }
+        if (out.columns.size() == gpu::conj_max_inputs) return std::nullopt;
+        out.columns.push_back(col);
+        out.kinds.push_back(kind);
+        return static_cast<uint32_t>(out.columns.size() - 1);
+    };
+    auto in_range = [](uint32_t ptype, int64_t lit) {
+        switch (ptype) {
+        case MA_PTYPE_I8: return lit >= INT8_MIN && lit <= INT8_MAX;
+        case MA_PTYPE_I16: return lit >= INT16_MIN && lit <= INT16_MAX;
+        case MA_PTYPE_I32: return lit >= INT32_MIN && lit <= INT32_MAX;
+        case MA_PTYPE_I64: return true;
+        case MA_PTYPE_U8: return lit >= 0 && lit <= UINT8_MAX;
+        case MA_PTYPE_U16: return lit >= 0 && lit <= UINT16_MAX;
+        case MA_PTYPE_U32: return lit >= 0 && lit <= UINT32_MAX;
+        default: return false;
+        }
+    };
+    auto leaf = [&](const NodePlan& node) -> bool {
+        if (out.terms.size() == gpu::conj_max_terms) return false;
+        const auto& spec = node.spec;
+        if (spec.op == MA_EXPR_IS_VALID) {
+            const auto in = input(plans[static_cast<size_t>(spec.lhs)], gpu::conj_none);
+            if (!in) return false;
+            out.terms.push_back({gpu::conj_valid, *in, gpu::conj_scalar, 0});
+            return true;
+        }
+        if (spec.op == MA_EXPR_COLUMN || spec.op == MA_EXPR_NOT) {
+            const auto& operand = spec.op == MA_EXPR_NOT ? plans[static_cast<size_t>(spec.lhs)] : node;
+            if (operand.ptype != MA_PTYPE_BOOL) return false;
+            const auto in = input(operand, gpu::conj_bool);
+            if (!in) return false;
+            out.terms.push_back({spec.op == MA_EXPR_NOT ? gpu::conj_false : gpu::conj_true, *in, gpu::conj_scalar, 0});
+            return true;
+        }
+        if (spec.op < MA_EXPR_EQ || spec.op > MA_EXPR_GE) return false;
+        const auto& ln = plans[static_cast<size_t>(spec.lhs)];
+        const auto& rn = plans[static_cast<size_t>(spec.rhs)];
+        uint32_t op = spec.op - MA_EXPR_EQ;
+        const auto flip = [](uint32_t cmp) {
+            switch (cmp) {
+            case MA_COMPARE_LT: return uint32_t{MA_COMPARE_GT};
+            case MA_COMPARE_LE: return uint32_t{MA_COMPARE_GE};
+            case MA_COMPARE_GT: return uint32_t{MA_COMPARE_LT};
+            case MA_COMPARE_GE: return uint32_t{MA_COMPARE_LE};
+            default: return cmp;
+            }
+        };
+        if (ln.spec.op == MA_EXPR_COLUMN && rn.spec.op == MA_EXPR_COLUMN) {
+            const auto kind = integer_kind(ln.ptype);
+            if (!kind || ln.ptype != rn.ptype) return false;
+            const auto a = input(ln, *kind), b = input(rn, *kind);
+            if (!a || !b) return false;
+            out.terms.push_back({op, *a, *b, 0});
+            return true;
+        }
+        const NodePlan* col = &ln;
+        const NodePlan* lit = &rn;
+        if (ln.spec.op == MA_EXPR_SCALAR_INT64 && rn.spec.op == MA_EXPR_COLUMN) {
+            col = &rn;
+            lit = &ln;
+            op = flip(op);
+        }
+        if (col->spec.op != MA_EXPR_COLUMN || lit->spec.op != MA_EXPR_SCALAR_INT64) return false;
+        const auto kind = integer_kind(col->ptype);
+        const auto value = std::bit_cast<int64_t>(lit->spec.scalar_bits);
+        if (!kind || !in_range(col->ptype, value)) return false;
+        const auto a = input(*col, *kind);
+        if (!a) return false;
+        out.terms.push_back({op, *a, gpu::conj_scalar, static_cast<uint64_t>(value)});
+        return true;
+    };
+    // Flatten nested ANDs depth-first; any other operator rejects the plan.
+    std::vector<size_t> pending{predicate_node};
+    while (!pending.empty()) {
+        const auto index = pending.back();
+        pending.pop_back();
+        const auto& node = plans[index];
+        if (node.spec.op == MA_EXPR_AND) {
+            pending.push_back(static_cast<size_t>(node.spec.rhs));
+            pending.push_back(static_cast<size_t>(node.spec.lhs));
+        } else if (!leaf(node)) {
+            return std::nullopt;
+        }
+    }
+    return out;
+}
+
 // ---- CPU SSA 256-row morsel evaluator (bit-exact match with ma_eval_ssa) ----
 
 constexpr size_t kMorsel = 256;
@@ -2466,6 +2604,19 @@ extern "C" ma_status ma_table_filter_expr(ma_context* context, const ma_table* t
                         GpuOperationScope gpu_scope(context, true);
                         auto res = filter_table(context, source, source.columns[fast->first], MA_NULL_SELECTION_DROP, true,
                                                 &fast->second);
+                        gpu_scope.complete();
+                        *out = res.release();
+                        return;
+                    }
+                    if (const auto conj = try_extract_conjunction(source, plans, pred_idx)) {
+                        GpuOperationScope gpu_scope(context, true);
+                        std::vector<ChunkedView> inputs;
+                        inputs.reserve(conj->columns.size());
+                        for (const auto col : conj->columns) inputs.push_back(source.columns[col]);
+                        auto bits = gpu::conjunction_mask(context, inputs, conj->kinds, conj->terms, rows);
+                        const OneChunk mask(result_array(context, schema_for_ptype(MA_PTYPE_BOOL, false),
+                                                         static_cast<int64_t>(rows), 0, nullptr, std::move(bits)));
+                        auto res = filter_table(context, source, mask.view(), MA_NULL_SELECTION_DROP, true);
                         gpu_scope.complete();
                         *out = res.release();
                         return;

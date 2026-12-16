@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace ma::parquet_scan::numbers {
 
@@ -86,11 +87,29 @@ bool unpack(const uint8_t* data, const uint8_t* end, T* dest, int64_t rows, T* v
     return data == end && largest < size;
 }
 
+// Proleptic Gregorian year of a signed day count since 1970-01-01, using
+// Howard Hinnant's civil_from_days. Every int32 day count gives an int32 year.
+inline int32_t year_from_days(int32_t days) {
+    const int64_t z = int64_t{days} + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const auto doe = static_cast<uint32_t>(z - era * 146097);
+    const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint32_t mp = (5 * doy + 2) / 153;
+    return static_cast<int32_t>(int64_t{yoe} + era * 400 + (mp >= 10));
+}
+
+inline void years_in_place(int32_t* values, int64_t count) {
+    for (int64_t i = 0; i < count; ++i) values[i] = year_from_days(values[i]);
+}
+
 // Handle a single dictionary and one flat, fully defined V1 index page.
 // Other layouts fall through to ColumnReader, which rewrites every output
 // value. Do not trust null counts or assume a particular writer's run sizes.
+// 'years' converts each int32 dictionary entry once instead of every row.
 template<class T>
-bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T* output, int64_t divisor) {
+bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T* output, int64_t divisor,
+                     bool years = false) {
     using parquet::Encoding;
     using parquet::PageType;
     const auto meta = group.metadata()->ColumnChunk(column);
@@ -114,6 +133,9 @@ bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T
             if (values[i] % divisor) return false;
             values[i] /= divisor;
         }
+    }
+    if constexpr (std::is_same_v<T, int32_t>) {
+        if (years) years_in_place(values.data(), size);
     }
     const auto second = pages->NextPage();
     if (!second || second->type() != PageType::DATA_PAGE) return false;

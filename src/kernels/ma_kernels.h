@@ -314,6 +314,41 @@ struct MAPredicateParams {
     ma_u32 reserved;
 };
 
+// AND of simple terms over single-chunk columns into a packed selection with
+// no nulls. Bindings: 1 one MAChunk per input, 2 uint words (32 rows each).
+// A term with a null operand fails, as SQL drops null predicates.
+#define MA_CONJ_MAX_INPUTS 8u
+#define MA_CONJ_MAX_TERMS 8u
+#define MA_CONJ_SCALAR 0xFFFFFFFFu // rhs: compare with the term's scalar
+#define MA_CONJ_VALID 16u          // op: the lhs value is valid
+#define MA_CONJ_TRUE 17u           // op: the lhs Boolean is valid and true
+#define MA_CONJ_FALSE 18u          // op: the lhs Boolean is valid and false
+// Input kinds: signed and unsigned integers of 1, 2 and 4 bytes, int64,
+// bit-packed Boolean, or none when a term only reads validity.
+#define MA_CONJ_I8 0u
+#define MA_CONJ_U8 1u
+#define MA_CONJ_I16 2u
+#define MA_CONJ_U16 3u
+#define MA_CONJ_I32 4u
+#define MA_CONJ_U32 5u
+#define MA_CONJ_I64 6u
+#define MA_CONJ_BOOL 7u
+#define MA_CONJ_NONE 255u
+struct MAConjunctionTerm {
+    ma_u64 scalar; // sign-extended literal when rhs == MA_CONJ_SCALAR
+    ma_u32 op;     // MA_PRED_* or MA_CONJ_VALID/TRUE/FALSE
+    ma_u32 lhs;    // input index
+    ma_u32 rhs;    // input index or MA_CONJ_SCALAR
+    ma_u32 reserved;
+};
+struct MAConjunctionParams {
+    ma_u64 rows;
+    ma_u32 num_inputs;
+    ma_u32 num_terms;
+    ma_u32 kinds[MA_CONJ_MAX_INPUTS];
+    MAConjunctionTerm terms[MA_CONJ_MAX_TERMS];
+};
+
 // Count true, valid Boolean mask bits. Bindings: 1 mask chunk table ordered
 // by each chunk's first packed word, 2 zero-initialized atomic uint result.
 struct MAFilterCountParams {

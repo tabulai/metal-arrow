@@ -1,7 +1,9 @@
 """Timed Parquet and type adapters for the Metal Arrow TPC-H plans."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+import threading
 from time import perf_counter_ns
 
 import numpy as np
@@ -18,6 +20,16 @@ input_ns = {"parquet": 0, "conversion": 0, "import": 0}
 input_pool = None
 scan_enabled = False
 scan_stats = {"scan": 0, "native_scans": 0, "fallback_scans": 0}
+# Prefetched reads update the counters from worker threads. Their times can
+# overlap, so the input breakdown may then exceed its share of wall time.
+_stats_lock = threading.Lock()
+_prefetch_pool = None
+
+
+def _count(stats, **amounts):
+    with _stats_lock:
+        for key, value in amounts.items():
+            stats[key] += value
 
 # Fixed dbgen schema. Choose a path without opening the file twice. Unlisted
 # columns (including raw strings) and custom PyArrow transforms use the
@@ -92,10 +104,9 @@ def read(root, table, columns, *, whole_columns=False, **transforms):
         mapping = _scan_transforms(names, transforms)
         if mapping is not None:
             result = ma.read_parquet(path, names, transforms=mapping, engine="native")
-            scan_stats["scan"] += perf_counter_ns() - start
-            scan_stats["native_scans"] += 1
+            _count(scan_stats, scan=perf_counter_ns() - start, native_scans=1)
             return result
-        scan_stats["fallback_scans"] += 1
+        _count(scan_stats, fallback_scans=1)
     raw = pq.read_table(path, columns=names)
     loaded = perf_counter_ns()
     arrays, pending = {}, {}
@@ -125,9 +136,51 @@ def read(root, table, columns, *, whole_columns=False, **transforms):
     prepared = pa.table(arrays)
     converted = perf_counter_ns()
     result = ma.table(prepared)
-    input_ns["parquet"] += loaded - start
-    input_ns["conversion"] += converted - loaded
-    input_ns["import"] += perf_counter_ns() - converted
+    _count(input_ns, parquet=loaded - start, conversion=converted - loaded, **{"import": perf_counter_ns() - converted})
+    return result
+
+
+def prefetch(root, table, columns, **transforms):
+    """Start read() on a worker thread and return its future.
+
+    Native reads and PyArrow release the GIL, and every table shares the
+    process context. Prefetch an independent input at the start of a plan
+    so its decoding overlaps the rest of the plan; call result() to use it.
+    """
+    global _prefetch_pool
+    with _stats_lock:
+        if _prefetch_pool is None:
+            _prefetch_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tpch-prefetch")
+    return _prefetch_pool.submit(read, root, table, columns, **transforms)
+
+
+def read_matching(root, table, columns, key, values):
+    """Read only the rows whose integer `key` is in `values`.
+
+    The PyArrow dataset scanner skips row groups whose min/max statistics
+    exclude every wanted key and decodes the rest in parallel. Groups
+    without statistics are still read and filtered, so no row is missed.
+    Use this to fetch wide descriptive columns after a plan has reduced
+    the result to a few keys.
+    """
+    names = columns.split()
+    start = perf_counter_ns()
+    wanted = np.unique(np.asarray(values, dtype=np.int64)).tolist()
+    raw = pq.read_table(root / f"{table}.parquet", columns=names, filters=[(key, "in", wanted)]) if wanted else \
+        pq.read_schema(root / f"{table}.parquet").empty_table().select(names)
+    loaded = perf_counter_ns()
+    arrays = {}
+    for name in names:
+        arr = raw[name]
+        if pa.types.is_decimal(arr.type):
+            arr = _convert(name, arr, None)
+        elif pa.types.is_date32(arr.type):
+            arr = pc.cast(arr, pa.int32())
+        arrays[name] = arr
+    prepared = pa.table(arrays)
+    converted = perf_counter_ns()
+    result = ma.table(prepared)
+    _count(input_ns, parquet=loaded - start, conversion=converted - loaded, **{"import": perf_counter_ns() - converted})
     return result
 
 

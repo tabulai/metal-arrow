@@ -61,6 +61,24 @@ Filtered filter(ma_context*, const std::vector<ChunkedView>& columns, const Chun
 uint64_t filter_count(ma_context*, const ChunkedView& mask);
 // Count valid integer keys matching the scalar predicate; no column output.
 uint64_t count_where(ma_context*, const ChunkedView& key, const IntegerPredicate& predicate);
+// One term of an AND-only filter, as MAConjunctionTerm in ma_kernels.h,
+// whose MA_CONJ_* values these constants mirror.
+inline constexpr uint32_t conj_max_inputs = 8, conj_max_terms = 8;
+inline constexpr uint32_t conj_scalar = 0xFFFFFFFFu;                         // rhs: use the scalar
+inline constexpr uint32_t conj_valid = 16, conj_true = 17, conj_false = 18;  // ops besides MA_COMPARE_*
+inline constexpr uint32_t conj_i8 = 0, conj_u8 = 1, conj_i16 = 2, conj_u16 = 3, conj_i32 = 4, conj_u32 = 5,
+                          conj_i64 = 6, conj_bool = 7, conj_none = 255;      // input kinds
+struct ConjunctionTerm {
+    uint32_t op;     // MA_COMPARE_* or conj_valid / conj_true / conj_false
+    uint32_t lhs;    // input index
+    uint32_t rhs;    // input index or conj_scalar
+    uint64_t scalar; // sign-extended literal compared with lhs when rhs == conj_scalar
+};
+// Evaluate every term in one pass and return the packed selection bitmap
+// (one bit per row, no nulls), padded to whole 32-bit words. Each input must
+// have at most one nonempty chunk; kinds are MA_CONJ_* input kinds.
+BufferPtr conjunction_mask(ma_context*, const std::vector<ChunkedView>& inputs, const std::vector<uint32_t>& kinds,
+                           const std::vector<ConjunctionTerm>& terms, uint64_t rows);
 struct ProjectInstSpec {
     uint64_t imm = 0;
     uint32_t op_regs = 0;

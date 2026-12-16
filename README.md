@@ -231,9 +231,13 @@ Transforms replace the selected column in place in the output schema.
 For example, `unscaled(2)` returns 1234 for a price of 12.34. `whole(2)`
 returns 12 for 12.00 and rejects fractional values. Both check the scale
 and accept decimal precision up to 18. `date_days()` returns signed days
-since 1970-01-01. String operations include `equal`, `is_in`, `starts_with`,
+since 1970-01-01, and `year()` returns the int32 calendar year, computed
+once per dictionary entry when the dates are dictionary-encoded.
+String operations include `equal`, `is_in`, `starts_with`,
 `ends_with`, `contains`, `contains_in_order` and `index_in`. The last
 returns the first zero-based label index or null for a miss.
+`index_in(labels, prefix=2)` looks up only the first two code points,
+like SQL's `substring(text, 1, 2)`.
 
 The direct path reads one local file with flat, non-null data. It supports
 signed int32, int64, date32, transformed INT64-backed decimals and transformed

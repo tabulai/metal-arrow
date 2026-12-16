@@ -6,10 +6,11 @@ import pyarrow.compute as pc
 import metal_arrow as ma
 from metal_arrow import parquet as mp
 
-from .metal_common import day, finish, read, revenue
+from .metal_common import day, finish, prefetch, read, read_matching, revenue
 
 
 def q07(root):
+    lines = prefetch(root, "lineitem", "l_suppkey l_orderkey l_shipdate l_extendedprice l_discount")
     nations = read(root, "nation", "n_nationkey n_name")
     countries = pa.array(["FRANCE", "GERMANY"])
     nations = nations.filter(pc.is_in(nations.column("n_name").to_arrow(), value_set=countries))
@@ -27,7 +28,7 @@ def q07(root):
     )
     shipped = ma.col("l_shipdate")
     totals = (
-        read(root, "lineitem", "l_suppkey l_orderkey l_shipdate l_extendedprice l_discount")
+        lines.result()
         .filter((shipped >= day("1995-01-01")) & (shipped < day("1997-01-01")))
         .join(suppliers, "l_suppkey", right_on="s_suppkey", uniqueness="build_unique")
         .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
@@ -48,6 +49,7 @@ def q07(root):
 
 
 def q08(root):
+    lines = prefetch(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount")
     region = read(root, "region", "r_regionkey r_name", r_name=mp.equal("AMERICA"))
     nations = read(root, "nation", "n_nationkey n_regionkey n_name", n_name=mp.equal("BRAZIL"))
     american = nations.join(region.filter(ma.col("r_name")), "n_regionkey", right_on="r_regionkey", how="semi")
@@ -68,7 +70,7 @@ def q08(root):
     )
     parts = read(root, "part", "p_partkey p_type", p_type=mp.equal("ECONOMY ANODIZED STEEL"))
     totals = (
-        read(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount")
+        lines.result()
         .join(parts.filter(ma.col("p_type")), "l_partkey", right_on="p_partkey", how="semi")
         .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
         .join(suppliers, "l_suppkey", right_on="s_suppkey", uniqueness="build_unique")
@@ -83,14 +85,15 @@ def q08(root):
 
 
 def q09(root):
+    lines = prefetch(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount l_quantity")
     parts = read(root, "part", "p_partkey p_name", p_name=mp.contains("green"))
     costs = read(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost").join(
         parts.filter(ma.col("p_name")), "ps_partkey", right_on="p_partkey", how="semi",
     )
-    orders = read(root, "orders", "o_orderkey o_orderdate", o_orderdate=pc.year)
+    orders = read(root, "orders", "o_orderkey o_orderdate", o_orderdate=mp.year())
     suppliers = read(root, "supplier", "s_suppkey s_nationkey")
     totals = (
-        read(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount l_quantity")
+        lines.result()
         .join(costs, ["l_partkey", "l_suppkey"], right_on=["ps_partkey", "ps_suppkey"],
               uniqueness="build_unique")
         .select("l_suppkey", "l_orderkey",
@@ -109,6 +112,8 @@ def q09(root):
 
 
 def q10(root):
+    lines = prefetch(root, "lineitem", "l_orderkey l_returnflag l_extendedprice l_discount",
+                     l_returnflag=mp.equal("R"))
     ordered = ma.col("o_orderdate")
     orders = (
         read(root, "orders", "o_orderkey o_custkey o_orderdate")
@@ -118,15 +123,18 @@ def q10(root):
     # Each TPC-H customer determines its descriptive fields and nation.
     # Group and rank by customer key before gathering the string payloads.
     winners = (
-        read(root, "lineitem", "l_orderkey l_returnflag l_extendedprice l_discount",
-             l_returnflag=mp.equal("R"))
+        lines.result()
         .filter(ma.col("l_returnflag"))
         .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
         .select(c_custkey="o_custkey", revenue=revenue())
         .groupby("c_custkey").sum("revenue")
         .top_k(20, ("revenue", "desc"), drop_null_order=False)
     )
-    customers = read(root, "customer", "c_custkey c_name c_acctbal c_nationkey c_address c_phone c_comment")
+    # Fetch the wide descriptive strings for the 20 winners only. Each row
+    # group's key statistics show whether it can hold one of them.
+    keys = winners.column("c_custkey").to_arrow()
+    customers = read_matching(root, "customer", "c_custkey c_name c_acctbal c_nationkey c_address c_phone c_comment",
+                              "c_custkey", keys.to_numpy())
     nations = read(root, "nation", "n_nationkey n_name")
     result = (
         winners.join(customers, "c_custkey", uniqueness="build_unique", execution="cpu")
@@ -137,12 +145,13 @@ def q10(root):
 
 
 def q11(root):
+    supply = prefetch(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost ps_availqty")
     nation = read(root, "nation", "n_nationkey n_name", n_name=mp.equal("GERMANY"))
     suppliers = read(root, "supplier", "s_suppkey s_nationkey").join(
         nation.filter(ma.col("n_name")), "s_nationkey", right_on="n_nationkey", how="semi",
     )
     values = (
-        read(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost ps_availqty")
+        supply.result()
         .join(suppliers, "ps_suppkey", right_on="s_suppkey", how="semi")
         .select("ps_partkey", value=ma.col("ps_supplycost") * ma.col("ps_availqty"))
         .groupby("ps_partkey").sum("value")
@@ -156,18 +165,23 @@ def q11(root):
 
 def q12(root):
     modes = ["MAIL", "SHIP"]
+    items = prefetch(root, "lineitem", "l_orderkey l_shipmode l_shipdate l_commitdate l_receiptdate",
+                     l_shipmode=mp.index_in(modes))
     orders = read(root, "orders", "o_orderkey o_orderpriority",
                   o_orderpriority=mp.is_in(["1-URGENT", "2-HIGH"]))
     high = ma.if_else(ma.col("o_orderpriority"), 1, 0)
     received = ma.col("l_receiptdate")
     committed = ma.col("l_commitdate")
-    result = (
-        read(root, "lineitem", "l_orderkey l_shipmode l_shipdate l_commitdate l_receiptdate",
-             l_shipmode=mp.index_in(modes))
+    lines = (
+        items.result()
         .filter(ma.col("l_shipmode").is_valid() & (committed < received) & (ma.col("l_shipdate") < committed)
                 & (received >= day("1994-01-01")) & (received < day("1995-01-01")))
         .select("l_orderkey", "l_shipmode")
-        .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
+    )
+    # About 0.5% of line items survive the filter. Build the hash table on
+    # them and probe with every order, instead of building on all orders.
+    result = (
+        orders.join(lines, "o_orderkey", right_on="l_orderkey")
         .select("l_shipmode", high_line_count=high, low_line_count=1 - high)
         .groupby("l_shipmode", order="sorted").sum("high_line_count", "low_line_count")
         .to_arrow()

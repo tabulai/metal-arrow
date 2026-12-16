@@ -27,6 +27,7 @@ struct Projection {
     std::shared_ptr<arrow::Field> field;
     StringPredicate predicate;
     int64_t divisor = 1;
+    bool years = false; // date32 -> calendar year
     BufferPtr values, validity;
     uint8_t* data = nullptr;
     uint8_t* bits = nullptr;
@@ -65,18 +66,23 @@ Projection plan(const Request& req, const arrow::Schema& schema, const parquet::
         if (op == "whole")
             for (int i = 0; i < req.scale; ++i) p.divisor *= 10;
         p.field = arrow::field(req.name, arrow::int64());
-    } else if (op == "date_days") {
+    } else if (op == "date_days" || op == "year") {
         if (type->id() != arrow::Type::DATE32 || storage != parquet::Type::INT32)
-            throw Error(MA_EINVAL, "date_days requires date32");
+            throw Error(MA_EINVAL, "date_days and year require date32");
+        p.years = op == "year";
         p.field = arrow::field(req.name, arrow::int32());
     } else {
         if ((type->id() != arrow::Type::STRING && type->id() != arrow::Type::LARGE_STRING)
             || storage != parquet::Type::BYTE_ARRAY)
             throw Error(MA_ENOTSUP, "expected a UTF-8 Parquet column");
         p.predicate.op = op;
+        if (op == "prefix_index_in") {
+            if (req.scale < 1) throw Error(MA_EINVAL, "prefix length must be positive");
+            p.predicate.prefix = req.scale;
+        }
         for (int i = 0; i < req.count; ++i)
             p.predicate.args.emplace_back(req.args[i].data, req.args[i].size);
-        p.field = arrow::field(req.name, op == "index_in" ? arrow::int32() : arrow::boolean());
+        p.field = arrow::field(req.name, p.predicate.codes() ? arrow::int32() : arrow::boolean());
     }
     return p;
 }
@@ -100,7 +106,7 @@ void allocate(ma_context* ctx, std::vector<Projection>& plan, const Schema& sche
         const auto& layout = schema.children[i]->layout;
         const auto bytes = layout.kind == LayoutKind::Boolean ? bitmap :
             cpu::multiply(rows, layout.byte_width, "Parquet output size overflow");
-        return std::pair(bytes, plan[i].predicate.op == "index_in" ? bitmap : uint64_t{0});
+        return std::pair(bytes, plan[i].predicate.codes() ? bitmap : uint64_t{0});
     };
     for (size_t i = 0; i < plan.size(); ++i) {
         const auto [values, validity] = sizes(i);
@@ -185,8 +191,10 @@ void decode(parquet::ParquetFileReader& file, std::vector<Projection>& plan, int
                             read_numbers(static_cast<parquet::Int64Reader&>(*group->Column(p.index)), dest, n, p.divisor);
                     } else {
                         auto* dest = reinterpret_cast<int32_t*>(p.data) + start;
-                        if (!numbers::read_dictionary(*group, p.index, n, dest, 1))
+                        if (!numbers::read_dictionary(*group, p.index, n, dest, 1, p.years)) {
                             read_numbers(static_cast<parquet::Int32Reader&>(*group->Column(p.index)), dest, n, 1);
+                            if (p.years) numbers::years_in_place(dest, n);
+                        }
                     }
                 }
             }

@@ -3,16 +3,17 @@
 from metal_arrow import col
 from metal_arrow._ordered_sum import ordered_sum_gt
 
-from .metal_common import finish, read
+from .metal_common import finish, prefetch, read
 
 
 def q18(root):
     # Only the qualifying groups are needed. The input can be released
     # before scanning orders, and the order table before loading names.
+    orders = prefetch(root, "orders", "o_orderkey o_custkey o_orderdate o_totalprice")
     large = ordered_sum_gt(read(root, "lineitem", "l_orderkey l_quantity"), 300)
     order = [("o_totalprice", "desc"), "o_orderdate"]
     winners = (
-        read(root, "orders", "o_orderkey o_custkey o_orderdate o_totalprice")
+        orders.result()
         .join(large, "o_orderkey", right_on="l_orderkey", uniqueness="build_unique")
         .top_k(100, order, execution="cpu")
     )

@@ -72,13 +72,28 @@ inline int32_t ordered_match(std::string_view text, std::string_view first, std:
     return pos != text.npos && text.find(second, pos + first.size()) != text.npos ? 0 : -1;
 }
 
+// The first 'count' code points of valid UTF-8, like Arrow's
+// utf8_slice_codeunits(text, 0, count). Continuation bytes never start one.
+inline std::string_view utf8_prefix(std::string_view text, int32_t count) {
+    size_t end = 0;
+    for (int32_t seen = 0; end < text.size(); ++end) {
+        if ((static_cast<uint8_t>(text[end]) & 0xC0) != 0x80 && seen++ == count) break;
+    }
+    return text.substr(0, end);
+}
+
 struct StringPredicate {
     std::string op;
     std::vector<std::string> args;
+    int32_t prefix = 0; // code points compared by prefix_index_in
+
+    // Ops that return an int32 label code with a validity bitmap.
+    bool codes() const { return op == "index_in" || op == "prefix_index_in"; }
 
     // A nonnegative result is both a match and, for index_in, the first code.
     int32_t match(parquet::ByteArray bytes) const {
-        const auto text = bytes.len ? static_cast<std::string_view>(bytes) : std::string_view{};
+        auto text = bytes.len ? static_cast<std::string_view>(bytes) : std::string_view{};
+        if (op == "prefix_index_in") text = utf8_prefix(text, prefix);
         if (op == "starts_with") return text.starts_with(args[0]) ? 0 : -1;
         if (op == "ends_with") return text.ends_with(args[0]) ? 0 : -1;
         if (op == "contains") return text.find(args[0]) != text.npos ? 0 : -1;
@@ -159,7 +174,7 @@ inline int64_t read_dictionary_page(parquet::RowGroupReader& group, int column, 
     decoder->SetData(page.num_values(), page.data() + skip, page.size() - skip);
     std::array<int32_t, 4096> ids;
     std::array<int16_t, 4096> definitions;
-    auto* codes = pred.op == "index_in" ? reinterpret_cast<int32_t*>(output) : nullptr;
+    auto* codes = pred.codes() ? reinterpret_cast<int32_t*>(output) : nullptr;
     int64_t nulls = 0;
     for (int64_t done = 0; done < rows;) {
         const int n = static_cast<int>(std::min<int64_t>(rows - done, ids.size()));
@@ -181,9 +196,10 @@ inline int64_t read_strings(parquet::RowGroupReader& group, int column, int64_t 
                             const StringPredicate& pred, uint8_t* output, uint8_t* validity) {
     using detail::Error;
     using parquet::ExposedEncoding;
-    const bool index = pred.op == "index_in";
+    const bool index = pred.codes();
     if (index || pred.op == "is_in") {
         if (pred.args.size() > INT32_MAX) throw Error(MA_EOVERFLOW, "too many string labels");
+        if (pred.op == "prefix_index_in" && pred.prefix < 1) throw Error(MA_EINVAL, "prefix length must be positive");
     } else if (pred.op == "contains_in_order") {
         if (pred.args.size() != 2) throw Error(MA_EINVAL, "expected two literal substrings");
     } else if (pred.args.size() != 1 || (pred.op != "equal" && pred.op != "starts_with" &&

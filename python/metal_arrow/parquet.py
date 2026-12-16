@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -25,12 +26,15 @@ class Transform:
     scale: int = 0
 
     def __post_init__(self):
-        if self.op in ("unscaled", "whole", "date_days"):
+        if self.op in ("unscaled", "whole", "date_days", "year"):
             if self.args or type(self.scale) is not int or not 0 <= self.scale <= 18:
                 raise ValueError("expected an integer decimal scale from 0 through 18")
         elif self.op == "contains_in_order":
             if len(self.args) != 2:
                 raise ValueError("expected two ordered substrings")
+        elif self.op == "prefix_index_in":
+            if type(self.scale) is not int or not 1 <= self.scale < 2**31:
+                raise ValueError("prefix must be a positive number of code points")
         elif self.op not in ("is_in", "index_in"):
             if self.op not in ("equal", "starts_with", "ends_with", "contains") or len(self.args) != 1:
                 raise ValueError("unsupported Parquet transform or argument count")
@@ -54,20 +58,37 @@ class Transform:
             if isinstance(narrowed, pa.Array):
                 return narrowed.view(pa.int64())
             return pa.chunked_array([chunk.view(pa.int64()) for chunk in narrowed.chunks], type=pa.int64())
-        if self.op == "date_days":
+        if self.op in ("date_days", "year"):
             if not pa.types.is_date32(values.type):
-                raise ValueError("date_days requires date32")
-            return pc.cast(values, pa.int32())
+                raise ValueError(f"{self.op} requires date32")
+            return _years(values) if self.op == "year" else pc.cast(values, pa.int32())
         if not (pa.types.is_string(values.type) or pa.types.is_large_string(values.type)):
             raise ValueError("string predicates require UTF-8 columns")
-        if self.op in ("index_in", "is_in"):
+        if self.op in ("index_in", "is_in", "prefix_index_in"):
             options = self._options if pa.types.is_string(values.type) else self._options.cast(values.type)
+            if self.op == "prefix_index_in":
+                return pc.index_in(pc.utf8_slice_codeunits(values, 0, self.scale), value_set=options)
             return getattr(pc, self.op)(values, value_set=options)
         if self.op == "contains_in_order":
             pattern = "(?s)" + ".*".join(map(re.escape, self.args))
             return pc.match_substring_regex(values, pattern)
         fn = pc.match_substring if self.op == "contains" else getattr(pc, self.op)
         return fn(values, self.args[0])
+
+
+def _years(values):
+    # Match the native reader exactly over all of date32. PyArrow's year
+    # kernel overflows for day counts near the int32 limits.
+    if isinstance(values, pa.ChunkedArray):
+        return pa.chunked_array([_years(chunk) for chunk in values.chunks], type=pa.int32())
+    z = pc.cast(values, pa.int32()).fill_null(0).to_numpy().astype(np.int64) + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    years = (yoe + era * 400 + ((5 * doy + 2) // 153 >= 10)).astype(np.int32)
+    mask = values.is_null().to_numpy(zero_copy_only=False) if values.null_count else None
+    return pa.array(years, type=pa.int32(), mask=mask)
 
 
 def unscaled(scale):
@@ -83,6 +104,11 @@ def whole(scale):
 def date_days():
     """Return signed int32 days since the Unix epoch."""
     return Transform("date_days")
+
+
+def year():
+    """Return the int32 proleptic Gregorian year of a date32 column."""
+    return Transform("year")
 
 
 def equal(value):
@@ -112,9 +138,15 @@ def is_in(values):
     return Transform("is_in", tuple(values))
 
 
-def index_in(values):
-    """Map strings to their first int32 index, with nulls for missing values."""
-    return Transform("index_in", tuple(values))
+def index_in(values, *, prefix=None):
+    """Map strings to their first int32 index, with nulls for missing values.
+
+    With prefix=n, look up only the first n code points of each string, as
+    in SQL's substring(text, 1, n). Shorter strings are compared whole.
+    """
+    if prefix is None:
+        return Transform("index_in", tuple(values))
+    return Transform("prefix_index_in", tuple(values), scale=prefix)
 
 
 # Private interface to the optional reader. Lengths preserve embedded NULs.
