@@ -2,7 +2,7 @@
 Arrow C Device, and DLPack (v0.8 & v1.0) zero-copy protocols."""
 
 from collections import namedtuple
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import ExitStack
 import ctypes as c
 from functools import cache, partial
@@ -17,7 +17,6 @@ import pyarrow.compute as pc
 
 from . import _ffi as f
 from ._aggregate import (
-    _BINARY_AGGS,
     _UNARY_AGGS,
     _arrow_dictionary_to_categorical,
     _finish as _finish_agg,
@@ -2062,6 +2061,9 @@ class Table:
             return res_tbl
 
     def sort_by(self, by, *, ascending=True, nulls="last", execution=None) -> "Table":
+        return self._sort_by(by, ascending=ascending, nulls=nulls, execution=execution, prefix=None)
+
+    def _sort_by(self, by, *, ascending, nulls, execution, prefix) -> "Table":
         if nulls not in ("first", "last"):
             raise ValueError("nulls must be 'first' or 'last'")
         null_place = f.AT_START if nulls == "first" else f.AT_END
@@ -2103,6 +2105,25 @@ class Table:
             else:
                 raise TypeError(f"invalid sort key {item!r}")
             sort_keys.append(f.SortKey(col_idx, order_dir, 0))
+
+        # The lazy planner can bound a sort followed by head or slice. Use
+        # the same key validation and directions as an unrestricted sort.
+        # Top-K requires distinct names and keys, and K=0 skips sorting
+        # altogether (including validation of the requested device route).
+        if prefix is not None and 0 < prefix < self.num_rows:
+            names = self.column_names
+            if (len(set(names)) == len(names)
+                    and len({key.column for key in sort_keys}) == len(sort_keys)):
+                order_by = [(names[key.column], key.order == f.ASCENDING) for key in sort_keys]
+                try:
+                    return self.top_k(
+                        prefix, order_by, drop_null_order=False, nulls=nulls, execution=execution,
+                    )
+                except NativeError as err:
+                    # A full sort may still work with a different scratch
+                    # budget or with separate sort and take device routes.
+                    if err.status not in (f.ENOTSUP, f.EOOM):
+                        raise
 
         c_keys = (f.SortKey * len(sort_keys))(*sort_keys)
         route = execution_route(self._context, execution)

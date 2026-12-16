@@ -366,10 +366,12 @@ def _join_left_liveness(op, req: set[str], opt: set[str]) -> tuple[set[str], set
         return None
     sx = suffixes[0] or ""
     sy = suffixes[1] or ""
-    if not sx or not sy or sx == sy:
+    # The native join sees C strings. Embedded NULs can change the names
+    # involved in a collision, so leave validation to the full join.
+    if not sx or not sy or sx == sy or "\0" in sx or "\0" in sy:
         return None
     rhs_cols = _cheap_right_column_names(other)
-    if rhs_cols is None or len(set(rhs_cols)) != len(rhs_cols):
+    if rhs_cols is None or len(set(rhs_cols)) != len(rhs_cols) or any("\0" in nm for nm in rhs_cols):
         return None
     rhs_set = set(rhs_cols)
     # Keep any left column that could collide with RHS names or suffixed RHS names
@@ -400,17 +402,21 @@ def _join_left_liveness(op, req: set[str], opt: set[str]) -> tuple[set[str], set
     return new_req, preserve
 
 
-def _compute_liveness(ops) -> tuple[list[tuple[set[str], set[str]] | None], list[tuple[set[str], set[str]] | None]]:
+def _compute_liveness(
+    ops, *, terminal_needed: set[str] | None = None, prune_emit_null: bool = False,
+) -> tuple[list[tuple[set[str], set[str]] | None], list[tuple[set[str], set[str]] | None]]:
     """Backward column liveness returning (live_before, live_after) per op index.
 
     Each entry is None (all columns may be required) or `(required, preserve_if_present)`.
     Predicate-only columns of a filter appear in `live_before[i]` so upstream reads keep
     them, while `live_after[i]` omits them so the filter can avoid scattering dead columns.
+    Scans can start with just the columns needed by a terminal count and can prune
+    nullable source columns across emit_null filters.
     """
     n = len(ops)
     live_before: list[tuple[set[str], set[str]] | None] = [None] * n
     live_after: list[tuple[set[str], set[str]] | None] = [None] * n
-    needed: set[str] | None = None
+    needed = None if terminal_needed is None else set(terminal_needed)
     preserve: set[str] = set()
     for i in range(n - 1, -1, -1):
         live_after[i] = None if needed is None else (set(needed), set(preserve))
@@ -437,7 +443,7 @@ def _compute_liveness(ops) -> tuple[list[tuple[set[str], set[str]] | None], list
             preserve = set()
         elif kind == "filter_expr":
             _, pred, null_sel, _, _ = op
-            if null_sel == "emit_null":
+            if null_sel == "emit_null" and not prune_emit_null:
                 needed = None
                 preserve = set()
             elif needed is not None:
@@ -446,7 +452,7 @@ def _compute_liveness(ops) -> tuple[list[tuple[set[str], set[str]] | None], list
             if needed is not None and isinstance(op[1], str):
                 needed = needed | {op[1]}
         elif kind == "filter_mask":
-            if op[2] == "emit_null":
+            if op[2] == "emit_null" and not prune_emit_null:
                 needed = None
                 preserve = set()
         elif kind == "sort_by":
@@ -1283,6 +1289,24 @@ def _extract_order_col_names(order_by) -> set[str]:
     return cols
 
 
+def _sort_prefix_length(ops, sort_index: int) -> int | None:
+    """How many leading rows of this stable sort can the next stages observe?"""
+    i = sort_index + 1
+    if i < len(ops) and ops[i][0] == "project":
+        # A projection may hide the sort keys. Only move the bound past
+        # column references: a computed value could fail on a discarded row.
+        if not all(_is_pure_passthrough(expr) for expr in ops[i][1].values()):
+            return None
+        i += 1
+    if i < len(ops):
+        op = ops[i]
+        if op[0] == "head":
+            return op[1]
+        if op[0] == "slice" and op[2] is not None:
+            return op[1] + op[2]
+    return None
+
+
 class DatasetGroupBy:
     """Lazy GroupBy builder appending a grouped aggregation stage to a Dataset plan."""
 
@@ -1383,12 +1407,14 @@ class Dataset:
         base_schema: pa.Schema | None,
         *,
         base_col_names: list[str] | None = None,
+        parquet_path=None,
         context=None,
         execution=None,
         ops=(),
     ):
         self._kind = source_kind
         self._source = source_obj
+        self._parquet_path = parquet_path
         self._base_schema = base_schema
         self._base_col_names = (
             list(base_col_names)
@@ -1413,6 +1439,7 @@ class Dataset:
             self._source,
             self._base_schema,
             base_col_names=self._base_col_names,
+            parquet_path=self._parquet_path,
             context=self._context,
             execution=self._execution,
             ops=(*self._ops, op),
@@ -1580,66 +1607,29 @@ class Dataset:
 
     def _plan_pushdown(self, *, terminal_needed: set[str] | None = None):
         """Return (projected_columns: list[str] | None, pushdown_filter: pa_ds.Expression | None)."""
-        needed = None if terminal_needed is None else set(terminal_needed)
         base_schema = self._base_schema
-
-        for op in reversed(self._ops):
-            kind = op[0]
-            if kind == "project":
-                _, mapping, _, _ = op
-                refs = set()
-                for expr_val in mapping.values():
-                    refs |= _expr_referenced_columns(expr_val)
-                needed = refs
-            elif kind == "with_columns":
-                _, mapping, _, _ = op
-                if needed is not None:
-                    refs = set()
-                    for expr_val in mapping.values():
-                        if _is_expr_like(expr_val) or isinstance(expr_val, str):
-                            refs |= _expr_referenced_columns(expr_val)
-                    needed = (needed - set(mapping.keys())) | refs
-            elif kind == "groupby_agg":
-                _, keys, _, _, measures, checked_only, _ = op
-                needed = set(keys) | set(measures) | set(checked_only)
-            elif kind == "filter_expr":
-                _, pred, null_sel, _, _ = op
-                if null_sel == "emit_null" and base_schema is not None and not all(fd.nullable for fd in base_schema):
-                    needed = None
-                elif needed is not None:
-                    needed = needed | _expr_referenced_columns(pred)
-            elif kind == "filter_where":
-                _, col_name, _, _, _ = op
-                if needed is not None and isinstance(col_name, str):
-                    needed = needed | {col_name}
-            elif kind == "filter_mask":
-                _, _, null_sel, _ = op
-                if null_sel == "emit_null" and base_schema is not None and not all(fd.nullable for fd in base_schema):
-                    needed = None
-            elif kind == "sort_by":
-                _, by, _, _, _ = op
-                if needed is not None:
-                    needed = needed | _extract_order_col_names(by)
-            elif kind == "top_k":
-                _, _, order_by, by, _ = op
-                if needed is not None:
-                    by_cols = set() if by is None else ({by} if isinstance(by, str) else set(by))
-                    needed = needed | _extract_order_col_names(order_by) | by_cols
-            elif kind == "join":
-                # Conservatively read full left schema before join so suffix collision rules match 100%
-                needed = None
-            elif kind in ("head", "slice"):
-                pass
+        if self._ops:
+            emits_null = any(op[0] in ("filter_expr", "filter_mask") and op[2] == "emit_null"
+                             for op in self._ops)
+            live_before, _ = _compute_liveness(
+                self._ops, terminal_needed=terminal_needed,
+                prune_emit_null=emits_null and (base_schema is None or all(fd.nullable for fd in base_schema)),
+            )
+            needed, preserve = live_before[0] or (None, set())
+        else:
+            needed, preserve = terminal_needed, set()
 
         projected_columns = None
         all_base = self._base_col_names
         if needed is not None and all_base is not None:
-            if len(set(all_base)) == len(all_base):
-                unknown = needed - set(all_base)
-                if not unknown:
-                    projected = [nm for nm in all_base if nm in needed]
-                    if projected != all_base:
-                        projected_columns = projected
+            available = set(all_base)
+            ambiguous_join = any(op[0] == "join" for op in self._ops) and any("\0" in nm for nm in all_base)
+            if len(available) == len(all_base) and needed <= available and not ambiguous_join:
+                # Optional join collision witnesses matter only when present in the
+                # left schema. Right-only names must not disable scan projection.
+                projected = [nm for nm in all_base if nm in needed or nm in preserve]
+                if projected != all_base:
+                    projected_columns = projected
 
         # Leading predicate pushdown onto Parquet/Dataset row-group statistics
         pushdown_filter = None
@@ -1647,8 +1637,10 @@ class Dataset:
             for op in self._ops:
                 kind = op[0]
                 if kind == "filter_expr":
-                    _, pred, null_sel, _, _ = op
-                    if null_sel != "drop":
+                    _, pred, null_sel, overflow, _ = op
+                    # Arrow removes individual rows, too. Neither a partial
+                    # AND nor a later predicate may hide a checked error.
+                    if null_sel != "drop" or _expr_can_error(pred, overflow):
                         break
                     ds_e = _translate_expr_to_pa_ds(pred, base_schema)
                     if ds_e is not None:
@@ -1678,6 +1670,20 @@ class Dataset:
     def _scan_base_table(self, projected_columns: list[str] | None, pushdown_filter) -> Table:
         ctx = self._resolve_context()
         if self._kind == "pa_dataset":
+            # Keep Arrow's predicate pushdown, partition discovery, user
+            # schemas and custom filesystems intact. Only plain local scans
+            # can bypass the Arrow stream and fill resident buffers directly.
+            if self._parquet_path is not None and pushdown_filter is None:
+                names = self._base_schema.names if projected_columns is None else projected_columns
+                if (names and len(set(names)) == len(names)
+                        and all("\0" not in n and self._base_schema.get_field_index(n) >= 0 and
+                                self._base_schema.field(n).type in (pa.int32(), pa.int64(), pa.date32())
+                                for n in names)):
+                    from .parquet import read_parquet
+                    try:
+                        return read_parquet(self._parquet_path, names, engine="native", context=ctx)
+                    except NotImplementedError:
+                        pass
             scanner_kwargs = {}
             if projected_columns is not None:
                 scanner_kwargs["columns"] = projected_columns
@@ -1930,7 +1936,13 @@ class Dataset:
                 tbl = tbl._group_aggregate_specs(keys, specs, measures, checked_only, **call_kw)
             elif kind == "sort_by":
                 _, by, ascending, nulls, ex = op
-                tbl = tbl.sort_by(by, ascending=ascending, nulls=nulls, execution=self._resolve_exec(ex, execution))
+                # Leave head/slice in place. A complete prefix is a no-op
+                # for Table.head, and slice still needs to apply its offset.
+                prefix = None if schema_only else _sort_prefix_length(ops, i)
+                tbl = tbl._sort_by(
+                    by, ascending=ascending, nulls=nulls,
+                    execution=self._resolve_exec(ex, execution), prefix=prefix,
+                )
             elif kind == "top_k":
                 _, k, order_by, by, kw = op
                 tk_kw = dict(kw)
@@ -1985,7 +1997,7 @@ class Dataset:
         if predicate is not None and _is_expr_like(predicate):
             pred_cols = _expr_referenced_columns(predicate)
             projected_columns, pushdown_filter = self._plan_pushdown(terminal_needed=pred_cols)
-            if not self._ops and self._base_schema is not None:
+            if not self._ops and self._base_schema is not None and not _expr_can_error(predicate, overflow):
                 ds_e = _translate_expr_to_pa_ds(predicate, self._base_schema)
                 if ds_e is not None:
                     pushdown_filter = ds_e if pushdown_filter is None else (pushdown_filter & ds_e)
@@ -2003,6 +2015,7 @@ class Dataset:
                     self._source,
                     self._base_schema,
                     base_col_names=self._base_col_names,
+                    parquet_path=self._parquet_path,
                     context=self._context,
                     execution=self._execution,
                     ops=self._ops[:-1],
@@ -2041,6 +2054,7 @@ def dataset(source, *, format=None, schema=None, context=None, execution=None) -
             source._source,
             schema if schema is not None else source._base_schema,
             base_col_names=source._base_col_names,
+            parquet_path=source._parquet_path if schema is None else None,
             context=context if context is not None else source._context,
             execution=execution if execution is not None else source._execution,
             ops=source._ops,
@@ -2092,7 +2106,10 @@ def dataset(source, *, format=None, schema=None, context=None, execution=None) -
             if any("=" in p.name for p in Path(source).rglob("*") if p.is_dir()):
                 ds_kwargs["partitioning"] = "hive"
         pa_d = pa_ds.dataset(source, **ds_kwargs)
-        return Dataset("pa_dataset", pa_d, pa_d.schema, context=context, execution=execution)
+        path = None
+        if fmt == "parquet" and schema is None and isinstance(source, (str, os.PathLike)) and Path(source).is_file():
+            path = source
+        return Dataset("pa_dataset", pa_d, pa_d.schema, parquet_path=path, context=context, execution=execution)
 
     if hasattr(source, "__arrow_c_stream__"):
         ctx = context if context is not None else get_context()

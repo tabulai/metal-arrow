@@ -1,5 +1,8 @@
 #include "selection_internal.hpp"
 #include "../runtime/gpu_group_detail.hpp"
+#if defined(MA_ENABLE_METAL) && MA_ENABLE_METAL
+#include "../runtime/gpu_internal.hpp"
+#endif
 #include "ma/detail/gpu.hpp"
 #include "ma/detail/keys.hpp"
 #include "ma/detail/options.hpp"
@@ -769,31 +772,38 @@ void execute_top_k_body(ma_context* context, const ma_table* table, const TableV
             sorted_col.reset(raw_sorted);
         }
         const auto& sorted_arr = *column_data(sorted_col.get(), context);
+        const auto limit = std::min(rows, static_cast<uint64_t>(opts.k));
+        if (!drop_null_order) {
+            // A bounded stable sort keeps a contiguous prefix of the permutation.
+            // Share the indices with take instead of reading them back and copying
+            // them via a host scratch array, especially when sorting on Metal.
+            ma_buffer* raw = nullptr;
+            check_status(context, ma_buffer_slice(sorted_arr.buffers[1].get(), 0, limit * sizeof(uint64_t), &raw));
+            auto prefix = result_array(context, sorted_arr.schema, limit, 0, nullptr, BufferPtr(raw));
+            auto idx = make_chunked(context, sorted_arr.schema, {prefix});
+            check_status(context, ma_table_take(context, table, idx.get(), route_exec, out));
+            return;
+        }
         const auto* sorted_pos = reinterpret_cast<const uint64_t*>(read(sorted_arr.buffers[1].get(), context).data);
         std::vector<ResolvedRows> order_resolved;
-        if (drop_null_order) {
-            order_resolved.reserve(static_cast<size_t>(num_order_keys));
-            for (int64_t i = 0; i < num_order_keys; ++i)
-                order_resolved.emplace_back(context,
-                                            ma::detail::rows_of(source.columns[static_cast<size_t>(order_keys[i].column)]));
+        order_resolved.reserve(static_cast<size_t>(num_order_keys));
+        for (int64_t i = 0; i < num_order_keys; ++i) {
+            const auto& col = source.columns[static_cast<size_t>(order_keys[i].column)];
+            order_resolved.emplace_back(context, ma::detail::rows_of(col));
         }
-        UninitializedScratch<uint64_t> selected(context, std::min<uint64_t>(rows, static_cast<uint64_t>(opts.k)));
+        UninitializedScratch<uint64_t> selected(context, limit);
         uint64_t kept = 0;
-        const auto limit = static_cast<uint64_t>(opts.k);
         for (uint64_t i = 0; i < rows && kept < limit; ++i) {
             const uint64_t r = sorted_pos[i];
-            if (drop_null_order) {
-                bool bad = false;
-                for (int64_t j = 0; j < num_order_keys; ++j) {
-                    const auto& ocol = source.columns[static_cast<size_t>(order_keys[j].column)];
-                    if (row_is_missing(context, ocol, order_resolved[static_cast<size_t>(j)], r, numeric_nan)) {
-                        bad = true;
-                        break;
-                    }
+            bool bad = false;
+            for (int64_t j = 0; j < num_order_keys; ++j) {
+                const auto& ocol = source.columns[static_cast<size_t>(order_keys[j].column)];
+                if (row_is_missing(context, ocol, order_resolved[static_cast<size_t>(j)], r, numeric_nan)) {
+                    bad = true;
+                    break;
                 }
-                if (bad) continue;
             }
-            selected[kept++] = r;
+            if (!bad) selected[kept++] = r;
         }
         auto idx = make_u64_indices(context, selected.data(), kept);
         check_status(context, ma_table_take(context, table, idx.get(), route_exec, out));
@@ -1414,21 +1424,15 @@ extern "C" ma_status ma_table_top_k(ma_context* context, const ma_table* table,
 #if defined(MA_ENABLE_METAL) && MA_ENABLE_METAL
                 if (storage_kind(context) != MA_BUFFER_METAL || rows > UINT32_MAX)
                     throw Error(MA_ENOTSUP, "GPU top_k requires Metal shared storage and fewer than 2^32 rows");
-                auto gpu_selectable = [](const auto& self, const Schema& sc) -> bool {
-                    switch (sc.layout.kind) {
-                    case LayoutKind::Null:
-                    case LayoutKind::Boolean:
-                    case LayoutKind::Fixed: return true;
-                    case LayoutKind::Struct:
-                        return std::all_of(sc.children.begin(), sc.children.end(),
-                                           [&](const auto& ch) { return self(self, *ch); });
-                    default: return false;
-                    }
+                // Payloads only need a gather. UTF-8 and binary columns may
+                // be gathered even though they cannot serve as GPU keys.
+                gpu::require_selectable(source.columns);
+                auto check_key = [&](int64_t index) {
+                    if (source.columns[static_cast<size_t>(index)].schema->layout.kind == LayoutKind::Binary)
+                        throw Error(MA_ENOTSUP, "GPU top_k does not support string or binary keys");
                 };
-                for (const auto& col : source.columns) {
-                    if (!gpu_selectable(gpu_selectable, *col.schema))
-                        throw Error(MA_ENOTSUP, "GPU selection supports fixed-width, Boolean, null and struct columns");
-                }
+                for (int64_t i = 0; i < num_group_keys; ++i) check_key(group_keys[i]);
+                for (int64_t i = 0; i < num_order_keys; ++i) check_key(order_keys[i].column);
                 GpuOperationScope gpu_scope(context, true);
                 execute_top_k_body(context, table, source, group_keys, num_group_keys,
                                    order_keys, num_order_keys, opts, true, out);
