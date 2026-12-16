@@ -4,7 +4,7 @@ Metal Arrow runs selected operations on Apple Silicon GPUs using Metal. It accep
 
 ## Install
 
-Metal Arrow 0.1.0 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. It was tested on CPython 3.11, 3.12 and 3.13. The wheel includes the native library and compiled Metal kernels.
+Metal Arrow 0.1.1 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. The wheel includes the native library and compiled Metal kernels.
 
 ```sh
 python -m pip install metal-arrow
