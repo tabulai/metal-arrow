@@ -2,14 +2,17 @@
 #include "ma/detail/cpu.hpp"
 #include "ma/detail/keys.hpp"
 #include "numbers.hpp"
+#include "pages.hpp"
 #include "strings.hpp"
 
 #include <arrow/c/bridge.h>
+#include <arrow/io/file.h>
 #include <arrow/type.h>
 #include <parquet/arrow/schema.h>
 #include <parquet/properties.h>
 
 #include <array>
+#include <cstdlib>
 #include <atomic>
 #include <cstring>
 #include <span>
@@ -186,7 +189,133 @@ void read_numbers(Reader& reader, T* dest, int64_t rows, int64_t divisor) {
     if (reader.HasNext()) throw Error(MA_EINVAL, "extra rows in Parquet numeric column");
 }
 
-void decode(parquet::ParquetFileReader& file, std::vector<Projection>& plan, int64_t rows) {
+bool is_i64(const Projection& p) { return p.field->type()->id() == arrow::Type::INT64; }
+bool is_string(const Projection& p) { return !p.predicate.op.empty(); }
+
+// Keep the common cents-to-units divisor constant for vectorization, as
+// divide_exact does, and convert days to years in place.
+template<class T>
+void convert(T* values, int64_t count, int64_t divisor, bool years) {
+    if constexpr (std::is_same_v<T, int64_t>) {
+        if (divisor == 100) divide_exact(values, count, 100);
+        else if (divisor != 1) divide_exact(values, count, divisor);
+    } else {
+        if (years) numbers::years_in_place(values, count);
+    }
+}
+
+// Fully defined PLAIN V1 data pages of a flat int32 or int64 column. With a
+// selection, gather those rows into dest[0, count); without one, copy every
+// row. Returns false for other layouts; dest is then rewritten by the caller.
+template<class T>
+bool plain_pages(const std::vector<pages::Page>& found, int16_t max_def, int64_t rows, const uint32_t* sel,
+                 int64_t count, T* dest, int64_t divisor, bool years) {
+    using parquet::Encoding;
+    if (max_def > 1) return false;
+    int64_t first = 0, k = 0;
+    std::array<int16_t, 4096> levels;
+    for (const auto& page : found) {
+        if (page.kind != pages::Kind::data || page.encoding != Encoding::PLAIN) return false;
+        const int64_t values = page.values;
+        const uint8_t* data = page.data;
+        int64_t size = page.size;
+        if (values < 0 || values > rows - first) return false;
+        if (max_def == 1) {
+            if (page.levels != Encoding::RLE) return false;
+            parquet::LevelDecoder decoder;
+            const int skip = decoder.SetData(Encoding::RLE, 1, static_cast<int>(values), data, static_cast<int32_t>(size));
+            if (skip < 4 || skip > size) return false;
+            for (int64_t done = 0; done < values;) {
+                const int n = static_cast<int>(std::min<int64_t>(values - done, levels.size()));
+                if (decoder.Decode(n, levels.data()) != n || !all_defined(levels.data(), n)) return false;
+                done += n;
+            }
+            data += skip;
+            size -= skip;
+        }
+        if (size != values * static_cast<int64_t>(sizeof(T))) return false;
+        if (!sel) {
+            std::memcpy(dest + first, data, static_cast<size_t>(size));
+            convert(dest + first, values, divisor, years);
+        } else {
+            const int64_t begin = k;
+            for (; k < count && sel[k] < first + values; ++k)
+                std::memcpy(dest + k, data + (sel[k] - first) * sizeof(T), sizeof(T));
+            convert(dest + begin, k - begin, divisor, years);
+        }
+        first += values;
+    }
+    return first == rows && (!sel || k == count);
+}
+
+// A lane's access to column chunks: the bundled Zstd page reader when the
+// file opened for it, otherwise libparquet alone.
+struct Lane {
+    arrow::io::RandomAccessFile* file = nullptr;
+    pages::Reader pages;
+};
+
+// Load one column chunk through the bundled decompressor, or return null.
+const std::vector<pages::Page>* fast_pages(Lane& lane, parquet::RowGroupReader& group, int column) {
+    if (!lane.file) return nullptr;
+    const auto* desc = group.metadata()->schema()->Column(column);
+    if (desc->max_repetition_level() || desc->max_definition_level() > 1) return nullptr;
+    return lane.pages.load(*lane.file, *group.metadata()->ColumnChunk(column)) ? &lane.pages.pages() : nullptr;
+}
+
+template<class T>
+bool fast_numbers(Lane& lane, parquet::RowGroupReader& group, const Projection& p, int64_t rows, T* dest) {
+    const auto* found = fast_pages(lane, group, p.index);
+    if (!found) return false;
+    const auto meta = group.metadata()->ColumnChunk(p.index);
+    const auto* desc = group.metadata()->schema()->Column(p.index);
+    const int64_t divisor = std::is_same_v<T, int64_t> ? p.divisor : 1;
+    if (meta->has_dictionary_page())
+        return numbers::dictionary_layout(*meta, *desc) && numbers::read_dictionary(*found, rows, dest, divisor, p.years);
+    return plain_pages(*found, desc->max_definition_level(), rows, nullptr, rows, dest, divisor, p.years);
+}
+
+// Label misses, or -1 when libparquet must decode this chunk.
+int64_t fast_strings(Lane& lane, parquet::RowGroupReader& group, const Projection& p, int64_t rows, int64_t offset,
+                     uint8_t* output, uint8_t* validity) {
+    const auto* desc = group.metadata()->schema()->Column(p.index);
+    if (desc->physical_type() != parquet::Type::BYTE_ARRAY) return -1;
+    const auto* found = fast_pages(lane, group, p.index);
+    if (!found) return -1;
+    const auto meta = group.metadata()->ColumnChunk(p.index);
+    if (meta->has_dictionary_page()) {
+        if (!string_dictionary_layout(*meta, *desc) || found->size() != 2) return -1;
+        return decode_dictionary_strings((*found)[0], (*found)[1], desc, rows, offset, p.predicate, output, validity);
+    }
+    return plain_strings(*found, desc->max_definition_level(), rows, offset, p.predicate, output, validity);
+}
+
+// Decode one field of one row group with its transform. Numbers go to
+// data starting at row offset; string predicates write results and label
+// validity at offset. Returns the label misses of a code-producing field.
+int64_t decode_into(Lane& lane, parquet::RowGroupReader& group, const Projection& p, int64_t rows, int64_t offset,
+                    uint8_t* data, uint8_t* bits) {
+    if (is_string(p)) {
+        check_predicate(p.predicate);
+        const auto nulls = fast_strings(lane, group, p, rows, offset, data, bits);
+        return nulls >= 0 ? nulls : read_strings(group, p.index, rows, offset, p.predicate, data, bits);
+    }
+    if (is_i64(p)) {
+        auto* dest = reinterpret_cast<int64_t*>(data) + offset;
+        if (!fast_numbers(lane, group, p, rows, dest) && !numbers::read_dictionary(group, p.index, rows, dest, p.divisor))
+            read_numbers(static_cast<parquet::Int64Reader&>(*group.Column(p.index)), dest, rows, p.divisor);
+    } else {
+        auto* dest = reinterpret_cast<int32_t*>(data) + offset;
+        if (!fast_numbers(lane, group, p, rows, dest) && !numbers::read_dictionary(group, p.index, rows, dest, 1, p.years)) {
+            read_numbers(static_cast<parquet::Int32Reader&>(*group.Column(p.index)), dest, rows, 1);
+            if (p.years) numbers::years_in_place(dest, rows);
+        }
+    }
+    return 0;
+}
+
+void decode(parquet::ParquetFileReader& file, arrow::io::RandomAccessFile* source, std::vector<Projection>& plan,
+            int64_t rows) {
     const int groups = file.metadata()->num_row_groups();
     std::vector<int64_t> offsets{0};
     for (int i = 0; i < groups; ++i) {
@@ -200,6 +329,7 @@ void decode(parquet::ParquetFileReader& file, std::vector<Projection>& plan, int
     // per column. Keep workers busy when compressed sizes vary across groups.
     std::atomic<int64_t> next{0};
     parallel::run_lanes(std::min<unsigned>(groups, parallel::hardware_lanes()), [&](unsigned) {
+        Lane lane{source, {}};
         for (;;) {
             const int64_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= groups) break;
@@ -207,22 +337,8 @@ void decode(parquet::ParquetFileReader& file, std::vector<Projection>& plan, int
             if (!n) continue;
             auto group = file.RowGroup(static_cast<int>(i));
             for (auto& p : plan) {
-                if (!p.predicate.op.empty()) {
-                    auto nulls = read_strings(*group, p.index, n, start, p.predicate, p.data, p.bits);
-                    if (nulls) std::atomic_ref<int64_t>(p.nulls).fetch_add(nulls, std::memory_order_relaxed);
-                } else {
-                    if (p.field->type()->id() == arrow::Type::INT64) {
-                        auto* dest = reinterpret_cast<int64_t*>(p.data) + start;
-                        if (!numbers::read_dictionary(*group, p.index, n, dest, p.divisor))
-                            read_numbers(static_cast<parquet::Int64Reader&>(*group->Column(p.index)), dest, n, p.divisor);
-                    } else {
-                        auto* dest = reinterpret_cast<int32_t*>(p.data) + start;
-                        if (!numbers::read_dictionary(*group, p.index, n, dest, 1, p.years)) {
-                            read_numbers(static_cast<parquet::Int32Reader&>(*group->Column(p.index)), dest, n, 1);
-                            if (p.years) numbers::years_in_place(dest, n);
-                        }
-                    }
-                }
+                const auto nulls = decode_into(lane, *group, p, n, start, p.data, p.bits);
+                if (nulls) std::atomic_ref<int64_t>(p.nulls).fetch_add(nulls, std::memory_order_relaxed);
             }
         }
     });
@@ -238,8 +354,6 @@ void decode(parquet::ParquetFileReader& file, std::vector<Projection>& plan, int
 // Zstd cannot skip within a page, so the saving is in what is written and
 // in the much smaller tables later operators receive.
 
-bool is_i64(const Projection& p) { return p.field->type()->id() == arrow::Type::INT64; }
-bool is_string(const Projection& p) { return !p.predicate.op.empty(); }
 inline unsigned bit(const uint8_t* bits, uint64_t i) { return (bits[i >> 3] >> (i & 7)) & 1u; }
 // 1 when a row has no validity bitmap or its bit is set.
 inline unsigned present(const uint8_t* valid, uint64_t i) { return valid ? bit(valid, i) : 1u; }
@@ -253,28 +367,23 @@ struct Scratch {
     int64_t group = -1;
 };
 
-void decode_group(parquet::RowGroupReader& group, const Projection& p, int64_t rows, Scratch& s) {
+void decode_group(Lane& lane, parquet::RowGroupReader& group, const Projection& p, int64_t rows, Scratch& s) {
     const auto bitmap = static_cast<size_t>(cpu::bitmap_bytes(static_cast<uint64_t>(rows)));
     if (is_string(p)) {
         if (p.predicate.codes()) {
             s.i32.resize(static_cast<size_t>(rows));
             s.valid.assign(bitmap, 0);
-            read_strings(group, p.index, rows, 0, p.predicate, reinterpret_cast<uint8_t*>(s.i32.data()),
-                         s.valid.data());
+            decode_into(lane, group, p, rows, 0, reinterpret_cast<uint8_t*>(s.i32.data()), s.valid.data());
         } else {
             s.bits.assign(bitmap, 0);
-            read_strings(group, p.index, rows, 0, p.predicate, s.bits.data(), nullptr);
+            decode_into(lane, group, p, rows, 0, s.bits.data(), nullptr);
         }
     } else if (is_i64(p)) {
         s.i64.resize(static_cast<size_t>(rows));
-        if (!numbers::read_dictionary(group, p.index, rows, s.i64.data(), p.divisor))
-            read_numbers(static_cast<parquet::Int64Reader&>(*group.Column(p.index)), s.i64.data(), rows, p.divisor);
+        decode_into(lane, group, p, rows, 0, reinterpret_cast<uint8_t*>(s.i64.data()), nullptr);
     } else {
         s.i32.resize(static_cast<size_t>(rows));
-        if (!numbers::read_dictionary(group, p.index, rows, s.i32.data(), 1, p.years)) {
-            read_numbers(static_cast<parquet::Int32Reader&>(*group.Column(p.index)), s.i32.data(), rows, 1);
-            if (p.years) numbers::years_in_place(s.i32.data(), rows);
-        }
+        decode_into(lane, group, p, rows, 0, reinterpret_cast<uint8_t*>(s.i32.data()), nullptr);
     }
 }
 
@@ -362,61 +471,37 @@ int64_t apply_term(const Term& t, const std::vector<Projection>& plan, const std
     return kept;
 }
 
-// Gather selected values straight from flat, fully defined PLAIN V1 pages
-// and convert them. Returns false, having written nothing trustworthy, for
-// any other layout; the caller then decodes the whole group instead.
+// Gather selected values from PLAIN pages read through libparquet. The
+// bundled reader is tried first; this path serves other codecs.
 template<class T>
 bool gather_plain(parquet::RowGroupReader& group, int column, int64_t rows, const uint32_t* sel, int64_t count,
                   T* dest, int64_t divisor, bool years) {
-    using parquet::Encoding;
-    const auto meta = group.metadata()->ColumnChunk(column);
-    if (meta->has_dictionary_page()) return false;
+    if (group.metadata()->ColumnChunk(column)->has_dictionary_page()) return false;
     const auto* desc = group.metadata()->schema()->Column(column);
-    const int16_t max_def = desc->max_definition_level();
-    if (max_def > 1 || desc->max_repetition_level()) return false;
-    auto pages = group.GetColumnPageReader(column);
-    int64_t first = 0, k = 0;
-    bool fraction = false;
-    std::array<int16_t, 4096> levels;
-    while (auto page = pages->NextPage()) {
+    if (desc->max_definition_level() > 1 || desc->max_repetition_level()) return false;
+    auto reader = group.GetColumnPageReader(column);
+    // libparquet decompresses every page into one reused buffer, so copy
+    // each page before reading the next. This path is a rare fallback.
+    std::vector<std::vector<uint8_t>> held;
+    std::vector<pages::Page> found;
+    while (auto page = reader->NextPage()) {
         if (page->type() != parquet::PageType::DATA_PAGE) return false;
-        const auto& data_page = static_cast<const parquet::DataPageV1&>(*page);
-        if (data_page.encoding() != Encoding::PLAIN) return false;
-        const int64_t values = data_page.num_values();
-        const uint8_t* data = data_page.data();
-        int64_t size = data_page.size();
-        if (values < 0 || values > rows - first) return false;
-        if (max_def == 1) {
-            if (data_page.definition_level_encoding() != Encoding::RLE) return false;
-            parquet::LevelDecoder decoder;
-            const int skip = decoder.SetData(Encoding::RLE, 1, static_cast<int>(values), data, static_cast<int32_t>(size));
-            if (skip < 4 || skip > size) return false;
-            for (int64_t done = 0; done < values;) {
-                const int n = static_cast<int>(std::min<int64_t>(values - done, levels.size()));
-                if (decoder.Decode(n, levels.data()) != n || !all_defined(levels.data(), n)) return false;
-                done += n;
-            }
-            data += skip;
-            size -= skip;
-        }
-        if (size != values * static_cast<int64_t>(sizeof(T))) return false;
-        for (; k < count && sel[k] < first + values; ++k) {
-            T v;
-            std::memcpy(&v, data + (sel[k] - first) * sizeof(T), sizeof(T));
-            if constexpr (std::is_same_v<T, int64_t>) {
-                if (divisor != 1) {
-                    fraction |= v % divisor != 0;
-                    v /= divisor;
-                }
-            } else {
-                if (years) v = numbers::year_from_days(v);
-            }
-            dest[k] = v;
-        }
-        first += values;
+        const auto& v = static_cast<const parquet::DataPageV1&>(*page);
+        held.emplace_back(v.data(), v.data() + v.size());
+        found.push_back({pages::Kind::data, v.num_values(), v.encoding(), v.definition_level_encoding(),
+                         held.back().data(), static_cast<int64_t>(held.back().size())});
     }
-    if (fraction) throw Error(MA_EINVAL, "whole decimal conversion would lose fractional digits");
-    return first == rows && k == count;
+    return plain_pages(found, desc->max_definition_level(), rows, sel, count, dest, divisor, years);
+}
+
+// The same gather from pages decompressed by the bundled reader.
+template<class T>
+bool fast_gather(Lane& lane, parquet::RowGroupReader& group, int column, int64_t rows, const uint32_t* sel,
+                 int64_t count, T* dest, int64_t divisor, bool years) {
+    if (group.metadata()->ColumnChunk(column)->has_dictionary_page()) return false;
+    const auto* found = fast_pages(lane, group, column);
+    return found && plain_pages(*found, group.metadata()->schema()->Column(column)->max_definition_level(), rows,
+                                sel, count, dest, divisor, years);
 }
 
 // Rows of one group that pass, gathered per output: typed values for
@@ -429,8 +514,9 @@ struct Pieces {
 
 // A single pass decodes each group's filter fields, selects its rows and
 // gathers them from every output, so a group is finished in one visit.
-Pieces filter_groups(parquet::ParquetFileReader& file, const std::vector<Projection>& plan,
-                     const std::vector<int64_t>& offsets, std::span<const Term> terms, size_t outputs) {
+Pieces filter_groups(parquet::ParquetFileReader& file, arrow::io::RandomAccessFile* source,
+                     const std::vector<Projection>& plan, const std::vector<int64_t>& offsets,
+                     std::span<const Term> terms, size_t outputs) {
     const int groups = static_cast<int>(offsets.size()) - 1;
     Pieces out;
     out.counts.assign(static_cast<size_t>(groups), 0);
@@ -438,6 +524,7 @@ Pieces filter_groups(parquet::ParquetFileReader& file, const std::vector<Project
     std::atomic<int64_t> next{0};
     parallel::run_lanes(std::min<unsigned>(static_cast<unsigned>(std::max(groups, 1)), parallel::hardware_lanes()),
                         [&](unsigned) {
+        Lane lane{source, {}};
         std::vector<Scratch> scratch(plan.size());
         std::vector<uint32_t> sel;
         for (;;) {
@@ -448,7 +535,7 @@ Pieces filter_groups(parquet::ParquetFileReader& file, const std::vector<Project
             auto group = file.RowGroup(static_cast<int>(g));
             auto ensure = [&](size_t f) {
                 if (scratch[f].group == g) return;
-                decode_group(*group, plan[f], rows, scratch[f]);
+                decode_group(lane, *group, plan[f], rows, scratch[f]);
                 scratch[f].group = g;
             };
             sel.resize(static_cast<size_t>(rows));
@@ -481,11 +568,12 @@ Pieces filter_groups(parquet::ParquetFileReader& file, const std::vector<Project
                 const size_t width = is_i64(p) ? 8 : 4;
                 kept.resize(static_cast<size_t>(count) * width);
                 if (scratch[j].group != g) {
-                    const bool direct = is_i64(p)
-                        ? gather_plain(*group, p.index, rows, sel.data(), count,
-                                       reinterpret_cast<int64_t*>(kept.data()), p.divisor, false)
-                        : gather_plain(*group, p.index, rows, sel.data(), count,
-                                       reinterpret_cast<int32_t*>(kept.data()), 1, p.years);
+                    auto gather = [&](auto* dest, int64_t divisor, bool years) {
+                        return fast_gather(lane, *group, p.index, rows, sel.data(), count, dest, divisor, years) ||
+                               gather_plain(*group, p.index, rows, sel.data(), count, dest, divisor, years);
+                    };
+                    const bool direct = is_i64(p) ? gather(reinterpret_cast<int64_t*>(kept.data()), p.divisor, false)
+                                                  : gather(reinterpret_cast<int32_t*>(kept.data()), 1, p.years);
                     if (direct) continue;
                     ensure(j);
                 }
@@ -566,6 +654,11 @@ void read_impl(ma_context* ctx, const char* path, const Request* fields, int32_t
         (num_terms && !terms) || !out)
         throw Error(MA_EINVAL, "invalid Parquet request");
     auto file = parquet::ParquetFileReader::OpenFile(path, /*memory_map=*/false);
+    // A second handle for the bundled Zstd page reader; without it every
+    // chunk goes through libparquet. MA_PARQUET_LIBZSTD=1 forces that route
+    // for comparisons and tests.
+    std::shared_ptr<arrow::io::RandomAccessFile> source;
+    if (auto opened = arrow::io::ReadableFile::Open(path); opened.ok() && !std::getenv("MA_PARQUET_LIBZSTD")) source = *opened;
     auto meta = file->metadata();
     const auto rows = meta->num_rows();
     if (rows < 0) throw Error(MA_EINVAL, "negative Parquet row count");
@@ -584,7 +677,7 @@ void read_impl(ma_context* ctx, const char* path, const Request* fields, int32_t
     if (filter.empty()) {
         allocate(ctx, std::span<Projection>(columns.data(), shown), *root, static_cast<uint64_t>(rows));
         columns.resize(shown);
-        decode(*file, columns, rows);
+        decode(*file, source.get(), columns, rows);
     } else {
         std::vector<int64_t> offsets{0};
         for (int g = 0; g < meta->num_row_groups(); ++g) {
@@ -593,7 +686,7 @@ void read_impl(ma_context* ctx, const char* path, const Request* fields, int32_t
             offsets.push_back(offsets.back() + n);
         }
         if (offsets.back() != rows) throw Error(MA_EINVAL, "Parquet row groups disagree with file length");
-        auto pieces = filter_groups(*file, columns, offsets, filter, shown);
+        auto pieces = filter_groups(*file, source.get(), columns, offsets, filter, shown);
         std::vector<int64_t> base(pieces.counts.size() + 1, 0);
         for (size_t g = 0; g < pieces.counts.size(); ++g) base[g + 1] = base[g] + pieces.counts[g];
         kept = base.back();

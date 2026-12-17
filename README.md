@@ -202,6 +202,10 @@ encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factori
 
 An optional reader decodes projected columns into Metal Arrow's own buffers.
 It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
+Zstd pages are decompressed with a bundled copy of Zstandard 1.5.7
+([third_party/zstd](third_party/zstd/README.md)), which decoded the TPC-H
+SF10 line item pages about a fifth faster than the copy inside Arrow C++.
+Set `MA_PARQUET_LIBZSTD=1` to decode every page through libparquet instead.
 The core and standard Python wheel keep their existing dependencies.
 To build the reader on Apple Silicon, use the same Python that runs your queries.
 
