@@ -13,10 +13,12 @@ def _shipped(start, end):
     return (col("l_shipdate") >= day(start)) & (col("l_shipdate") < day(end))
 
 
-def _suppliers(root, nation, fields):
+def _suppliers(root, nation, fields, suppliers=None):
+    """Suppliers of one nation; pass suppliers to reuse a prefetched read."""
     countries = read(root, "nation", "n_nationkey n_name", n_name=mp.equal(nation))
     countries = countries.filter(col("n_name")).select("n_nationkey")
-    suppliers = read(root, "supplier", f"s_nationkey {fields}")
+    if suppliers is None:
+        suppliers = read(root, "supplier", f"s_nationkey {fields}")
     return suppliers.join(countries, "s_nationkey", right_on="n_nationkey", how="semi").select(fields.split())
 
 
@@ -38,9 +40,11 @@ def q13(root):
 
 
 def q14(root):
-    items = prefetch(root, "lineitem", "l_partkey l_extendedprice l_discount l_shipdate")
+    # Only one month of line items survives the scan.
+    items = prefetch(root, "lineitem", "l_partkey l_extendedprice l_discount",
+                     where=_shipped("1995-09-01", "1995-10-01"))
     parts = read(root, "part", "p_partkey p_type", p_type=mp.starts_with("PROMO"))
-    sales = items.result().filter(_shipped("1995-09-01", "1995-10-01")).select("l_partkey", price=revenue())
+    sales = items.result().select("l_partkey", price=revenue())
     sums = (
         sales.join(parts, "l_partkey", right_on="p_partkey")
         .select("price", promo=if_else(col("p_type"), col("price"), 0))
@@ -147,11 +151,6 @@ def q18(root):
 
 
 def q19(root):
-    lines = prefetch(
-        root, "lineitem", "l_partkey l_quantity l_extendedprice l_discount l_shipmode l_shipinstruct",
-        l_shipmode=mp.is_in(["AIR", "AIR REG"]),
-        l_shipinstruct=mp.equal("DELIVER IN PERSON"),
-    )
     brands = ["Brand#12", "Brand#23", "Brand#34"]
     containers = [
         "SM CASE", "SM BOX", "SM PACK", "SM PKG",
@@ -169,30 +168,39 @@ def q19(root):
         (container >= 4 * brand) & (container < 4 * (brand + 1))
         & (col("p_size") >= 1) & (col("p_size") <= 5 * (brand + 1))
     ).select("p_partkey", "p_brand")
-    lines = lines.result()
+    # Keep air shipments delivered in person for the qualifying parts only.
+    lines = read(
+        root, "lineitem", "l_partkey l_quantity l_extendedprice l_discount",
+        where=col("l_shipmode") & col("l_shipinstruct"),
+        keys={"l_partkey": parts.column("p_partkey")},
+        l_shipmode=mp.is_in(["AIR", "AIR REG"]),
+        l_shipinstruct=mp.equal("DELIVER IN PERSON"),
+    )
+    # A few thousand rows remain: finish on the CPU.
     qty = col("l_quantity")
     sales = (
-        lines.filter(col("l_shipmode") & col("l_shipinstruct"))
-        .join(parts, "l_partkey", right_on="p_partkey")
+        lines.join(parts, "l_partkey", right_on="p_partkey", execution="cpu")
         .filter(((brand == 0) & (qty >= 1) & (qty <= 11))
                 | ((brand == 1) & (qty >= 10) & (qty <= 20))
-                | ((brand == 2) & (qty >= 20) & (qty <= 30)))
-        .select(price=revenue())
+                | ((brand == 2) & (qty >= 20) & (qty <= 30)), execution="cpu")
+        .project({"price": revenue()}, execution="cpu")
     )
     if not sales.num_rows:
         return pa.table({"revenue": pa.array([None], type=pa.decimal128(38, 4))})
-    return finish(sales.groupby().agg(revenue=("price", "sum")), revenue=4)
+    return finish(sales.groupby(execution="cpu").agg(revenue=("price", "sum")), revenue=4)
 
 
 def q20(root):
-    lines = prefetch(root, "lineitem", "l_partkey l_suppkey l_quantity l_shipdate")
-    supply = prefetch(root, "partsupp", "ps_partkey ps_suppkey ps_availqty")
-    parts = read(root, "part", "p_partkey p_name", p_name=mp.starts_with("forest"))
-    forest = parts.filter(col("p_name")).select("p_partkey")
+    # The supplier strings need PyArrow; read them while the parts are scanned.
+    names = prefetch(root, "supplier", "s_nationkey s_suppkey s_name s_address")
+    forest = read(root, "part", "p_partkey", where=col("p_name"), p_name=mp.starts_with("forest"))
+    # Both large scans keep only the forest parts, so later steps are small.
+    keys = forest.column("p_partkey")
+    lines = prefetch(root, "lineitem", "l_partkey l_suppkey l_quantity",
+                     where=_shipped("1994-01-01", "1995-01-01"), keys={"l_partkey": keys})
+    supply = prefetch(root, "partsupp", "ps_partkey ps_suppkey ps_availqty", keys={"ps_partkey": keys})
     quantities = (
         lines.result()
-        .filter(_shipped("1994-01-01", "1995-01-01"))
-        .join(forest, "l_partkey", right_on="p_partkey", how="semi")
         .groupby("l_partkey", "l_suppkey").agg(units=("l_quantity", "sum"))
     )
     eligible = (
@@ -201,7 +209,7 @@ def q20(root):
         .filter(2 * col("ps_availqty") > col("units"))
         .select("ps_suppkey")
     )
-    suppliers = _suppliers(root, "CANADA", "s_suppkey s_name s_address")
+    suppliers = _suppliers(root, "CANADA", "s_suppkey s_name s_address", names.result())
     result = (
         suppliers.join(eligible, "s_suppkey", right_on="ps_suppkey", how="semi")
         .select("s_name", "s_address").sort_by("s_name", execution="cpu")

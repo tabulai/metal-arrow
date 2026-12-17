@@ -247,6 +247,30 @@ use PyArrow. `mp.native_available()` checks the local build. Pass
 `engine="native"` to require a direct scan or `engine="pyarrow"` to use
 the reference path. Rebuild the reader after changing Arrow C++ versions.
 
+Pass `filter` to keep only matching rows, and `isin` to keep rows whose
+integer column holds one of a set of keys, for example the keys a later
+join keeps. Filter-only columns may be left out of `columns`.
+
+```python
+small_parts = ma.read_parquet("part.parquet", ["p_partkey"], filter=ma.col("p_size") < 5)
+items = ma.read_parquet(
+    "lineitem.parquet", ["l_orderkey", "l_extendedprice"],
+    transforms={"l_extendedprice": mp.unscaled(scale=2), "l_shipdate": mp.date_days()},
+    filter=(ma.col("l_shipdate") >= 9131) & (ma.col("l_shipdate") < 9496),
+    isin={"l_partkey": small_parts.column("p_partkey")},
+)
+```
+
+The native reader evaluates an AND of comparisons with integer literals or
+other columns, Boolean string transforms and their negation, `is_valid` on
+label codes and key sets during the scan. For each row group it decodes the
+filter columns first, skips the rest of a group without matches, and gathers
+only matching rows of the other columns, directly from plain pages. Other
+conditions apply after the scan. Every needed page is still decompressed,
+so the gain comes from writing less and from smaller inputs to later steps.
+Use it for selective filters: when most rows pass, the extra copy of each
+group's rows makes a filtered scan slower than reading everything.
+
 `ma.dataset(path)` also uses direct reads for eligible integer and date
 projections on local files. Queries with a pushed-down filter, an explicit
 input schema, or partitioned inputs retain the PyArrow dataset scanner.

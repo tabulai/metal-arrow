@@ -96,17 +96,44 @@ def _convert(name, arr, transform):
     return pa.array(values)
 
 
-def read(root, table, columns, *, whole_columns=False, **transforms):
+def _filter_columns(where, keys):
+    names = set(keys or ())
+    stack = [where._ast] if where is not None else []
+    while stack:
+        node = stack.pop()
+        if isinstance(node, tuple) and node:
+            if node[0] == "col":
+                names.add(node[1])
+            else:
+                stack.extend(node[1:])
+    return names
+
+
+def read(root, table, columns, *, whole_columns=False, where=None, keys=None, **transforms):
+    """Read columns, optionally keeping only rows that pass `where` and whose
+    integer columns hold one of `keys[name]`. Filter-only columns may be
+    omitted from `columns`; the native reader drops them after the scan."""
     names = columns.split()
+    extra = sorted(_filter_columns(where, keys) - set(names))
     start = perf_counter_ns()
     path = root / f"{table}.parquet"
     if scan_enabled:
-        mapping = _scan_transforms(names, transforms)
+        mapping = _scan_transforms(names + extra, transforms)
         if mapping is not None:
-            result = ma.read_parquet(path, names, transforms=mapping, engine="native")
+            result = ma.read_parquet(path, names, transforms=mapping, engine="native", filter=where, isin=keys)
             _count(scan_stats, scan=perf_counter_ns() - start, native_scans=1)
             return result
         _count(scan_stats, fallback_scans=1)
+    result = _read_arrow(path, names + extra, start, whole_columns, transforms)
+    for name, values in (keys or {}).items():
+        values = values.to_arrow() if hasattr(values, "to_arrow") else pa.array(values)
+        result = result.join(ma.table(pa.table({name: values})), name, how="semi")
+    if where is not None:
+        result = result.filter(where)
+    return result.select(*names) if extra else result
+
+
+def _read_arrow(path, names, start, whole_columns, transforms):
     raw = pq.read_table(path, columns=names)
     loaded = perf_counter_ns()
     arrays, pending = {}, {}

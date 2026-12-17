@@ -155,19 +155,25 @@ def q04(root):
 
 
 def q05(root):
-    lines = prefetch(root, "lineitem", "l_orderkey l_suppkey l_extendedprice l_discount")
     nations = _nations(root, "ASIA")
+    asian = nations.select("n_nationkey")
+    suppliers = read(root, "supplier", "s_suppkey s_nationkey").join(
+        asian, "s_nationkey", right_on="n_nationkey", how="semi",
+    )
+    # Scan only line items from Asian suppliers while the orders are read.
+    lines = prefetch(root, "lineitem", "l_orderkey l_suppkey l_extendedprice l_discount",
+                     keys={"l_suppkey": suppliers.column("s_suppkey")})
     customers = read(root, "customer", "c_custkey c_nationkey").join(
-        nations.select("n_nationkey"), "c_nationkey", right_on="n_nationkey", how="semi",
+        asian, "c_nationkey", right_on="n_nationkey", how="semi",
     )
     ordered = ma.col("o_orderdate")
     orders = (
-        read(root, "orders", "o_orderkey o_custkey o_orderdate")
-        .filter((ordered >= day("1994-01-01")) & (ordered < day("1995-01-01")))
+        read(root, "orders", "o_orderkey o_custkey",
+             where=(ordered >= day("1994-01-01")) & (ordered < day("1995-01-01")),
+             keys={"o_custkey": customers.column("c_custkey")})
         .join(customers, "o_custkey", right_on="c_custkey", uniqueness="build_unique")
         .select("o_orderkey", "c_nationkey")
     )
-    suppliers = read(root, "supplier", "s_suppkey s_nationkey")
     result = (
         lines.result()
         .join(orders, "l_orderkey", right_on="o_orderkey", uniqueness="build_unique")
