@@ -6,17 +6,19 @@ import pyarrow.compute as pc
 from metal_arrow import coalesce, col, if_else
 from metal_arrow import parquet as mp
 
-from .metal_common import day, finish, read, revenue
+from .metal_common import day, finish, prefetch, read, revenue
 
 
 def _shipped(start, end):
     return (col("l_shipdate") >= day(start)) & (col("l_shipdate") < day(end))
 
 
-def _suppliers(root, nation, fields):
+def _suppliers(root, nation, fields, suppliers=None):
+    """Suppliers of one nation; pass suppliers to reuse a prefetched read."""
     countries = read(root, "nation", "n_nationkey n_name", n_name=mp.equal(nation))
     countries = countries.filter(col("n_name")).select("n_nationkey")
-    suppliers = read(root, "supplier", f"s_nationkey {fields}")
+    if suppliers is None:
+        suppliers = read(root, "supplier", f"s_nationkey {fields}")
     return suppliers.join(countries, "s_nationkey", right_on="n_nationkey", how="semi").select(fields.split())
 
 
@@ -38,9 +40,11 @@ def q13(root):
 
 
 def q14(root):
-    items = read(root, "lineitem", "l_partkey l_extendedprice l_discount l_shipdate")
-    sales = items.filter(_shipped("1995-09-01", "1995-10-01")).select("l_partkey", price=revenue())
+    # Only one month of line items survives the scan.
+    items = prefetch(root, "lineitem", "l_partkey l_extendedprice l_discount",
+                     where=_shipped("1995-09-01", "1995-10-01"))
     parts = read(root, "part", "p_partkey p_type", p_type=mp.starts_with("PROMO"))
+    sales = items.result().select("l_partkey", price=revenue())
     sums = (
         sales.join(parts, "l_partkey", right_on="p_partkey")
         .select("price", promo=if_else(col("p_type"), col("price"), 0))
@@ -53,6 +57,7 @@ def q14(root):
 
 
 def q15(root):
+    names = prefetch(root, "supplier", "s_suppkey s_name s_address s_phone")
     items = read(root, "lineitem", "l_suppkey l_extendedprice l_discount l_shipdate")
     totals = (
         items.filter(_shipped("1996-01-01", "1996-04-01"))
@@ -62,8 +67,7 @@ def q15(root):
     # A semi join retains every supplier tied for the maximum.
     best = totals.groupby().agg(total_revenue=("total_revenue", "max"))
     winners = totals.join(best, "total_revenue", how="semi")
-    suppliers = read(root, "supplier", "s_suppkey s_name s_address s_phone")
-    result = suppliers.join(winners, "s_suppkey", right_on="l_suppkey").sort_by("s_suppkey")
+    result = names.result().join(winners, "s_suppkey", right_on="l_suppkey").sort_by("s_suppkey")
     return finish(result, total_revenue=4)
 
 
@@ -109,13 +113,14 @@ def q16(root):
 
 
 def q17(root):
+    lines = prefetch(root, "lineitem", "l_partkey l_quantity l_extendedprice")
     parts = read(
         root, "part", "p_partkey p_brand p_container",
         p_brand=mp.equal("Brand#23"),
         p_container=mp.equal("MED BOX"),
     )
     keys = parts.filter(col("p_brand") & col("p_container")).select("p_partkey")
-    sales = read(root, "lineitem", "l_partkey l_quantity l_extendedprice").join(
+    sales = lines.result().join(
         keys, "l_partkey", right_on="p_partkey", how="semi",
     )
     totals = sales.groupby("l_partkey").agg(units=("l_quantity", "sum"), n=("*", "count_all"))
@@ -163,41 +168,48 @@ def q19(root):
         (container >= 4 * brand) & (container < 4 * (brand + 1))
         & (col("p_size") >= 1) & (col("p_size") <= 5 * (brand + 1))
     ).select("p_partkey", "p_brand")
+    # Keep air shipments delivered in person for the qualifying parts only.
     lines = read(
-        root, "lineitem", "l_partkey l_quantity l_extendedprice l_discount l_shipmode l_shipinstruct",
+        root, "lineitem", "l_partkey l_quantity l_extendedprice l_discount",
+        where=col("l_shipmode") & col("l_shipinstruct"),
+        keys={"l_partkey": parts.column("p_partkey")},
         l_shipmode=mp.is_in(["AIR", "AIR REG"]),
         l_shipinstruct=mp.equal("DELIVER IN PERSON"),
     )
+    # A few thousand rows remain: finish on the CPU.
     qty = col("l_quantity")
     sales = (
-        lines.filter(col("l_shipmode") & col("l_shipinstruct"))
-        .join(parts, "l_partkey", right_on="p_partkey")
+        lines.join(parts, "l_partkey", right_on="p_partkey", execution="cpu")
         .filter(((brand == 0) & (qty >= 1) & (qty <= 11))
                 | ((brand == 1) & (qty >= 10) & (qty <= 20))
-                | ((brand == 2) & (qty >= 20) & (qty <= 30)))
-        .select(price=revenue())
+                | ((brand == 2) & (qty >= 20) & (qty <= 30)), execution="cpu")
+        .project({"price": revenue()}, execution="cpu")
     )
     if not sales.num_rows:
         return pa.table({"revenue": pa.array([None], type=pa.decimal128(38, 4))})
-    return finish(sales.groupby().agg(revenue=("price", "sum")), revenue=4)
+    return finish(sales.groupby(execution="cpu").agg(revenue=("price", "sum")), revenue=4)
 
 
 def q20(root):
-    parts = read(root, "part", "p_partkey p_name", p_name=mp.starts_with("forest"))
-    forest = parts.filter(col("p_name")).select("p_partkey")
+    # The supplier strings need PyArrow; read them while the parts are scanned.
+    names = prefetch(root, "supplier", "s_nationkey s_suppkey s_name s_address")
+    forest = read(root, "part", "p_partkey", where=col("p_name"), p_name=mp.starts_with("forest"))
+    # Both large scans keep only the forest parts, so later steps are small.
+    keys = forest.column("p_partkey")
+    lines = prefetch(root, "lineitem", "l_partkey l_suppkey l_quantity",
+                     where=_shipped("1994-01-01", "1995-01-01"), keys={"l_partkey": keys})
+    supply = prefetch(root, "partsupp", "ps_partkey ps_suppkey ps_availqty", keys={"ps_partkey": keys})
     quantities = (
-        read(root, "lineitem", "l_partkey l_suppkey l_quantity l_shipdate")
-        .filter(_shipped("1994-01-01", "1995-01-01"))
-        .join(forest, "l_partkey", right_on="p_partkey", how="semi")
+        lines.result()
         .groupby("l_partkey", "l_suppkey").agg(units=("l_quantity", "sum"))
     )
     eligible = (
-        read(root, "partsupp", "ps_partkey ps_suppkey ps_availqty")
+        supply.result()
         .join(quantities, ["ps_partkey", "ps_suppkey"], right_on=["l_partkey", "l_suppkey"])
         .filter(2 * col("ps_availqty") > col("units"))
         .select("ps_suppkey")
     )
-    suppliers = _suppliers(root, "CANADA", "s_suppkey s_name s_address")
+    suppliers = _suppliers(root, "CANADA", "s_suppkey s_name s_address", names.result())
     result = (
         suppliers.join(eligible, "s_suppkey", right_on="ps_suppkey", how="semi")
         .select("s_name", "s_address").sort_by("s_name", execution="cpu")
@@ -206,10 +218,11 @@ def q20(root):
 
 
 def q21(root):
+    lines = prefetch(root, "lineitem", "l_orderkey l_suppkey l_receiptdate l_commitdate")
     suppliers = _suppliers(root, "SAUDI ARABIA", "s_suppkey s_name")
     orders = read(root, "orders", "o_orderkey o_orderstatus", o_orderstatus=mp.equal("F"))
     finished = orders.filter(col("o_orderstatus")).select("o_orderkey")
-    items = read(root, "lineitem", "l_orderkey l_suppkey l_receiptdate l_commitdate")
+    items = lines.result()
     late = col("l_receiptdate") > col("l_commitdate")
     candidates = (
         items.join(suppliers.select("s_suppkey"), "l_suppkey", right_on="s_suppkey", how="semi")
@@ -240,16 +253,17 @@ def q21(root):
 
 def q22(root):
     codes = pa.array(["13", "17", "18", "23", "29", "30", "31"])
+    orders = prefetch(root, "orders", "o_custkey")
     customers = read(
         root, "customer", "c_custkey c_phone c_acctbal",
-        c_phone=lambda a: pc.index_in(pc.utf8_slice_codeunits(a, 0, 2), value_set=codes),
+        c_phone=mp.index_in(codes.to_pylist(), prefix=2),
     ).filter(col("c_phone").is_valid())
     positive = customers.filter(col("c_acctbal") > 0)
     total = positive.groupby().agg(balance=("c_acctbal", "sum")).to_arrow()["balance"][0].as_py()
     # Balances are integer cents, so strict comparison with the floored mean is exact.
     above = customers.filter(col("c_acctbal") > total // positive.num_rows) if positive.num_rows else positive
     result = (
-        above.join(read(root, "orders", "o_custkey"), "c_custkey", right_on="o_custkey", how="anti")
+        above.join(orders.result(), "c_custkey", right_on="o_custkey", how="anti")
         .groupby("c_phone", order="sorted").agg(numcust=("*", "count_all"), totacctbal=("c_acctbal", "sum"))
         .to_arrow()
     )

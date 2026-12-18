@@ -202,6 +202,10 @@ encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factori
 
 An optional reader decodes projected columns into Metal Arrow's own buffers.
 It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
+Zstd pages are decompressed with a bundled copy of Zstandard 1.5.7
+([third_party/zstd](third_party/zstd/README.md)), which decoded the TPC-H
+SF10 line item pages about a fifth faster than the copy inside Arrow C++.
+Set `MA_PARQUET_LIBZSTD=1` to decode every page through libparquet instead.
 The core and standard Python wheel keep their existing dependencies.
 To build the reader on Apple Silicon, use the same Python that runs your queries.
 
@@ -231,9 +235,13 @@ Transforms replace the selected column in place in the output schema.
 For example, `unscaled(2)` returns 1234 for a price of 12.34. `whole(2)`
 returns 12 for 12.00 and rejects fractional values. Both check the scale
 and accept decimal precision up to 18. `date_days()` returns signed days
-since 1970-01-01. String operations include `equal`, `is_in`, `starts_with`,
+since 1970-01-01, and `year()` returns the int32 calendar year, computed
+once per dictionary entry when the dates are dictionary-encoded.
+String operations include `equal`, `is_in`, `starts_with`,
 `ends_with`, `contains`, `contains_in_order` and `index_in`. The last
 returns the first zero-based label index or null for a miss.
+`index_in(labels, prefix=2)` looks up only the first two code points,
+like SQL's `substring(text, 1, 2)`.
 
 The direct path reads one local file with flat, non-null data. It supports
 signed int32, int64, date32, transformed INT64-backed decimals and transformed
@@ -242,6 +250,30 @@ reuses predicate results for repeated dictionary values. Other projections
 use PyArrow. `mp.native_available()` checks the local build. Pass
 `engine="native"` to require a direct scan or `engine="pyarrow"` to use
 the reference path. Rebuild the reader after changing Arrow C++ versions.
+
+Pass `filter` to keep only matching rows, and `isin` to keep rows whose
+integer column holds one of a set of keys, for example the keys a later
+join keeps. Filter-only columns may be left out of `columns`.
+
+```python
+small_parts = ma.read_parquet("part.parquet", ["p_partkey"], filter=ma.col("p_size") < 5)
+items = ma.read_parquet(
+    "lineitem.parquet", ["l_orderkey", "l_extendedprice"],
+    transforms={"l_extendedprice": mp.unscaled(scale=2), "l_shipdate": mp.date_days()},
+    filter=(ma.col("l_shipdate") >= 9131) & (ma.col("l_shipdate") < 9496),
+    isin={"l_partkey": small_parts.column("p_partkey")},
+)
+```
+
+The native reader evaluates an AND of comparisons with integer literals or
+other columns, Boolean string transforms and their negation, `is_valid` on
+label codes and key sets during the scan. For each row group it decodes the
+filter columns first, skips the rest of a group without matches, and gathers
+only matching rows of the other columns, directly from plain pages. Other
+conditions apply after the scan. Every needed page is still decompressed,
+so the gain comes from writing less and from smaller inputs to later steps.
+Use it for selective filters: when most rows pass, the extra copy of each
+group's rows makes a filtered scan slower than reading everything.
 
 `ma.dataset(path)` also uses direct reads for eligible integer and date
 projections on local files. Queries with a pushed-down filter, an explicit

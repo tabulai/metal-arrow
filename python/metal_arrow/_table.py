@@ -99,6 +99,11 @@ _PyMem_RawCalloc = _libc.calloc
 _PyMem_RawCalloc.argtypes = [c.c_size_t, c.c_size_t]
 _PyMem_RawCalloc.restype = c.c_void_p
 
+# A semi or anti join builds on its left keys instead when the right table is
+# this many times larger and at least this long (see Table._join_small_build).
+_FLIP_RATIO = 8
+_FLIP_MIN_ROWS = 1 << 20
+
 # Capsule name byte constants (must stay alive at module scope)
 _CAP_ARROW_SCHEMA = b"arrow_schema"
 _CAP_ARROW_ARRAY = b"arrow_array"
@@ -1886,6 +1891,9 @@ class Table:
         rk_indices = [_index(rhs, nm) for nm in rhs_keys]
         if len(set(lk_indices)) != len(lk_indices) or len(set(rk_indices)) != len(rk_indices):
             raise ValueError("join key columns must be distinct on each side")
+        if (how in ("semi", "anti") and null_keys == "never" and max_output_rows == 0
+                and 0 < self.num_rows and rhs.num_rows >= max(_FLIP_RATIO * self.num_rows, _FLIP_MIN_ROWS)):
+            return self._join_small_build(rhs, lhs_keys, rhs_keys, how, uniqueness, execution)
 
         opts = f.JoinOptions(
             struct_size=c.sizeof(f.JoinOptions),
@@ -1929,6 +1937,19 @@ class Table:
                 else:
                     raise
         return Table(self._context, out_val)
+
+    def _join_small_build(self, rhs, lhs_keys, rhs_keys, how, uniqueness, execution):
+        # A semi or anti join returns left rows in left order, so the probe
+        # side is free. Probing the large right table against the small left
+        # keys and deduplicating the hits avoids building a hash table over
+        # every right row. Null keys never match on either route.
+        hits = rhs.select(*rhs_keys).join(self.select(*lhs_keys), rhs_keys, right_on=lhs_keys, how="semi",
+                                          execution=execution)
+        if uniqueness != "build_unique":
+            hits = hits.groupby(rhs_keys, execution=execution).agg(
+                __ma_rows=("*", "count_all")).select(*rhs_keys)
+        return self.join(hits, lhs_keys, right_on=rhs_keys, how=how, uniqueness="build_unique",
+                         execution=execution)
 
     def groupby(
         self,

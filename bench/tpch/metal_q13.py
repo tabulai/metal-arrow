@@ -4,14 +4,15 @@ from metal_arrow import coalesce, col
 from metal_arrow import parquet as mp
 from metal_arrow._customer_counts import try_customer_counts
 
-from .metal_common import read
+from .metal_common import prefetch, read
 
 
 def q13(root):
     # dbgen's o_orderkey is a non-null primary key. Counting qualifying rows
     # is equivalent to COUNT(o_orderkey) and avoids reading that column.
+    customers = prefetch(root, "customer", "c_custkey")
     orders = read(root, "orders", "o_custkey o_comment", o_comment=mp.contains_in_order("special", "requests"))
-    customers = read(root, "customer", "c_custkey")
+    customers = customers.result()
     result = try_customer_counts(orders, customers)
     if result is not None:
         return result

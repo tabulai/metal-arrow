@@ -127,6 +127,72 @@ MA_PREDICATE_WORDS(ma_predicate_words_I, uint, uint)
 MA_PREDICATE_WORDS(ma_predicate_words_l, long, ulong)
 MA_PREDICATE_WORDS(ma_predicate_words_L, ulong, ulong)
 
+// ---- conjunctions ---------------------------------------------------------------
+
+// Every integer kind widens exactly into a long. The term's kinds are
+// uniform across the grid, so the switch never diverges.
+inline long ma_conj_load(device const MAChunk& input, uint kind, ulong row) {
+    switch (kind) {
+    case MA_CONJ_I8: return ((device const char*)input.values)[row];
+    case MA_CONJ_U8: return ((device const uchar*)input.values)[row];
+    case MA_CONJ_I16: return ((device const short*)input.values)[row];
+    case MA_CONJ_U16: return ((device const ushort*)input.values)[row];
+    case MA_CONJ_I32: return ((device const int*)input.values)[row];
+    case MA_CONJ_U32: return ((device const uint*)input.values)[row];
+    case MA_CONJ_I64: return ((device const long*)input.values)[row];
+    case MA_CONJ_BOOL: return ma_bit(input.values, row) ? 1 : 0;
+    default: return 0;
+    }
+}
+
+inline bool ma_conj_valid(device const MAChunk& input, ulong row) {
+    return !input.validity || ma_bit(input.validity, row);
+}
+
+inline bool ma_conj_row(constant MAConjunctionParams& p, device const MAChunk* inputs, ulong row) {
+    for (uint t = 0; t < p.num_terms; ++t) {
+        constant MAConjunctionTerm& term = p.terms[t];
+        device const MAChunk& lhs = inputs[term.lhs];
+        if (!ma_conj_valid(lhs, row)) return false;
+        if (term.op == MA_CONJ_VALID) continue;
+        const long a = ma_conj_load(lhs, p.kinds[term.lhs], row);
+        if (term.op == MA_CONJ_TRUE || term.op == MA_CONJ_FALSE) {
+            if ((a != 0) != (term.op == MA_CONJ_TRUE)) return false;
+            continue;
+        }
+        long b;
+        if (term.rhs == MA_CONJ_SCALAR) {
+            b = as_type<long>(term.scalar);
+        } else {
+            device const MAChunk& rhs = inputs[term.rhs];
+            if (!ma_conj_valid(rhs, row)) return false;
+            b = ma_conj_load(rhs, p.kinds[term.rhs], row);
+        }
+        if (!ma_compare_integer(a, b, term.op)) return false;
+    }
+    return true;
+}
+
+// As in ma_predicate_contiguous, a SIMD group votes 32 words of 32 rows,
+// lanes loading consecutive rows. Rows past the end are never selected.
+kernel void ma_conjunction_words(constant MAConjunctionParams& p [[buffer(0)]],
+                                 device const MAChunk* inputs [[buffer(1)]], device uint* words [[buffer(2)]],
+                                 uint tile [[threadgroup_position_in_grid]],
+                                 ushort lane [[thread_index_in_simdgroup]],
+                                 ushort group [[simdgroup_index_in_threadgroup]]) {
+    const ulong first_word = ulong(tile) * MA_GPU_THREADS + group * MA_GPU_SIMD_WIDTH;
+    const ulong first_row = first_word * MA_GPU_SIMD_WIDTH;
+    uint bits = 0;
+    for (uint step = 0; step < MA_GPU_SIMD_WIDTH; ++step) {
+        const ulong row = first_row + step * MA_GPU_SIMD_WIDTH + lane;
+        const bool keep = row < p.rows && ma_conj_row(p, inputs, row);
+        const uint vote = uint(ulong(simd_ballot(keep)));
+        if (lane == step) bits = vote;
+    }
+    const ulong word = first_word + lane;
+    if (word * MA_GPU_SIMD_WIDTH < p.rows) words[word] = bits;
+}
+
 // Consecutive lanes load consecutive integer keys within a physical chunk.
 // The last word of each chunk may have fewer than 32 logical rows.
 template <typename T, typename U>

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ma/detail/cpu.hpp"
+#include "pages.hpp"
 
 #include <parquet/column_page.h>
 #include <parquet/column_reader.h>
@@ -10,6 +11,8 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
+#include <vector>
 
 namespace ma::parquet_scan::numbers {
 
@@ -86,27 +89,38 @@ bool unpack(const uint8_t* data, const uint8_t* end, T* dest, int64_t rows, T* v
     return data == end && largest < size;
 }
 
-// Handle a single dictionary and one flat, fully defined V1 index page.
-// Other layouts fall through to ColumnReader, which rewrites every output
-// value. Do not trust null counts or assume a particular writer's run sizes.
+// Proleptic Gregorian year of a signed day count since 1970-01-01, using
+// Howard Hinnant's civil_from_days. Every int32 day count gives an int32 year.
+inline int32_t year_from_days(int32_t days) {
+    const int64_t z = int64_t{days} + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const auto doe = static_cast<uint32_t>(z - era * 146097);
+    const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint32_t mp = (5 * doy + 2) / 153;
+    return static_cast<int32_t>(int64_t{yoe} + era * 400 + (mp >= 10));
+}
+
+inline void years_in_place(int32_t* values, int64_t count) {
+    for (int64_t i = 0; i < count; ++i) values[i] = year_from_days(values[i]);
+}
+
+// Decode one dictionary page followed by one flat, fully defined V1 index
+// page (optional column, definition level 1). Returns false for any other
+// layout, before or while writing; callers then decode the whole group again
+// with ColumnReader, which rewrites every output value. Do not trust null
+// counts or assume a particular writer's run sizes. 'years' converts each
+// int32 dictionary entry once instead of every row.
 template<class T>
-bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T* output, int64_t divisor) {
+bool decode_dictionary(const pages::Page& dict, const pages::Page& page, int64_t rows, T* output, int64_t divisor,
+                       bool years = false) {
     using parquet::Encoding;
-    using parquet::PageType;
-    const auto meta = group.metadata()->ColumnChunk(column);
-    if (!meta->has_dictionary_page() || meta->encodings().size() != 1 ||
-        meta->encodings().front() != Encoding::PLAIN_DICTIONARY) return false;
-    const auto* desc = group.metadata()->schema()->Column(column);
-    if (desc->max_definition_level() != 1 || desc->max_repetition_level()) return false;
-    auto pages = group.GetColumnPageReader(column);
-    const auto first = pages->NextPage();
-    if (!first || first->type() != PageType::DICTIONARY_PAGE) return false;
-    const auto& dict = static_cast<const parquet::DictionaryPage&>(*first);
+    if (dict.kind != pages::Kind::dictionary || page.kind != pages::Kind::data) return false;
     std::array<T, 4096> values;
-    const auto size = dict.num_values();
-    if (size <= 0 || size > int(values.size()) || dict.size() != size * int(sizeof(T)) ||
-        (dict.encoding() != Encoding::PLAIN && dict.encoding() != Encoding::PLAIN_DICTIONARY)) return false;
-    std::memcpy(values.data(), dict.data(), dict.size());
+    const auto size = dict.values;
+    if (size <= 0 || size > int(values.size()) || dict.size != size * int64_t(sizeof(T)) ||
+        (dict.encoding != Encoding::PLAIN && dict.encoding != Encoding::PLAIN_DICTIONARY)) return false;
+    std::memcpy(values.data(), dict.data, static_cast<size_t>(dict.size));
     if (divisor != 1) {
         // Convert once per dictionary entry. A fractional entry could be
         // unused, so let the regular reader validate only referenced rows.
@@ -115,15 +129,15 @@ bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T
             values[i] /= divisor;
         }
     }
-    const auto second = pages->NextPage();
-    if (!second || second->type() != PageType::DATA_PAGE) return false;
-    const auto& page = static_cast<const parquet::DataPageV1&>(*second);
-    if (page.size() < 7 || page.num_values() != rows || page.definition_level_encoding() != Encoding::RLE ||
-        (page.encoding() != Encoding::PLAIN_DICTIONARY && page.encoding() != Encoding::RLE_DICTIONARY)) return false;
+    if constexpr (std::is_same_v<T, int32_t>) {
+        if (years) years_in_place(values.data(), size);
+    }
+    if (page.size < 7 || page.values != rows || page.levels != Encoding::RLE ||
+        (page.encoding != Encoding::PLAIN_DICTIONARY && page.encoding != Encoding::RLE_DICTIONARY)) return false;
     uint32_t levels = 0;
-    std::memcpy(&levels, page.data(), sizeof(levels));
-    if (levels < 2 || levels > 6 || levels + 5 > uint32_t(page.size())) return false;
-    const uint8_t* data = page.data() + 4;
+    std::memcpy(&levels, page.data, sizeof(levels));
+    if (levels < 2 || levels > 6 || levels + 5 > uint64_t(page.size)) return false;
+    const uint8_t* data = page.data + 4;
     auto* limit = data + levels;
     if (run_header(data, limit) != rows * 2 || data != limit - 1 || *data != 1) return false;
 
@@ -136,8 +150,44 @@ bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T
     };
     const auto width = *limit;
     if (!width || width > unpackers.size()) return false;
-    return unpackers[width - 1](limit + 1, page.data() + page.size(), output, rows, values.data(), size) &&
-           !pages->NextPage();
+    return unpackers[width - 1](limit + 1, page.data + page.size, output, rows, values.data(), size);
+}
+
+// Whether a column chunk can use decode_dictionary at all.
+inline bool dictionary_layout(const parquet::ColumnChunkMetaData& meta, const parquet::ColumnDescriptor& desc) {
+    return meta.has_dictionary_page() && meta.encodings().size() == 1 &&
+           meta.encodings().front() == parquet::Encoding::PLAIN_DICTIONARY &&
+           desc.max_definition_level() == 1 && !desc.max_repetition_level();
+}
+
+// The same decode from pages already decompressed by pages::Reader.
+template<class T>
+bool read_dictionary(const std::vector<pages::Page>& pages, int64_t rows, T* output, int64_t divisor,
+                     bool years = false) {
+    return pages.size() == 2 && decode_dictionary(pages[0], pages[1], rows, output, divisor, years);
+}
+
+// The same decode reading pages through libparquet.
+template<class T>
+bool read_dictionary(parquet::RowGroupReader& group, int column, int64_t rows, T* output, int64_t divisor,
+                     bool years = false) {
+    using parquet::PageType;
+    if (!dictionary_layout(*group.metadata()->ColumnChunk(column), *group.metadata()->schema()->Column(column)))
+        return false;
+    auto reader = group.GetColumnPageReader(column);
+    const auto first = reader->NextPage();
+    if (!first || first->type() != PageType::DICTIONARY_PAGE) return false;
+    const auto& d = static_cast<const parquet::DictionaryPage&>(*first);
+    // libparquet decompresses every page into one reused buffer: keep the
+    // dictionary bytes before reading the next page.
+    const std::vector<uint8_t> bytes(d.data(), d.data() + d.size());
+    const pages::Page dict{pages::Kind::dictionary, d.num_values(), d.encoding(), parquet::Encoding::RLE,
+                           bytes.data(), static_cast<int64_t>(bytes.size())};
+    const auto second = reader->NextPage();
+    if (!second || second->type() != PageType::DATA_PAGE) return false;
+    const auto& v = static_cast<const parquet::DataPageV1&>(*second);
+    const pages::Page page{pages::Kind::data, v.num_values(), v.encoding(), v.definition_level_encoding(), v.data(), v.size()};
+    return decode_dictionary(dict, page, rows, output, divisor, years) && !reader->NextPage();
 }
 
 } // namespace ma::parquet_scan::numbers

@@ -124,6 +124,10 @@ Filtered filter(ma_context*, const std::vector<ChunkedView>&, const ChunkedView&
 }
 uint64_t filter_count(ma_context*, const ChunkedView&) { disabled(); }
 uint64_t count_where(ma_context*, const ChunkedView&, const IntegerPredicate&) { disabled(); }
+BufferPtr conjunction_mask(ma_context*, const std::vector<ChunkedView>&, const std::vector<uint32_t>&,
+                           const std::vector<ConjunctionTerm>&, uint64_t) {
+    disabled();
+}
 void check_project_input(ma_context*, const ChunkedView&, uint32_t) { disabled(); }
 std::vector<ArrayPtr> project_stages(ma_context*, uint64_t, uint32_t, uint32_t, const std::vector<ProjectStageSpec>&) {
     disabled();

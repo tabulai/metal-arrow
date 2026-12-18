@@ -44,14 +44,15 @@ def _parts(root):
                          "p_type": type_codes, "p_size": raw["p_size"]})
     converted = perf_counter_ns()
     parts = ma.table(prepared)
-    inputs.input_ns["parquet"] += loaded - start
-    inputs.input_ns["conversion"] += converted - loaded
-    inputs.input_ns["import"] += perf_counter_ns() - converted
-    inputs.scan_stats["fallback_scans"] += 1
+    inputs._count(inputs.input_ns, parquet=loaded - start, conversion=converted - loaded,
+                  **{"import": perf_counter_ns() - converted})
+    inputs._count(inputs.scan_stats, fallback_scans=1)
     return parts, brands, types
 
 
 def q16(root):
+    # Decode partsupp natively while PyArrow reads the part dictionaries.
+    supply = inputs.prefetch(root, "partsupp", "ps_partkey ps_suppkey")
     parts, brands, types = _parts(root)
     size = col("p_size")
     sizes = ((size == 49) | (size == 14) | (size == 23) | (size == 45)
@@ -64,7 +65,7 @@ def q16(root):
     excluded = suppliers.filter(col("s_comment")).select("s_suppkey")
     keys = ["p_brand", "p_type", "p_size"]
     result = (
-        inputs.read(root, "partsupp", "ps_partkey ps_suppkey")
+        supply.result()
         .join(parts, "ps_partkey", right_on="p_partkey", uniqueness="build_unique")
         .join(excluded, "ps_suppkey", right_on="s_suppkey", how="anti")
         .groupby(*keys, "ps_suppkey").count()

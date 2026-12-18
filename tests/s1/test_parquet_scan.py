@@ -28,10 +28,15 @@ class ParquetScanTests(unittest.TestCase):
         text = pa.array([None if i is None else strings[i % len(strings)] for i in indices])
         labels = ["é", "pre\0fix", ""]
         options = pa.array(labels)
+        # One code point: "éa" and "é" share a lead, "❄" is multi-byte and
+        # misses, and "" is shorter than the prefix and misses.
+        leads = pa.array(["é", "p", "x"])
         predicates = {
             "equals": (mp.equal("pre\0fix"), pc.equal(text, "pre\0fix")),
             "member": (mp.is_in(labels), pc.is_in(text, value_set=options)),
             "code": (mp.index_in(labels), pc.index_in(text, value_set=options)),
+            "lead": (mp.index_in(leads.to_pylist(), prefix=1),
+                     pc.index_in(pc.utf8_slice_codeunits(text, 0, 1), value_set=leads)),
             "prefix": (mp.starts_with("pre"), pc.starts_with(text, "pre")),
             "suffix": (mp.ends_with("é"), pc.ends_with(text, "é")),
             "contains": (mp.contains("\0f"), pc.match_substring(text, "\0f")),
@@ -39,10 +44,13 @@ class ParquetScanTests(unittest.TestCase):
         }
         cents = [None if i is None else (-1)**i * (10**18 - i - 1) for i in indices]
         units = [None if i is None else i - 17 for i in indices]
+        # Spread dates over roughly 9,000 years in both directions from 1970.
+        spread = [None if i is None else i * 104729 - 1700000 for i in indices]
         source = pa.table({
             "ignored": text,
             "id": pa.array(indices, pa.int64()),
             "days": pa.array(units, pa.date32()),
+            "born": pa.array(spread, pa.date32()),
             "qty": pa.array(units, pa.decimal128(15, 2)),
             "amount": pa.array([Decimal(v).scaleb(-2) if v is not None else None for v in cents],
                                pa.decimal128(18, 2)),
@@ -54,10 +62,12 @@ class ParquetScanTests(unittest.TestCase):
         expected = pa.table({
             "key": source["key"], "amount": pa.array(cents, pa.int64()),
             "qty": pa.array(units, pa.int64()), "days": source["key"], "id": source["id"],
+            "born": pc.cast(pc.year(source["born"]), pa.int32()),
             **{name: pair[1] for name, pair in predicates.items()},
         })
         transforms = {
             "amount": mp.unscaled(scale=2), "qty": mp.whole(scale=2), "days": mp.date_days(),
+            "born": mp.year(),
             **{name: pair[0] for name, pair in predicates.items()},
         }
         got = ma.read_parquet(self.path, expected.column_names, transforms=transforms, engine=engine)
@@ -102,6 +112,37 @@ class ParquetScanTests(unittest.TestCase):
                                              engine="native").to_arrow()
                     expected = [a in text and b in text[text.index(a) + len(a):] for text in rows]
                     self.assertEqual(result["text"].to_pylist(), expected)
+
+    def test_year_boundaries(self):
+        from datetime import date, timedelta
+        epoch = date(1970, 1, 1)
+
+        def reference(days):
+            # 146,097 days are exactly 400 Gregorian years, so reduce any
+            # date32 value into a range Python's date type can represent.
+            cycles, rest = divmod(days, 146097)
+            return (epoch + timedelta(days=rest)).year + 400 * cycles
+
+        edges = [date(1, 1, 1), date(1600, 2, 29), date(1899, 12, 31), date(1900, 3, 1),
+                 date(1969, 12, 31), date(1970, 1, 1), date(2000, 2, 29), date(2000, 12, 31),
+                 date(2001, 1, 1), date(2100, 2, 28), date(9999, 12, 31)]
+        days = [(d - epoch).days for d in edges] + [-2**31, -2**31 + 1, 2**31 - 2, 2**31 - 1]
+        src = pa.table({"day": pa.array(days, pa.date32())})
+        expected = [reference(d) for d in days]
+        self.assertEqual(expected[:len(edges)], [d.year for d in edges])
+        engines = ("native", "pyarrow") if mp.native_available() else ("pyarrow",)
+        for dictionary in (False, True):
+            pq.write_table(src, self.path, row_group_size=4, use_dictionary=dictionary)
+            for engine in engines:
+                with self.subTest(dictionary=dictionary, engine=engine):
+                    got = ma.read_parquet(self.path, transforms={"day": mp.year()}, engine=engine).to_arrow()
+                    self.assertEqual(got["day"].type, pa.int32())
+                    self.assertEqual(got["day"].to_pylist(), expected)
+
+    def test_prefix_validation(self):
+        for prefix in (0, -1, 2**31, 1.5, True):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                mp.index_in(["a"], prefix=prefix)
 
     def test_nullable_scan(self):
         self.check_scan("auto", dictionary=True, nullable=True)

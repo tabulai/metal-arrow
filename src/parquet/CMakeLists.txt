@@ -22,6 +22,20 @@ foreach(_lib IN ITEMS parquet arrow)
   target_link_libraries(ma_parquet PRIVATE "${_${_lib}_library}")
 endforeach()
 target_compile_options(ma_parquet PRIVATE -Wall -Wextra -Wpedantic)
+# Bundled Zstd decompressor, faster than the copy inside Arrow C++ (see
+# third_party/zstd/README.md). Hidden symbols cannot collide with Arrow's.
+set(_zstd "${PROJECT_SOURCE_DIR}/third_party/zstd/lib")
+add_library(ma_zstd OBJECT
+  "${_zstd}/common/debug.c" "${_zstd}/common/entropy_common.c" "${_zstd}/common/error_private.c"
+  "${_zstd}/common/fse_decompress.c" "${_zstd}/common/xxhash.c" "${_zstd}/common/zstd_common.c"
+  "${_zstd}/decompress/huf_decompress.c" "${_zstd}/decompress/zstd_ddict.c"
+  "${_zstd}/decompress/zstd_decompress.c" "${_zstd}/decompress/zstd_decompress_block.c")
+target_compile_definitions(ma_zstd PUBLIC ZSTD_DISABLE_ASM "ZSTDLIB_VISIBLE=" "ZSTDERRORLIB_VISIBLE=")
+target_include_directories(ma_zstd SYSTEM PUBLIC "${_zstd}")
+set_target_properties(ma_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_sources(ma_parquet PRIVATE $<TARGET_OBJECTS:ma_zstd>)
+target_compile_definitions(ma_parquet PRIVATE ZSTD_DISABLE_ASM "ZSTDLIB_VISIBLE=" "ZSTDERRORLIB_VISIBLE=")
+target_include_directories(ma_parquet SYSTEM PRIVATE "${_zstd}")
 set_target_properties(ma_parquet PROPERTIES
   OUTPUT_NAME "metalarrow_parquet_${_abi}"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
