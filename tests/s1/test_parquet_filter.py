@@ -123,6 +123,29 @@ class ParquetFilterTests(unittest.TestCase):
         empty = np.array([], dtype=np.int64)
         self.check(["id"], pc.is_in(v["key"], value_set=pa.array(empty)), isin={"key": empty})
 
+    def test_isin_keys_must_fit_signed_int64(self):
+        path = Path(self.directory.name) / "key-bounds.parquet"
+        pq.write_table(pa.table({
+            "row_id": pa.array([0, 1, 2, 3], type=pa.int64()),
+            "key": pa.array([-(2**63), -1, 0, 2**63 - 1], type=pa.int64()),
+        }), path, use_dictionary=False)
+
+        for engine in self.engines():
+            def row_ids(keys):
+                result = ma.read_parquet(path, ["row_id"], engine=engine, isin={"key": keys})
+                return result.to_arrow()["row_id"].to_pylist()
+
+            with self.subTest(engine=engine):
+                self.assertEqual(row_ids(np.array([-1], dtype=np.int64)), [1])
+                self.assertEqual(row_ids(np.array([2**63 - 1], dtype=np.uint64)), [3])
+                self.assertEqual(row_ids(pa.array([None, 2**63 - 1], type=pa.uint64())), [3])
+            for value in (2**63, 2**64 - 1):
+                for keys in (np.array([value], dtype=np.uint64),
+                             pa.array([None, value], type=pa.uint64())):
+                    with self.subTest(engine=engine, value=value, input_type=type(keys).__name__):
+                        with self.assertRaisesRegex(OverflowError, "isin keys must fit in signed int64"):
+                            row_ids(keys)
+
     def test_residual_conditions(self):
         v = self.values
         mask = pc.and_(pc.or_(pc.less(v["key"], 50), pc.greater(v["other"], 4950)), pc.greater(v["day"], 0))

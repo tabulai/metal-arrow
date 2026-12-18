@@ -240,8 +240,14 @@ def _key_array(keys):
     if isinstance(keys, (pa.Array, pa.ChunkedArray)):
         keys = pc.drop_null(keys).to_numpy(zero_copy_only=False)
     values = np.asarray(keys)
-    if values.size and not np.issubdtype(values.dtype, np.integer):
-        raise TypeError("isin keys must be integers")
+    if values.size:
+        if not np.issubdtype(values.dtype, np.integer):
+            raise TypeError("isin keys must be integers")
+        # Both readers use signed int64 keys. Do not let an unsigned key
+        # wrap and match an unrelated negative value.
+        if values.dtype.kind == "u" and values.dtype.itemsize == 8:
+            if int(values.max()) > np.iinfo(np.int64).max:
+                raise OverflowError("isin keys must fit in signed int64")
     return values.astype(np.int64, copy=False)
 
 
@@ -315,7 +321,8 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
     engine="pyarrow" to force it.
 
     filter is an expression over transformed values, and isin maps integer
-    columns to the keys to keep. Only passing rows are materialized. The
+    columns to the keys to keep. Keys outside signed int64 raise OverflowError.
+    Only passing rows are materialized. The
     native reader evaluates an AND of comparisons with integer literals or
     other columns, Boolean string predicates and their negations, is_valid
     on label codes and key sets while decoding, before reading the other
