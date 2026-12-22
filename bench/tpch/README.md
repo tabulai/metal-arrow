@@ -1,7 +1,8 @@
 # Local TPC-H comparison
 
 Run the 22 DuckDB TPC-H extension queries over identical compressed Parquet
-files. See [the fused SF10 comparison](../results/tpch-neon-sf10-m4-max-2026-12-22/README.md),
+files. See [the four-engine SF100 comparison](../results/tpch-fused-sf100-m4-max-2026-12-22/README.md),
+[the fused SF10 comparison](../results/tpch-neon-sf10-m4-max-2026-12-22/README.md),
 [the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
 [the Q1, Q16 and Q18 study](../results/tpch-fused-m4-max-2026-12-16/README.md),
 [the native scan results](../results/tpch-parquet-m4-max-2026-12-16/README.md)
@@ -49,8 +50,12 @@ the official TPC-H power and throughput metrics.
   benchmark and are not used to execute arbitrary user queries.
 
 The integer expressions assume the non-null, scale-2 dbgen schema, whole
-quantities and valid primary and foreign keys. Tested scales are 1 and 10.
-Do not extrapolate the integer range to larger scales, especially for Q1.
+quantities and valid primary and foreign keys. The fused plans have been
+checked at SF1, SF10 and SF100. Q1 preserves 128-bit totals and uses a
+Decimal128 column when the unscaled charge exceeds signed 64-bit range.
+Q4, Q5, Q7, Q8, Q9, Q12, Q18 and Q21 accept positive order keys through
+`UINT32_MAX`. Dense order maps use the span from minimum to maximum key,
+including gaps. Q18 keeps the original keys in its compact result.
 Q11 retains DuckDB's fixed 0.0001 coefficient and returns zero rows at SF10.
 
 ## Reproduce on an Apple Silicon Mac
@@ -77,7 +82,7 @@ done
 ```
 
 Data generation uses DuckDB 1.5.5 to create the eight tables and independent
-answers from its in-memory dbgen tables. The timed DuckDB is 2.0.1, matching
+answers from its dbgen tables. The timed DuckDB is 2.0.1, matching
 Quixote's comparison. All engines read the same files written with Zstd
 and a 65,536-row group target. Each configuration runs in a separate process.
 
@@ -85,6 +90,27 @@ and a 65,536-row group target. Each configuration runs in a separate process.
 export PYTHONPATH=python:.build/tpch/peers:.build/tpch/upstream
 export MA_LIBRARY="$PWD/.build/s1/libmetalarrow.dylib"
 ```
+
+### Compare four engines at SF100
+
+Generate the dataset once with DuckDB 1.5.5 before adding the timed peers
+to `PYTHONPATH`. SF100 stages a temporary database on the output volume
+with a 68 GiB DuckDB memory limit. Allow space for the database and spill
+files in addition to the 22.64 GiB of compressed input. Skip generation
+when reusing an existing SF100 dataset.
+
+```sh
+env -u PYTHONPATH python -m bench.tpch.generate .build/tpch/sf100 --sf 100
+export MA_MEMORY_LIMIT=85899345920 POLARS_MAX_THREADS=16
+for engine in metal_optimized quixote duckdb polars; do
+    python -m bench.tpch.run "$engine" .build/tpch/sf100 --threads 16 --repeats 3 \
+        --out ".build/tpch/optimized/sf100/$engine.json"
+done
+```
+
+The published run also waited for 30 seconds of idle CPU before each
+engine and sampled background load throughout. Each run verifies one
+warm-up and three timed outputs per query against the same reference.
 
 ### Compare the optimized plans
 
