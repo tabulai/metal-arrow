@@ -5,8 +5,9 @@ import pyarrow.compute as pc
 
 from metal_arrow import coalesce, col, if_else
 from metal_arrow import parquet as mp
+from metal_arrow import _tpch_fused as tf
 
-from .metal_common import day, finish, prefetch, read, revenue
+from .metal_common import day, finish, prefetch, read, revenue, used_fused
 
 
 def _shipped(start, end):
@@ -39,7 +40,11 @@ def q13(root):
     return finish(result)
 
 
-def q14(root):
+def q14(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q14(root, "PROMO", day("1995-09-01"), day("1995-10-01"))
+        if used_fused(res):
+            return res
     # Only one month of line items survives the scan.
     items = prefetch(root, "lineitem", "l_partkey l_extendedprice l_discount",
                      where=_shipped("1995-09-01", "1995-10-01"))
@@ -56,7 +61,11 @@ def q14(root):
     return pa.table({"promo_revenue": pa.array([ratio], type=pa.float64())})
 
 
-def q15(root):
+def q15(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q15(root, day("1996-01-01"), day("1996-04-01"))
+        if used_fused(res):
+            return finish(res, total_revenue=4)
     names = prefetch(root, "supplier", "s_suppkey s_name s_address s_phone")
     items = read(root, "lineitem", "l_suppkey l_extendedprice l_discount l_shipdate")
     totals = (
@@ -112,7 +121,11 @@ def q16(root):
     return result
 
 
-def q17(root):
+def q17(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q17(root, "Brand#23", "MED BOX")
+        if used_fused(res):
+            return res
     lines = prefetch(root, "lineitem", "l_partkey l_quantity l_extendedprice")
     parts = read(
         root, "part", "p_partkey p_brand p_container",
@@ -150,7 +163,11 @@ def q18(root):
     return finish(result, o_orderdate="date", o_totalprice=2, quantity=2)
 
 
-def q19(root):
+def q19(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q19(root, "Brand#12", "Brand#23", "Brand#34", [1, 11, 10, 20, 20, 30])
+        if used_fused(res):
+            return finish(res, revenue=4)
     brands = ["Brand#12", "Brand#23", "Brand#34"]
     containers = [
         "SM CASE", "SM BOX", "SM PACK", "SM PKG",
@@ -190,7 +207,11 @@ def q19(root):
     return finish(sales.groupby(execution="cpu").agg(revenue=("price", "sum")), revenue=4)
 
 
-def q20(root):
+def q20(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q20(root, "forest", day("1994-01-01"), day("1995-01-01"), "CANADA")
+        if used_fused(res):
+            return res
     # The supplier strings need PyArrow; read them while the parts are scanned.
     names = prefetch(root, "supplier", "s_nationkey s_suppkey s_name s_address")
     forest = read(root, "part", "p_partkey", where=col("p_name"), p_name=mp.starts_with("forest"))
@@ -217,7 +238,11 @@ def q20(root):
     return finish(result)
 
 
-def q21(root):
+def q21(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q21(root, "SAUDI ARABIA")
+        if used_fused(res):
+            return res
     lines = prefetch(root, "lineitem", "l_orderkey l_suppkey l_receiptdate l_commitdate")
     suppliers = _suppliers(root, "SAUDI ARABIA", "s_suppkey s_name")
     orders = read(root, "orders", "o_orderkey o_orderstatus", o_orderstatus=mp.equal("F"))
@@ -251,7 +276,11 @@ def q21(root):
     return finish(result)
 
 
-def q22(root):
+def q22(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q22(root, ["13", "17", "18", "23", "29", "30", "31"])
+        if used_fused(res):
+            return finish(res, totacctbal=2)
     codes = pa.array(["13", "17", "18", "23", "29", "30", "31"])
     orders = prefetch(root, "orders", "o_custkey")
     customers = read(

@@ -149,6 +149,17 @@ def index_in(values, *, prefix=None):
     return Transform("prefix_index_in", tuple(values), scale=prefix)
 
 
+# Keep the original fused-reader spellings on the same transform paths.
+def date_year():
+    """Alias for year()."""
+    return year()
+
+
+def prefix_index_in(length, values):
+    """Look up the first length Unicode code points, including short strings."""
+    return index_in(values, prefix=length)
+
+
 # Private interface to the optional reader. Lengths preserve embedded NULs.
 class _Text(c.Structure):
     _fields_ = [("data", c.c_char_p), ("size", c.c_size_t)]
@@ -407,7 +418,10 @@ def _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, ke
     if not hasattr(plugin, "metal_arrow_read_parquet_where"):
         return None
     residual, terms, pinned, late_keys = [], [], [], {}
-    kind = lambda name: _kind(name, transforms, schema)
+
+    def kind(name):
+        return _kind(name, transforms, schema)
+
     fields = names + extra
     index_of = fields.index
     for ast in _conjuncts(filter._ast) if filter is not None else []:

@@ -4,13 +4,19 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 import metal_arrow as ma
+from metal_arrow import _tpch_fused as tf
 from metal_arrow import parquet as mp
 from metal_arrow._ordered_sum import ordered_sum_gt
 
-from .metal_common import day, finish, prefetch, read, read_matching, revenue
+from .metal_common import day, finish, prefetch, read, read_matching, revenue, used_fused
 
 
-def q07(root):
+def q07(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q07(root, "FRANCE", "GERMANY",
+                              day("1995-01-01"), day("1996-01-01"), day("1997-01-01"), 1995, 1996)
+        if used_fused(res):
+            return finish(res, revenue=4)
     nations = read(root, "nation", "n_nationkey n_name")
     countries = pa.array(["FRANCE", "GERMANY"])
     nations = nations.filter(pc.is_in(nations.column("n_name").to_arrow(), value_set=countries))
@@ -51,7 +57,12 @@ def q07(root):
     return finish(result, revenue=4)
 
 
-def q08(root):
+def q08(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q08(root, "AMERICA", "BRAZIL", "ECONOMY ANODIZED STEEL",
+                              day("1995-01-01"), day("1996-01-01"), day("1997-01-01"), 1995, 1996)
+        if used_fused(res):
+            return res
     # One part type in 150: scan only its line items, while the orders are read.
     parts = read(root, "part", "p_partkey", where=ma.col("p_type"), p_type=mp.equal("ECONOMY ANODIZED STEEL"))
     lines = prefetch(root, "lineitem", "l_suppkey l_orderkey l_extendedprice l_discount",
@@ -88,7 +99,11 @@ def q08(root):
     }, execution="cpu").to_arrow()
 
 
-def q09(root):
+def q09(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q09(root, "green")
+        if used_fused(res):
+            return finish(res, sum_profit=4)
     # One part in 20 has "green" in its name: scan only those offers and line items.
     green = read(root, "part", "p_partkey", where=ma.col("p_name"), p_name=mp.contains("green")).column("p_partkey")
     lines = prefetch(root, "lineitem", "l_partkey l_suppkey l_orderkey l_extendedprice l_discount l_quantity",
@@ -116,7 +131,11 @@ def q09(root):
     return finish(result, sum_profit=4)
 
 
-def q10(root):
+def q10(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q10(root, day("1993-10-01"), day("1994-01-01"))
+        if used_fused(res):
+            return finish(res, revenue=4, c_acctbal=2)
     lines = prefetch(root, "lineitem", "l_orderkey l_returnflag l_extendedprice l_discount",
                      l_returnflag=mp.equal("R"))
     ordered = ma.col("o_orderdate")
@@ -149,7 +168,11 @@ def q10(root):
     return finish(result, revenue=4, c_acctbal=2)
 
 
-def q11(root):
+def q11(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q11(root, "GERMANY", 10000)
+        if used_fused(res):
+            return res
     nation = read(root, "nation", "n_nationkey n_name", n_name=mp.equal("GERMANY"))
     suppliers = read(root, "supplier", "s_suppkey s_nationkey").join(
         nation.filter(ma.col("n_name")), "s_nationkey", right_on="n_nationkey", how="semi",
@@ -172,8 +195,12 @@ def q11(root):
     return finish(large.sort_by("value", ascending=False, execution="cpu"), value=2)
 
 
-def q12(root):
+def q12(root, *, fused=False):
     modes = ["MAIL", "SHIP"]
+    if fused:
+        res = tf.try_tpch_q12(root, modes[0], modes[1], day("1994-01-01"), day("1995-01-01"))
+        if used_fused(res):
+            return res
     items = prefetch(root, "lineitem", "l_orderkey l_shipmode l_shipdate l_commitdate l_receiptdate",
                      l_shipmode=mp.index_in(modes))
     orders = read(root, "orders", "o_orderkey o_orderpriority",

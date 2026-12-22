@@ -205,7 +205,10 @@ It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
 Zstd pages are decompressed with a bundled copy of Zstandard 1.5.7
 ([third_party/zstd](third_party/zstd/README.md)), which decoded the TPC-H
 SF10 line item pages about a fifth faster than the copy inside Arrow C++.
-Set `MA_PARQUET_LIBZSTD=1` to decode every page through libparquet instead.
+On Metal, large unfiltered projections can also decode eligible single-page
+Zstd numeric chunks directly into their destination buffers using Metal and
+the CPU. Other fields and filtered scans retain the shared page reader.
+Set `MA_PARQUET_LIBZSTD=1` to route public Parquet reads through libparquet.
 The core and standard Python wheel keep their existing dependencies.
 To build the reader on Apple Silicon, use the same Python that runs your queries.
 

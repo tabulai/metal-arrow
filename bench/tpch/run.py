@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from functools import partial
 import json
 from math import isclose
 import os
@@ -91,15 +92,10 @@ def engine(name, root, sql, stack, threads):
     ) for n in numbers}
     if name == "metal_optimized":
         from . import metal_q13, metal_q16, metal_q18
-        from metal_arrow.parquet import _plugin
-        plugin = _plugin(context.lib)
-        kernels = ("metal_arrow_price_totals", "metal_arrow_ordered_sum_gt",
-                   "metal_arrow_discount_total", "metal_arrow_customer_counts")
-        if not all(hasattr(plugin, fn) for fn in kernels):
-            raise RuntimeError("Rebuild ma_parquet with Metal enabled for the optimized plans.")
-        plans.update({1: lambda path: metal_q01_06.q01(path, fused=True),
-                      6: lambda path: metal_q01_06.q06(path, fused=True),
-                      13: metal_q13.q13, 16: metal_q16.q16, 18: metal_q18.q18})
+        # Keep the optimized fallback plans for these three queries. Each
+        # wrapper can decline unsupported data or an older plugin.
+        plans.update({13: metal_q13.q13, 16: metal_q16.q16, 18: metal_q18.q18})
+        plans = {n: partial(plan, fused=True) for n, plan in plans.items()}
 
     def measure():
         stats = {**metal_common.input_ns, "gpu_dispatches": context.counters()["gpu_dispatches"]}
@@ -119,6 +115,8 @@ def run(args, gate=None):
     results = {}
     with ExitStack() as stack:
         version, execute, counters = engine(args.engine, root, sql, stack, args.threads)
+        if args.engine == "metal_optimized":
+            from .metal_common import take_route
         count_keys = ["gpu_dispatches"]
         if args.engine in ("metal_scan", "metal_optimized"):
             count_keys.extend(["native_scans", "fallback_scans"])
@@ -146,6 +144,12 @@ def run(args, gate=None):
                     start = perf_counter_ns()
                     table = execute(n)
                     ms = (perf_counter_ns() - start) / 1e6
+                    if args.engine == "metal_optimized":
+                        route = take_route(n)
+                        if trial == 0:
+                            record.update(warmup_route=route, routes=[])
+                        else:
+                            record["routes"].append(route)
                     if trial == 0:
                         record["warmup_ms"] = ms
                     else:
@@ -160,7 +164,9 @@ def run(args, gate=None):
                     if gate is not None:
                         gate.send((n, trial))
                 record["median_ms"] = median(record["ms"])
-                print(f"Q{n:02d} {record['median_ms']:9.3f} ms verified", flush=True)
+                routes = sorted(set(record.get("routes", [])))
+                suffix = f" ({', '.join(routes)})" if routes else ""
+                print(f"Q{n:02d} {record['median_ms']:9.3f} ms verified{suffix}", flush=True)
             except Exception as exc:
                 if gate is not None:
                     raise

@@ -66,14 +66,15 @@ def measure(command, log, samples):
             start, old = end, new
 
 
-def run_round(root, directory, schedule, engines, threads):
+def run_round(root, directory, schedule, engines, threads, repeats=5):
     idle = wait_for_idle()
     directory.mkdir(parents=True, exist_ok=False)
     print(now(), directory, "starting", engines, "idle", idle, flush=True)
     samples = []
     report = {"start": now(), "idle_percent_before": idle, "schedule": schedule,
-              "engines": engines, "logical_cpus": psutil.cpu_count(), "samples": samples}
-    common = [str(root), "--threads", str(threads), "--repeats", "5", "--out"]
+              "engines": engines, "threads": threads, "repeats": repeats,
+              "logical_cpus": psutil.cpu_count(), "samples": samples}
+    common = [str(root), "--threads", str(threads), "--repeats", str(repeats), "--out"]
     with (directory / "run.log").open("w") as log:
         if schedule == "interleaved":
             measure([sys.executable, "-B", "-m", "bench.tpch.compare", *common,
@@ -101,20 +102,30 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--threads", type=int, default=16)
+    parser.add_argument("--engines", choices=ENGINES, nargs="+", default=ENGINES)
+    parser.add_argument("--repeats", type=int, default=5)
     args = parser.parse_args()
+    if len(args.engines) < 2 or len(set(args.engines)) != len(args.engines):
+        parser.error("choose at least two distinct engines")
+    if args.repeats < 1 or args.threads < 1:
+        parser.error("threads and repeats must be positive")
     if json.loads((args.root / "manifest.json").read_text())["scale"] != 10:
         parser.error("expected SF10")
-    for index in range(len(ENGINES)):
-        order = ENGINES[index:] + ENGINES[:index]
+    for index in range(len(args.engines)):
+        order = args.engines[index:] + args.engines[:index]
         for schedule in SCHEDULES:
             group = args.out / f"round{index+1}" / schedule
             for attempt in range(1, 6):
                 directory = group / f"attempt{attempt}"
                 saved = directory / "load.json"
                 if saved.exists():
-                    if json.loads(saved.read_text())["accepted"]:
+                    previous = json.loads(saved.read_text())
+                    if (previous["engines"] != list(order) or previous.get("repeats", 5) != args.repeats
+                            or previous.get("threads", 16) != args.threads):
+                        parser.error("different settings in saved run, choose a new output directory")
+                    if previous["accepted"]:
                         break
-                elif run_round(args.root, directory, schedule, order, args.threads):
+                elif run_round(args.root, directory, schedule, order, args.threads, args.repeats):
                     break
             else:
                 raise RuntimeError(f"No quiet run for {group} after five attempts")

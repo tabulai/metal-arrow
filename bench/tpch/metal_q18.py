@@ -2,11 +2,16 @@
 
 from metal_arrow import col
 from metal_arrow._ordered_sum import ordered_sum_gt
+from metal_arrow import _tpch_fused as tf
 
-from .metal_common import finish, prefetch, read
+from .metal_common import finish, prefetch, read, used_fused
 
 
-def q18(root):
+def q18(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q18(root, 300)
+        if used_fused(res):
+            return finish(res, o_orderdate="date", o_totalprice=2, quantity=2)
     # Only the qualifying groups are needed. The input can be released
     # before scanning orders, and the order table before loading names.
     orders = prefetch(root, "orders", "o_orderkey o_custkey o_orderdate o_totalprice")

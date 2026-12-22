@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 import metal_arrow as ma
 from metal_arrow import col
 from metal_arrow import parquet as mp
+from metal_arrow import _tpch_fused as tf
 
 from . import metal_common as inputs
 
@@ -50,7 +51,12 @@ def _parts(root):
     return parts, brands, types
 
 
-def q16(root):
+def q16(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q16(root, "Brand#45", "MEDIUM POLISHED",
+                              [49, 14, 23, 45, 19, 3, 36, 9], "Customer", "Complaints")
+        if inputs.used_fused(res):
+            return res
     # Decode partsupp natively while PyArrow reads the part dictionaries.
     supply = inputs.prefetch(root, "partsupp", "ps_partkey ps_suppkey")
     parts, brands, types = _parts(root)
