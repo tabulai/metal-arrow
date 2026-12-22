@@ -1,7 +1,8 @@
 # Local TPC-H comparison
 
 Run the 22 DuckDB TPC-H extension queries over identical compressed Parquet
-files. See [the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
+files. See [the fused SF10 comparison](../results/tpch-neon-sf10-m4-max-2026-12-22/README.md),
+[the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
 [the Q1, Q16 and Q18 study](../results/tpch-fused-m4-max-2026-12-16/README.md),
 [the native scan results](../results/tpch-parquet-m4-max-2026-12-16/README.md)
 and [the original comparison](../results/tpch-m4-max-2026-12-16/README.md).

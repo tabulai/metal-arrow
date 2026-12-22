@@ -337,6 +337,10 @@ six runs with measured background CPU use.
 The [Q6 and Q13 results](bench/results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md)
 repeat this comparison after speeding up numeric dictionary decoding,
 ordered substring matching and both query plans.
+The [fused SF10 comparison](bench/results/tpch-neon-sf10-m4-max-2026-12-22/README.md)
+measures the 22 specialized plans against Quixote 0.5.1’s hand-written
+plans. Metal Arrow won all 22 queries in four runs on the M4 Max.
+The sum of pooled per-query medians was 0.852 s versus 2.519 s.
 
 ## Pandas GPU examples
 
