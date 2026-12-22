@@ -139,6 +139,31 @@ class ParquetScanTests(unittest.TestCase):
                     self.assertEqual(got["day"].type, pa.int32())
                     self.assertEqual(got["day"].to_pylist(), expected)
 
+    def test_fused_reader_transforms_with_plain_numeric_frames(self):
+        # The numeric chunks can go directly to the result while labels and
+        # dates use the regular reader. Neighbouring groups share bitmap bytes.
+        n = 65538
+        days = [-2**31, 0, 2**31 - 1] * (n // 3)
+        src = pa.table({
+            "id": pa.array(range(n), pa.int64()),
+            "text": ["éx", "x", "other"] * (n // 3),
+            "day": pa.array(days, pa.date32()),
+        })
+        transforms = {"text": mp.prefix_index_in(2, ["é", "éx", "x"]), "day": mp.date_year()}
+        expected = pa.table({
+            "id": src["id"],
+            "text": pa.array([1, 2, None] * (n // 3), pa.int32()),
+            "day": pa.array([-5877641, 1970, 5881580] * (n // 3), pa.int32()),
+        })
+        for dictionary in ([], ["text", "day"]):
+            pq.write_table(src, self.path, compression="zstd", data_page_version="1.0",
+                           row_group_size=4099, use_dictionary=dictionary)
+            for engine in (("native", "pyarrow") if mp.native_available() else ("pyarrow",)):
+                with self.subTest(dictionary=dictionary, engine=engine):
+                    actual = ma.read_parquet(self.path, transforms=transforms, engine=engine).to_arrow()
+                    actual.validate(full=True)
+                    self.assertTrue(actual.equals(expected))
+
     def test_prefix_validation(self):
         for prefix in (0, -1, 2**31, 1.5, True):
             with self.subTest(prefix=prefix), self.assertRaises(ValueError):

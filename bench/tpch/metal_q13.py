@@ -3,11 +3,16 @@
 from metal_arrow import coalesce, col
 from metal_arrow import parquet as mp
 from metal_arrow._customer_counts import try_customer_counts
+from metal_arrow import _tpch_fused as tf
 
-from .metal_common import prefetch, read
+from .metal_common import prefetch, read, used_fused
 
 
-def q13(root):
+def q13(root, *, fused=False):
+    if fused:
+        res = tf.try_tpch_q13(root, "special", "requests")
+        if used_fused(res):
+            return res
     # dbgen's o_orderkey is a non-null primary key. Counting qualifying rows
     # is equivalent to COUNT(o_orderkey) and avoids reading that column.
     customers = prefetch(root, "customer", "c_custkey")

@@ -3,22 +3,28 @@
 import pyarrow.compute as pc
 
 import metal_arrow as ma
+from metal_arrow import _tpch_fused as tf
 from metal_arrow import parquet as mp
 from metal_arrow._price_totals import try_discount_total, try_price_totals
 
-from .metal_common import day, finish, prefetch, read, read_matching, revenue
+from .metal_common import day, finish, prefetch, read, read_matching, revenue, used_fused
 
 
 def q01(root, *, fused=False):
     # The two dbgen flag domains fit in one dense, lexicographically ordered key.
     flags = ["A", "N", "R"]
     statuses = ["F", "O"]
+    cutoff = day("1998-09-02")
+    if fused:
+        totals = tf.try_tpch_q01(root, cutoff)
+        if used_fused(totals):
+            return _finish_totals(totals, flags, statuses)
     items = read(
         root, "lineitem", "l_shipdate l_returnflag l_linestatus l_quantity l_extendedprice l_discount l_tax",
         l_returnflag=mp.index_in(flags),
         l_linestatus=mp.index_in(statuses),
     )
-    totals = try_price_totals(items, day("1998-09-02")) if fused else None
+    totals = try_price_totals(items, cutoff) if fused else None
     if totals is None:
         totals = _general_totals(items, len(flags), len(statuses))
     return _finish_totals(totals, flags, statuses)
@@ -68,7 +74,11 @@ def _nations(root, name):
     )
 
 
-def q02(root):
+def q02(root, *, fused=False):
+    if fused:
+        out = tf.try_tpch_q02(root, 15, "BRASS", "EUROPE")
+        if used_fused(out):
+            return finish(out, s_acctbal=2)
     # Decode the largest input while the dimensions are read and filtered.
     supply = prefetch(root, "partsupp", "ps_partkey ps_suppkey ps_supplycost")
     # Reading the p_mfgr strings would force the PyArrow path for all parts.
@@ -107,8 +117,12 @@ def q02(root):
     return finish(result, s_acctbal=2)
 
 
-def q03(root):
+def q03(root, *, fused=False):
     cutoff = day("1995-03-15")
+    if fused:
+        out = tf.try_tpch_q03(root, "BUILDING", cutoff)
+        if used_fused(out):
+            return finish(out, revenue=4, o_orderdate="date")
     lines = prefetch(root, "lineitem", "l_orderkey l_shipdate l_extendedprice l_discount")
     customers = read(root, "customer", "c_custkey c_mktsegment", c_mktsegment=mp.equal("BUILDING"))
     orders = (
@@ -129,10 +143,14 @@ def q03(root):
     return finish(result, revenue=4, o_orderdate="date")
 
 
-def q04(root):
+def q04(root, *, fused=False):
+    priorities = ["1-URGENT", "2-HIGH", "3-MEDIUM", "4-NOT SPECIFIED", "5-LOW"]
+    if fused:
+        out = tf.try_tpch_q04(root, day("1993-07-01"), day("1993-10-01"), priorities)
+        if used_fused(out):
+            return out
     lines = prefetch(root, "lineitem", "l_orderkey l_commitdate l_receiptdate")
     ordered = ma.col("o_orderdate")
-    priorities = ["1-URGENT", "2-HIGH", "3-MEDIUM", "4-NOT SPECIFIED", "5-LOW"]
     orders = (
         read(root, "orders", "o_orderkey o_orderdate o_orderpriority",
              o_orderpriority=mp.index_in(priorities))
@@ -154,7 +172,11 @@ def q04(root):
     return counts.set_column(0, "o_orderpriority", pc.take(priorities, counts["o_orderpriority"]))
 
 
-def q05(root):
+def q05(root, *, fused=False):
+    if fused:
+        out = tf.try_tpch_q05(root, "ASIA", day("1994-01-01"), day("1995-01-01"))
+        if used_fused(out):
+            return finish(out, revenue=4)
     nations = _nations(root, "ASIA")
     asian = nations.select("n_nationkey")
     suppliers = read(root, "supplier", "s_suppkey s_nationkey").join(
@@ -190,6 +212,10 @@ def q05(root):
 def q06(root, *, fused=False):
     start, end = day("1994-01-01"), day("1995-01-01")
     low, high, limit = 5, 7, 24
+    if fused:
+        total = tf.try_tpch_q06(root, start, end, low, high, limit)
+        if used_fused(total):
+            return finish(total, revenue=4)
     items = read(root, "lineitem", "l_shipdate l_discount l_quantity l_extendedprice")
     if fused:
         total = try_discount_total(items, start, end, low, high, limit)

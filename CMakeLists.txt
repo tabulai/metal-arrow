@@ -64,7 +64,8 @@ if(MA_ENABLE_METAL)
     src/kernels/group_range.metal src/kernels/dense_group_reduce.metal src/kernels/group_layout.metal
     src/kernels/group_correlation.metal)
   if(MA_ENABLE_PARQUET)
-    list(APPEND MA_METAL_SOURCES src/kernels/price_totals.metal src/kernels/customer_counts.metal)
+    list(APPEND MA_METAL_SOURCES src/kernels/price_totals.metal src/kernels/customer_counts.metal
+      src/kernels/zstd_decode.metal src/kernels/tpch_fused.metal)
   endif()
   # Every kernel header: an edit to any of them recompiles every kernel.
   file(GLOB MA_METAL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.h)

@@ -24,6 +24,27 @@ scan_stats = {"scan": 0, "native_scans": 0, "fallback_scans": 0}
 # overlap, so the input breakdown may then exceed its share of wall time.
 _stats_lock = threading.Lock()
 _prefetch_pool = None
+_route = threading.local()
+
+
+def used_fused(result):
+    """Record the private query route before any older reduction can run."""
+    _route.fused = result is not None
+    return _route.fused
+
+
+def take_route(n):
+    """Report one plan invocation outside its timer, including declined inputs."""
+    fused = getattr(_route, "fused", None)
+    if fused is None:
+        raise RuntimeError(f"Q{n:02d} did not attempt its fused route")
+    del _route.fused
+    if fused:
+        return "fused"
+    # The wrapper returns None both for missing symbols and for ENOTSUP.
+    if not hasattr(mp._plugin(ma.get_context().lib), f"metal_arrow_tpch_q{n:02d}"):
+        return "fallback_missing_symbol"
+    return "fallback_unsupported"
 
 
 def _count(stats, **amounts):

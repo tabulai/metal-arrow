@@ -1,7 +1,8 @@
 # Local TPC-H comparison
 
 Run the 22 DuckDB TPC-H extension queries over identical compressed Parquet
-files. See [the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
+files. See [the fused SF10 comparison](../results/tpch-neon-sf10-m4-max-2026-12-22/README.md),
+[the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
 [the Q1, Q16 and Q18 study](../results/tpch-fused-m4-max-2026-12-16/README.md),
 [the native scan results](../results/tpch-parquet-m4-max-2026-12-16/README.md)
 and [the original comparison](../results/tpch-m4-max-2026-12-16/README.md).
@@ -34,18 +35,18 @@ the official TPC-H power and throughput metrics.
   and counts the fused scan once, separate from fallback read, conversion
   and import times. Both configurations now encode Q4 priorities and use
   a Boolean priority predicate on Q12.
-* `metal_optimized` changes five plans relative to `metal_scan` on the
-  same build. Q1 combines the date predicate and fixed-point aggregates
-  in one Metal dispatch. Q6 filters the sale date, discount and quantity
-  while summing price times discount. Q13 counts qualifying orders by
-  customer and then counts customers in each bin, including zero orders.
-  If the customer keys are not dense and sorted from 1, or a customer
-  has more than 255 qualifying orders, Q13 uses a normal left join.
-  Q16 reads brand and type dictionaries, remaps
-  their indices to global sort order and tests excluded labels once.
-  Q18 checks the order of the keys while summing adjacent rows on the
-  CPU, emits only qualifying orders and delays the customer join until
-  after the top 100. The general group-by handles unsorted input.
+* `metal_optimized` attempts a specialized plan for each of the 22
+  queries. The C++ plans combine Parquet reads, CPU preparation, Metal
+  kernels and Arrow output. They can split Zstd decompression between
+  Metal and the CPU. Each execution reads its inputs again. If a plan
+  declines the schema, layout or key range, the benchmark uses its
+  previous implementation, including the earlier specialized reductions.
+  The report records `warmup_route` and one entry in `routes` per timed
+  trial. Values are `fused`, `fallback_unsupported` or
+  `fallback_missing_symbol`. The scan counters and input times cover
+  Python-adapted reads only. Time in the private native reader is included
+  in the query time. These specialized plans are specific to the TPC-H
+  benchmark and are not used to execute arbitrary user queries.
 
 The integer expressions assume the non-null, scale-2 dbgen schema, whole
 quantities and valid primary and foreign keys. Tested scales are 1 and 10.
@@ -121,11 +122,19 @@ python -m pip install 'psutil==7.0.0'
 python -m bench.tpch.idle .build/tpch/sf10 --out .build/tpch/quiet --threads 16
 ```
 
+To compare only the hand-written plans, use two rounds with opposite
+engine orders. Both schedules run in each round.
+
+```sh
+python -m bench.tpch.idle .build/tpch/sf10 --out .build/tpch/plans-quiet \
+    --threads 16 --engines metal_optimized quixote --repeats 7
+```
+
 Each attempt waits for 30 seconds averaging at least 90% CPU idle with no
 five-second sample below 85%. During execution the monitor samples process
 CPU times every two seconds and excludes the benchmark process group.
 If other processes average over 10% of total CPU capacity or exceed 20%
-in any interval of at least a second, the entire three-engine attempt is
+in any interval of at least a second, the entire attempt is
 retained and repeated, up to five attempts per schedule per round.
 `load.json` records the measurements and acceptance decision alongside
 the timing files. This CPU check can miss short-lived processes and

@@ -4,6 +4,9 @@
 #include "numbers.hpp"
 #include "pages.hpp"
 #include "strings.hpp"
+#ifdef MA_ENABLE_METAL
+#include "zstd_het.hpp"
+#endif
 
 #include <arrow/c/bridge.h>
 #include <arrow/io/file.h>
@@ -314,8 +317,11 @@ int64_t decode_into(Lane& lane, parquet::RowGroupReader& group, const Projection
     return 0;
 }
 
-void decode(parquet::ParquetFileReader& file, arrow::io::RandomAccessFile* source, std::vector<Projection>& plan,
-            int64_t rows) {
+// Split only unfiltered, fixed-width scans. Leave filters, strings, calendar
+// conversion, and non-trivial decimal transforms on the shared page reader.
+void decode([[maybe_unused]] ma_context* ctx, [[maybe_unused]] const char* path,
+            parquet::ParquetFileReader& file, arrow::io::RandomAccessFile* source,
+            std::vector<Projection>& plan, int64_t rows) {
     const int groups = file.metadata()->num_row_groups();
     std::vector<int64_t> offsets{0};
     for (int i = 0; i < groups; ++i) {
@@ -325,23 +331,78 @@ void decode(parquet::ParquetFileReader& file, arrow::io::RandomAccessFile* sourc
     }
     if (offsets.back() != rows) throw Error(MA_EINVAL, "Parquet row groups disagree with file length");
     if (!rows) return;
-    // Decode independent groups straight into disjoint ranges of one buffer
-    // per column. Keep workers busy when compressed sizes vary across groups.
-    std::atomic<int64_t> next{0};
-    parallel::run_lanes(std::min<unsigned>(groups, parallel::hardware_lanes()), [&](unsigned) {
-        Lane lane{source, {}};
-        for (;;) {
-            const int64_t i = next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= groups) break;
-            const auto start = offsets[i], n = offsets[i + 1] - start;
-            if (!n) continue;
-            auto group = file.RowGroup(static_cast<int>(i));
-            for (auto& p : plan) {
-                const auto nulls = decode_into(lane, *group, p, n, start, p.data, p.bits);
-                if (nulls) std::atomic_ref<int64_t>(p.nulls).fetch_add(nulls, std::memory_order_relaxed);
+    std::vector<uint8_t> direct;
+    auto decode_groups = [&](bool retry) {
+        std::atomic<int64_t> next{0};
+        parallel::run_lanes(std::min<unsigned>(groups, parallel::hardware_lanes()), [&](unsigned) {
+            Lane lane{source, {}};
+            for (;;) {
+                const int64_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= groups) break;
+                const auto start = offsets[i], n = offsets[i + 1] - start;
+                if (!n) continue;
+                std::shared_ptr<parquet::RowGroupReader> group;
+                for (size_t c = 0; c < plan.size(); ++c) {
+                    if (!direct.empty() && bool(direct[c * groups + i]) != retry) continue;
+                    if (!group) group = file.RowGroup(static_cast<int>(i));
+                    auto& p = plan[c];
+                    const auto nulls = decode_into(lane, *group, p, n, start, p.data, p.bits);
+                    if (nulls) std::atomic_ref<int64_t>(p.nulls).fetch_add(nulls, std::memory_order_relaxed);
+                }
             }
+        });
+    };
+
+#ifdef MA_ENABLE_METAL
+    // Probing another footer and page headers only pays off on large scans.
+    // Require agreement with libparquet on row ranges before writing buffers.
+    fast::MappedParquet mp;
+    if (source && rows >= 65536 && storage_kind(ctx) == MA_BUFFER_METAL &&
+        mp.open_file(path) && mp.num_rows() == rows && mp.num_row_groups() == groups &&
+        mp.num_columns() == file.metadata()->num_columns()) {
+        for (int i = 0; i < groups; ++i)
+            if (mp.rg_offset(i) != offsets[i]) return decode_groups(false);
+
+        std::vector<uint64_t> addresses(plan.size());
+        std::vector<MTL::Buffer*> resources;
+        for (size_t c = 0; c < plan.size(); ++c) {
+            auto& p = plan[c];
+            if (is_string(p) || p.years || p.divisor != 1) continue;
+            addresses[c] = gpu::address(p.values.get(), ctx);
+            if (addresses[c]) resources.push_back(gpu::resource(p.values.get(), ctx));
         }
-    });
+        if (resources.empty()) return decode_groups(false);
+        const size_t slots = plan.size() * groups;
+        direct.resize(slots);
+        std::vector<het::ZstdFrameJob> jobs(slots);
+        std::atomic<size_t> next{0};
+        parallel::run_lanes(std::min<size_t>(slots, parallel::hardware_lanes()), [&](unsigned) {
+            for (;;) {
+                const size_t slot = next.fetch_add(1, std::memory_order_relaxed);
+                if (slot >= slots) break;
+                const auto c = slot / groups;
+                if (!addresses[c]) continue;
+                auto& p = plan[c];
+                auto& job = jobs[slot];
+                if (!het::numeric_frame(mp, slot % groups, p.index, is_i64(p) ? 8 : 4,
+                                        p.data, addresses[c], job)) continue;
+                job.allow_gpu = uint64_t(job.src_len) * 4 >= job.uncomp_len;
+                direct[slot] = 1;
+            }
+        });
+        std::erase_if(jobs, [](const auto& job) { return !job.dst_host; });
+        if (!jobs.empty()) {
+            // If a frame has unexpected levels, retry just the direct slots.
+            // Re-running string decodes would count missing labels twice.
+            const int share = jobs.size() == slots ? 50 : 62;
+            if (!het::decompress_heterogeneous(ctx, mp, jobs, resources, false, share,
+                                               [&] { decode_groups(false); }))
+                decode_groups(true);
+            return;
+        }
+    }
+#endif
+    decode_groups(false);
 }
 
 // ---- filtered scans -------------------------------------------------------------
@@ -677,7 +738,7 @@ void read_impl(ma_context* ctx, const char* path, const Request* fields, int32_t
     if (filter.empty()) {
         allocate(ctx, std::span<Projection>(columns.data(), shown), *root, static_cast<uint64_t>(rows));
         columns.resize(shown);
-        decode(*file, source.get(), columns, rows);
+        decode(ctx, path, *file, source.get(), columns, rows);
     } else {
         std::vector<int64_t> offsets{0};
         for (int g = 0; g < meta->num_row_groups(); ++g) {
