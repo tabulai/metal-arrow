@@ -4,13 +4,25 @@ Metal Arrow runs selected operations on Apple Silicon GPUs using Metal. It accep
 
 ## Install
 
-Metal Arrow 0.1.1 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. The wheel includes the native library and compiled Metal kernels.
+Metal Arrow 0.1.2 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. The wheel includes the native library and compiled Metal kernels.
 
 ```sh
 python -m pip install metal-arrow
 ```
 
 The distribution name is `metal-arrow` and the Python import name is `metal_arrow`. NumPy, PyArrow and pandas are installed as dependencies.
+
+## What's new in 0.1.2
+
+Use `ma.read_parquet` to select columns and filter rows from a local Parquet file. This release also improves query planning, joins and grouped aggregations.
+
+```python
+import metal_arrow as ma
+
+orders = ma.read_parquet("orders.parquet", ["order_id", "amount"], filter=ma.col("amount") > 0)
+```
+
+The wheel reads Parquet through PyArrow. The optional native reader and the fused TPC-H benchmark plans require a [local build against your installed PyArrow libraries](https://github.com/tabulai/metal-arrow#direct-parquet-reads).
 
 ## Sort a PyArrow table on the GPU
 
