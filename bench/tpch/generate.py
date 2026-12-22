@@ -1,8 +1,10 @@
 """Create the same DuckDB dbgen tables and Parquet layout for every engine."""
 
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
+import tempfile
 
 import duckdb
 import pyarrow.parquet as pq
@@ -12,7 +14,16 @@ def generate(root, sf):
     root.mkdir(parents=True, exist_ok=True)
     answers = root / "answers"
     answers.mkdir(exist_ok=True)
-    with duckdb.connect(config={"threads": 16}) as db:
+    with ExitStack() as stack:
+        config = {"threads": 16}
+        database = ":memory:"
+        if sf == 100:
+            # Keep dbgen tables on the output volume until the independent
+            # reference answers are complete. Close DuckDB before cleanup.
+            stage = stack.enter_context(tempfile.TemporaryDirectory(dir=root))
+            database = str(Path(stage) / "staging.db")
+            config["memory_limit"] = "68GiB"
+        db = stack.enter_context(duckdb.connect(database, config=config))
         db.execute("LOAD tpch")
         db.execute("SET enable_progress_bar=false")
         db.execute("CALL dbgen(sf=?)", [sf])
@@ -35,6 +46,6 @@ def generate(root, sf):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
-    parser.add_argument("--sf", type=int, choices=(1, 10), default=1)
+    parser.add_argument("--sf", type=int, choices=(1, 10, 100), default=1)
     args = parser.parse_args()
     generate(args.root, args.sf)

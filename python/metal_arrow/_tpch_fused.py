@@ -2,6 +2,7 @@
 
 import ctypes as c
 from pathlib import Path
+import sys
 
 import pyarrow as pa
 
@@ -51,22 +52,33 @@ def try_tpch_q01(root, cutoff_day):
     ctx = get_context()
     if not ctx.metal or not -(1 << 31) <= cutoff_day < (1 << 31):
         return None
-    fn = getattr(_plugin(ctx.lib), "metal_arrow_tpch_q01", None)
+    plugin = _plugin(ctx.lib)
+    fn = getattr(plugin, "metal_arrow_tpch_q01_wide", None)
+    wide = fn is not None
+    if not wide:
+        fn = getattr(plugin, "metal_arrow_tpch_q01", None)
     if fn is None:
         return None
     fn.argtypes = [c.c_void_p, c.c_char_p, c.c_int32, c.POINTER(c.c_int64), c.c_uint32]
     fn.restype = c.c_int
     names = ("sum_qty", "sum_base_price", "sum_disc_price", "sum_charge", "sum_discount", "count_order")
-    totals = (c.c_int64 * (6 * len(names)))()
+    totals = (c.c_int64 * (6 * len(names) * (2 if wide else 1)))()
     with ctx.borrow() as handle:
         status = fn(handle, str(Path(root)).encode(), cutoff_day, totals, len(totals))
         if status == f.ENOTSUP:
             return None
         ctx.check(status)
+    if wide:
+        raw = bytes(totals)
+        totals = [int.from_bytes(raw[i:i + 16], sys.byteorder) for i in range(0, len(raw), 16)]
     codes = [i for i in range(6) if totals[(i + 1) * len(names) - 1]]
     columns = {"code": pa.array(codes, type=pa.int64())}
     for j, name in enumerate(names):
-        columns[name] = pa.array([totals[i * len(names) + j] for i in codes], type=pa.int64())
+        values = [totals[i * len(names) + j] for i in codes]
+        # Keep totals unscaled until the plan applies each column's scale.
+        # At SF100 only sum_charge needs more than 63 value bits.
+        dtype = pa.decimal128(38, 0) if any(v >= 1 << 63 for v in values) else pa.int64()
+        columns[name] = pa.array(values, type=dtype)
     return table(pa.table(columns), context=ctx)
 
 

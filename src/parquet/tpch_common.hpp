@@ -5,6 +5,7 @@
 // so callers cleanly fall back to the general relational plan when unsupported.
 
 #include "zstd_het.hpp"
+#include "../kernels/tpch_fused.h"
 #include "../runtime/gpu_support.hpp"
 
 #include <arrow/builder.h>
@@ -129,6 +130,20 @@ inline bool read_minmax_i64(const MappedParquet& mp, int col, int64_t& min_out, 
     min_out = mn;
     max_out = mx;
     return true;
+}
+
+// TPC-H order keys are sparse (SF100 reaches 600,000,000). Keep the
+// kernels' actual uint32 key limit and avoid allocating a prefix of unused
+// slots for files whose keys start high. Gaps within the range stay distinct.
+inline MAOrderKeyRange order_key_range(const MappedParquet& orders, int col) {
+    int64_t first = 0, last = 0;
+    if (!read_minmax_i64(orders, col, first, last) || first <= 0 || last < first || last > UINT32_MAX)
+        throw Error(MA_ENOTSUP, "orders require positive uint32 keys with Parquet min/max statistics");
+    return {static_cast<uint32_t>(first), static_cast<uint32_t>(last)};
+}
+
+inline uint64_t order_key_span(MAOrderKeyRange keys) noexcept {
+    return uint64_t(keys.last) - keys.first + 1;
 }
 
 inline bool try_const_i32_col(const MappedParquet& mp, int col, int32_t& out_val) noexcept {

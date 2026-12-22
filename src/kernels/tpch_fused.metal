@@ -308,11 +308,11 @@ kernel void ma_q04_build_orders(constant MAQ04Params& p [[buffer(0)]],
             continue;
         }
         const ulong ok = o_key[i];
-        if (ok == 0ul || ok > p.max_orderkey) {
+        if (ok < p.orders.first || ok > p.orders.last) {
             atomic_store_explicit(error, 2u, memory_order_relaxed);
             continue;
         }
-        const uint u = uint(ok);
+        const uint u = uint(ok) - p.orders.first;
         atomic_fetch_or_explicit(&order_in_qtr[u >> 5], 1u << (u & 31u), memory_order_relaxed);
     }
 }
@@ -330,8 +330,8 @@ kernel void ma_q04_mark_late(constant MAQ04Params& p [[buffer(0)]],
         if (i >= p.rows) break;
         if (!((late_bits[i >> 5] >> (i & 31u)) & 1u)) continue;
         const ulong ok = l_orderkey[i];
-        if (ok == 0ul || ok > p.max_orderkey) continue;
-        const uint oki = uint(ok);
+        if (ok < p.orders.first || ok > p.orders.last) continue;
+        const uint oki = uint(ok) - p.orders.first;
         const uint word_idx = oki >> 5;
         const uint bit = 1u << (oki & 31u);
         if (order_in_qtr[word_idx] & bit) {
@@ -352,8 +352,9 @@ kernel void ma_q04_count_prio(constant MAQ04Params& p [[buffer(0)]],
                               uint lane [[thread_index_in_simdgroup]]) {
     uint local_cnt[5] = {0u, 0u, 0u, 0u, 0u};
     if (tid < p.rows) {
-        const uint oki = qual_ok[tid];
-        if ((order_hit[oki >> 5] >> (oki & 31u)) & 1u) {
+        const uint ok = qual_ok[tid];
+        const uint oki = ok - p.orders.first;
+        if (ok >= p.orders.first && ok <= p.orders.last && ((order_hit[oki >> 5] >> (oki & 31u)) & 1u)) {
             const uchar pr = qual_prio[tid];
             if (pr < 5u) local_cnt[pr] = 1u;
         }
@@ -381,8 +382,8 @@ kernel void ma_q04_count_prio_direct(constant MAQ04Params& p [[buffer(0)]],
         const uchar pr = o_prio_qtr[i];
         if (pr == 0u || pr > 5u) continue;
         const ulong ok = o_key[i];
-        if (ok > 0ul && ok <= p.max_orderkey) {
-            const uint u = uint(ok);
+        if (ok >= p.orders.first && ok <= p.orders.last) {
+            const uint u = uint(ok) - p.orders.first;
             if ((order_hit[u >> 5] >> (u & 31u)) & 1u) local_cnt[pr - 1u] += 1u;
         }
     }
@@ -416,8 +417,8 @@ kernel void ma_q05_join_agg(constant MAQ05Params& p [[buffer(0)]],
         const uint i = start + r * MA_GPU_THREADS;
         if (i >= p.rows) break;
         const ulong ok = l_orderkey[i];
-        if (ok == 0ul || ok > p.max_orderkey) continue;
-        const uchar onat = order_nat[uint(ok)];
+        if (ok < p.orders.first || ok > p.orders.last) continue;
+        const uchar onat = order_nat[uint(ok) - p.orders.first];
         if (onat == 0u) continue;
         const ulong sk = l_suppkey[i];
         if (sk == 0ul || sk > p.max_suppkey) continue;
@@ -477,8 +478,8 @@ kernel void ma_q07_join_agg(constant MAQ07Params& p [[buffer(0)]],
         const uchar sn = supp_nat[uint(sk)];
         if (sn == 0u) continue;
         const ulong ok = l_orderkey[i];
-        if (ok == 0ul || ok > p.max_orderkey) continue;
-        const uchar cn = order_nat[uint(ok)];
+        if (ok < p.orders.first || ok > p.orders.last) continue;
+        const uchar cn = order_nat[uint(ok) - p.orders.first];
         if (cn == 0u || cn == sn) continue;
         const ulong v = l_price[i];
         invalid |= uint(v > 0xfffffffful);
@@ -529,8 +530,8 @@ kernel void ma_q08_join_agg(constant MAQ08Params& p [[buffer(0)]],
         const uint pki = uint(pk);
         if (!((part_bits[pki >> 5] >> (pki & 31u)) & 1u)) continue;
         const ulong ok = l_orderkey[i];
-        if (ok == 0ul || ok > p.max_orderkey) continue;
-        const uchar yr = order_yr[uint(ok)];
+        if (ok < p.orders.first || ok > p.orders.last) continue;
+        const uchar yr = order_yr[uint(ok) - p.orders.first];
         if (yr == 0u) continue;
         const ulong sk = l_suppkey[i];
         if (sk == 0ul || sk > p.max_suppkey) continue;
@@ -642,6 +643,9 @@ kernel void ma_q09_join_agg(constant MAQ09ProbeParams& p [[buffer(0)]],
         const uint ski = uint(sk);
         const uint idx = gid - 1u;
         const uint cnt = green_cnt[idx];
+        // The build flags oversized lists. Both kernels run before the
+        // host checks that flag, so never probe past the allocated slots.
+        if (cnt > MA_Q09_MAX_SUPP_PER_PART) continue;
         const uint base = idx * MA_Q09_MAX_SUPP_PER_PART;
         uint scost = 0u;
         bool found = false;
@@ -654,8 +658,8 @@ kernel void ma_q09_join_agg(constant MAQ09ProbeParams& p [[buffer(0)]],
         }
         if (!found) continue;
         const ulong ok = l_ok[i];
-        if (ok == 0ul || ok > p.max_orderkey) continue;
-        const uchar yoff = order_yr[uint(ok)];
+        if (ok < p.orders.first || ok > p.orders.last) continue;
+        const uchar yoff = order_yr[uint(ok) - p.orders.first];
         const uchar nat = supp_nat[ski];
         if (yoff == 0u || nat == 0u) continue;
         const uint bin = uint(nat - 1u) * p.num_years + uint(yoff - 1u);
@@ -948,11 +952,11 @@ kernel void ma_q12_build_orders(constant MAQ12BuildParams& p [[buffer(0)]],
         const uint i = start + r * MA_GPU_THREADS;
         if (i >= p.rows) break;
         const ulong ok = o_key[i];
-        if (ok == 0ul || ok > p.max_orderkey) {
+        if (ok < p.orders.first || ok > p.orders.last) {
             atomic_store_explicit(error, 1u, memory_order_relaxed);
             continue;
         }
-        const uint u = uint(ok);
+        const uint u = uint(ok) - p.orders.first;
         const uint sh = (u & 15u) * 2u;
         const uint bits = (o_is_hi[i] ? 2u : 1u) << sh;
         const uint prev = atomic_fetch_or_explicit(&order_cls[u >> 4], bits, memory_order_relaxed);
@@ -973,8 +977,8 @@ kernel void ma_q12_probe_compact(constant MAQ12ProbeParams& p [[buffer(0)]],
         const uint row = pk >> 2;
         const uint m = pk & 3u;
         const ulong ok = l_orderkey[row];
-        if (ok > 0ul && ok <= p.max_orderkey) {
-            const uint oki = uint(ok);
+        if (ok >= p.orders.first && ok <= p.orders.last) {
+            const uint oki = uint(ok) - p.orders.first;
             const uint cls = (order_cls[oki >> 4] >> ((oki & 15u) * 2u)) & 3u;
             if (cls != 0u) {
                 const bool is_hi = (cls == 2u);
@@ -2055,8 +2059,8 @@ kernel void ma_q21_wait_counts(constant MAQ21Params& p [[buffer(0)]],
             }
             if (ok == prev) continue;
         }
-        if (ok == 0ul || ok > p.max_orderkey) continue;
-        const uint oki = uint(ok);
+        if (ok < p.orders.first || ok > p.orders.last) continue;
+        const uint oki = uint(ok) - p.orders.first;
         if (!((order_f_bits[oki >> 5] >> (oki & 31u)) & 1u)) continue;
 
         const ulong sk0 = l_suppkey[i];
