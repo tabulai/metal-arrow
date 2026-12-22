@@ -78,11 +78,7 @@ extern "C" ma_status metal_arrow_tpch_q18(ma_context* ctx, const char* root,
         const int l_ok_c = require_col(li_mp, "l_orderkey", PT_INT64);
         const int l_qt_c = require_decimal_i64(li_mp, "l_quantity", 2);
 
-        int64_t o_min = 0, o_max = 0;
-        if (!read_minmax_i64(ord_mp, o_ok_c, o_min, o_max) || o_min <= 0 || o_max > (128ll << 20))
-            throw Error(MA_ENOTSUP, "q18 orderkey domain outside dense fast path");
-
-        const uint32_t max_ok = static_cast<uint32_t>(o_max);
+        const auto order_keys = order_key_range(ord_mp, o_ok_c);
         // Balanced GPU+CPU split: GPU decodes 52% l_orderkey + 40% o_totalprice (~9.5ms hot / ~22ms cold!)
         // overlapped with CPU decoding 48% l_orderkey + 60% o_totalprice + 100% o_orderkey + l_quantity (~21ms)!
         // o_orderdate is deferred and gathered ONLY for the <=~570 qualifying orders via O(1) RgI32RandomAccess!
@@ -129,7 +125,7 @@ extern "C" ma_status metal_arrow_tpch_q18(ma_context* ctx, const char* root,
         auto out_cnt_buf = gpu::scratch(ctx, sizeof(uint32_t), Fill::zero);
         auto err_buf     = gpu::scratch(ctx, sizeof(uint32_t), Fill::zero);
 
-        const MAQ18SumParams sp{static_cast<uint32_t>(li_rows), max_ok, static_cast<uint32_t>(qty_threshold), max_out};
+        const MAQ18SumParams sp{static_cast<uint32_t>(li_rows), order_keys.last, static_cast<uint32_t>(qty_threshold), max_out};
         {
             gpu::Batch batch(ctx);
             batch.dispatch("ma_q18_sum_compact", sp,
@@ -872,15 +868,14 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
         const int l_cd_c = require_date_i32(li_mp, "l_commitdate");
         const int l_rd_c = require_date_i32(li_mp, "l_receiptdate");
 
-        int64_t s_min = 0, s_max = 0, o_min = 0, o_max = 0;
-        if (!read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20) ||
-            !read_minmax_i64(ord_mp, o_ok_c, o_min, o_max)  || o_min <= 0 || o_max > (128ll << 20))
+        int64_t s_min = 0, s_max = 0;
+        if (!read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20))
             throw Error(MA_ENOTSUP, "q21 key domain outside dense bitset");
 
         const uint32_t max_sk = static_cast<uint32_t>(s_max);
-        const uint32_t max_ok = static_cast<uint32_t>(o_max);
+        const auto order_keys = order_key_range(ord_mp, o_ok_c);
         const uint64_t sbits_bytes = ((uint64_t(max_sk) >> 5) + 1ull) * 4ull;
-        const uint64_t obits_bytes = ((uint64_t(max_ok) >> 5) + 1ull) * 4ull;
+        const uint64_t obits_bytes = ((order_key_span(order_keys) + 31) / 32) * sizeof(uint32_t);
         const uint64_t lbits_bytes = ((static_cast<uint64_t>(li_rows) + 31ull) >> 5) * 4ull;
 
         auto saudi_buf   = gpu::scratch(ctx, sbits_bytes, Fill::unfilled);
@@ -953,8 +948,8 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
                         for (int64_t i = 0; i < n; ++i) {
                             if (!is_f[i]) continue;
                             const int64_t okey = oks[i];
-                            if (okey <= 0 || okey > o_max) { ok = false; break; }
-                            const uint32_t u = static_cast<uint32_t>(okey);
+                            if (okey < order_keys.first || okey > order_keys.last) { ok = false; break; }
+                            const uint32_t u = static_cast<uint32_t>(okey) - order_keys.first;
                             const uint32_t w = u >> 5, m = 1u << (u & 31u);
                             if (w != cur_w) { flush_w(); cur_w = w; cur_m = m; }
                             else cur_m |= m;
@@ -1012,7 +1007,7 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
 
         auto supp_wait_buf = gpu::scratch(ctx, (uint64_t(max_sk) + 1ull) * 4ull, Fill::zero);
         auto err_buf       = gpu::scratch(ctx, sizeof(uint32_t), Fill::zero);
-        const MAQ21Params params{static_cast<uint32_t>(li_rows), max_ok, max_sk, 0u};
+        const MAQ21Params params{order_keys, static_cast<uint32_t>(li_rows), max_sk};
         {
             gpu::Batch batch(ctx);
             batch.dispatch("ma_q21_wait_counts", params,

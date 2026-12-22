@@ -341,6 +341,11 @@ The [fused SF10 comparison](bench/results/tpch-neon-sf10-m4-max-2026-12-22/READM
 measures the 22 specialized plans against Quixote 0.5.1’s hand-written
 plans. Metal Arrow won all 22 queries in four runs on the M4 Max.
 The sum of pooled per-query medians was 0.852 s versus 2.519 s.
+The [four-engine SF100 comparison](bench/results/tpch-fused-sf100-m4-max-2026-12-22/README.md)
+uses exact Q1 totals and supports the 600 million maximum order key. All 22
+queries used fused plans. The sum of medians was 13.18 s for Metal Arrow,
+31.95 s for Quixote's hand-written plans, 35.43 s for Polars and 45.17 s
+for DuckDB on the same M4 Max with warm Parquet files.
 
 ## Pandas GPU examples
 

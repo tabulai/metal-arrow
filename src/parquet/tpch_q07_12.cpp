@@ -100,15 +100,14 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
         const int l_prc_c  = require_decimal_i64(li_mp, "l_extendedprice", 2);
         const int l_disc_c = require_decimal_i64(li_mp, "l_discount", 2);
 
-        int64_t c_min = 0, c_max = 0, s_min = 0, s_max = 0, o_min = 0, o_max = 0;
+        int64_t c_min = 0, c_max = 0, s_min = 0, s_max = 0;
         if (!read_minmax_i64(cust_mp, c_ck_c, c_min, c_max) || c_min <= 0 || c_max > (64ll << 20) ||
-            !read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20) ||
-            !read_minmax_i64(ord_mp, o_ok_c, o_min, o_max)   || o_min <= 0 || o_max > (128ll << 20))
+            !read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20))
             throw Error(MA_ENOTSUP, "q07 key domain outside dense fast path");
 
-        const uint32_t max_ok = static_cast<uint32_t>(o_max);
+        const auto order_keys = order_key_range(ord_mp, o_ok_c);
         const uint32_t max_sk = static_cast<uint32_t>(s_max);
-        auto order_nat_buf = gpu::scratch(ctx, uint64_t(max_ok) + 1ull, Fill::unfilled);
+        auto order_nat_buf = gpu::scratch(ctx, order_key_span(order_keys), Fill::unfilled);
         auto supp_nat_buf  = gpu::scratch(ctx, uint64_t(max_sk) + 1ull, Fill::unfilled);
         auto l_pack_buf    = gpu::scratch(ctx, static_cast<uint64_t>(li_rows), Fill::unfilled);
         auto* order_nat = mutable_data(order_nat_buf.get());
@@ -117,7 +116,7 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
         std::vector<uint8_t> cust_nat(static_cast<size_t>(c_max) + 1u, 0u);
 
         auto overlap_q07 = [&]() -> bool {
-            parallel_zero(order_nat, uint64_t(max_ok) + 1ull);
+            parallel_zero(order_nat, order_key_span(order_keys));
             std::memset(supp_nat, 0, uint64_t(max_sk) + 1ull);
 
             const int c_nrg = cust_mp.num_row_groups();
@@ -216,8 +215,8 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
                 const uint8_t cn = cust_nat[ck];
                 if (!cn) continue;
                 const int64_t okey = o_ok_all[i];
-                if (okey <= 0 || okey > o_max) { scatter_ok = false; break; }
-                order_nat[okey] = cn;
+                if (okey < order_keys.first || okey > order_keys.last) { scatter_ok = false; break; }
+                order_nat[okey - order_keys.first] = cn;
             }
         });
         if (!scatter_ok.load()) throw Error(MA_ENOTSUP, "q07 orderkey out of bounds");
@@ -226,7 +225,7 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
         const uint64_t total_slots = groups * MA_GPU_SIMD_GROUPS * 4ull;
         auto parts_buf = gpu::scratch(ctx, total_slots * sizeof(uint64_t), Fill::unfilled);
         auto err_buf   = gpu::scratch(ctx, sizeof(uint32_t), Fill::zero);
-        const MAQ07Params params{static_cast<uint32_t>(li_rows), max_ok, max_sk, 0u};
+        const MAQ07Params params{order_keys, static_cast<uint32_t>(li_rows), max_sk};
         {
             gpu::Batch batch(ctx);
             batch.dispatch("ma_q07_join_agg", params,
@@ -333,22 +332,21 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
         const int l_prc_c  = require_decimal_i64(li_mp, "l_extendedprice", 2);
         const int l_disc_c = require_decimal_i64(li_mp, "l_discount", 2);
 
-        int64_t p_min = 0, p_max = 0, c_min = 0, c_max = 0, s_min = 0, s_max = 0, o_min = 0, o_max = 0;
+        int64_t p_min = 0, p_max = 0, c_min = 0, c_max = 0, s_min = 0, s_max = 0;
         if (!read_minmax_i64(part_mp, p_pk_c, p_min, p_max) || p_min <= 0 || p_max > (32ll << 20) ||
             !read_minmax_i64(cust_mp, c_ck_c, c_min, c_max) || c_min <= 0 || c_max > (64ll << 20) ||
-            !read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20) ||
-            !read_minmax_i64(ord_mp, o_ok_c, o_min, o_max)  || o_min <= 0 || o_max > (128ll << 20))
+            !read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20))
             throw Error(MA_ENOTSUP, "q08 key domain outside dense fast path");
 
         const uint32_t max_pk = static_cast<uint32_t>(p_max);
         const uint32_t max_sk = static_cast<uint32_t>(s_max);
-        const uint32_t max_ok = static_cast<uint32_t>(o_max);
+        const auto order_keys = order_key_range(ord_mp, o_ok_c);
         const uint64_t pbits_bytes = ((uint64_t(max_pk) >> 5) + 1ull) * 4ull;
         const uint64_t scls_bytes  = uint64_t(max_sk) + 1ull;
 
         auto part_bits_buf = gpu::scratch(ctx, pbits_bytes, Fill::unfilled);
         auto supp_cls_buf  = gpu::scratch(ctx, scls_bytes, Fill::unfilled);
-        auto order_yr_buf  = gpu::scratch(ctx, uint64_t(max_ok) + 1ull, Fill::unfilled);
+        auto order_yr_buf  = gpu::scratch(ctx, order_key_span(order_keys), Fill::unfilled);
         auto l_factor_buf  = gpu::scratch(ctx, static_cast<uint64_t>(li_rows), Fill::unfilled);
         auto* part_bits = reinterpret_cast<uint32_t*>(mutable_data(part_bits_buf.get()));
         auto* supp_cls  = mutable_data(supp_cls_buf.get());
@@ -361,7 +359,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
         auto overlap_q08 = [&]() -> bool {
             std::memset(part_bits, 0, pbits_bytes);
             std::memset(supp_cls, 0, scls_bytes);
-            parallel_zero(order_yr, uint64_t(max_ok) + 1ull);
+            parallel_zero(order_yr, order_key_span(order_keys));
 
             const int p_nrg = part_mp.num_row_groups();
             const int c_nrg = cust_mp.num_row_groups();
@@ -487,8 +485,8 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
                 if (ck <= 0 || ck > c_max) continue;
                 if (!((cust_amer[uint32_t(ck) >> 5] >> (uint32_t(ck) & 31u)) & 1u)) continue;
                 const int64_t okey = o_ok_all[i];
-                if (okey <= 0 || okey > o_max) { scatter_ok = false; break; }
-                order_yr[okey] = yr;
+                if (okey < order_keys.first || okey > order_keys.last) { scatter_ok = false; break; }
+                order_yr[okey - order_keys.first] = yr;
             }
         });
         if (!scatter_ok.load()) throw Error(MA_ENOTSUP, "q08 orderkey out of bounds");
@@ -497,7 +495,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
         const uint64_t total_slots = groups * MA_GPU_SIMD_GROUPS * 4ull;
         auto parts_buf = gpu::scratch(ctx, total_slots * sizeof(uint64_t), Fill::unfilled);
         auto err_buf   = gpu::scratch(ctx, sizeof(uint32_t), Fill::zero);
-        const MAQ08Params params{static_cast<uint32_t>(li_rows), max_pk, max_sk, max_ok};
+        const MAQ08Params params{order_keys, static_cast<uint32_t>(li_rows), max_pk, max_sk, 0u};
         {
             gpu::Batch batch(ctx);
             batch.dispatch("ma_q08_join_agg", params,
@@ -585,19 +583,18 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
         const int l_disc_c = require_decimal_i64(li_mp, "l_discount", 2);
         const int l_qty_c  = require_decimal_i64(li_mp, "l_quantity", 2);
 
-        int64_t p_min = 0, p_max = 0, s_min = 0, s_max = 0, o_min = 0, o_max = 0;
+        int64_t p_min = 0, p_max = 0, s_min = 0, s_max = 0;
         if (!read_minmax_i64(part_mp, p_pk_c, p_min, p_max) || p_min <= 0 || p_max > (32ll << 20) ||
-            !read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20) ||
-            !read_minmax_i64(ord_mp, o_ok_c, o_min, o_max)  || o_min <= 0 || o_max > (128ll << 20))
+            !read_minmax_i64(supp_mp, s_sk_c, s_min, s_max) || s_min <= 0 || s_max > (16ll << 20))
             throw Error(MA_ENOTSUP, "q09 key domain outside dense fast path");
 
         const uint32_t max_pk = static_cast<uint32_t>(p_max);
         const uint32_t max_sk = static_cast<uint32_t>(s_max);
-        const uint32_t max_ok = static_cast<uint32_t>(o_max);
+        const auto order_keys = order_key_range(ord_mp, o_ok_c);
 
         auto green_id_buf = gpu::scratch(ctx, (uint64_t(max_pk) + 1ull) * 4ull, Fill::unfilled);
         auto supp_nat_buf = gpu::scratch(ctx, uint64_t(max_sk) + 1ull, Fill::unfilled);
-        auto order_yr_buf = gpu::scratch(ctx, uint64_t(max_ok) + 1ull, Fill::unfilled);
+        auto order_yr_buf = gpu::scratch(ctx, order_key_span(order_keys), Fill::unfilled);
         auto l_pack_buf   = gpu::scratch(ctx, static_cast<uint64_t>(li_rows) * 2ull, Fill::unfilled);
         auto* green_id = reinterpret_cast<uint32_t*>(mutable_data(green_id_buf.get()));
         auto* supp_nat = mutable_data(supp_nat_buf.get());
@@ -609,7 +606,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
         auto overlap_q09 = [&]() -> bool {
             parallel_zero(green_id, (uint64_t(max_pk) + 1ull) * 4ull);
             std::memset(supp_nat, 0, uint64_t(max_sk) + 1ull);
-            parallel_zero(order_yr, uint64_t(max_ok) + 1ull);
+            parallel_zero(order_yr, order_key_span(order_keys));
 
             const int p_nrg = part_mp.num_row_groups();
             const int s_nrg = supp_mp.num_row_groups();
@@ -735,14 +732,14 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
             return;
         }
 
-        // Scatter order years into order_yr[max_ok + 1] (~0.5 ms).
+        // Scatter order years into the range-relative year table.
         const auto* o_ok_all = reinterpret_cast<const int64_t*>(read(bufs[5].get(), ctx).data);
         std::atomic<bool> scatter_ok{true};
         parallel::parallel_for(static_cast<uint64_t>(o_rows), 65536, [&](unsigned, uint64_t beg, uint64_t end) {
             for (uint64_t i = beg; i < end; ++i) {
                 const int64_t okey = o_ok_all[i];
-                if (okey <= 0 || okey > o_max) { scatter_ok = false; break; }
-                order_yr[okey] = o_yr_row[i];
+                if (okey < order_keys.first || okey > order_keys.last) { scatter_ok = false; break; }
+                order_yr[okey - order_keys.first] = o_yr_row[i];
             }
         });
         if (!scatter_ok.load()) throw Error(MA_ENOTSUP, "q09 orderkey out of bounds");
@@ -759,7 +756,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
         auto err_buf        = gpu::scratch(ctx, sizeof(uint32_t), Fill::zero);
 
         const MAQ09BuildParams bp{static_cast<uint32_t>(ps_rows), max_pk, max_sk, 0u};
-        const MAQ09ProbeParams pp{static_cast<uint32_t>(li_rows), max_pk, max_sk, max_ok, num_nations, kNumYears};
+        const MAQ09ProbeParams pp{order_keys, static_cast<uint32_t>(li_rows), max_pk, max_sk, num_nations, kNumYears, 0u};
         {
             gpu::Batch batch(ctx);
             batch.dispatch("ma_q09_build_green_ps", bp,
@@ -1396,14 +1393,10 @@ extern "C" ma_status metal_arrow_tpch_q12(ma_context* ctx, const char* root,
         const int l_cd_c = require_date_i32(li_mp, "l_commitdate");
         const int l_rd_c = require_date_i32(li_mp, "l_receiptdate");
 
-        int64_t o_min = 0, o_max = 0;
-        if (!read_minmax_i64(ord_mp, o_ok_c, o_min, o_max) || o_min <= 0 || o_max > (128ll << 20))
-            throw Error(MA_ENOTSUP, "q12 orderkey domain outside dense bitset");
-
         if (end_day <= start_day || (int64_t(end_day) - int64_t(start_day)) >= 65535ll)
             throw Error(MA_ENOTSUP, "q12 date range outside uint16 offset fast path");
-        const uint32_t max_ok = static_cast<uint32_t>(o_max);
-        const uint64_t ocls_bytes = ((uint64_t(max_ok) >> 4) + 1ull) * 4ull;
+        const auto order_keys = order_key_range(ord_mp, o_ok_c);
+        const uint64_t ocls_bytes = ((order_key_span(order_keys) + 15) / 16) * sizeof(uint32_t);
         auto ocls_buf = gpu::scratch(ctx, ocls_bytes, Fill::unfilled);
         auto* ocls    = reinterpret_cast<uint32_t*>(mutable_data(ocls_buf.get()));
         const unsigned max_lanes = parallel::hardware_lanes();
@@ -1457,8 +1450,8 @@ extern "C" ma_status metal_arrow_tpch_q12(ma_context* ctx, const char* root,
                         };
                         for (int64_t i = 0; i < n; ++i) {
                             const int64_t okey = oks[i];
-                            if (okey <= 0 || okey > o_max) { ok = false; break; }
-                            const uint32_t u = static_cast<uint32_t>(okey);
+                            if (okey < order_keys.first || okey > order_keys.last) { ok = false; break; }
+                            const uint32_t u = static_cast<uint32_t>(okey) - order_keys.first;
                             const uint32_t w = u >> 4;
                             const uint32_t sh = (u & 15u) * 2u;
                             const uint32_t m = 3u << sh;
@@ -1545,7 +1538,7 @@ extern "C" ma_status metal_arrow_tpch_q12(ma_context* ctx, const char* root,
             }
         }
         auto cnt_buf = gpu::scratch(ctx, 4 * sizeof(uint32_t), Fill::zero);
-        const MAQ12ProbeParams pp{static_cast<uint32_t>(n_cand), max_ok};
+        const MAQ12ProbeParams pp{order_keys, static_cast<uint32_t>(n_cand), 0u};
         {
             gpu::Batch batch(ctx);
             batch.dispatch("ma_q12_probe_compact", pp,

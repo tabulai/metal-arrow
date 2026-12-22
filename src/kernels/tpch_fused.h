@@ -64,26 +64,35 @@ struct MAQ03Params {
     ma_u32 reserved;
 };
 
+// Dense order maps and bitsets are indexed by key - first. Check the
+// original 64-bit key against both inclusive bounds before narrowing.
+struct MAOrderKeyRange {
+    ma_u32 first;
+    ma_u32 last;
+};
+
 // Q04: dense bitset semi-join + 5-bin priority count.
 // Mark bindings: 1 l_orderkey (ulong[]), 2 late_bits (uint[]),
 //                3 order_in_qtr (uint[]), 4 order_hit (atomic uint[]), 5 error (atomic uint)
 // Count bindings: 1 qual_ok (uint[]), 2 qual_prio (uchar[]),
 //                 3 order_hit (uint[]), 4 counts (atomic uint[8])
 struct MAQ04Params {
+    MAOrderKeyRange orders;
     ma_u32 rows;
-    ma_u32 max_orderkey;
+    ma_u32 reserved;
 };
 
-// Q05: dense order_nat[max_ok+1] (uchar, 0=skip, 1..N=nation code) + supp_nat[max_sk+1] (uchar).
+// Q05: dense order_nat[order_key_span] (uchar, 0=skip, 1..N=nation code) + supp_nat[max_sk+1] (uchar).
 // Bindings: 1 l_orderkey (ulong[]), 2 l_suppkey (ulong[]), 3 l_price (ulong[]),
 //           4 l_factor (uchar[]), 5 order_nat (uchar[]), 6 supp_nat (uchar[]),
 //           7 parts (ulong[] of groups*8*bins), 8 error (atomic uint)
 #define MA_Q05_MAX_BINS 8u
 struct MAQ05Params {
+    MAOrderKeyRange orders;
     ma_u32 rows;
-    ma_u32 max_orderkey;
     ma_u32 max_suppkey;
     ma_u32 num_bins;
+    ma_u32 reserved;
 };
 
 // Q07: 2-country directional shipping revenue across 2 years (4 bins).
@@ -93,10 +102,9 @@ struct MAQ05Params {
 //           4 l_pack (uchar[]), 5 order_nat (uchar[]), 6 supp_nat (uchar[]),
 //           7 parts (ulong[] of groups*8*4), 8 error (atomic uint)
 struct MAQ07Params {
+    MAOrderKeyRange orders;
     ma_u32 rows;
-    ma_u32 max_orderkey;
     ma_u32 max_suppkey;
-    ma_u32 reserved;
 };
 
 // Q08: national market share (4 bins: total_y0, target_y0, total_y1, target_y1).
@@ -106,10 +114,11 @@ struct MAQ07Params {
 //           7 supp_target_bits (uint[]), 8 order_yr (uchar[]),
 //           9 parts (ulong[] of groups*8*4), 10 error (atomic uint)
 struct MAQ08Params {
+    MAOrderKeyRange orders;
     ma_u32 rows;
     ma_u32 max_partkey;
     ma_u32 max_suppkey;
-    ma_u32 max_orderkey;
+    ma_u32 reserved;
 };
 
 // Q09: product type profit measure (up to 32 nations x 16 years = 512 bins).
@@ -150,12 +159,13 @@ struct MAQ09BuildParams {
     ma_u32 reserved;
 };
 struct MAQ09ProbeParams {
+    MAOrderKeyRange orders;
     ma_u32 rows;
     ma_u32 max_partkey;
     ma_u32 max_suppkey;
-    ma_u32 max_orderkey;
     ma_u32 num_nations;
     ma_u32 num_years;
+    ma_u32 reserved;
 };
 
 // Q10: returned-item reporting for a quarter (GPU builds orders HT + probes lineitem into dense cust_rev[]).
@@ -204,12 +214,14 @@ struct MAQ11HitsParams {
 // Probe bindings: 1 l_orderkey (ulong[]), 2 packed_cand (uint[], (row<<2)|mode),
 //                 3 order_cls (uint[]), 4 counts (atomic uint[4])
 struct MAQ12BuildParams {
+    MAOrderKeyRange orders;
     ma_u32 rows;
-    ma_u32 max_orderkey;
+    ma_u32 reserved;
 };
 struct MAQ12ProbeParams {
+    MAOrderKeyRange orders;
     ma_u32 count;
-    ma_u32 max_orderkey;
+    ma_u32 reserved;
 };
 
 // Q13: customer distribution (coalesced w1 filter + 1-walk subtraction + TG-SRAM histogram).
@@ -325,10 +337,9 @@ struct MAQ20Params {
 
 // Q21: suppliers who kept orders waiting (single-pass sorted l_orderkey run evaluator on GPU!).
 struct MAQ21Params {
+    MAOrderKeyRange orders;
     ma_u32 rows;
-    ma_u32 max_orderkey;
     ma_u32 max_suppkey;
-    ma_u32 reserved;
 };
 
 // Q22: global sales opportunity (GPU marks has_order bits + anti-joins & aggregates 7 country bins).
