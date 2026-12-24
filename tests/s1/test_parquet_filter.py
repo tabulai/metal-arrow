@@ -1,9 +1,11 @@
 """Filtered Parquet scans: native terms against the PyArrow route and Arrow itself."""
 
 from decimal import Decimal
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pyarrow as pa
@@ -96,6 +98,44 @@ class ParquetFilterTests(unittest.TestCase):
         self.check(["id", "key"], pc.and_(pc.less(v["key"], v["other"]), pc.greater(v["price"], 0)),
                    filter=(col("key") < col("other")) & (col("price") > 0))
         self.check(["qty"], pc.equal(v["qty"], 7), filter=col("qty") == 7)
+
+    def test_whole_output_checks_only_selected_rows(self):
+        path = Path(self.directory.name) / "whole.parquet"
+        src = pa.table({"id": [0, 1, 2], "amount": pa.array(
+            [Decimal("1.00"), Decimal("1.50"), Decimal("-3.00")], pa.decimal128(15, 2))})
+        for integer in (True, False):
+            for dictionary in (True, False):
+                pq.write_table(src, path, compression="snappy", store_decimal_as_integer=integer,
+                               use_dictionary=dictionary)
+                for engine in self.engines():
+                    with self.subTest(integer=integer, dictionary=dictionary, engine=engine):
+                        def read(**conditions):
+                            return ma.read_parquet(path, ["amount"], transforms={"amount": mp.whole(2)},
+                                                   engine=engine, **conditions).to_arrow()["amount"].to_pylist()
+
+                        self.assertEqual(read(filter=col("id") != 1), [1, -3])
+                        self.assertEqual(read(isin={"id": [0]}), [1])
+                        self.assertEqual(read(filter=col("id") < 0), [])
+                        with patch.dict(os.environ, MA_PARQUET_LIBZSTD="1"):
+                            self.assertEqual(read(filter=col("id") == 0), [1])
+                        # A residual predicate or sparse key set runs after native filtering.
+                        self.assertEqual(read(filter=(col("id") >= 0) & (col("id") + 1 == 3)), [-3])
+                        self.assertEqual(read(isin={"id": [0, 2**60]}), [1])
+                        for args in ({}, {"filter": col("id") == 1}, {"filter": col("id") + 1 == 2}):
+                            with self.assertRaises(ValueError):
+                                read(**args)
+
+    def test_whole_predicate_checks_every_input_row(self):
+        path = Path(self.directory.name) / "whole-input.parquet"
+        pq.write_table(pa.table({"id": [0, 1], "amount": pa.array(
+            [Decimal("1.00"), Decimal("1.50")], pa.decimal128(15, 2))}), path, row_group_size=1)
+        for engine in self.engines():
+            # Even a group rejected by an earlier term must have exact predicate inputs.
+            for args in ({"filter": (col("id") == 0) & (col("amount") > 0)},
+                         {"filter": (col("id") == 0) & (col("amount") + 1 > 0)},
+                         {"filter": col("id") == 0, "isin": {"amount": [1]}}):
+                with self.subTest(engine=engine, conditions=repr(args)), self.assertRaises(ValueError):
+                    ma.read_parquet(path, ["id"], transforms={"amount": mp.whole(2)}, engine=engine, **args)
 
     def test_label_codes(self):
         v = self.values

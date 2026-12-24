@@ -531,6 +531,14 @@ std::optional<Pieces> filter_groups(parquet::ParquetFileReader& file, const fast
     Pieces out;
     out.counts.assign(static_cast<size_t>(groups), 0);
     out.values.assign(static_cast<size_t>(groups), std::vector<std::vector<uint8_t>>(outputs));
+    // A whole() column used by a predicate must be exact even if another
+    // predicate rejects an entire group. Output-only decimals can wait.
+    std::vector<size_t> whole_inputs;
+    for (const auto& t : terms) {
+        for (const auto index : {t.field, t.other})
+            if (index >= 0 && plan[static_cast<size_t>(index)].divisor != 1)
+                whole_inputs.push_back(static_cast<size_t>(index));
+    }
     std::atomic<int> next{0};
     std::atomic<bool> refused{false};
     parallel::run_lanes(std::min<unsigned>(static_cast<unsigned>(std::max(groups, 1)), parallel::hardware_lanes()),
@@ -548,21 +556,24 @@ std::optional<Pieces> filter_groups(parquet::ParquetFileReader& file, const fast
             const int64_t rows = range.rows;
             if (!rows) continue;
             std::shared_ptr<parquet::RowGroupReader> group;
-            auto ensure = [&](size_t f) {
+            auto read_field = [&](size_t f, const Projection& field) {
                 if (scratch[f].group == g) return true;
-                const auto [data, bits] = scratch[f].prepare(plan[f], rows);
-                if (!source || !read_rows(*source, range, plan[f], 0, data, bits, pages, codes)) {
+                const auto [data, bits] = scratch[f].prepare(field, rows);
+                if (!source || !read_rows(*source, range, field, 0, data, bits, pages, codes)) {
                     if (rows != stored(range.group)) {
                         refused = true;
                         return false;
                     }
                     if (!group) group = file.RowGroup(range.group);
-                    read_chunk(*group, plan[f], rows, 0, data, bits);
+                    read_chunk(*group, field, rows, 0, data, bits);
                 }
                 pages.clear();
                 scratch[f].group = g;
                 return true;
             };
+            const auto ensure = [&](size_t f) { return read_field(f, plan[f]); };
+            for (size_t f : whole_inputs)
+                if (!ensure(f)) return;
             sel.resize(static_cast<size_t>(rows));
             int64_t count = rows;
             bool all = true;
@@ -599,11 +610,20 @@ std::optional<Pieces> filter_groups(parquet::ParquetFileReader& file, const fast
                         continue;
                     }
                 }
-                if (!ensure(j)) return;
+                // Like gather_plain, decode the coefficients first and apply
+                // whole() only to survivors. A filter input is already exact.
+                const bool defer = p.divisor != 1 && scratch[j].group != g;
+                if (defer) {
+                    Projection unscaled{};
+                    unscaled.index = p.index;
+                    unscaled.field = p.field;
+                    if (!read_field(j, unscaled)) return;
+                } else if (!ensure(j)) return;
                 with_values(p, scratch[j], [&](const auto* a) {
                     auto* dest = reinterpret_cast<std::remove_cv_t<std::remove_pointer_t<decltype(a)>>*>(kept.data());
                     for (const auto i : passing) *dest++ = a[i];
                 });
+                if (defer) transform(p, reinterpret_cast<int64_t*>(kept.data()), count);
             }
         }
     });

@@ -333,9 +333,11 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
 
     filter is an expression over transformed values, and isin maps integer
     columns to the keys to keep. Keys outside signed int64 raise OverflowError.
-    Only passing rows are materialized. The
-    native reader evaluates an AND of comparisons with integer literals or
-    other columns, Boolean string predicates and their negations, is_valid
+    A whole() transform checks fractional digits only on retained rows,
+    unless the column is used by filter or isin, in which case it must
+    be exact on every input row. The native reader evaluates an AND of
+    comparisons with integer literals or other columns, Boolean string
+    predicates and their negations, is_valid
     on label codes and key sets while decoding, before reading the other
     columns of each row group. Other conditions apply after the scan.
     Columns used only by the filter or isin may be omitted from columns.
@@ -353,8 +355,9 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
     isin = dict(isin or {})
     if filter is not None and not hasattr(filter, "_ast"):
         raise TypeError("filter must be a metal_arrow expression")
+    predicates = _referenced(filter._ast, set()) if filter is not None else set()
     extra = []
-    for name in sorted(_referenced(filter._ast, set()) if filter is not None else set()) + list(isin):
+    for name in sorted(predicates) + list(isin):
         if name not in names and name not in extra:
             extra.append(name)
     needed = names + extra
@@ -366,12 +369,17 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
         raise TypeError("expected metal_arrow.parquet transforms")
     ctx = context or get_context()
     keys = {name: _key_array(values) for name, values in isin.items()}
+    # Only the predicate columns need to be exact before filtering.
+    deferred = {}
+    if filter is not None or keys:
+        predicates.update(keys)
+        deferred = {n: t for n, t in transforms.items() if t.op == "whole" and t.scale and n not in predicates}
     # Large membership sets benefit from Arrow's hash table. The native
     # comparisons target small sets evaluated against a local dictionary.
     small_sets = all(len(t.args) <= 64 for t in transforms.values())
     plugin = None if engine == "pyarrow" or not small_sets else _plugin(ctx.lib)
     if plugin is not None:
-        result = _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, keys)
+        result = _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, keys, deferred)
         if result is not None:
             return result
     if engine == "native":
@@ -381,7 +389,8 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
             raise ValueError("missing or ambiguous Parquet column")
         data = source.read(columns=needed).select(needed)
     for name, transform in transforms.items():
-        data = data.set_column(data.schema.get_field_index(name), name, transform(data[name]))
+        if name not in deferred:
+            data = data.set_column(data.schema.get_field_index(name), name, transform(data[name]))
     if keys:
         mask = None
         for name, values in keys.items():
@@ -391,6 +400,8 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
     result = table(data, context=ctx)
     if filter is not None:
         result = result.filter(filter)
+    if deferred:
+        result = result.with_columns({n: t(result[n].to_arrow(chunked=True)) for n, t in deferred.items()})
     return result.select(*names) if extra else result
 
 
@@ -410,7 +421,7 @@ def _call(ctx, fn, *args):
     return None
 
 
-def _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, keys):
+def _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, keys, deferred):
     # Returns None when the native reader declines the projection.
     if filter is None and not keys:
         requests = (_Request * len(names))(*(_request(n, transforms.get(n)) for n in names))
@@ -442,6 +453,19 @@ def _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, ke
     later = set(late_keys)
     for ast in residual:
         _referenced(ast, later)
+    if terms and any(n in later and t.op == "whole" and t.scale for n, t in transforms.items()):
+        # A residual predicate needs all its decimal inputs checked. Don't
+        # discard rows through native terms until that check has run.
+        terms = []
+        residual = [] if filter is None else [filter._ast]
+        late_keys = keys
+        later.update(extra)
+    if not residual and not late_keys:
+        deferred = {}
+    if deferred:
+        # The native reader cannot know which rows survive a later filter.
+        # Carry their exact signed coefficients until the final selection.
+        transforms = {**transforms, **{n: unscaled(t.scale) for n, t in deferred.items()}}
     shown = names + [name for name in extra if name in later]
     fields = shown + [name for name in extra if name not in later]
     order = {name: i for i, name in enumerate(fields)}
@@ -464,6 +488,14 @@ def _native_read(ctx, plugin, path, names, extra, transforms, schema, filter, ke
         for item in residual[1:]:
             ast = ("&", ast, item)
         result = result.filter(_expr(ast))
+    if deferred:
+        converted = {}
+        for name, transform in deferred.items():
+            dtype = pa.decimal64(18, transform.scale)
+            values = result[name].to_arrow(chunked=True)
+            decimals = pa.chunked_array([chunk.view(dtype) for chunk in values.chunks], type=dtype)
+            converted[name] = transform(decimals)
+        result = result.with_columns(converted)
     return result.select(*names) if len(shown) > len(names) else result
 
 
