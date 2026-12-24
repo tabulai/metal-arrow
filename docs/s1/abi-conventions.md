@@ -280,16 +280,18 @@ that fails when a declared export has no binding.
 ## Execution counters
 
 In X0 the two reserved words of `ma_execution_info`
-(`include/ma_runtime.h:76-87`) become `host_wait_ns`, the host time from each
-command buffer's commit until its wait returns, and `host_fill_bytes`, the bytes
-storage zero-fills on the host when it hands out a new or reused buffer. Fills a
-route makes itself later, such as clearing scratch before a re-check, are not
-counted. The struct keeps its size and layout, so existing callers keep
-working, and `abi_layout` pins every field. The Python mirror
-(`python/metal_arrow/_ffi.py`) renames the fields in the same change.
+(`include/ma_runtime.h`) become `host_wait_ns`, the time in which the host waits
+for command buffers, and `host_fill_bytes`, the bytes storage zero-fills on the
+host when it hands out a new or reused buffer. A wait right after the commit
+counts from the commit. Asynchronous and overlapped batches count from the start
+of their wait, so for them it can be less than the GPU time. Fills a route makes
+itself later, such as clearing scratch before a re-check, are not counted. The
+struct keeps its size and layout, so existing callers keep working, and
+`abi_layout` pins every field. The Python mirror (`python/metal_arrow/_ffi.py`)
+renames the fields in the same change.
 
 The plan also asks for submission-to-start and end-to-wake times, which would
-split `host_wait_ns - gpu_time_ns` into time before the GPU starts and time
-after it ends. They need two more counters and GPU timestamps mapped to the host
-clock, and `ma_execution_info` has no free words left, so they move to X2's info
-v2, which negotiates the struct size and adds further counters.
+split `host_wait_ns - gpu_time_ns` of synchronous work into time before the GPU
+starts and time after it ends. They need two more counters and GPU timestamps
+mapped to the host clock, and `ma_execution_info` has no free words left, so they
+move to X2's info v2, which negotiates the struct size and adds further counters.

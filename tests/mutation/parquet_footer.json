@@ -1,0 +1,199 @@
+{
+  "schema": 1,
+  "description": "The Parquet footer reader: what a shape compares, the bounds of the Thrift reader, the checks of row groups and totals, and how pieces are joined.",
+  "timeout": 60,
+  "mutants": [
+    {
+      "id": "footer-mask-header",
+      "file": "src/parquet/footer.hpp",
+      "find": "        const uint8_t value = *p_++;\n        mark(p_ - 1, 0xff);",
+      "replace": "        const uint8_t value = *p_++;\n        mark(p_ - 1, 0xf0);",
+      "tests": ["^parquet_footer$"],
+      "note": "A shape no longer compares the type of a field, so that a changed type goes unnoticed in a chunk that otherwise looks like an earlier one."
+    },
+    {
+      "id": "footer-mask-number-length",
+      "file": "src/parquet/footer.hpp",
+      "find": "    int64_t integer() noexcept { return zigzag(varint(0x80)); }",
+      "replace": "    int64_t integer() noexcept { return zigzag(varint(0)); }",
+      "tests": ["^parquet_footer$"],
+      "note": "A shape no longer compares how long numbers are, so that a longer one shifts everything behind it."
+    },
+    {
+      "id": "footer-mask-text-length",
+      "file": "src/parquet/footer.hpp",
+      "find": "        const uint64_t size = varint(0xff);\n        const auto* const text",
+      "replace": "        const uint64_t size = varint(0x80);\n        const auto* const text",
+      "tests": ["^parquet_footer$"],
+      "note": "A shape ignores the length of strings, whose bytes it does not compare either."
+    },
+    {
+      "id": "footer-mask-codec",
+      "file": "src/parquet/footer.hpp",
+      "find": "out.codec = int32_t(in.fixed_integer());",
+      "replace": "out.codec = int32_t(in.integer());",
+      "tests": ["^parquet_footer$"],
+      "note": "The codec comes from the chunk that taught the shape, although another chunk of the column may have a different one."
+    },
+    {
+      "id": "footer-mask-nulls",
+      "file": "src/parquet/footer.hpp",
+      "find": "out.has_zero_nulls = in.fixed_integer() == 0;",
+      "replace": "out.has_zero_nulls = in.integer() == 0;",
+      "tests": ["^parquet_footer$"],
+      "note": "Whether a chunk has nulls comes from the chunk that taught the shape."
+    },
+    {
+      "id": "footer-shape-end",
+      "file": "src/parquet/footer.hpp",
+      "find": "if (!size_ || in.left() < size_ + 8) return false;",
+      "replace": "if (!size_ || in.left() < size_) return false;",
+      "tests": ["^parquet_footer$"],
+      "note": "Comparing whole words reads up to seven bytes behind the end of a footer that is cut off right after a chunk."
+    },
+    {
+      "id": "footer-shape-number-size",
+      "file": "src/parquet/footer.hpp",
+      "find": "            return length <= 8;\n        }",
+      "replace": "            return true;\n        }",
+      "tests": ["^parquet_footer$"],
+      "note": "A shape is learnt from a chunk with a number of nine bytes, which reading a whole word cannot hold."
+    },
+    {
+      "id": "footer-shape-dictionary",
+      "file": "src/parquet/footer.hpp",
+      "find": "        out.dictionary_page_offset = dictionary_offset_.read(p);\n",
+      "replace": "",
+      "tests": ["^parquet_footer$"],
+      "note": "Chunks that match a shape keep the dictionary offset of the chunk that taught it."
+    },
+    {
+      "id": "footer-varint-end",
+      "file": "src/parquet/footer.hpp",
+      "find": "for (unsigned shift = 0; shift < 64 && p_ < end_; shift += 7) {",
+      "replace": "for (unsigned shift = 0; shift < 64; shift += 7) {",
+      "tests": ["^parquet_footer$"],
+      "note": "A number that is cut off is read behind the end of the footer."
+    },
+    {
+      "id": "footer-skip-end",
+      "file": "src/parquet/footer.hpp",
+      "find": "        if (count > left()) fail();\n        else p_ += count;",
+      "replace": "        p_ += count;",
+      "tests": ["^parquet_footer$"],
+      "note": "A string longer than the rest of the footer moves the reader behind its end."
+    },
+    {
+      "id": "footer-list-type",
+      "file": "src/parquet/footer.hpp",
+      "find": "        if (size && found != type) return fail();\n",
+      "replace": "",
+      "tests": ["^parquet_footer$"],
+      "note": "Lists of schema elements, row groups and chunks may have items of any type, which are then read as structs."
+    },
+    {
+      "id": "footer-depth",
+      "file": "src/parquet/footer.hpp",
+      "find": "static constexpr unsigned kMaxDepth = 32;",
+      "replace": "static constexpr unsigned kMaxDepth = 1u << 30;",
+      "tests": ["^parquet_footer$"],
+      "note": "Nesting is only bounded by the size of the footer, and overflows the stack."
+    },
+    {
+      "id": "footer-boolean-items",
+      "file": "src/parquet/footer.hpp",
+      "find": "        if (type == kTrue || type == kFalse) fail();\n",
+      "replace": "        if (type == kTrue || type == kFalse) skip_bytes(1);\n",
+      "tests": ["^parquet_footer$"],
+      "note": "Containers of booleans are read, which no footer has: bytes that are taken for one can hide damage."
+    },
+    {
+      "id": "footer-encodings",
+      "file": "src/parquet/footer.hpp",
+      "find": "for (uint64_t n = in.list(thrift::kI32); n && !in.failed(); --n) in.integer();",
+      "replace": "in.skip(type);",
+      "tests": ["^parquet_footer$"],
+      "note": "The list of encodings may have items of any type."
+    },
+    {
+      "id": "footer-count-bound",
+      "file": "src/parquet/footer.hpp",
+      "find": "!count || (!columns_.empty() && count <= left / (columns_.size() + 3));",
+      "replace": "!count || !columns_.empty();",
+      "tests": ["^parquet_footer$"],
+      "note": "Memory for any number of row groups is requested before one of them has been read."
+    },
+    {
+      "id": "footer-repeated-list",
+      "file": "src/parquet/footer.hpp",
+      "find": "return fits && groups_.empty() ? count : in.fail();",
+      "replace": "return fits ? count : in.fail();",
+      "tests": ["^parquet_footer$"],
+      "note": "A second list of row groups is added to the first."
+    },
+    {
+      "id": "footer-second-schema",
+      "file": "src/parquet/footer.hpp",
+      "find": "if (!columns_.empty() || children < 0 ||",
+      "replace": "if (children < 0 ||",
+      "tests": ["^parquet_footer$"],
+      "note": "A second schema adds columns that the row groups before it do not have."
+    },
+    {
+      "id": "footer-incomplete-group",
+      "file": "src/parquet/footer.hpp",
+      "find": "        if (!complete || in.failed()) return false;",
+      "replace": "        if (in.failed()) return false;",
+      "tests": ["^parquet_footer$"],
+      "note": "A row group without a list of chunks is accepted, with chunks that were never written."
+    },
+    {
+      "id": "footer-negative-rows",
+      "file": "src/parquet/footer.hpp",
+      "find": "if (rows < 0 || rows > num_rows_ - before) return false;",
+      "replace": "if (rows > num_rows_ - before) return false;",
+      "tests": ["^parquet_footer$"],
+      "note": "Row groups with fewer than no rows are accepted if the others make up for them."
+    },
+    {
+      "id": "footer-total-rows",
+      "file": "src/parquet/footer.hpp",
+      "find": "        return before == num_rows_;",
+      "replace": "        return true;",
+      "tests": ["^parquet_footer$"],
+      "note": "Row groups may have fewer rows than the table."
+    },
+    {
+      "id": "footer-join-guess",
+      "file": "src/parquet/footer.hpp",
+      "find": "if (!piece.begin || piece.offset(piece.begin) != next || !piece.run.size()) return false;",
+      "replace": "if (!piece.begin || !piece.run.size()) return false;",
+      "tests": ["^parquet_footer$"],
+      "note": "A lane that began at bytes which only look like a row group is believed."
+    },
+    {
+      "id": "footer-join-border",
+      "file": "src/parquet/footer.hpp",
+      "find": "            if (next > plan.border(k + 1)) continue;",
+      "replace": "            if (next >= plan.border(k + 1)) continue;",
+      "tests": ["^parquet_footer$"],
+      "note": "A row group that begins right behind a border is looked for in the wrong piece, and the footer is read in order after all."
+    },
+    {
+      "id": "footer-search-end",
+      "file": "src/parquet/footer.hpp",
+      "find": "const uint8_t* const last = std::min(limit + 3, end);",
+      "replace": "const uint8_t* const last = std::min(limit, end);",
+      "tests": ["^parquet_footer$"],
+      "note": "A lane misses a row group that begins at the end of its piece."
+    },
+    {
+      "id": "footer-tail",
+      "file": "src/parquet/footer.hpp",
+      "find": "return !find_row_groups(in, id) && finish(in);",
+      "replace": "return finish(in);",
+      "tests": ["^parquet_footer$"],
+      "note": "The rest of the footer behind the row groups is not read, and with it metadata and damage."
+    }
+  ]
+}

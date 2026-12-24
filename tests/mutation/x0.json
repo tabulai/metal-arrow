@@ -87,8 +87,8 @@
     {
       "id": "x0-host-wait-recorded",
       "file": "src/runtime/metal_compute.cpp",
-      "find": "    record_host_wait(context_, ",
-      "replace": "    if (false) record_host_wait(context_, ",
+      "find": "    record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(\n                                   std::chrono::steady_clock::now() - submitted",
+      "replace": "    if (false) record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(\n                                   std::chrono::steady_clock::now() - submitted",
       "tests": ["^gpu_primitives$", "^batch_guards$"],
       "note": "commit_and_wait must add each command buffer's commit-to-wake time to host_wait_ns."
     },

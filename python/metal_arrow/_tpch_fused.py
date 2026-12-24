@@ -1,4 +1,4 @@
-"""Private Metal fused Parquet-to-GPU query routes (with clean fallback to general plans)."""
+"""Private Metal fused Parquet-to-GPU query routes, one for each TPC-H query. They return None for tables that they decline."""
 
 import ctypes as c
 from pathlib import Path

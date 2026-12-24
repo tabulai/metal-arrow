@@ -3,7 +3,8 @@
 // its parameters are a multiple of 8 bytes and at most max_params_bytes; any
 // other dispatch is MA_EBACKEND before anything is encoded. use() accepts
 // repeated resources, a committed batch refuses further work with MA_ESTATE,
-// and commit_and_wait records the host wait. Links the core's internal C++
+// commit_and_wait records the host wait, and a batch that waits for a fence
+// sees what the batch that signals it wrote. Links the core's internal C++
 // symbols; Metal builds only.
 #include "gpu_scan_u32.hpp"
 #include "gpu_support.hpp"
@@ -222,6 +223,53 @@ void indirect_dispatch_and_guards(ma_context* context) {
         for (uint64_t i = 0; i < count; ++i) CHECK(word(out2, context, i) == 0u);
     }
 }
+
+// Metal does not order batches that share the buffers of a Residency, a fence does. One threadgroup
+// writes to `target` again and again and the right values last, and the second batch copies them.
+// The batches bind no common buffer, because that would order them too.
+void fence_orders_untracked_writes(ma_context* context) {
+    const uint64_t rows = MA_GPU_THREADS, passes = 5000;
+    auto source = allocate(context, 2 * rows * sizeof(uint64_t), Fill::zero);
+    auto target = allocate(context, rows * sizeof(uint64_t), Fill::zero);
+    auto copy = allocate(context, rows * sizeof(uint64_t), Fill::zero);
+    auto chunks = allocate(context, 3 * sizeof(MAChunk), Fill::zero);
+    auto columns = allocate(context, passes * sizeof(MAGatherColumn), Fill::zero);
+    const uint64_t from = address(source.get(), context), to = address(target.get(), context);
+    const uint64_t table = address(chunks.get(), context);
+    const MAChunk contents[] = {{to, 0, 0, rows, 0, 0}, {from, 0, 0, rows, 0, 0}, {from + rows * 8, 0, 0, rows, 0, 0}};
+    std::memcpy(mutable_data(chunks.get()), contents, sizeof(contents));
+    auto* const column = reinterpret_cast<MAGatherColumn*>(mutable_data(columns.get()));
+    for (uint64_t pass = 0; pass < passes; ++pass)
+        column[pass] = {table + (pass + 1 < passes ? 1 : 2) * sizeof(MAChunk), to, 0, 1, 8};
+    const Residency residency({resource(source.get(), context), resource(target.get(), context),
+                               resource(chunks.get(), context)});
+
+    for (uint64_t round = 1; round <= 10; ++round) {
+        auto* const values = reinterpret_cast<uint64_t*>(mutable_data(source.get()));
+        for (uint64_t row = 0; row < 2 * rows; ++row) values[row] = round * 1000 + row;
+        const Fence written;
+        Batch first(context), second(context);
+        first.use(residency);
+        first.dispatch("ma_gather_columns_valid", MAGatherMultiParams{rows, 0, uint32_t(passes), 1},
+                       {bind_new(columns, context), bind_new(columns, context)}, 1);
+        first.signal(written);
+        const auto running = first.commit_overlapped();
+        second.use(residency);
+        second.wait(written);
+        second.dispatch("ma_gather_w8", MAGatherParams{rows, 0, 8, 1, 1, 0, 0},
+                        {bind_new(chunks, context), bind_new(chunks, context), bind_new(copy, context)}, 1);
+        second.commit_and_wait();
+        running->wait();
+        CHECK(std::memcmp(read(copy.get(), context).data, values + rows, rows * sizeof(uint64_t)) == 0);
+
+        for (Batch* batch : {&first, &second}) {
+            auto refused = failure([&] { batch->signal(written); });
+            CHECK(refused.status == MA_ESTATE && std::string(refused.what()) == "GPU batch used after commit");
+            refused = failure([&] { batch->wait(written); });
+            CHECK(refused.status == MA_ESTATE && std::string(refused.what()) == "GPU batch used after commit");
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -238,6 +286,7 @@ int main() {
     dispatch_at_limits_runs(context);
     concurrent_batch_barrier(context);
     indirect_dispatch_and_guards(context);
+    fence_orders_untracked_writes(context);
     ma_context_release(context);
     std::printf("batch guards: limits enforced before encoding\n");
     return 0;

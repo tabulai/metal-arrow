@@ -250,6 +250,61 @@ Binding bind(const ma_buffer* buffer, ma_context* context) {
     return {static_cast<MTL::Buffer*>(device_view(buffer, context).resource), 0, buffer};
 }
 
+Residency::Residency(const std::vector<MTL::Buffer*>& buffers) {
+    if (buffers.empty()) return;
+    AutoreleasePool pool;
+    auto descriptor = NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
+    NS::Error* error = nullptr;
+    if (descriptor) {
+        descriptor->setInitialCapacity(buffers.size());
+        set_ = runtime().device->device->newResidencySet(descriptor.get(), &error);
+    }
+    if (!set_) throw Error(MA_EBACKEND, "Metal residency set creation failed: " + describe(error));
+    for (const MTL::Buffer* buffer : buffers) set_->addAllocation(buffer);
+    set_->commit();
+}
+Residency::~Residency() {
+    if (set_ && ::getpid() == metal_process) set_->release();
+}
+
+Fence::Fence() : fence_(runtime().device->device->newFence()) {
+    if (!fence_) throw Error(MA_EBACKEND, "Metal fence creation failed");
+}
+Fence::~Fence() {
+    if (::getpid() == metal_process) fence_->release();
+}
+
+OverlappedBatch::OverlappedBatch(ma_context* context, MTL::CommandBuffer* command, PreparedGpuBatch prepared)
+    : context_(context), command_(command), done_(command->device()->newSharedEvent()), prepared_(std::move(prepared)) {
+    command_->retain();
+    if (done_) command_->encodeSignalEvent(done_, 1);
+}
+OverlappedBatch::~OverlappedBatch() {
+    if (::getpid() != metal_process) return;
+    if (!waited_) command_->waitUntilCompleted();
+    if (done_) done_->release();
+    command_->release();
+}
+bool OverlappedBatch::finished() const noexcept {
+    // The GPU itself signals the event. The status only changes when the driver gets a CPU core.
+    return waited_ || (done_ && done_->signaledValue()) || command_->status() >= MTL::CommandBufferStatusCompleted;
+}
+void OverlappedBatch::wait() {
+    if (waited_) return;
+    require_original_process();
+    AutoreleasePool pool;
+    const auto start = std::chrono::steady_clock::now();
+    command_->waitUntilCompleted();
+    waited_ = true;
+    record_host_wait(context_, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now() - start).count()));
+    const double seconds = command_->GPUEndTime() - command_->GPUStartTime();
+    record_gpu(context_, 0, 0, 0, seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0);
+    if (command_->status() != MTL::CommandBufferStatusCompleted)
+        throw Error(MA_EBACKEND, "Metal command buffer failed: " + describe(command_->error()));
+    complete_sync_gpu_batch(context_, prepared_);
+}
+
 Batch::Batch(ma_context* context, bool concurrent) : context_(context), concurrent_(concurrent) {
     require_runtime();
 }
@@ -341,6 +396,18 @@ void Batch::use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usa
     if (buffers.empty()) return;
     uses_.push_back({buffers, usage});
 }
+void Batch::use(const Residency& residency) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    if (residency.set_) residencies_.push_back(residency.set_);
+}
+void Batch::signal(const Fence& fence) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    signal_ = fence.fence_;
+}
+void Batch::wait(const Fence& fence) {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch used after commit");
+    wait_ = fence.fence_;
+}
 void Batch::encode_use(const std::vector<MTL::Buffer*>& buffers, MTL::ResourceUsage usage) {
     // Chunks of one column often share a validity or values allocation.
     std::vector<const MTL::Resource*> resources(buffers.begin(), buffers.end());
@@ -384,6 +451,7 @@ PreparedGpuBatch Batch::encode_batch(const BatchResourceLists& lists) {
     PreparedGpuBatch prepared = prepare_gpu_batch(context_, lists.bound, lists.indirect);
     for (const auto& wait : prepared.waits)
         command_->encodeWait(static_cast<MTL::Event*>(wait.event), wait.value);
+    for (const auto* set : residencies_) command_->useResidencySet(set);
 
     if (!prepared.fills.empty() || !explicit_fills_.empty()) {
         MTL::BlitCommandEncoder* blit = command_->blitCommandEncoder();
@@ -404,6 +472,7 @@ PreparedGpuBatch Batch::encode_batch(const BatchResourceLists& lists) {
     encoder_ = concurrent_ ? command_->computeCommandEncoder(MTL::DispatchTypeConcurrent)
                            : command_->computeCommandEncoder();
     if (!encoder_) throw Error(MA_EBACKEND, "Metal compute encoder creation failed");
+    if (wait_) encoder_->waitForFence(wait_);
     for (const auto& u : uses_) encode_use(u.buffers, u.usage);
     for (const auto& cmd : commands_) {
         if (!cmd.state) {
@@ -422,6 +491,7 @@ PreparedGpuBatch Batch::encode_batch(const BatchResourceLists& lists) {
             encoder_->dispatchThreadgroups(MTL::Size(cmd.threadgroups, 1, 1), MTL::Size(MA_GPU_THREADS, 1, 1));
         }
     }
+    if (signal_) encoder_->updateFence(signal_);
 #ifdef MA_BENCH_COMMAND_TIMELINE
     end_encoding_ns_ = uptime_ns();
 #endif
@@ -503,5 +573,27 @@ void Batch::commit_async_impl(const ma_buffer* const* outputs, size_t count) {
     }
     record_gpu(context_, 0, 1, dispatches_, 0);
     register_async_gpu_submission(context_, submission);
+}
+std::unique_ptr<OverlappedBatch> Batch::commit_overlapped() {
+    if (committed_) throw Error(MA_ESTATE, "GPU batch committed twice");
+    auto& state = runtime();
+    const BatchResourceLists lists = collect_resources(nullptr, 0);
+    std::unique_ptr<OverlappedBatch> submitted;
+    {
+        AutoreleasePool pool;
+        std::lock_guard submit_lock(state.submit_mutex);
+        command_ = state.queue->commandBuffer();
+        if (!command_) throw Error(MA_EBACKEND, "Metal command buffer creation failed");
+        command_->retain();
+        PreparedGpuBatch prepared = encode_batch(lists);
+        submitted.reset(new OverlappedBatch(context_, command_, std::move(prepared)));
+        committed_ = true;
+        command_->commit();
+    }
+    // The driver needs a CPU core to pass the commands on. The caller's threads may keep all of them busy for
+    // milliseconds, so this one steps aside for a moment.
+    ::usleep(1);
+    record_gpu(context_, 0, 1, dispatches_, 0);
+    return submitted;
 }
 } // namespace ma::detail::gpu

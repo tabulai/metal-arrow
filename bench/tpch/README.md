@@ -39,9 +39,22 @@ the official TPC-H power and throughput metrics.
 * `metal_optimized` attempts a specialized plan for each of the 22
   queries. The C++ plans combine Parquet reads, CPU preparation, Metal
   kernels and Arrow output. They can split Zstd decompression between
-  Metal and the CPU. Each execution reads its inputs again. If a plan
-  declines the schema, layout or key range, the benchmark uses its
-  previous implementation, including the earlier specialized reductions.
+  Metal and the CPU, and leave out the GPU where an input is too small
+  for it to help. On an M4 Max that applies to Q1, Q2, Q11 and Q22 at SF1
+  and to Q2, Q11 and Q22 at SF10, as their dispatch counts of zero show.
+  The plan of Q16 uses only the CPU at every size. Each execution reads its
+  inputs again. The plans need Zstd or uncompressed files with a single
+  version 1 page in each column chunk, integer decimals and no nulls. DuckDB
+  writes such files with `COMPRESSION ZSTD`. The plans always use all cores:
+  `--threads` does not limit them, so compare engines only with `--threads`
+  set to the number of cores.
+  If a plan declines the schema, layout or key range, the benchmark uses
+  its previous implementation, including the earlier specialized reductions.
+  Plans that need a key to be unique also decline when it occurs twice.
+  Those of Q18 and Q21 decline unless `lineitem` is sorted by order key, as
+  the TPC-H generator writes it.
+  The previous implementations rely on the same properties without checking
+  them all. For such tables they can raise an error or return wrong results.
   The report records `warmup_route` and one entry in `routes` per timed
   trial. Values are `fused`, `fallback_unsupported` or
   `fallback_missing_symbol`. The scan counters and input times cover
@@ -156,15 +169,45 @@ python -m bench.tpch.idle .build/tpch/sf10 --out .build/tpch/plans-quiet \
     --threads 16 --engines metal_optimized quixote --repeats 7
 ```
 
+The program takes the SF1 and SF100 files too. At SF100 a 14-inch MacBook Pro
+with an M4 Max lowers its clock speeds after several seconds, and it stays
+slower while it is warm.
+`--rest` adds a pause before each engine, and `--schedules` leaves out the
+interleaved runs:
+
+```sh
+MA_MEMORY_LIMIT=85899345920 python -m bench.tpch.idle .build/tpch/sf100 --out .build/tpch/sf100-quiet \
+    --threads 16 --engines metal_optimized quixote --repeats 3 --schedules consecutive --rest 180
+```
+
+All executions of a query normally follow each other, so the CPU is awake, and
+so is the GPU unless a CPU engine ran just before. `--pause 0.5` leaves both
+idle for half a second before each execution, as in interactive work.
+`metal_scan` can be compared here too.
+
+Other programs lay out Parquet files differently. This writes the SF1 tables
+again as Polars does by default. The other choices are `duckdb`, `duckdb-zstd`,
+`pyarrow` and `pyarrow-integers`:
+
+```sh
+python -m bench.tpch.rewrite .build/tpch/sf1 .build/tpch/sf1-polars polars
+```
+
+`pyarrow` keeps PyArrow's fixed-length decimals, which most queries of
+`metal_optimized` and `metal_scan` cannot read. Use `pyarrow-integers` to
+compare engines.
+
 Each attempt waits for 30 seconds averaging at least 90% CPU idle with no
 five-second sample below 85%. During execution the monitor samples process
 CPU times every two seconds and excludes the benchmark process group.
 If other processes average over 10% of total CPU capacity or exceed 20%
 in any interval of at least a second, the entire attempt is
 retained and repeated, up to five attempts per schedule per round.
-`load.json` records the measurements and acceptance decision alongside
-the timing files. This CPU check can miss short-lived processes and
-does not measure unrelated GPU work or thermal throttling.
+`load.json` records the measurements, the acceptance decision and the
+checksums of the Metal Arrow library alongside the timing files. To measure
+another build, set `MA_LIBRARY` and choose another output directory.
+This CPU check can miss short-lived processes and does not measure
+unrelated GPU work or thermal throttling.
 
 ### Reproduce the earlier scan comparison
 

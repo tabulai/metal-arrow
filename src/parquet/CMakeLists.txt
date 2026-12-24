@@ -22,6 +22,7 @@ foreach(_lib IN ITEMS parquet arrow)
     PATHS "${_libdir}" NO_DEFAULT_PATH NO_CACHE REQUIRED)
   target_link_libraries(ma_parquet PRIVATE "${_${_lib}_library}")
 endforeach()
+set(MA_ARROW_LIBRARY "${_arrow_library}" PARENT_SCOPE)
 target_compile_options(ma_parquet PRIVATE -Wall -Wextra -Wpedantic)
 # Bundled Zstd decompressor, faster than the copy inside Arrow C++ (see
 # third_party/zstd/README.md). Hidden symbols cannot collide with Arrow's.
@@ -40,3 +41,14 @@ target_include_directories(ma_parquet SYSTEM PRIVATE "${_zstd}")
 set_target_properties(ma_parquet PROPERTIES
   OUTPUT_NAME "metalarrow_parquet_${_abi}"
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# What the plugin's headers need, for native tests that include them.
+if(MA_ENABLE_METAL)
+  add_library(ma_parquet_headers INTERFACE)
+  target_link_libraries(ma_parquet_headers INTERFACE macore "${_parquet_library}" "${_arrow_library}"
+    "-framework Metal" "-framework Foundation")
+  target_include_directories(ma_parquet_headers SYSTEM INTERFACE "${_includes}" "${MA_METAL_CPP_DIR}" "${_zstd}")
+  target_compile_definitions(ma_parquet_headers INTERFACE MA_ENABLE_METAL=1
+    ZSTD_DISABLE_ASM "ZSTDLIB_VISIBLE=" "ZSTDERRORLIB_VISIBLE=")
+  target_compile_options(ma_parquet_headers INTERFACE -fblocks)
+  target_sources(ma_parquet_headers INTERFACE $<TARGET_OBJECTS:ma_zstd>)
+endif()

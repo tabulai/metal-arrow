@@ -331,37 +331,43 @@ void decode([[maybe_unused]] ma_context* ctx, [[maybe_unused]] const char* path,
     }
     if (offsets.back() != rows) throw Error(MA_EINVAL, "Parquet row groups disagree with file length");
     if (!rows) return;
-    std::vector<uint8_t> direct;
-    auto decode_groups = [&](bool retry) {
-        std::atomic<int64_t> next{0};
-        parallel::run_lanes(std::min<unsigned>(groups, parallel::hardware_lanes()), [&](unsigned) {
-            Lane lane{source, {}};
-            for (;;) {
-                const int64_t i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= groups) break;
-                const auto start = offsets[i], n = offsets[i + 1] - start;
-                if (!n) continue;
-                std::shared_ptr<parquet::RowGroupReader> group;
-                for (size_t c = 0; c < plan.size(); ++c) {
-                    if (!direct.empty() && bool(direct[c * groups + i]) != retry) continue;
-                    if (!group) group = file.RowGroup(static_cast<int>(i));
-                    auto& p = plan[c];
-                    const auto nulls = decode_into(lane, *group, p, n, start, p.data, p.bits);
-                    if (nulls) std::atomic_ref<int64_t>(p.nulls).fetch_add(nulls, std::memory_order_relaxed);
-                }
+    // Who decodes a column chunk. Without a direct route, `routes` is empty and libparquet reads all.
+    enum Route : uint8_t { library, direct, refused };
+    std::vector<uint8_t> routes;
+    // Lanes look at the entries of others while a direct one may become refused.
+    auto route_of = [&](size_t column, size_t row_group) { return std::atomic_ref<uint8_t>(routes[column * groups + row_group]); };
+    const unsigned lanes = std::min<unsigned>(groups, parallel::hardware_lanes());
+    auto decode_lane = [&](std::atomic<int64_t>& next, Route route) {
+        Lane lane{source, {}};
+        for (;;) {
+            const int64_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= groups) break;
+            const auto start = offsets[i], n = offsets[i + 1] - start;
+            if (!n) continue;
+            std::shared_ptr<parquet::RowGroupReader> group;
+            for (size_t c = 0; c < plan.size(); ++c) {
+                if (!routes.empty() && route_of(c, size_t(i)).load(std::memory_order_relaxed) != route) continue;
+                if (!group) group = file.RowGroup(static_cast<int>(i));
+                auto& p = plan[c];
+                const auto nulls = decode_into(lane, *group, p, n, start, p.data, p.bits);
+                if (nulls) std::atomic_ref<int64_t>(p.nulls).fetch_add(nulls, std::memory_order_relaxed);
             }
-        });
+        }
+    };
+    auto decode_groups = [&](Route route) {
+        std::atomic<int64_t> next{0};
+        parallel::run_lanes(lanes, [&](unsigned) { decode_lane(next, route); });
     };
 
 #ifdef MA_ENABLE_METAL
-    // Probing another footer and page headers only pays off on large scans.
+    // Parsing the footer again only pays off on large scans.
     // Require agreement with libparquet on row ranges before writing buffers.
     fast::MappedParquet mp;
     if (source && rows >= 65536 && storage_kind(ctx) == MA_BUFFER_METAL &&
         mp.open_file(path) && mp.num_rows() == rows && mp.num_row_groups() == groups &&
         mp.num_columns() == file.metadata()->num_columns()) {
         for (int i = 0; i < groups; ++i)
-            if (mp.rg_offset(i) != offsets[i]) return decode_groups(false);
+            if (mp.rg_offset(i) != offsets[i]) return decode_groups(library);
 
         std::vector<uint64_t> addresses(plan.size());
         std::vector<MTL::Buffer*> resources;
@@ -371,38 +377,40 @@ void decode([[maybe_unused]] ma_context* ctx, [[maybe_unused]] const char* path,
             addresses[c] = gpu::address(p.values.get(), ctx);
             if (addresses[c]) resources.push_back(gpu::resource(p.values.get(), ctx));
         }
-        if (resources.empty()) return decode_groups(false);
-        const size_t slots = plan.size() * groups;
-        direct.resize(slots);
-        std::vector<het::ZstdFrameJob> jobs(slots);
-        std::atomic<size_t> next{0};
-        parallel::run_lanes(std::min<size_t>(slots, parallel::hardware_lanes()), [&](unsigned) {
-            for (;;) {
-                const size_t slot = next.fetch_add(1, std::memory_order_relaxed);
-                if (slot >= slots) break;
-                const auto c = slot / groups;
-                if (!addresses[c]) continue;
-                auto& p = plan[c];
-                auto& job = jobs[slot];
-                if (!het::numeric_frame(mp, slot % groups, p.index, is_i64(p) ? 8 : 4,
-                                        p.data, addresses[c], job)) continue;
-                job.allow_gpu = uint64_t(job.src_len) * 4 >= job.uncomp_len;
-                direct[slot] = 1;
+        if (resources.empty()) return decode_groups(library);
+        // Chunks whose footer entry allows one plain page. The others share their threads.
+        routes.resize(plan.size() * groups, library);
+        std::vector<het::PageJob> jobs;
+        jobs.reserve(routes.size());
+        for (size_t c = 0; c < plan.size(); ++c) {
+            if (!addresses[c]) continue;
+            for (int g = 0; g < groups; ++g) {
+                auto job = het::page_job(mp, g, plan[c].index, is_i64(plan[c]) ? 8 : 4, plan[c].data, addresses[c]);
+                if (!job.stored) continue;
+                job.column = static_cast<int>(c);
+                jobs.push_back(job);
+                routes[c * groups + g] = direct;
             }
-        });
-        std::erase_if(jobs, [](const auto& job) { return !job.dst_host; });
+        }
         if (!jobs.empty()) {
-            // If a frame has unexpected levels, retry just the direct slots.
-            // Re-running string decodes would count missing labels twice.
-            const int share = jobs.size() == slots ? 50 : 62;
-            if (!het::decompress_heterogeneous(ctx, mp, jobs, resources, false, share,
-                                               [&] { decode_groups(false); }))
-                decode_groups(true);
+            // libparquet takes about 6 us per chunk of 64 Ki rows with every core busy.
+            const double other_us = 6.0 * static_cast<double>(routes.size() - jobs.size()) * rows / groups / 65536;
+            // It also reads the pages that turn out differently, for example with nulls.
+            std::atomic<bool> any_refused{false};
+            het::DecodeWave wave(ctx, std::move(jobs), resources, other_us, [&](const het::PageJob& job) {
+                route_of(size_t(job.column), size_t(job.row_group)).store(refused, std::memory_order_relaxed);
+                any_refused = true;
+                return true;
+            });
+            std::atomic<int64_t> next{0};
+            wave.run(lanes, [&](unsigned) { decode_lane(next, library); });
+            if (!wave.finish()) throw Error(MA_EBACKEND, "Parquet page decoding failed");
+            if (any_refused.load()) decode_groups(refused);
             return;
         }
     }
 #endif
-    decode_groups(false);
+    decode_groups(library);
 }
 
 // ---- filtered scans -------------------------------------------------------------

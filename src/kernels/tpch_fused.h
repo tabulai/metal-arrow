@@ -6,40 +6,39 @@
 
 #define MA_TPCH_ROUNDS 16u
 
-// Q01: packed uint32 per row:
-//   bit 31      : include (l_shipdate <= cutoff)
-//   bits [28..30]: code (0..5)
-//   bits [16..27]: quantity (0..4095)
-//   bits [8..15] : discount (0..100)
-//   bits [0..7]  : tax (0..100)
-// Bindings: 1 packed (uint[]), 2 price (ulong[]), 3 parts (MAPriceTotal[]), 4 error (atomic uint)
-struct MAQ01PackedParams {
-    ma_u32 rows;
+// Q01: sums of prices by category. Every row has a 16-bit code,
+//   (category * MA_Q01_RATES + discount) * MA_Q01_RATES + tax,
+// or MA_Q01_LEFT_OUT. A threadgroup adds up the rows of one task and writes its sums there.
+// Bindings: 1 codes (ushort[]), 2 prices (uint2[]), 3 tasks (MAQ01Task[])
+#define MA_Q01_CATEGORIES 6u
+#define MA_Q01_RATES 101u
+#define MA_Q01_LEFT_OUT 65535u
+#define MA_Q01_MAX_PRICE 42949672u // 100 times as much fits in 32 bits
+#define MA_Q01_MAX_ROWS 65536u     // of a task: sums of so many 16-bit halves fit in 32 bits
+struct MAQ01Params {
+    ma_u32 tasks;
     ma_u32 reserved;
 };
+struct MAQ01Sums {
+    ma_u64 price;
+    ma_u64 discounted; // price * (100 - discount)
+    ma_u64 charge;     // price * (100 - discount) * (100 + tax)
+};
+struct MAQ01Task {
+    ma_u32 first, rows;
+    ma_u64 invalid; // not 0 if a price is negative or above MA_Q01_MAX_PRICE; the sums are then wrong
+    struct MAQ01Sums sums[MA_Q01_CATEGORIES];
+};
 
-// Q06: uint8 discount-or-zero per row (0 = filtered out, else discount 0..100).
+// Q06: revenue of the selected lines. disc_sel is 0 for all others, else the discount (0..100) + 1.
 // Bindings: 1 disc_sel (uchar[]), 2 price (ulong[]), 3 parts (MADiscountTotal[])
 struct MAQ06PackedParams {
     ma_u32 rows;
     ma_u32 reserved;
 };
 
-// Q02: filter partsupp by dense part_ok & supp_ok bitsets, atomic min cost per part,
-// and compact matching (partkey, suppkey, supplycost) triples.
-// Bindings: 1 ps_partkey (ulong[]), 2 ps_suppkey (ulong[]), 3 ps_supplycost (long[]),
-//           4 part_bits (uint[]), 5 supp_bits (uint[]), 6 min_cost (atomic uint[]),
-//           7 out_pk (uint[]), 8 out_sk (uint[]), 9 out_cost (int[]),
-//           10 out_count (atomic uint), 11 error (atomic uint)
-struct MAQ02Params {
-    ma_u32 rows;
-    ma_u32 max_partkey;
-    ma_u32 max_suppkey;
-    ma_u32 out_capacity;
-};
-
-// Q03: open-addressing hash table on qualifying orders (GPU filters o_orderdate < cutoff
-//      && cust_bits[o_custkey] directly — zero CPU filter/copy!) + dense order_bits pre-filter!
+// Q03: a hash table of the orders before the cutoff date by customers in cust_bits. order_bits marks
+//      their keys, so that most lines are rejected without a look at the table.
 // Build bindings: 1 o_key (ulong[]), 2 o_custkey (ulong[]), 3 o_date (int[]), 4 o_prio (int[]),
 //                 5 cust_bits (uint[]), 6 ht_keys (atomic uint[]), 7 ht_date (int[]),
 //                 8 ht_prio (int[]), 9 order_bits (atomic uint[]), 10 error (atomic uint)
@@ -71,21 +70,49 @@ struct MAOrderKeyRange {
     ma_u32 last;
 };
 
+// Joins that look up each line's order in a dense table: 4 bits per key of the range, at key - first.
+// Zero means the order is not wanted, or does not exist.
+// The class of an order is its row_class, the cust_class of its customer, or the product of both;
+// then one of the two may only be 0 or 1. Classes go up to 15.
+// Bindings: 1 o_orderkey (ulong[]), 2 o_custkey (ulong[]), 3 row_class (uchar[rows]),
+//           4 cust_class (uchar[max_custkey + 1]), 5 order_class (atomic uint[]), 6 error (atomic uint)
+#define MA_TPCH_ORDER_ROW_CLASS 1u
+#define MA_TPCH_ORDER_CUST_CLASS 2u
+struct MAOrderClassParams {
+    MAOrderKeyRange orders;
+    ma_u32 rows;
+    ma_u32 max_custkey;
+    ma_u32 uses; // MA_TPCH_ORDER_* bits; what is not used is not read
+    ma_u32 reserved;
+};
+
+// The largest sum in each block of a table of 64-bit sums, plus one; 0 if the block has no row.
+// The host finds the top rows by looking only into the blocks that can hold one.
+// Bindings: 1 lo (uint[]), 2 hi (uint[]), 3 zero_hits (uint[]: rows whose sum is zero),
+//           4 blocks (ulong[])
+#define MA_TPCH_TOP_BLOCK 512u
+struct MATopBlocksParams {
+    ma_u32 slots;
+    ma_u32 reserved;
+};
+
 // Q04: dense bitset semi-join + 5-bin priority count.
+// Build bindings: 1 o_key (ulong[]), 2 o_prio_qtr (uchar[]: 0 for orders outside the quarter),
+//                 3 order_in_qtr (atomic uint[]), 4 error (atomic uint)
 // Mark bindings: 1 l_orderkey (ulong[]), 2 late_bits (uint[]),
-//                3 order_in_qtr (uint[]), 4 order_hit (atomic uint[]), 5 error (atomic uint)
-// Count bindings: 1 qual_ok (uint[]), 2 qual_prio (uchar[]),
+//                3 order_in_qtr (uint[]), 4 order_hit (atomic uint[])
+// Count bindings: 1 o_key (ulong[]), 2 o_prio_qtr (uchar[]),
 //                 3 order_hit (uint[]), 4 counts (atomic uint[8])
 struct MAQ04Params {
     MAOrderKeyRange orders;
     ma_u32 rows;
-    ma_u32 reserved;
+    ma_u32 distinct;  // for ma_q04_build_orders: 1 if two marked orders with one key are an error
 };
 
-// Q05: dense order_nat[order_key_span] (uchar, 0=skip, 1..N=nation code) + supp_nat[max_sk+1] (uchar).
+// Q05: order classes and supp_nat[max_sk+1] hold nation codes 1..N, 0 = skip.
 // Bindings: 1 l_orderkey (ulong[]), 2 l_suppkey (ulong[]), 3 l_price (ulong[]),
-//           4 l_factor (uchar[]), 5 order_nat (uchar[]), 6 supp_nat (uchar[]),
-//           7 parts (ulong[] of groups*8*bins), 8 error (atomic uint)
+//           4 l_factor (uchar[]), 5 order_class (uint[]), 6 supp_nat (uchar[]),
+//           7 parts (ulong[] of groups*bins), 8 error (atomic uint)
 #define MA_Q05_MAX_BINS 8u
 struct MAQ05Params {
     MAOrderKeyRange orders;
@@ -97,10 +124,10 @@ struct MAQ05Params {
 
 // Q07: 2-country directional shipping revenue across 2 years (4 bins).
 // l_pack: 0 = filtered out, else (year_bit << 7) | (100 - discount).
-// order_nat / supp_nat: 0 = other, 1 = nation1, 2 = nation2.
+// Order classes / supp_nat: 0 = other, 1 = nation1, 2 = nation2.
 // Bindings: 1 l_orderkey (ulong[]), 2 l_suppkey (ulong[]), 3 l_price (ulong[]),
-//           4 l_pack (uchar[]), 5 order_nat (uchar[]), 6 supp_nat (uchar[]),
-//           7 parts (ulong[] of groups*8*4), 8 error (atomic uint)
+//           4 l_pack (uchar[]), 5 order_class (uint[]), 6 supp_nat (uchar[]),
+//           7 parts (ulong[] of groups*4), 8 error (atomic uint)
 struct MAQ07Params {
     MAOrderKeyRange orders;
     ma_u32 rows;
@@ -108,11 +135,11 @@ struct MAQ07Params {
 };
 
 // Q08: national market share (4 bins: total_y0, target_y0, total_y1, target_y1).
-// order_yr: 0 = skip, 1 = year0, 2 = year1.
+// Order classes: 0 = skip, 1 = year0, 2 = year1. supp_cls: 0 = skip, 1 = other nation, 2 = target.
 // Bindings: 1 l_partkey (ulong[]), 2 l_suppkey (ulong[]), 3 l_orderkey (ulong[]),
 //           4 l_price (ulong[]), 5 l_factor (uchar[]), 6 part_bits (uint[]),
-//           7 supp_target_bits (uint[]), 8 order_yr (uchar[]),
-//           9 parts (ulong[] of groups*8*4), 10 error (atomic uint)
+//           7 supp_cls (uchar[]), 8 order_class (uint[]),
+//           9 parts (ulong[] of groups*4), 10 error (atomic uint)
 struct MAQ08Params {
     MAOrderKeyRange orders;
     ma_u32 rows;
@@ -121,44 +148,29 @@ struct MAQ08Params {
     ma_u32 reserved;
 };
 
-// Q09: product type profit measure (up to 32 nations x 16 years = 512 bins).
-// Build partsupp HT (filtered by part_green_bits):
-//   key = (pk << 24) | sk (non-zero; requires sk < 2^24, pk < 2^40) -> int supplycost.
-//   Bindings: 1 ps_pk (ulong[]), 2 ps_sk (ulong[]), 3 ps_cost (long[]), 4 part_bits (uint[]),
-//             5 ht_pk (atomic uint[]), 6 ht_sk (uint[]), 7 ht_cost (int[]), 8 error (atomic uint)
-//   Wait: use split (ht_pk_lo + ht_sk) or 64-bit CAS? Metal 3.1 has atomic_uint (32-bit);
-//   pack (pk << 20) | sk? No, SF10 pk up to 2M (21 bits) + sk up to 100K (17 bits) = 38 bits!
-//   Solution: lock-free 32-bit atomic key tag = `slot_claimed` via `ht_tag = (pk << 11) ^ sk`?
-//   Even cleaner: use `ht_state` atomic_uint (0=empty, 1=writing, 2=ready) spin-insert — wait,
-//   no spinlocks on GPU (SIMD deadlock risk!). Instead: since `ps_partkey` is unique per `(pk, sk)`,
-//   pack `pk` (<= 2^24-1) and `sk` (<= 2^20-1) by storing `ht_pk` (atomic_uint, 0=empty) when
-//   we compact matching green partsupp rows into `ht`? Wait: multiple suppliers share a `pk`, so
-//   `ht_pk` alone isn't unique! Better: **1-bit `claimed` via `atomic_exchange` -> NO, just
-//   use a 2-pass count + scatter OR build the 440K-entry hash table on CPU in 2 ms?
-//   WAIT: on GPU, `uint key = (uint(pk) * 131072u) + uint(sk)`? No, 2M * 100K = 2e11 > 2^32.
-//   EVEN BETTER: remember `part_green` has ONLY ~110,000 matching parts (`p_name contains "green"` = 5.5% of 2M)!!
-//   Remap green `pk -> dense_green_id` in `1..110,000` (17 bits!)!!
-//   AND `sk` is in `1..100,000` (17 bits!) — OR `110K * 4 = 440K` partsupp rows:
-//   EVERY green part has ONLY ~4 suppliers in `partsupp`!
-//   Store `green_id[max_pk + 1]` (`uint32_t`, 8 MB, 0 = not green, 1..G = dense id)!
-//   Then `key32 = (green_id << 17) | sk`? Wait: 110K * 100K still needs 34 bits...
-//   WAIT: in `partsupp`, EVERY `ps_partkey` has AT MOST 4 suppliers (or up to 8)!
-//   So a **direct flat bucket array `green_sk[G * 4]` + `green_cost[G * 4]`** (110K * 4 * 8 = **3.5 MB!!**)
-//   needs **ZERO HASHING AT ALL!!**
-//   At build time: `slot = atomic_fetch_add(&green_cnt[gid], 1)` -> if `slot < 8`, write
-//   `green_sk[gid * 8 + slot] = sk`, `green_cost[gid * 8 + slot] = cost` (else set `error` -> fallback!)!!
-//   At probe time: loop `for (k = 0; k < green_cnt[gid]; ++k)` (ALWAYS 4 iterations = **1 single cache line in L1/SLC!!**)!
-//   NO HASH COLLISIONS! NO 64-BIT ATOMICS! 3.5 MB FITS IN L2 CACHE! 4X FASTER THAN ANY HASH TABLE!
+// Q09: product type profit measure (up to 32 nations x 15 years).
+// The wanted parts are bits of part_bits; part_ranks[w] counts the bits before word w, so a wanted
+// part has a dense rank. Its suppliers and their costs are in part_supp[rank * 8 ..], part_count[rank]
+// of them. Order classes hold the year, counted from 1.
+// Build bindings: 1 ps_partkey (ulong[]), 2 ps_suppkey (ulong[]), 3 ps_supplycost (long[]),
+//                 4 part_bits (uint[]), 5 part_ranks (uint[]), 6 part_count (atomic uint[]),
+//                 7 part_supp (uint2[]), 8 error (atomic uint)
+// Join bindings: 1 l_partkey (ulong[]), 2 l_suppkey (ulong[]), 3 l_orderkey (ulong[]), 4 l_price (ulong[]),
+//                5 l_pack (ushort[]: quantity << 8 | 100 - discount), 6 part_bits, 7 part_ranks,
+//                8 part_count, 9 part_supp, 10 supp_nat (uchar[]: nation + 1), 11 order_class (uint[]),
+//                12 bins (atomic uint[] of nations*years*MA_Q09_BIN_WORDS), 13 error (atomic uint)
 #define MA_Q09_MAX_SUPP_PER_PART 8u
 #define MA_Q09_MAX_NATIONS 32u
-#define MA_Q09_MAX_YEARS 16u
+#define MA_Q09_MAX_YEARS 15u
+// Words of a bin: gains lo, hi; losses lo, hi; rows. The profit is gains - losses.
+#define MA_Q09_BIN_WORDS 5u
 struct MAQ09BuildParams {
     ma_u32 rows;
     ma_u32 max_partkey;
     ma_u32 max_suppkey;
     ma_u32 reserved;
 };
-struct MAQ09ProbeParams {
+struct MAQ09JoinParams {
     MAOrderKeyRange orders;
     ma_u32 rows;
     ma_u32 max_partkey;
@@ -190,25 +202,6 @@ struct MAQ10ProbeParams {
     ma_u32 max_custkey;
 };
 
-// Q11: important stock identification (merged GPU partsupp semi-join + per-part sum + grand total).
-// Bindings: 1 ps_pk (ulong[]), 2 ps_sk (ulong[]), 3 ps_cost (long[]), 4 ps_qty (ushort[]),
-//           5 supp_bits (uint[]), 6 part_lo (atomic uint[]), 7 part_hi (atomic uint[]),
-//           8 total_lo (atomic uint), 9 total_hi (atomic uint), 10 error (atomic uint)
-struct MAQ11Params {
-    ma_u32 rows;
-    ma_u32 max_partkey;
-    ma_u32 max_suppkey;
-    ma_u32 reserved;
-};
-
-struct MAQ11HitsParams {
-    ma_u32 hit_count;
-    ma_u32 max_partkey;
-    ma_u32 max_out;
-    ma_u32 reserved;
-    ma_u64 threshold_div;
-};
-
 // Q12: shipping modes & order priority (GPU builds 2-bit order_cls[] + probes compacted candidates).
 // Build bindings: 1 o_key (ulong[]), 2 o_is_hi (uchar[]), 3 order_cls (atomic uint[]), 4 error (atomic uint)
 // Probe bindings: 1 l_orderkey (ulong[]), 2 packed_cand (uint[], (row<<2)|mode),
@@ -224,43 +217,16 @@ struct MAQ12ProbeParams {
     ma_u32 reserved;
 };
 
-// Q13: customer distribution (coalesced w1 filter + 1-walk subtraction + TG-SRAM histogram).
+// Q13: customer distribution: counts each customer's orders, then the customers with each count.
+// Count bindings: 1 o_custkey (ulong[]), 2 excluded (uchar[]), 3 cust_count (atomic uint[])
+// Histogram bindings: 1 cust_present (uint[]: bits), 2 cust_count (uint[]),
+//                     3 hist (atomic uint[max_hist]), 4 error (atomic uint): a count of max_hist or more
 #define MA_Q13_MAX_HIST 1024u
-struct MAQ13RgDesc {
-    ma_u64 byte_off;
-    ma_u32 byte_len;
-    ma_u32 row_base;
-    ma_u32 rows;
-    ma_u32 reserved;
-};
-struct MAQ13FindW1Params {
-    ma_u64 byte_base;  // 16B-aligned start offset into ocmt_buf for this batch (or rg_start for _rgs)
-    ma_u32 n_words;    // number of uint32 words in this batch (or rg_count for _rgs)
-    ma_u32 batch_bytes;// byte length of this batch (or tgs_per_rg for _rgs)
-    ma_u32 w1_len;     // 4..32
-    ma_u32 w1_u32;     // first 4 bytes of w1 (little-endian)
-    ma_u32 w1_words[8];
-};
-struct MAQ13ScanParams {
-    ma_u32 rg_start;   // first RG index in rgs[] for this batch
-    ma_u32 rg_count;   // number of RGs in this batch
-    ma_u32 max_custkey;
-    ma_u32 w1_len;
-    ma_u32 w2_len;
-    ma_u32 reserved;
-    ma_u32 w1_words[8];
-    ma_u32 w2_words[8];
-};
-#define MA_Q13_WALK_TGS_PER_RG 8u
-struct MAQ13SubParams {
-    ma_u32 total_rgs;
-    ma_u32 max_custkey;
-    ma_u32 max_excl;
-    ma_u32 reserved;
-};
 struct MAQ13CountParams {
+    ma_u32 first;  // row
     ma_u32 rows;
     ma_u32 max_custkey;
+    ma_u32 reserved;
 };
 struct MAQ13HistParams {
     ma_u32 max_custkey;
@@ -280,14 +246,6 @@ struct MAQ15Params {
     ma_u32 max_suppkey;
 };
 
-// Q16: parts/supplier relationship (compact surviving (cat<<32)|sk pairs).
-struct MAQ16Params {
-    ma_u32 rows;
-    ma_u32 max_partkey;
-    ma_u32 max_suppkey;
-    ma_u32 max_out;
-};
-
 // Q17: small-quantity-order revenue (2-pass GPU: compact + per-part (sum_qty, cnt), then filter < 0.2*avg).
 struct MAQ17Pass1Params {
     ma_u32 rows;
@@ -300,18 +258,12 @@ struct MAQ17Pass2Params {
     ma_u32 reserved;
 };
 
-// Q18: large volume customer (verified-sorted l_orderkey run sum > threshold + orders filter).
+// Q18: large volume customer (orders with a larger sum of quantities than the threshold).
 struct MAQ18SumParams {
     ma_u32 rows;
     ma_u32 max_orderkey;
     ma_u32 threshold;
-    ma_u32 reserved;
-};
-struct MAQ18FilterParams {
-    ma_u32 rows;
-    ma_u32 max_orderkey;
     ma_u32 max_out;
-    ma_u32 reserved;
 };
 
 // Q19: discounted revenue across 3 part clauses.
@@ -332,24 +284,18 @@ struct MAQ20Params {
     ma_u32 rows;
     ma_u32 max_partkey;
     ma_u32 max_suppkey;
-    ma_u32 reserved;
+    ma_u32 sums;                // of quantities. The word after them is set if one does not fit.
 };
 
-// Q21: suppliers who kept orders waiting (single-pass sorted l_orderkey run evaluator on GPU!).
+// Q21: suppliers who kept orders waiting, in one pass over lines sorted by order.
 struct MAQ21Params {
     MAOrderKeyRange orders;
     ma_u32 rows;
     ma_u32 max_suppkey;
 };
 
-// Q22: global sales opportunity (GPU marks has_order bits + anti-joins & aggregates 7 country bins).
+// Q22: global sales opportunity (marks the customers that have orders).
 struct MAQ22MarkParams {
     ma_u32 rows;
     ma_u32 max_custkey;
-};
-struct MAQ22AggParams {
-    ma_u32 rows;
-    ma_u32 max_custkey;
-    ma_u32 thresh_lo;
-    ma_u32 thresh_hi;
 };

@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 import threading
 from time import perf_counter_ns
 
@@ -13,6 +14,7 @@ import pyarrow.parquet as pq
 
 import metal_arrow as ma
 from metal_arrow import parquet as mp
+from metal_arrow._ffi import library_path
 
 # The runner executes one plan at a time. Track wall time inside read()
 # separately to distinguish the scan and bridge costs from the rest.
@@ -25,6 +27,11 @@ scan_stats = {"scan": 0, "native_scans": 0, "fallback_scans": 0}
 _stats_lock = threading.Lock()
 _prefetch_pool = None
 _route = threading.local()
+
+
+def library_checksums():
+    """SHA-256 of the Metal Arrow library in use and of the Parquet readers next to it, which tell two builds apart."""
+    return {path.name: sha256(path.read_bytes()).hexdigest() for path in sorted(library_path().parent.glob("libmetalarrow*.dylib"))}
 
 
 def used_fused(result):

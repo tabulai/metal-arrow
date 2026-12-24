@@ -1,0 +1,237 @@
+#pragma once
+// Turns the dictionary indices of a data page into values. Indices come in runs, either bit-packed
+// in groups of eight or one index repeated.
+
+#include "ma/detail/cpu.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+#include <utility>
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
+namespace ma::parquet_scan::fast {
+
+// The header of a run: twice the number of groups, plus one, or twice the number of repetitions.
+// Zero if it is damaged.
+inline uint32_t rle_header(const uint8_t*& data, const uint8_t* end) noexcept {
+    uint32_t result = 0;
+    for (unsigned shift = 0; shift < 32 && data < end; shift += 7) {
+        const uint8_t byte = *data++;
+        if (shift == 28 && byte > 15) return 0;
+        result |= uint32_t(byte & 127u) << shift;
+        if (!(byte & 128u)) return result;
+    }
+    return 0;
+}
+
+// This many bytes after the indices must be readable.
+inline constexpr size_t kIndexPadding = 16;
+
+namespace detail_indices {
+
+#if defined(__aarch64__)
+// Where eight values of `bits` bits, starting with number `first`, lie in 16 bytes: the bytes to
+// move into each lane and how far to shift the lane right.
+template<class Lane, unsigned bits, unsigned first> struct Spread {
+    static constexpr unsigned kLanes = 16 / sizeof(Lane);
+    static constexpr std::array<uint8_t, 16> bytes = [] {
+        std::array<uint8_t, 16> out{};
+        for (unsigned i = 0; i < 16; ++i)
+            out[i] = uint8_t((first + i / sizeof(Lane)) * bits / 8 + i % sizeof(Lane));
+        return out;
+    }();
+    static constexpr std::array<std::make_signed_t<Lane>, kLanes> shifts = [] {
+        std::array<std::make_signed_t<Lane>, kLanes> out{};
+        for (unsigned i = 0; i < kLanes; ++i) out[i] = std::make_signed_t<Lane>(-int((first + i) * bits % 8));
+        return out;
+    }();
+};
+
+template<unsigned bits, unsigned first> inline uint16x8_t spread16(uint8x16_t packed) noexcept {
+    using S = Spread<uint16_t, bits, first>;
+    return vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(packed, vld1q_u8(S::bytes.data()))),
+                     vld1q_s16(S::shifts.data()));
+}
+
+// Sixteen values of up to eight bits.
+template<unsigned bits> inline uint8x16_t unpack_bytes(const uint8_t* data) noexcept {
+    const uint8x16_t packed = vld1q_u8(data);
+    if constexpr (bits == 8) {
+        return packed;
+    } else if constexpr (bits == 4) {
+        return vzip1q_u8(vandq_u8(packed, vdupq_n_u8(15)), vshrq_n_u8(packed, 4));
+    } else {
+        const uint16x8_t low = spread16<bits, 0>(packed), high = spread16<bits, 8>(packed);
+        return vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(low), vreinterpretq_u8_u16(high)),
+                        vdupq_n_u8((1u << bits) - 1u));
+    }
+}
+
+// Eight values of nine to sixteen bits.
+template<unsigned bits> inline uint16x8_t unpack_words(const uint8_t* data) noexcept {
+    const uint8x16_t packed = vld1q_u8(data);
+    const uint16x8_t mask = vdupq_n_u16(uint16_t((1u << bits) - 1u));
+    if constexpr (bits == 9 || bits == 10 || bits == 12 || bits == 16) {
+        return vandq_u16(spread16<bits, 0>(packed), mask);  // every value lies in two bytes
+    } else {
+        auto half = [&]<unsigned first>(std::integral_constant<unsigned, first>) {
+            using S = Spread<uint32_t, bits, first>;
+            return vshlq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(packed, vld1q_u8(S::bytes.data()))),
+                             vld1q_s32(S::shifts.data()));
+        };
+        return vandq_u16(vuzp1q_u16(vreinterpretq_u16_u32(half(std::integral_constant<unsigned, 0>{})),
+                                    vreinterpretq_u16_u32(half(std::integral_constant<unsigned, 4>{}))), mask);
+    }
+}
+
+// Looks up sixteen bytes at once in a table of 2^bits bytes.
+template<unsigned bits> struct ByteTable {
+    static constexpr unsigned kParts = bits <= 6 ? 1 : 1u << (bits - 6);
+    uint8x16x4_t parts[kParts];
+
+    explicit ByteTable(const uint8_t* table) noexcept {
+        std::array<uint8_t, kParts * 64> bytes{};
+        std::memcpy(bytes.data(), table, size_t(1) << bits);
+        for (unsigned p = 0; p < kParts; ++p) parts[p] = vld1q_u8_x4(bytes.data() + p * 64);
+    }
+    uint8x16_t operator[](uint8x16_t ids) const noexcept {
+        if constexpr (bits <= 4) return vqtbl1q_u8(parts[0].val[0], ids);
+        if constexpr (bits == 5) return vqtbl2q_u8({{parts[0].val[0], parts[0].val[1]}}, ids);
+        uint8x16_t out = vqtbl4q_u8(parts[0], ids);  // zero for an id that is in another part
+        for (unsigned p = 1; p < kParts; ++p)
+            out = vorrq_u8(out, vqtbl4q_u8(parts[p], vsubq_u8(ids, vdupq_n_u8(uint8_t(p * 64)))));
+        return out;
+    }
+};
+#endif
+
+// The largest of the indices added.
+template<unsigned bits> struct Largest {
+#if defined(__aarch64__)
+    uint16x8_t ids = vdupq_n_u16(0);
+    void add_group(const uint8_t* data) noexcept {
+        if constexpr (bits <= 8) ids = vmaxq_u16(ids, vmovl_u8(vget_low_u8(unpack_bytes<bits>(data))));
+        else ids = vmaxq_u16(ids, unpack_words<bits>(data));
+    }
+    uint32_t get() const noexcept { return vmaxvq_u16(ids); }
+#else
+    uint32_t largest = 0;
+    void add_group(const uint8_t* data) noexcept {
+        for (unsigned k = 0; k < 8; ++k)
+            largest = std::max(largest, uint32_t(detail::cpu::load_bits(data, k * bits, bits)));
+    }
+    uint32_t get() const noexcept { return largest; }
+#endif
+};
+
+// Maps `groups` groups of eight indices, and returns whether all of them are below `size`.
+template<unsigned bits, class Out>
+inline bool map_groups(const uint8_t* data, size_t groups, const Out* table, uint32_t size, Out* out) noexcept {
+#if defined(__aarch64__)
+    if constexpr (sizeof(Out) == 1 && bits <= 8) {
+        const ByteTable<bits> values(reinterpret_cast<const uint8_t*>(table));
+        auto* bytes = reinterpret_cast<uint8_t*>(out);
+        uint8x16_t largest = vdupq_n_u8(0);
+        for (; groups >= 2; groups -= 2, data += 2 * bits, bytes += 16) {
+            const uint8x16_t ids = unpack_bytes<bits>(data);
+            largest = vmaxq_u8(largest, ids);
+            vst1q_u8(bytes, values[ids]);
+        }
+        if (groups) {
+            const uint8x16_t ids = vcombine_u8(vget_low_u8(unpack_bytes<bits>(data)), vdup_n_u8(0));
+            largest = vmaxq_u8(largest, ids);
+            vst1_u8(bytes, vget_low_u8(values[ids]));
+        }
+        return vmaxvq_u8(largest) < size;
+    }
+#endif
+    constexpr uint64_t mask = (1u << bits) - 1u;
+    constexpr unsigned per_word = bits <= 8 ? 8 : 4;           // indices in a 64-bit word
+    constexpr bool joined = sizeof(Out) * per_word <= 8;        // whether their values fit in one, too
+    Largest<bits> largest;
+    for (size_t g = 0; g < groups; ++g, data += bits, out += 8) {
+        largest.add_group(data);
+        for (unsigned j = 0; j < 8; j += per_word) {
+            uint64_t word, values = 0;
+            std::memcpy(&word, data + j * bits / 8, 8);
+            word >>= j * bits % 8;
+            for (unsigned k = 0; k < per_word; ++k) {
+                const Out value = table[(word >> (k * bits)) & mask];
+                if constexpr (joined) values |= uint64_t(std::make_unsigned_t<Out>(value)) << (k * 8 * sizeof(Out));
+                else out[j + k] = value;
+            }
+            if constexpr (joined) std::memcpy(out + j, &values, sizeof(Out) * per_word);
+        }
+    }
+    return largest.get() < size;
+}
+
+template<unsigned bits, class Out>
+inline bool map_runs(const uint8_t* data, const uint8_t* end, const Out* table, uint32_t size, Out* out,
+                     int64_t rows) noexcept {
+    constexpr uint32_t mask = (1u << bits) - 1u;
+    if (size > mask + 1u) return false;
+    while (rows > 0) {
+        const uint32_t header = rle_header(data, end);
+        const int64_t count = header >> 1;
+        if (!count) return false;
+        if (!(header & 1u)) {
+            constexpr int bytes = (bits + 7) / 8;
+            if (end - data < bytes || count > rows) return false;
+            uint32_t id = 0;
+            std::memcpy(&id, data, bytes);
+            data += bytes;
+            if (id >= size) return false;
+            std::fill_n(out, count, table[id]);
+            out += count;
+            rows -= count;
+            continue;
+        }
+        if (end - data < count * int64_t(bits)) return false;
+        const uint8_t* const run_end = data + count * int64_t(bits);
+        // A run with more than what is left is the last one: its last group is padded.
+        const int64_t full = std::min(count, rows / 8);
+        if (!map_groups<bits>(data, size_t(full), table, size, out)) return false;
+        data += full * int64_t(bits);
+        out += full * 8;
+        rows -= full * 8;
+        if (full != count) {
+            for (int64_t i = 0; i < rows; ++i) {
+                const auto id = uint32_t(detail::cpu::load_bits(data, uint64_t(i) * bits, bits));
+                if (id >= size) return false;
+                out[i] = table[id];
+            }
+            data = run_end;
+            rows = 0;
+        }
+    }
+    return data == end;
+}
+
+} // namespace detail_indices
+
+// Writes table[index] for each of the `rows` indices in [data, end) to `out`. The dictionary has
+// `size` values; the table must have an entry for all indices that `width` bits can express, but only
+// the first `size` are used. False if the data is damaged; then `out` holds anything.
+template<class Out>
+inline bool map_indices(unsigned width, const uint8_t* data, const uint8_t* end, const Out* table, uint32_t size,
+                        Out* out, int64_t rows) noexcept {
+    if (!size) return false;
+    if (!width) {
+        std::fill_n(out, rows, table[0]);
+        return true;
+    }
+    bool ok = false;
+    [&]<unsigned... i>(std::integer_sequence<unsigned, i...>) {
+        ((width == i + 1 ? void(ok = detail_indices::map_runs<i + 1>(data, end, table, size, out, rows)) : void()), ...);
+    }(std::make_integer_sequence<unsigned, 16>{});
+    return ok;
+}
+
+} // namespace ma::parquet_scan::fast

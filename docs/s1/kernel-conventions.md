@@ -224,7 +224,8 @@ The largest allocations today are in the radix sort. `ma_radix_scatter_*` uses
 - **Order between passes comes from the encoder.** Dispatches in one batch run
   in order and see earlier writes, because each batch has one serial compute
   encoder (`src/runtime/metal_compute.hpp:2-5`). The host reads results only
-  after `commit_and_wait`.
+  after it has waited for the batch. The decoders of Parquet pages are an
+  exception to the serial encoder ([GPU execution](gpu-execution.md)).
 - **All threads stay alive through barriers.** A helper that contains a
   `threadgroup_barrier` must be called by every thread of the threadgroup
   (`ma_block_sum`, `src/kernels/columns.metal:24-36`; `ma_tile_total` and

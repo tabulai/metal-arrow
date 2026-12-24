@@ -72,9 +72,11 @@ ma_status ma_context_error_copy(ma_context*, char* destination, uint64_t capacit
  * primitive calls; command buffers, dispatches and GPU time (summed
  * GPUStartTime..GPUEndTime) include work that later failed a check.
  * native_allocations counts new CPU or Metal allocations, cached_reuses owned
- * buffers served from the cache. host_wait_ns sums the host time from each
- * command buffer's commit until its wait returned (submission, GPU work and
- * wake-up), so host_wait_ns - gpu_time_ns approximates per-buffer overhead.
+ * buffers served from the cache. host_wait_ns sums the time in which the host
+ * waited for command buffers. Where it waits right after the commit, that is
+ * submission, GPU work and wake-up, so host_wait_ns - gpu_time_ns approximates
+ * per-buffer overhead. Asynchronous and overlapped batches add only what was
+ * left when their wait began, which can be less than their GPU time.
  * host_fill_bytes counts bytes storage zero-filled on the host when it handed
  * out a new or reused buffer (whole buffers for zeroed storage, padding
  * otherwise; poisoning excluded). Fills a route makes itself later, such as

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 import metal_arrow as ma
 from metal_arrow import _tpch_fused as tf
@@ -143,6 +144,65 @@ class LargeOrderKeyTests(unittest.TestCase):
             _write_orders(root, 1, (1 << 32) + 1)
             self.assertIsNone(tf.try_tpch_q04(root, START, END, PRIORITIES))
             self.assertIsNone(tf.try_tpch_q18(root, 30))
+
+    def test_decimals_instead_of_integers(self):
+        """Decimals with places after the point are stored as larger integers than their values."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_orders(root, 1, 2)
+            for scale in (0, 2):
+                keys = pa.array([1, 2]).cast(pa.decimal128(19, 0)).cast(pa.decimal128(12, scale))
+                _write(root / "customer.parquet", pa.table({"c_custkey": keys, "c_name": ["C1", "C2"]}))
+                orders = pq.read_table(root / "orders.parquet")
+                _write(root / "orders.parquet", orders.set_column(1, "o_custkey", keys))
+                result = tf.try_tpch_q18(root, 30)
+                self.assertEqual(result and result["o_custkey"].to_pylist(), None if scale else [1])
+
+            _write(root / "supplier.parquet", pa.table({"s_suppkey": [1], "s_comment": [""]}))
+            _write(root / "partsupp.parquet", pa.table({"ps_partkey": [1], "ps_suppkey": [1]}))
+            for scale in (0, 1):
+                size = pa.array([14]).cast(pa.decimal128(19, 0)).cast(pa.decimal128(5, scale))
+                _write(root / "part.parquet", pa.table({
+                    "p_partkey": [1], "p_brand": ["Brand#12"], "p_type": ["LARGE BURNISHED TIN"], "p_size": size,
+                }))
+                result = tf.try_tpch_q16(root, "Brand#45", "MEDIUM POLISHED", [49, 14], "Customer", "Complaints")
+                self.assertEqual(result and result["p_size"].to_pylist(), None if scale else [14])
+
+    def test_unsigned_keys_from_2_63_on_decline(self):
+        """Parquet stores them as negative numbers, but the plans must not take them for such."""
+        high = 1 << 63
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_orders(root, 1, 2)
+            for customer in (1, high + 1):
+                keys = pa.array([customer, 2], pa.uint64())
+                _write(root / "customer.parquet", pa.table({"c_custkey": keys, "c_name": ["C1", "C2"]}))
+                orders = pq.read_table(root / "orders.parquet")
+                _write(root / "orders.parquet", orders.set_column(1, "o_custkey", keys))
+                result = tf.try_tpch_q18(root, 30)
+                self.assertEqual(result and result["o_custkey"].to_pylist(), [1] if customer == 1 else None)
+
+            # The supplier with the highest revenue.
+            _write(root / "lineitem.parquet", pa.table({
+                "l_suppkey": pa.array([1, high + 3], pa.uint64()), "l_shipdate": [date(1995, 1, 1)] * 2,
+                "l_extendedprice": _dec([10, 20]), "l_discount": _dec([0, 0]),
+            }), use_dictionary=["l_shipdate", "l_discount"])
+            _write(root / "supplier.parquet", pa.table({
+                "s_suppkey": pa.array([1, high + 3], pa.uint64()), "s_name": ["S1", "S2"], "s_address": ["", ""],
+                "s_phone": ["", ""], "s_comment": ["", ""],
+            }))
+            self.assertIsNone(tf.try_tpch_q15(root, START, END))
+
+            # No part has the wanted size, so nothing depends on the keys of partsupp.
+            _write(root / "supplier.parquet", pa.table({"s_suppkey": [1], "s_comment": [""]}))
+            _write(root / "partsupp.parquet", pa.table({"ps_partkey": [1, 10**12], "ps_suppkey": [1, 1]}))
+            for part in (2, high + 5):
+                _write(root / "part.parquet", pa.table({
+                    "p_partkey": pa.array([1, part], pa.uint64()), "p_brand": ["Brand#12"] * 2,
+                    "p_type": ["LARGE BURNISHED TIN"] * 2, "p_size": [50] * 2,
+                }))
+                result = tf.try_tpch_q16(root, "Brand#45", "MEDIUM POLISHED", [49, 14], "Customer", "Complaints")
+                self.assertEqual(None if result is None else result.num_rows, 0 if part == 2 else None)
 
 
 if __name__ == "__main__":

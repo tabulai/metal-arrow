@@ -146,6 +146,7 @@ seeded bugs:
 ```sh
 python3 tests/mutation/run.py --suite tests/mutation/seed.json
 python3 tests/mutation/run.py --suite tests/mutation/x0.json
+python3 tests/mutation/run.py --suite tests/mutation/parquet_footer.json
 ```
 `include/ma_runtime.h` provides synchronous immutable storage, explicit import
 copy policies, memory counters and checked operations. Forced GPU execution of
@@ -205,10 +206,14 @@ It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
 Zstd pages are decompressed with a bundled copy of Zstandard 1.5.7
 ([third_party/zstd](third_party/zstd/README.md)), which decoded the TPC-H
 SF10 line item pages about a fifth faster than the copy inside Arrow C++.
-On Metal, large unfiltered projections can also decode eligible single-page
-Zstd numeric chunks directly into their destination buffers using Metal and
-the CPU. Other fields and filtered scans retain the shared page reader.
+In large unfiltered projections on Metal, numeric chunks of one plain Zstd
+page go straight into their destination buffers. Metal and the CPU share
+these pages, each with a decoder written for them, and the bundled copy
+reads what these decoders leave. Other fields and filtered scans retain the
+shared page reader.
 Set `MA_PARQUET_LIBZSTD=1` to route public Parquet reads through libparquet.
+Do this for files that may be damaged. The GPU decoders are written to refuse
+damaged pages, but this has only been tested on the CPU.
 The core and standard Python wheel keep their existing dependencies.
 To build the reader on Apple Silicon, use the same Python that runs your queries.
 

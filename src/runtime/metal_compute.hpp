@@ -1,12 +1,13 @@
 #pragma once
 // Metal compute runtime: the embedded kernel library, a pipeline cache and
-// synchronous command batches. One queue per process; serial compute encoders
-// order dispatches and make earlier writes visible to later ones (all buffers
-// are hazard-tracked). The CPU reads results only after commit_and_wait().
+// command batches. One queue per process; serial compute encoders order
+// dispatches and make earlier writes visible to later ones (buffers are hazard-
+// tracked, except through a Residency). The CPU waits for a batch's results.
 #include "metal_device.hpp"
 #include "ma/detail/storage.hpp"
 
 #include <initializer_list>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -39,9 +40,60 @@ void require_runtime();
 uint64_t address(const ma_buffer*, ma_context*);
 MTL::Buffer* resource(const ma_buffer*, ma_context*);
 
+// Keeps buffers that kernels write through GPU addresses resident, without the
+// hazard tracking of Batch::use(). Batches that write separate parts of one
+// buffer can then overlap on the GPU. The caller waits for all of them before
+// anything else reads or writes those parts.
+class Residency {
+public:
+    explicit Residency(const std::vector<MTL::Buffer*>&);
+    ~Residency();
+    Residency(const Residency&) = delete;
+    Residency& operator=(const Residency&) = delete;
+private:
+    friend class Batch;
+    MTL::ResidencySet* set_ = nullptr;
+};
+
+// Orders two batches that share memory which Metal does not track, such as the
+// buffers of a Residency. A committed batch keeps its fences alive.
+class Fence {
+public:
+    Fence();
+    ~Fence();
+    Fence(const Fence&) = delete;
+    Fence& operator=(const Fence&) = delete;
+private:
+    friend class Batch;
+    MTL::Fence* fence_ = nullptr;
+};
+
+// A batch committed with commit_overlapped(). It stays outside the runtime's
+// event order because it may finish before older batches, so every buffer it
+// uses must outlive wait(). The destructor waits too, and never throws.
+class OverlappedBatch {
+public:
+    ~OverlappedBatch();
+    OverlappedBatch(const OverlappedBatch&) = delete;
+    OverlappedBatch& operator=(const OverlappedBatch&) = delete;
+    bool finished() const noexcept;
+    void wait(); // command errors become MA_EBACKEND
+private:
+    friend class Batch;
+    OverlappedBatch(ma_context*, MTL::CommandBuffer*, PreparedGpuBatch);
+    ma_context* context_;
+    MTL::CommandBuffer* command_;
+    MTL::SharedEvent* done_;
+    PreparedGpuBatch prepared_;
+    bool waited_ = false;
+};
+
 class Batch {
 public:
-    explicit Batch(ma_context*, bool concurrent = false);
+    // The Parquet plug-in makes batches of its own. The tag becomes a part of the
+    // symbol's name. Change it with the layout of this class or the parameters of
+    // a kernel, so that a plug-in of an older build does not load beside this one.
+    [[gnu::abi_tag("v2")]] explicit Batch(ma_context*, bool concurrent = false);
     ~Batch();
     Batch(const Batch&) = delete;
     Batch& operator=(const Batch&) = delete;
@@ -97,6 +149,12 @@ public:
     // tables) resident for later dispatches; duplicates are declared once.
     // Buffers that kernels write through addresses need ResourceUsageWrite.
     void use(const std::vector<MTL::Buffer*>&, MTL::ResourceUsage usage = MTL::ResourceUsageRead);
+    // The same without hazard tracking. `residency` must outlive the batch's work.
+    void use(const Residency& residency);
+    // The kernels of a batch that waits for a fence start after all kernels of the
+    // batch that signals it, which must be committed first, and see their writes.
+    void signal(const Fence&);
+    void wait(const Fence&);
     // In concurrent batches, inserts a buffer memory barrier so subsequent
     // dispatches observe writes (including indirect MAChunk writes) from prior ones.
     // A no-op in default serial batches.
@@ -108,6 +166,8 @@ public:
     // encodeWait and host reads synchronize automatically.
     void commit_async(std::initializer_list<const ma_buffer*> outputs = {});
     void commit_async(const std::vector<const ma_buffer*>& outputs);
+    // Commits without waiting and without ordering this batch against others.
+    std::unique_ptr<OverlappedBatch> commit_overlapped();
 
 private:
     template<class Params> static constexpr void check_params() {
@@ -145,6 +205,9 @@ private:
     std::vector<Binding> binding_storage_;
     std::vector<RecordedDispatch> commands_;
     std::vector<RecordedUse> uses_;
+    std::vector<const MTL::ResidencySet*> residencies_;
+    const MTL::Fence* signal_ = nullptr;
+    const MTL::Fence* wait_ = nullptr;
     std::vector<BlitFill> explicit_fills_;
     std::vector<const ma_buffer*> explicit_buffers_;
     std::vector<MTL::ComputePipelineState*> retained_pipelines_;

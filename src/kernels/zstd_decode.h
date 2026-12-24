@@ -1,43 +1,51 @@
 #pragma once
 #include "ma_kernels.h"
 
-// Compact 4-byte FSE table entry layout:
-//   bits [0..5]   : symbol (0..52)
-//   bits [6..9]   : nb_bits (0..9)
-//   bits [10..18] : new_state_base (0..511)
-//   bits [19..23] : extra_bits (0..31)
+// The GPU's half of the Zstd decoder. The CPU has unpacked the literals and the entropy tables.
+// Stage 1 decodes the sequences of each block, stage 2 rebuilds the pages from them.
+//
+// Table entry (16 bits): symbol << 10 | 2 * base | ones. The next state is `base` plus as many
+// bits of the stream as there are ones; the bit above the ones is 0. The entry of state s is at
+// 2 * s, or at 2 * s - size + 1 if that is past the end of the table.
+//
+// Record of a sequence (32 bits): offset value | literal length code << 20 | match length code << 26.
+// A sequence whose lengths have extra bits also has an entry in a second list, which follows the
+// block's records from the next multiple of 4 on. Its low bits are the extra bits of the literal
+// length, those above them belong to the match length, and the rest has no meaning.
 
-// Per-block descriptor for GPU Zstd decoding (40 bytes, 8-byte aligned).
-struct MAZstdBlockDesc {
-    ma_u64 lit_off;   // offset into src_buf (btype 0,1,2) or lit_buf (btype 3)
-    ma_u64 seq_off;   // offset into src_buf of backward sequence bitstream
-    ma_u32 seq_len;   // byte length of sequence bitstream
-    ma_u32 lit_len;   // regenerated literal byte length
-    ma_u32 nseq;      // sequence count in this block
-    ma_u32 fse_off;   // start index in fse_buf (in uint32 entries)
-    ma_u32 of_ml_rel; // low 16 bits = of_rel, high 16 bits = ml_rel
-    ma_u32 meta;      // b0=ll_log, b1=of_log, b2=ml_log, b3=btype (0=raw,1=rle,2=src_lit,3=ext_lit)
-};
-
-// Per-frame descriptor (16 bytes, 8-byte aligned).
-struct MAZstdFrameDesc {
-    ma_mutable_address dst_ptr; // direct Metal 3 GPU address of this frame's post-strip output start
-    ma_u32 block_start;         // first block index in blocks[]
-    ma_u32 block_count;         // number of blocks in this frame
-};
-
-// Stage 1 parameters (per-block FSE decoding).
-// Bindings: 1 src_buf, 2 fse_buf, 3 blocks, 4 seq_offsets, 5 seq_out,
-//           6 frame_fallback (uchar[]), 7 blk_to_frame (uint[]), 8 active_blocks (uint[])
-struct MAZstdS1Params {
-    ma_u32 active_count; // number of active compressed blocks in active_blocks[]
+// One block of a page. Raw blocks and repeated bytes are literals without sequences.
+struct MAZstdBlock {
+    ma_u32 stream;        // first byte of the sequences' bit stream in the inputs
+    ma_u32 stream_bytes;
+    ma_u32 literals;      // first literal in the inputs
+    ma_u32 literal_count;
+    ma_u32 literal_mask;  // 0 if all literals are the same byte, stored 16 times; ~0 otherwise
+    ma_u32 sequences;
+    ma_u32 records;       // index of the first one
+    ma_u32 tables;        // first entry of the literal lengths' table
+    ma_u32 more_tables;   // the offsets' table | the match lengths' table << 16, counted from there
+    ma_u32 logs;          // of the table sizes: literal lengths | offsets << 8 | match lengths << 16
+    ma_u32 page;
     ma_u32 reserved;
 };
 
-// Stage 2 parameters (32-wide SIMDgroup cooperative execution, 8 frames per 256-thread TG).
-// Bindings: 1 src_buf, 2 lit_buf, 3 blocks, 4 seq_offsets, 5 seq_in,
-//           6 frames, 7 frame_fallback (uchar[]), 8 hdr_out (ulong[])
-struct MAZstdS2Params {
-    ma_u32 frame_count;
-    ma_u32 strip_bytes; // 0 (raw output) or 8 (save first 8 bytes to hdr_out[fid], emit rest at dst_ptr)
+// The most sequences with extra bits in a block of up to 43,690 sequences, plus one: such a
+// sequence fills at least 19 bytes of the 128 KiB, and every other one at least 3.
+inline ma_u32 ma_zstd_long_limit(ma_u32 sequences) { return (131072u - 3u * sequences) / 16u + 1u; }
+
+struct MAZstdPage {
+    ma_mutable_address values;  // GPU address of the first byte that is not stripped
+    ma_u32 first_block, blocks;
+    ma_u32 bytes;               // of the whole frame
+    ma_u32 largest_block;       // a block must not decode to more bytes
+};
+
+struct MAZstdSequencesParams {
+    ma_u32 blocks;
+    ma_u32 shape;               // blocks per threadgroup << 16 | SIMD groups that decode them
+};
+
+struct MAZstdPagesParams {
+    ma_u32 pages;
+    ma_u32 strip;               // bytes at the start of a frame that are not values: 0 or 8
 };

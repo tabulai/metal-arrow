@@ -30,6 +30,13 @@ reads results only after `commit_and_wait`. A failed command buffer becomes
 `MA_EBACKEND`. The fork guard runs before any lazy runtime state is touched,
 so a child process gets `MA_ESTATE` rather than inherited Metal objects.
 
+The decoders of Parquet pages leave these rules to run several batches at once.
+Their encoders are concurrent, with a `barrier()` between dispatches that depend
+on each other. Their batches write separate pages of one buffer through a
+`Residency`, which Metal does not track, and a `Fence` orders later batches that
+read these pages. The host waits for each `OverlappedBatch` before it reads
+the results.
+
 `ma_context_execution_info` reports monotonic per-context counters: completed
 GPU operations, command buffers, dispatches and summed GPU time from command
 buffer timestamps. Tests and benchmarks use them to assert which route ran.

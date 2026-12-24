@@ -11,7 +11,8 @@ requires a mutation pass for every stage (at least 25 mutants per kernel family
 and 10 per CPU stage). [`tests/mutation/seed.json`](../../tests/mutation/seed.json)
 covers the checks that existed before the relational stages, and
 [`tests/mutation/x0.json`](../../tests/mutation/x0.json) covers stage X0's
-changes.
+changes. [`tests/mutation/parquet_footer.json`](../../tests/mutation/parquet_footer.json)
+covers the reader of Parquet footers.
 
 ## Running
 
@@ -251,6 +252,12 @@ fixture now cover the first three. Their five mutants joined the suite, as
 did the usage mutant, argued equivalent below. The final run on the X0 tree killed
 22 of the 24 mutants; the other two survive as argued equivalents (136 s, same
 host).
+
+## Parquet footer suite results
+
+`tests/mutation/parquet_footer.json`: 24 mutants of `src/parquet/footer.hpp`,
+judged by the native test `parquet_footer`, which runs on the CPU only. On
+2026-12-23 every mutant was killed, and none is argued equivalent (173 s, M4 Max).
 
 ## Equivalent mutants
 

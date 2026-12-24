@@ -41,7 +41,7 @@ def pooled_report(directory, key):
                     or len(q["ms"]) != report["repeats"] or "error" in q):
                 raise ValueError(f"Invalid trial for {key} Q{n} in {directory}")
     for n, rec in base["queries"].items():
-        for field in ("ms", "input_ms", "gpu_dispatches", "native_scans", "fallback_scans"):
+        for field in ("ms", "input_ms", "gpu_dispatches", "native_scans", "fallback_scans", "routes"):
             if field in rec:
                 rec[field] = [v for r in reports for v in r["queries"][n][field]]
         rec["median_ms"] = median(rec["ms"])
@@ -69,7 +69,8 @@ def read_results(root, sf, engines):
                 raise ValueError(f"Inconsistent results for {key} SF{sf} Q{n:02}")
             row[f"{key}_ms"] = elapsed
             if key.startswith("metal"):
-                if min(record["gpu_dispatches"]) < 1:
+                # A fused plan leaves small inputs to the CPU. The other plans have to use the GPU.
+                if min(record["gpu_dispatches"]) < 1 and set(record.get("routes", ())) != {"fused"}:
                     raise ValueError(f"No GPU dispatch for {key} SF{sf} Q{n:02}")
                 trial = record["ms"].index(elapsed)
                 native = key in ("metal_scan", "metal_optimized")

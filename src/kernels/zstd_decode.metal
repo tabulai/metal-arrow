@@ -2,1287 +2,558 @@
 #include "zstd_decode.h"
 using namespace metal;
 
-constant uint MA_ZSTD_LL_BASE[36] = {
-    0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
-    16,18,20,22,24,28,32,40,48,64,128,256,512,1024,2048,4096,
-    8192,16384,32768,65536
-};
-constant uint MA_ZSTD_ML_BASE[53] = {
-    3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,
-    19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,
-    35,37,39,41,43,47,51,59,67,83,99,131,259,515,1027,2051,
-    4099,8195,16387,32771,65539
-};
+constant uint LENGTHS_LL[36] = {
+#define L(base, extra) ((base) | (extra) << 20)
+    L(0u,0u),L(1u,0u),L(2u,0u),L(3u,0u),L(4u,0u),L(5u,0u),L(6u,0u),L(7u,0u),L(8u,0u),L(9u,0u),L(10u,0u),L(11u,0u),L(12u,0u),L(13u,0u),L(14u,0u),L(15u,0u),
+    L(16u,1u),L(18u,1u),L(20u,1u),L(22u,1u),L(24u,2u),L(28u,2u),L(32u,3u),L(40u,3u),L(48u,4u),L(64u,6u),L(128u,7u),L(256u,8u),L(512u,9u),L(1024u,10u),L(2048u,11u),L(4096u,12u),L(8192u,13u),L(16384u,14u),L(32768u,15u),L(65536u,16u)};
+constant uint LENGTHS_ML[53] = {
+    L(3u,0u),L(4u,0u),L(5u,0u),L(6u,0u),L(7u,0u),L(8u,0u),L(9u,0u),L(10u,0u),L(11u,0u),L(12u,0u),L(13u,0u),L(14u,0u),L(15u,0u),L(16u,0u),L(17u,0u),L(18u,0u),
+    L(19u,0u),L(20u,0u),L(21u,0u),L(22u,0u),L(23u,0u),L(24u,0u),L(25u,0u),L(26u,0u),L(27u,0u),L(28u,0u),L(29u,0u),L(30u,0u),L(31u,0u),L(32u,0u),L(33u,0u),L(34u,0u),
+    L(35u,1u),L(37u,1u),L(39u,1u),L(41u,1u),L(43u,2u),L(47u,2u),L(51u,3u),L(59u,3u),L(67u,4u),L(83u,4u),L(99u,5u),L(131u,7u),L(259u,8u),L(515u,9u),L(1027u,10u),L(2051u,11u),L(4099u,12u),L(8195u,13u),L(16387u,14u),L(32771u,15u),L(65539u,16u)};
+#undef L
+// Stage 1: one thread decodes the sequences of one block.
+//
+// Record of a sequence: offset value (20 bits) | literal length code << 20 | match length code << 26.
+// A sequence whose lengths have extra bits (codes from 16 and 32 on) also appends an entry to a second list. Its low bits
+// are the literal length's extra bits, then come the match length's; the rest is noise.
+//
+// Table entries: symbol << 10 | 2 * base | ones, with as many ones as the step to the next state reads bits; the bit
+// above the ones is 0. The entry for state s is at 2s, or at 2s - size + 1 when that is past the end of the table.
+constant uint LONG_LITERALS = 16u << 10, LONG_MATCH = 32u << 10;     // first entries with extra bits
+constant uint HUGE_LITERALS = 32u << 10, HUGE_MATCH = 48u << 10;     // first ones that extra_bits() does not know
+// Bits [n, n + 32) of hi:lo, for n < 64. This is one instruction; a right shift by a variable takes two.
+inline uint funnel(uint hi, uint lo, uint n) { return uint(as_type<ulong>(uint2(lo, hi)) >> n); }
+inline uint slot_of(uint twice, uint last) { return twice - select(0u, last, twice > last); }
+// Relaxed atomic stores go around the first-level cache, which plain stores would fill: the tables have to stay in it.
+inline void put(device uint* to, uint value) { atomic_store_explicit((device atomic_uint*)to, value, memory_order_relaxed); }
 
-inline ulong ma_load64_ua(device const uchar* p) {
-    const ulong addr = ulong(p);
-    const uint mis = uint(addr & 3ul);
-    device const uint* a = (device const uint*)(addr & ~3ul);
-    if (mis == 0u) return ulong(a[0]) | (ulong(a[1]) << 32);
-    const uint sh = mis * 8u;
-    const uint rsh = 32u - sh;
-    const uint w0 = (a[0] >> sh) | (a[1] << rsh);
-    const uint w1 = (a[1] >> sh) | (a[2] << rsh);
-    return ulong(w0) | (ulong(w1) << 32);
+struct Tables { device const ushort* ll; device const ushort* of; device const ushort* ml; uint ll_last, of_last, ml_last; };
+struct States { uint ll, of, ml; int at; };          // table slots, and the bits left in the stream
+struct Entries { uint ll, of, ml; };
+struct Window { uint hi, lo; };                      // the next 64 bits, from the top
+struct Output { device uint* records; device uint* longs; uint count, limit, seen; };
+inline Window window_at(device const uint* words, int at) {
+    const uint a = uint(max(at, 64)), r = a & 31u;
+    const uint3 v = uint3(*(device const packed_uint3*)(words + (a >> 5)));
+    return {funnel(v.z, v.y, r), funnel(v.y, v.x, r)};
 }
-
-// Fast left-aligned 32-bit backward bitstream reader (RFC 8878).
-// Valid bits live in the TOP `left` bits of `bits` (zero masking, minimal 64-bit shifts).
-struct MAWordRevBits {
-    device const uint* wbase;
-    ulong bits;
-    int left;
-    int widx;
-
-    inline bool init(device const uchar* p, uint len) {
-        if (len == 0u) return false;
-        const uchar last = p[len - 1u];
-        if (last == 0u) return false;
-        const ulong sa = ulong(p);
-        const ulong ea = sa + len;
-        const ulong as = sa & ~3ul;
-        wbase = (device const uint*)as;
-        const uint eo = uint(ea - as);
-        const uint lw = (eo - 1u) >> 2;
-        const uint bil = ((eo - 1u) & 3u) + 1u;
-        const uint tb = 31u - clz(uint(last));
-        const uint w = wbase[lw];
-        const uint vb = (bil - 1u) * 8u + tb;
-        const uint total = (len - 1u) * 8u + tb;
-        if (total < vb) {
-            const uint sb = uint(sa - as) * 8u;
-            const uint v = (w >> sb) & ((total == 32u) ? 0xffffffffu : ((1u << total) - 1u));
-            bits = total ? (ulong(v) << (64u - total)) : 0ul;
-            left = int(total);
-            widx = -1;
-            return true;
-        }
-        const uint v = vb ? (w & ((1u << vb) - 1u)) : 0u;
-        bits = vb ? (ulong(v) << (64u - vb)) : 0ul;
-        left = int(vb);
-        widx = int(lw) - 1;
-        refill();
-        return true;
-    }
-
-    inline void refill() {
-        if (left >= 0 && left <= 32 && widx >= 0) {
-            bits |= ulong(wbase[widx--]) << uint(32 - left);
-            left += 32;
-        }
-    }
-
-    inline uint read(uint nb) {
-        const uint v = nb ? uint(bits >> (64u - nb)) : 0u;
-        bits <<= nb;
-        left -= int(nb);
-        return v;
-    }
-
-    inline uint read31(uint nb) {
-        const uint hi = uint(bits >> 32);
-        const uint v = nb ? (hi >> (32u - nb)) : 0u;
-        bits <<= nb;
-        left -= int(nb);
-        return v;
-    }
-
-    inline void read_pair_u16(uint nb1, uint nb2, thread uint& r1, thread uint& r2) {
-        const uint hi = uint(bits >> 32);
-        r1 = nb1 ? (hi >> (32u - nb1)) : 0u;
-        const uint h1 = hi << nb1;
-        r2 = nb2 ? (h1 >> (32u - nb2)) : 0u;
-        const uint tot = nb1 + nb2;
-        bits <<= tot;
-        left -= int(tot);
-    }
-
-    inline void read_triple_fse(uint nb1, uint nb2, uint nb3,
-                                thread uint& r1, thread uint& r2, thread uint& r3) {
-        const uint hi = uint(bits >> 32);
-        r1 = nb1 ? (hi >> (32u - nb1)) : 0u;
-        const uint h1 = hi << nb1;
-        r2 = nb2 ? (h1 >> (32u - nb2)) : 0u;
-        const uint h2 = h1 << nb2;
-        r3 = nb3 ? (h2 >> (32u - nb3)) : 0u;
-        const uint tot = nb1 + nb2 + nb3;
-        bits <<= tot;
-        left -= int(tot);
-    }
-};
-
-// Branchless 64-bit backward bitstream loader (requires >= 12B leading & >= 16B trailing padding
-// in src_buf; caller clamps `bpos >= 96u` so `wi >= 2u` and wbase[wi-2] is always in bounds).
-inline ulong ma_load64_rev(device const uint* wbase, uint bpos) {
-    const uint wi = (bpos - 1u) >> 5;
-    const uint r  = ((bpos - 1u) & 31u) + 1u;
-    const uint sh = 32u - r;
-    const uint w2 = wbase[wi];
-    const uint w1 = wbase[wi - 1u];
-    const uint w0 = wbase[wi - 2u];
-    const ulong hi64 = ((ulong(w2) << 32) | ulong(w1)) << sh;
-    const ulong lo64 = ((ulong(w1) << 32) | ulong(w0)) << sh;
-    return (hi64 & 0xffffffff00000000ul) | (lo64 >> 32);
+inline Entries entries_at(thread const Tables& t, thread const States& s) { return {t.ll[s.ll], t.of[s.of], t.ml[s.ml]}; }
+// Moves to the next states after `skip` bits of the window were used.
+inline void next_states(thread States& s, thread const Tables& t, Entries e, Window w, uint skip) {
+    const uint lp = e.ll + 1u, mp = e.ml + 1u, op = e.of + 1u;
+    const uint lm = e.ll & ~lp, mm = e.ml & ~mp, om = e.of & ~op;         // ones
+    const uint ql = 63u - skip - popcount(lm), qm = ql - popcount(mm), qo = qm - popcount(om);
+    s.at += int(qo) - 63;
+    s.ll = slot_of((e.ll & lp & 1023u) + (funnel(w.hi, w.lo, ql) & (lm + lm)), t.ll_last);
+    s.ml = slot_of((e.ml & mp & 1023u) + (funnel(w.hi, w.lo, qm) & (mm + mm)), t.ml_last);
+    s.of = slot_of((e.of & op & 1023u) + (funnel(w.hi, w.lo, qo) & (om + om)), t.of_last);
 }
-
-// Helper: read byte at logical position `pos` of a frame, handling optional 8-byte header strip.
-inline uchar ma_read_frame_byte(device const uchar* out_base, ulong hdr0, uint strip, uint pos) {
-    if (strip == 8u && pos < 8u) return uchar((hdr0 >> (pos * 8u)) & 0xfful);
-    return out_base[pos - strip];
+inline uint record_of(uint value, Entries e) {
+    const ushort2 v = as_type<ushort2>(value);
+    return as_type<uint>(ushort2(v.x, v.y | (ushort(e.ml) & ushort(0xfc00)) | ((ushort(e.ll) >> 6) & ushort(0x3f0))));
 }
-
-// Helper: write byte at logical position `pos` of a frame, handling optional 8-byte header strip.
-inline void ma_write_frame_byte(device uchar* out_base, thread ulong& hdr0, uint strip, uint pos, uchar v) {
-    if (strip == 8u && pos < 8u) {
-        const uint sh = pos * 8u;
-        hdr0 = (hdr0 & ~(0xfful << sh)) | (ulong(v) << sh);
-    } else {
-        out_base[pos - strip] = v;
-    }
+// Extra bits of both lengths, for entries that are not huge.
+inline uint extra_bits(Entries e) {
+    const uint match = funnel(0xba987544u, 0x33221111u, (e.ml >> 8) & 60u) & 15u;
+    const uint run = funnel(0xcba98764u, 0x33221111u, (e.ll >> 8) & 60u) & 15u;
+    return select(0u, match, e.ml >= LONG_MATCH) + select(0u, run, e.ll >= LONG_LITERALS);
 }
-
-// Stage 1 (Packed 32-bit): spread `lps` (1..8, default 4 = 32 blocks/TG) active lanes across
-// all 8 SIMDgroups of the TG to minimize L1 FSE thrashing & SIMT divergence, using a branchless
-// single-load 64-bit backward bitstream reader (`<= 49` bits/seq in 1 load, zero refill branches!).
-kernel void ma_zstd_s1_packed(constant MAZstdS1Params& params [[buffer(0)]],
-                              device const uchar* src_buf [[buffer(1)]],
-                              device const uint* fse_buf [[buffer(2)]],
-                              device const MAZstdBlockDesc* blocks [[buffer(3)]],
-                              device const uint* seq_offsets [[buffer(4)]],
-                              device uint* seq_out [[buffer(5)]],
-                              device uchar* frame_fallback [[buffer(6)]],
-                              device const uint* blk_to_frame [[buffer(7)]],
-                              device const uint* active_blocks [[buffer(8)]],
-                              uint group [[threadgroup_position_in_grid]],
-                              uint simd [[simdgroup_index_in_threadgroup]],
-                              uint lane [[thread_index_in_simdgroup]]) {
-    // params.reserved encodes (bptg << 16) | lps (or legacy lps when high 16 bits == 0).
-    // Spread blocks round-robin across all 8 SIMDgroups first so as many SIMDgroups as possible
-    // run with 1 active lane (zero SIMT divergence!), saturating all 40 cores in 1 wave!
-    const uint lps = (params.reserved & 0xffffu) ? (params.reserved & 0xffffu) : 4u;
-    const uint bptg = (params.reserved >> 16) ? (params.reserved >> 16) : (MA_GPU_SIMD_GROUPS * lps);
-    if (lane >= lps) return;
-    const uint local_b = lane * MA_GPU_SIMD_GROUPS + simd;
-    if (local_b >= bptg) return;
-    const uint idx = group * bptg + local_b;
-    if (idx >= params.active_count) return;
-
-    const uint bidx = active_blocks[idx];
-    const MAZstdBlockDesc b = blocks[bidx];
-    if (b.nseq == 0u || frame_fallback[blk_to_frame[bidx]]) return;
-    if (b.seq_len == 0u) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    device const uchar* sp = src_buf + b.seq_off;
-    const uchar last = sp[b.seq_len - 1u];
-    if (last == 0u) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-
-    const uint ll_log = b.meta & 0xffu;
-    const uint of_log = (b.meta >> 8) & 0xffu;
-    const uint ml_log = (b.meta >> 16) & 0xffu;
-    const uint of_rel = b.of_ml_rel & 0xffffu;
-    const uint ml_rel = b.of_ml_rel >> 16;
-
-    device const uint* ll_tbl = fse_buf + b.fse_off;
-    device const uint* of_tbl = ll_tbl + of_rel;
-    device const uint* ml_tbl = ll_tbl + ml_rel;
-    device uint* dst = seq_out + seq_offsets[bidx];
-
-    const ulong sa = ulong(sp);
-    const ulong as = (sa - 12ul) & ~3ul;
-    device const uint* wbase = (device const uint*)as;
-    const uint start_bpos = uint(sa - as) * 8u;
-    const uint tb = 31u - clz(uint(last));
-    uint bpos = start_bpos + (b.seq_len - 1u) * 8u + tb;
-
-    const uint init_nb = ll_log + of_log + ml_log;
-    if (bpos < start_bpos + init_nb) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    const ulong ib0 = ma_load64_rev(wbase, max(bpos, 96u));
-    uint ll_st = ll_log ? uint(ib0 >> (64u - ll_log)) : 0u;
-    const ulong ib1 = ib0 << ll_log;
-    uint of_st = of_log ? uint(ib1 >> (64u - of_log)) : 0u;
-    const ulong ib2 = ib1 << of_log;
-    uint ml_st = ml_log ? uint(ib2 >> (64u - ml_log)) : 0u;
-    bpos -= init_nb;
-
-    bool bad = false;
-    const uint nseq = b.nseq;
-    uint s = 0u;
-    for (; s + 4u < nseq; s += 4u) {
-        uint4 out4;
-        #pragma clang loop unroll(full)
-        for (uint k = 0u; k < 4u; ++k) {
-            const uint of_e = of_tbl[of_st];
-            const uint ml_e = ml_tbl[ml_st];
-            const uint ll_e = ll_tbl[ll_st];
-            const ulong bits = ma_load64_rev(wbase, max(bpos, 96u));
-
-            const uint of_eb = of_e >> 19;
-            const uint ll_nb = (ll_e >> 6) & 15u;
-            const uint ml_nb = (ml_e >> 6) & 15u;
-            const uint of_nb = (of_e >> 6) & 15u;
-            const uint ml_sym = ml_e & 63u;
-            const uint ll_sym = ll_e & 63u;
-            const uint of_v = of_eb ? uint(bits >> (64u - of_eb)) : 0u;
-            const uint of_raw = (1u << of_eb) + of_v;
-            const uint hi2 = uint((bits << of_eb) >> 32);
-            const uint n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-            const uint h1 = hi2 << ll_nb;
-            const uint n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-            const uint h2 = h1 << ml_nb;
-            const uint n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-            const uint tot = of_eb + ll_nb + ml_nb + of_nb;
-            const bool fail = (ll_sym >= 15u || ml_sym >= 15u || of_eb > 23u ||
-                               of_raw >= 0x1000000u || ((ml_e | ll_e) >> 19) != 0u ||
-                               bpos < start_bpos + tot);
-            bad = bad || fail;
-            bpos = (bpos >= tot) ? (bpos - tot) : start_bpos;
-            out4[k] = fail ? 0xffffffffu : (of_raw | (ll_sym << 24) | (ml_sym << 28));
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        }
-        dst[s] = out4.x; dst[s + 1u] = out4.y; dst[s + 2u] = out4.z; dst[s + 3u] = out4.w;
-    }
-    for (; s < nseq; ++s) {
-        const uint of_e = of_tbl[of_st];
-        const uint ml_e = ml_tbl[ml_st];
-        const uint ll_e = ll_tbl[ll_st];
-        const ulong bits = ma_load64_rev(wbase, max(bpos, 96u));
-        const uint of_eb = of_e >> 19;
-        const uint ml_sym = ml_e & 63u;
-        const uint ll_sym = ll_e & 63u;
-        const uint of_v = of_eb ? uint(bits >> (64u - of_eb)) : 0u;
-        const uint of_raw = (1u << of_eb) + of_v;
-        bool fail = (ll_sym >= 15u || ml_sym >= 15u || of_eb > 23u ||
-                     of_raw >= 0x1000000u || ((ml_e | ll_e) >> 19) != 0u);
-        if (s + 1u < nseq) {
-            const uint ll_nb = (ll_e >> 6) & 15u;
-            const uint ml_nb = (ml_e >> 6) & 15u;
-            const uint of_nb = (of_e >> 6) & 15u;
-            const uint hi2 = uint((bits << of_eb) >> 32);
-            const uint n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-            const uint h1 = hi2 << ll_nb;
-            const uint n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-            const uint h2 = h1 << ml_nb;
-            const uint n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-            const uint tot = of_eb + ll_nb + ml_nb + of_nb;
-            if (bpos < start_bpos + tot) fail = true;
-            bpos = (bpos >= tot) ? (bpos - tot) : start_bpos;
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        } else {
-            if (bpos < start_bpos + of_eb) fail = true;
-            bpos = (bpos >= of_eb) ? (bpos - of_eb) : start_bpos;
-        }
-        bad = bad || fail;
-        dst[s] = fail ? 0xffffffffu : (of_raw | (ll_sym << 24) | (ml_sym << 28));
-    }
-    if (bad) frame_fallback[blk_to_frame[bidx]] = 1u;
+// Reads one sequence of any kind.
+inline void read_one(thread States& s, thread const Tables& t, device const uint* words, thread Output& o, bool more) {
+    const Entries e = entries_at(t, s);
+    const uint code = e.of >> 10, value = funnel(1u, window_at(words, s.at).hi, 32u - code);
+    const uint extra = (LENGTHS_ML[e.ml >> 10] >> 20) + (LENGTHS_LL[e.ll >> 10] >> 20);
+    s.at -= int(code + extra);
+    put(o.records++, record_of(value, e));
+    put(o.longs + o.count, window_at(words, s.at + 32).hi);
+    o.count = min(o.count + uint(extra != 0u), o.limit);
+    o.seen |= value;
+    if (more) next_states(s, t, e, window_at(words, s.at), 0u);
 }
-
-// Stage 1 (Packed 32-bit, TG-SRAM low-block-count path): 3 blocks/TG in 15,360B TG SRAM
-// with 1-cycle pre-unpacked uint32 FSE tables (zero clz/shift overhead in inner loop!).
-#define MA_ZSTD_SRAM_PER_BLK 1280u
-#define MA_ZSTD_SRAM_BLKS_PER_TG 3u
-
-kernel void ma_zstd_s1_packed_sram(constant MAZstdS1Params& params [[buffer(0)]],
-                                   device const uchar* src_buf [[buffer(1)]],
-                                   device const uint* fse_buf [[buffer(2)]],
-                                   device const MAZstdBlockDesc* blocks [[buffer(3)]],
-                                   device const uint* seq_offsets [[buffer(4)]],
-                                   device uint* seq_out [[buffer(5)]],
-                                   device uchar* frame_fallback [[buffer(6)]],
-                                   device const uint* blk_to_frame [[buffer(7)]],
-                                   device const uint* active_blocks [[buffer(8)]],
-                                   uint group [[threadgroup_position_in_grid]],
-                                   uint tid [[thread_index_in_threadgroup]],
-                                   uint simd [[simdgroup_index_in_threadgroup]],
-                                   uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup uint tg_fse[MA_ZSTD_SRAM_BLKS_PER_TG * MA_ZSTD_SRAM_PER_BLK];
-    const uint base_idx = group * MA_ZSTD_SRAM_BLKS_PER_TG;
-
-    for (uint slot = 0u; slot < MA_ZSTD_SRAM_BLKS_PER_TG; ++slot) {
-        const uint idx = base_idx + slot;
-        if (idx >= params.active_count) continue;
-        const uint bidx = active_blocks[idx];
-        const MAZstdBlockDesc b = blocks[bidx];
-        if (b.nseq == 0u || frame_fallback[blk_to_frame[bidx]]) continue;
-        const uint ll_sz = 1u << (b.meta & 0xffu);
-        const uint of_sz = 1u << ((b.meta >> 8) & 0xffu);
-        const uint ml_sz = 1u << ((b.meta >> 16) & 0xffu);
-        const uint of_rel = b.of_ml_rel & 0xffffu;
-        const uint ml_rel = b.of_ml_rel >> 16;
-        device const uint* src_ll = fse_buf + b.fse_off;
-        device const uint* src_of = src_ll + of_rel;
-        device const uint* src_ml = src_ll + ml_rel;
-        const uint dst_base = slot * MA_ZSTD_SRAM_PER_BLK;
-        for (uint i = tid; i < ll_sz; i += MA_GPU_THREADS) tg_fse[dst_base + i] = src_ll[i];
-        for (uint i = tid; i < of_sz; i += MA_GPU_THREADS) tg_fse[dst_base + 512u + i] = src_of[i];
-        for (uint i = tid; i < ml_sz; i += MA_GPU_THREADS) tg_fse[dst_base + 768u + i] = src_ml[i];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (lane != 0u || simd >= MA_ZSTD_SRAM_BLKS_PER_TG) return;
-    const uint idx = base_idx + simd;
-    if (idx >= params.active_count) return;
-    const uint bidx = active_blocks[idx];
-    const MAZstdBlockDesc b = blocks[bidx];
-    if (b.nseq == 0u || frame_fallback[blk_to_frame[bidx]]) return;
-
-    const uint ll_log = b.meta & 0xffu;
-    const uint of_log = (b.meta >> 8) & 0xffu;
-    const uint ml_log = (b.meta >> 16) & 0xffu;
-    threadgroup const uint* ll_tbl = tg_fse + simd * MA_ZSTD_SRAM_PER_BLK;
-    threadgroup const uint* of_tbl = ll_tbl + 512u;
-    threadgroup const uint* ml_tbl = ll_tbl + 768u;
-    device uint* dst = seq_out + seq_offsets[bidx];
-
-    device const uchar* sp = src_buf + b.seq_off;
-    if (b.seq_len == 0u) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    const uchar last = sp[b.seq_len - 1u];
-    if (last == 0u) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-
-    const ulong sa = ulong(sp);
-    const ulong as = (sa - 12ul) & ~3ul;
-    device const uint* wbase = (device const uint*)as;
-    const uint start_bpos = uint(sa - as) * 8u;
-    const uint tb = 31u - clz(uint(last));
-    uint bpos = start_bpos + (b.seq_len - 1u) * 8u + tb;
-
-    const uint init_nb = ll_log + of_log + ml_log;
-    if (bpos < start_bpos + init_nb) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    const ulong ib0 = ma_load64_rev(wbase, max(bpos, 96u));
-    uint ll_st = ll_log ? uint(ib0 >> (64u - ll_log)) : 0u;
-    const ulong ib1 = ib0 << ll_log;
-    uint of_st = of_log ? uint(ib1 >> (64u - of_log)) : 0u;
-    const ulong ib2 = ib1 << of_log;
-    uint ml_st = ml_log ? uint(ib2 >> (64u - ml_log)) : 0u;
-    bpos -= init_nb;
-
-    bool bad = false;
-    const uint nseq = b.nseq;
-    uint s = 0u;
-    for (; s + 4u < nseq; s += 4u) {
-        uint4 out4;
-        #pragma clang loop unroll(full)
-        for (uint k = 0u; k < 4u; ++k) {
-            const uint of_e = of_tbl[of_st];
-            const uint ml_e = ml_tbl[ml_st];
-            const uint ll_e = ll_tbl[ll_st];
-            const ulong bits = ma_load64_rev(wbase, max(bpos, 96u));
-
-            const uint of_eb = of_e >> 19;
-            const uint ll_nb = (ll_e >> 6) & 15u;
-            const uint ml_nb = (ml_e >> 6) & 15u;
-            const uint of_nb = (of_e >> 6) & 15u;
-            const uint ml_sym = ml_e & 63u;
-            const uint ll_sym = ll_e & 63u;
-            const uint of_v = of_eb ? uint(bits >> (64u - of_eb)) : 0u;
-            const uint of_raw = (1u << of_eb) + of_v;
-            const uint hi2 = uint((bits << of_eb) >> 32);
-            const uint n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-            const uint h1 = hi2 << ll_nb;
-            const uint n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-            const uint h2 = h1 << ml_nb;
-            const uint n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-            const uint tot = of_eb + ll_nb + ml_nb + of_nb;
-            const bool fail = (ll_sym >= 15u || ml_sym >= 15u || of_eb > 23u ||
-                               of_raw >= 0x1000000u || ((ml_e | ll_e) >> 19) != 0u ||
-                               bpos < start_bpos + tot);
-            bad = bad || fail;
-            bpos = (bpos >= tot) ? (bpos - tot) : start_bpos;
-            out4[k] = fail ? 0xffffffffu : (of_raw | (ll_sym << 24) | (ml_sym << 28));
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        }
-        dst[s] = out4.x; dst[s + 1u] = out4.y; dst[s + 2u] = out4.z; dst[s + 3u] = out4.w;
-    }
-    for (; s < nseq; ++s) {
-        const uint of_e = of_tbl[of_st];
-        const uint ml_e = ml_tbl[ml_st];
-        const uint ll_e = ll_tbl[ll_st];
-        const ulong bits = ma_load64_rev(wbase, max(bpos, 96u));
-        const uint of_eb = of_e >> 19;
-        const uint ml_sym = ml_e & 63u;
-        const uint ll_sym = ll_e & 63u;
-        const uint of_v = of_eb ? uint(bits >> (64u - of_eb)) : 0u;
-        const uint of_raw = (1u << of_eb) + of_v;
-        bool fail = (ll_sym >= 15u || ml_sym >= 15u || of_eb > 23u ||
-                     of_raw >= 0x1000000u || ((ml_e | ll_e) >> 19) != 0u);
-        if (s + 1u < nseq) {
-            const uint ll_nb = (ll_e >> 6) & 15u;
-            const uint ml_nb = (ml_e >> 6) & 15u;
-            const uint of_nb = (of_e >> 6) & 15u;
-            const uint hi2 = uint((bits << of_eb) >> 32);
-            const uint n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-            const uint h1 = hi2 << ll_nb;
-            const uint n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-            const uint h2 = h1 << ml_nb;
-            const uint n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-            const uint tot = of_eb + ll_nb + ml_nb + of_nb;
-            if (bpos < start_bpos + tot) fail = true;
-            bpos = (bpos >= tot) ? (bpos - tot) : start_bpos;
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        } else {
-            if (bpos < start_bpos + of_eb) fail = true;
-            bpos = (bpos >= of_eb) ? (bpos - of_eb) : start_bpos;
-        }
-        bad = bad || fail;
-        dst[s] = fail ? 0xffffffffu : (of_raw | (ll_sym << 24) | (ml_sym << 28));
-    }
-    if (bad) frame_fallback[blk_to_frame[bidx]] = 1u;
-}
-
-// Stage 1 (Wide 64-bit): spread `lps` (1..8, default 4 = 32 blocks/TG) active lanes across
-// all 8 SIMDgroups with branchless single-load 64-bit backward bitstream reader (fast path
-// handles ml_eb==0 && ll_eb==0 && of_eb<=24 in 1 load; general path handles arbitrary wide Zstd!).
-kernel void ma_zstd_s1_wide(constant MAZstdS1Params& params [[buffer(0)]],
-                            device const uchar* src_buf [[buffer(1)]],
-                            device const uint* fse_buf [[buffer(2)]],
-                            device const MAZstdBlockDesc* blocks [[buffer(3)]],
-                            device const uint* seq_offsets [[buffer(4)]],
-                            device uint2* seq_out [[buffer(5)]],
-                            device uchar* frame_fallback [[buffer(6)]],
-                            device const uint* blk_to_frame [[buffer(7)]],
-                            device const uint* active_blocks [[buffer(8)]],
-                            uint group [[threadgroup_position_in_grid]],
-                            uint simd [[simdgroup_index_in_threadgroup]],
-                            uint lane [[thread_index_in_simdgroup]]) {
-    // params.reserved encodes (bptg << 16) | lps (or legacy lps when high 16 bits == 0).
-    // Spread blocks round-robin across all 8 SIMDgroups first so as many SIMDgroups as possible
-    // run with 1 active lane (zero SIMT divergence!), saturating all 40 cores in 1 wave!
-    const uint lps = (params.reserved & 0xffffu) ? (params.reserved & 0xffffu) : 4u;
-    const uint bptg = (params.reserved >> 16) ? (params.reserved >> 16) : (MA_GPU_SIMD_GROUPS * lps);
-    if (lane >= lps) return;
-    const uint local_b = lane * MA_GPU_SIMD_GROUPS + simd;
-    if (local_b >= bptg) return;
-    const uint idx = group * bptg + local_b;
-    if (idx >= params.active_count) return;
-
-    const uint bidx = active_blocks[idx];
-    const MAZstdBlockDesc b = blocks[bidx];
-    if (b.nseq == 0u || frame_fallback[blk_to_frame[bidx]]) return;
-    if (b.seq_len == 0u) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    device const uchar* sp = src_buf + b.seq_off;
-    const uchar last = sp[b.seq_len - 1u];
-    if (last == 0u) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-
-    const uint ll_log = b.meta & 0xffu;
-    const uint of_log = (b.meta >> 8) & 0xffu;
-    const uint ml_log = (b.meta >> 16) & 0xffu;
-    const uint of_rel = b.of_ml_rel & 0xffffu;
-    const uint ml_rel = b.of_ml_rel >> 16;
-
-    device const uint* ll_tbl = fse_buf + b.fse_off;
-    device const uint* of_tbl = ll_tbl + of_rel;
-    device const uint* ml_tbl = ll_tbl + ml_rel;
-    device uint2* dst = seq_out + seq_offsets[bidx];
-
-    const ulong sa = ulong(sp);
-    const ulong as = (sa - 12ul) & ~3ul;
-    device const uint* wbase = (device const uint*)as;
-    const uint start_bpos = uint(sa - as) * 8u;
-    const uint tb = 31u - clz(uint(last));
-    uint bpos = start_bpos + (b.seq_len - 1u) * 8u + tb;
-
-    const uint init_nb = ll_log + of_log + ml_log;
-    if (bpos < start_bpos + init_nb) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    const ulong ib0 = ma_load64_rev(wbase, max(bpos, 96u));
-    uint ll_st = ll_log ? uint(ib0 >> (64u - ll_log)) : 0u;
-    const ulong ib1 = ib0 << ll_log;
-    uint of_st = of_log ? uint(ib1 >> (64u - of_log)) : 0u;
-    const ulong ib2 = ib1 << of_log;
-    uint ml_st = ml_log ? uint(ib2 >> (64u - ml_log)) : 0u;
-    bpos -= init_nb;
-
-    bool bad = false;
-    const uint nseq = b.nseq;
-    uint s = 0u;
-    for (; s + 4u < nseq; s += 4u) {
-        uint2 out4[4];
-        #pragma clang loop unroll(full)
-        for (uint k = 0u; k < 4u; ++k) {
-            const uint of_e = of_tbl[of_st];
-            const uint ml_e = ml_tbl[ml_st];
-            const uint ll_e = ll_tbl[ll_st];
-            const ulong bits = ma_load64_rev(wbase, max(bpos, 96u));
-            const uint of_eb = of_e >> 19;
-            const uint ml_eb = ml_e >> 19;
-            const uint ll_eb = ll_e >> 19;
-            const uint ll_nb = (ll_e >> 6) & 15u;
-            const uint ml_nb = (ml_e >> 6) & 15u;
-            const uint of_nb = (of_e >> 6) & 15u;
-            const uint ml_sym = ml_e & 63u;
-            const uint ll_sym = ll_e & 63u;
-            const uint of_v = of_eb ? uint(bits >> (64u - of_eb)) : 0u;
-            const uint of_raw = (1u << of_eb) + of_v;
-            uint ml, ll, n_ll, n_ml, n_of;
-            if ((ml_eb | ll_eb) == 0u && of_eb <= 24u) {
-                ml = (ml_sym < 32u) ? (ml_sym + 3u) : MA_ZSTD_ML_BASE[ml_sym];
-                ll = (ll_sym < 16u) ? ll_sym : MA_ZSTD_LL_BASE[ll_sym];
-                const uint hi2 = uint((bits << of_eb) >> 32);
-                n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-                const uint h1 = hi2 << ll_nb;
-                n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-                const uint h2 = h1 << ml_nb;
-                n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-                const uint tot = of_eb + ll_nb + ml_nb + of_nb;
-                if (bpos < start_bpos + tot) bad = true;
-                bpos = (bpos >= tot) ? (bpos - tot) : start_bpos;
-            } else {
-                if (bpos < start_bpos + of_eb) bad = true;
-                bpos = (bpos >= of_eb) ? (bpos - of_eb) : start_bpos;
-                const ulong b2 = ma_load64_rev(wbase, max(bpos, 96u));
-                const uint h_ml = uint(b2 >> 32);
-                const uint r_ml = ml_eb ? (h_ml >> (32u - ml_eb)) : 0u;
-                const uint h_ll = h_ml << ml_eb;
-                const uint r_ll = ll_eb ? (h_ll >> (32u - ll_eb)) : 0u;
-                const uint ex_nb = ml_eb + ll_eb;
-                if (bpos < start_bpos + ex_nb) bad = true;
-                bpos = (bpos >= ex_nb) ? (bpos - ex_nb) : start_bpos;
-                ml = MA_ZSTD_ML_BASE[ml_sym] + r_ml;
-                ll = MA_ZSTD_LL_BASE[ll_sym] + r_ll;
-                const ulong b3 = ma_load64_rev(wbase, max(bpos, 96u));
-                const uint hi2 = uint(b3 >> 32);
-                n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-                const uint h1 = hi2 << ll_nb;
-                n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-                const uint h2 = h1 << ml_nb;
-                n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-                const uint f_nb = ll_nb + ml_nb + of_nb;
-                if (bpos < start_bpos + f_nb) bad = true;
-                bpos = (bpos >= f_nb) ? (bpos - f_nb) : start_bpos;
+constant uint STEPS = 8u, AHEAD = 32u;
+kernel void ma_zstd_sequences(constant MAZstdSequencesParams& p [[buffer(0)]], device const uchar* in [[buffer(1)]], device const ushort* tables [[buffer(2)]],
+                 device const MAZstdBlock* blocks [[buffer(3)]], device const uint* active [[buffer(4)]], device uint* records [[buffer(5)]],
+                 device uchar* state [[buffer(6)]], uint group [[threadgroup_position_in_grid]],
+                 uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    const uint per_group = p.shape >> 16, simds = p.shape & 0xffffu;
+    const uint local = lane * simds + simd, slot = group * per_group + local;
+    if (simd >= simds || local >= per_group || slot >= p.blocks) return;
+    const MAZstdBlock b = blocks[active[slot]];
+    device const uchar* stream = in + b.stream;
+    // Window loads address two words before the one that holds the first unread bit.
+    device const uint* words = (device const uint*)((ulong(stream) - 12ul) & ~3ul);
+    const int first = int(uint(ulong(stream) - ulong(words)) * 8u);
+    words -= 2;
+    const uint last = stream[b.stream_bytes - 1u];
+    const uint ll_log = b.logs & 255u, of_log = (b.logs >> 8) & 255u, ml_log = (b.logs >> 16) & 255u;
+    Tables t;
+    t.ll = tables + b.tables; t.of = t.ll + (b.more_tables & 0xffffu); t.ml = t.ll + (b.more_tables >> 16);
+    t.ll_last = (1u << ll_log) - 1u; t.of_last = (1u << of_log) - 1u; t.ml_last = (1u << ml_log) - 1u;
+    States s;
+    s.at = first + int((b.stream_bytes - 1u) * 8u + 31u - clz(last | 1u));
+    const uint start = window_at(words, s.at).hi;
+    s.ll = slot_of(2u * funnel(0u, start, 32u - ll_log), t.ll_last);
+    s.of = slot_of(2u * funnel(0u, start << ll_log, 32u - of_log), t.of_last);
+    s.ml = slot_of(2u * funnel(0u, start << (ll_log + of_log), 32u - ml_log), t.ml_last);
+    s.at -= int(ll_log + of_log + ml_log);
+    Output o = {records + b.records, records + b.records + ((b.sequences + 3u) & ~3u), 0u, ma_zstd_long_limit(b.sequences), 0u};
+    uint left = b.sequences;
+    bool extras = false;                     // expect extra bits
+    while (left > STEPS) {
+        const States saved = s;
+        const uint touched = words[max((s.at >> 5) - int(AHEAD), 0)];    // brings the stream closer
+        uint most_ll = 0u, most_ml = 0u, most = 0u, any = 0u, count = o.count;
+        if (!extras) {
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < STEPS; ++k) {
+                const Entries e = entries_at(t, s);
+                const Window w = window_at(words, s.at);
+                const uint code = e.of >> 10, value = funnel(1u, w.hi, 32u - code);
+                next_states(s, t, e, w, code);
+                put(o.records + k, record_of(value, e));
+                most_ll = max(most_ll, e.ll); most_ml = max(most_ml, e.ml); any |= value;
             }
-            if (ll > 0xffffu || ml > 0xffffu) bad = true;
-            out4[k] = uint2(of_raw, (ll & 0xffffu) | (ml << 16));
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        }
-        dst[s] = out4[0]; dst[s + 1u] = out4[1]; dst[s + 2u] = out4[2]; dst[s + 3u] = out4[3];
-    }
-    for (; s < nseq; ++s) {
-        const uint of_e = of_tbl[of_st];
-        const uint ml_e = ml_tbl[ml_st];
-        const uint ll_e = ll_tbl[ll_st];
-        const ulong bits = ma_load64_rev(wbase, max(bpos, 96u));
-        const uint of_eb = of_e >> 19;
-        const uint ml_eb = ml_e >> 19;
-        const uint ll_eb = ll_e >> 19;
-        const uint of_v = of_eb ? uint(bits >> (64u - of_eb)) : 0u;
-        const uint of_raw = (1u << of_eb) + of_v;
-        if (bpos < start_bpos + of_eb) bad = true;
-        bpos = (bpos >= of_eb) ? (bpos - of_eb) : start_bpos;
-        const ulong b2 = ma_load64_rev(wbase, max(bpos, 96u));
-        const uint h_ml = uint(b2 >> 32);
-        const uint r_ml = ml_eb ? (h_ml >> (32u - ml_eb)) : 0u;
-        const uint h_ll = h_ml << ml_eb;
-        const uint r_ll = ll_eb ? (h_ll >> (32u - ll_eb)) : 0u;
-        const uint ex_nb = ml_eb + ll_eb;
-        if (bpos < start_bpos + ex_nb) bad = true;
-        bpos = (bpos >= ex_nb) ? (bpos - ex_nb) : start_bpos;
-        const uint ml = MA_ZSTD_ML_BASE[ml_e & 63u] + r_ml;
-        const uint ll = MA_ZSTD_LL_BASE[ll_e & 63u] + r_ll;
-        if (ll > 0xffffu || ml > 0xffffu) bad = true;
-        dst[s] = uint2(of_raw, (ll & 0xffffu) | (ml << 16));
-        if (s + 1u < nseq) {
-            const uint ll_nb = (ll_e >> 6) & 15u;
-            const uint ml_nb = (ml_e >> 6) & 15u;
-            const uint of_nb = (of_e >> 6) & 15u;
-            const ulong b3 = ma_load64_rev(wbase, max(bpos, 96u));
-            const uint hi2 = uint(b3 >> 32);
-            const uint n_ll = ll_nb ? (hi2 >> (32u - ll_nb)) : 0u;
-            const uint h1 = hi2 << ll_nb;
-            const uint n_ml = ml_nb ? (h1 >> (32u - ml_nb)) : 0u;
-            const uint h2 = h1 << ml_nb;
-            const uint n_of = of_nb ? (h2 >> (32u - of_nb)) : 0u;
-            const uint f_nb = ll_nb + ml_nb + of_nb;
-            if (bpos < start_bpos + f_nb) bad = true;
-            bpos = (bpos >= f_nb) ? (bpos - f_nb) : start_bpos;
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        }
-    }
-    if (bad) frame_fallback[blk_to_frame[bidx]] = 1u;
-}
-
-// Stage 1 (Wide 64-bit, TG-SRAM low-block-count path): 3 blocks per TG with 1-cycle
-// threadgroup SRAM FSE tables (3 * 1280 * 4 = 15,360 bytes <= 16 KiB!).
-kernel void ma_zstd_s1_wide_sram(constant MAZstdS1Params& params [[buffer(0)]],
-                                 device const uchar* src_buf [[buffer(1)]],
-                                 device const uint* fse_buf [[buffer(2)]],
-                                 device const MAZstdBlockDesc* blocks [[buffer(3)]],
-                                 device const uint* seq_offsets [[buffer(4)]],
-                                 device uint2* seq_out [[buffer(5)]],
-                                 device uchar* frame_fallback [[buffer(6)]],
-                                 device const uint* blk_to_frame [[buffer(7)]],
-                                 device const uint* active_blocks [[buffer(8)]],
-                                 uint group [[threadgroup_position_in_grid]],
-                                 uint tid [[thread_index_in_threadgroup]],
-                                 uint simd [[simdgroup_index_in_threadgroup]],
-                                 uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup uint tg_fse[MA_ZSTD_SRAM_BLKS_PER_TG * MA_ZSTD_SRAM_PER_BLK];
-    const uint base_idx = group * MA_ZSTD_SRAM_BLKS_PER_TG;
-
-    for (uint slot = 0u; slot < MA_ZSTD_SRAM_BLKS_PER_TG; ++slot) {
-        const uint idx = base_idx + slot;
-        if (idx >= params.active_count) continue;
-        const uint bidx = active_blocks[idx];
-        const MAZstdBlockDesc b = blocks[bidx];
-        if (b.nseq == 0u || frame_fallback[blk_to_frame[bidx]]) continue;
-        const uint ll_sz = 1u << (b.meta & 0xffu);
-        const uint of_sz = 1u << ((b.meta >> 8) & 0xffu);
-        const uint ml_sz = 1u << ((b.meta >> 16) & 0xffu);
-        const uint of_rel = b.of_ml_rel & 0xffffu;
-        const uint ml_rel = b.of_ml_rel >> 16;
-        device const uint* src_ll = fse_buf + b.fse_off;
-        device const uint* src_of = src_ll + of_rel;
-        device const uint* src_ml = src_ll + ml_rel;
-        const uint dst_base = slot * MA_ZSTD_SRAM_PER_BLK;
-        for (uint i = tid; i < ll_sz; i += MA_GPU_THREADS) tg_fse[dst_base + i] = src_ll[i];
-        for (uint i = tid; i < of_sz; i += MA_GPU_THREADS) tg_fse[dst_base + 512u + i] = src_of[i];
-        for (uint i = tid; i < ml_sz; i += MA_GPU_THREADS) tg_fse[dst_base + 768u + i] = src_ml[i];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (lane != 0u || simd >= MA_ZSTD_SRAM_BLKS_PER_TG) return;
-    const uint idx = base_idx + simd;
-    if (idx >= params.active_count) return;
-    const uint bidx = active_blocks[idx];
-    const MAZstdBlockDesc b = blocks[bidx];
-    if (b.nseq == 0u || frame_fallback[blk_to_frame[bidx]]) return;
-
-    const uint ll_log = b.meta & 0xffu;
-    const uint of_log = (b.meta >> 8) & 0xffu;
-    const uint ml_log = (b.meta >> 16) & 0xffu;
-    threadgroup const uint* ll_tbl = tg_fse + simd * MA_ZSTD_SRAM_PER_BLK;
-    threadgroup const uint* of_tbl = ll_tbl + 512u;
-    threadgroup const uint* ml_tbl = ll_tbl + 768u;
-    device uint2* dst = seq_out + seq_offsets[bidx];
-
-    MAWordRevBits rb;
-    if (!rb.init(src_buf + b.seq_off, b.seq_len)) {
-        frame_fallback[blk_to_frame[bidx]] = 1u;
-        return;
-    }
-    uint ll_st = rb.read(ll_log);
-    uint of_st = rb.read(of_log);
-    uint ml_st = rb.read(ml_log);
-
-    bool bad = false;
-    const uint nseq = b.nseq;
-    uint s = 0u;
-    for (; s + 4u < nseq; s += 4u) {
-        uint2 out4[4];
-        #pragma clang loop unroll(full)
-        for (uint k = 0u; k < 4u; ++k) {
-            const uint of_e = of_tbl[of_st];
-            const uint ml_e = ml_tbl[ml_st];
-            const uint ll_e = ll_tbl[ll_st];
-            rb.refill();
-            const uint of_eb = of_e >> 19;
-            const uint of_raw = (1u << of_eb) + rb.read31(of_eb);
-            rb.refill();
-            uint r_ml, r_ll;
-            rb.read_pair_u16(ml_e >> 19, ll_e >> 19, r_ml, r_ll);
-            const uint ml_sym = ml_e & 63u;
-            const uint ll_sym = ll_e & 63u;
-            const uint ml = ((ml_sym < 32u) ? (ml_sym + 3u) : MA_ZSTD_ML_BASE[ml_sym]) + r_ml;
-            const uint ll = ((ll_sym < 16u) ? ll_sym : MA_ZSTD_LL_BASE[ll_sym]) + r_ll;
-            if (ll > 0xffffu || ml > 0xffffu) bad = true;
-            out4[k] = uint2(of_raw, (ll & 0xffffu) | (ml << 16));
-            rb.refill();
-            uint n_ll, n_ml, n_of;
-            rb.read_triple_fse((ll_e >> 6) & 15u, (ml_e >> 6) & 15u, (of_e >> 6) & 15u, n_ll, n_ml, n_of);
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        }
-        dst[s] = out4[0]; dst[s + 1u] = out4[1]; dst[s + 2u] = out4[2]; dst[s + 3u] = out4[3];
-    }
-    for (; s < nseq; ++s) {
-        const uint of_e = of_tbl[of_st];
-        const uint ml_e = ml_tbl[ml_st];
-        const uint ll_e = ll_tbl[ll_st];
-        rb.refill();
-        const uint of_eb = of_e >> 19;
-        const uint of_raw = (1u << of_eb) + rb.read31(of_eb);
-        rb.refill();
-        uint r_ml, r_ll;
-        rb.read_pair_u16(ml_e >> 19, ll_e >> 19, r_ml, r_ll);
-        const uint ml = MA_ZSTD_ML_BASE[ml_e & 63u] + r_ml;
-        const uint ll = MA_ZSTD_LL_BASE[ll_e & 63u] + r_ll;
-        if (ll > 0xffffu || ml > 0xffffu) bad = true;
-        dst[s] = uint2(of_raw, (ll & 0xffffu) | (ml << 16));
-        if (s + 1u < nseq) {
-            rb.refill();
-            uint n_ll, n_ml, n_of;
-            rb.read_triple_fse((ll_e >> 6) & 15u, (ml_e >> 6) & 15u, (of_e >> 6) & 15u, n_ll, n_ml, n_of);
-            ll_st = ((ll_e >> 10) & 511u) + n_ll;
-            ml_st = ((ml_e >> 10) & 511u) + n_ml;
-            of_st = ((of_e >> 10) & 511u) + n_of;
-        }
-    }
-    if (bad) frame_fallback[blk_to_frame[bidx]] = 1u;
-}
-
-// Shared helper to resolve 32-lane repeat offsets using O(1) ballot fast path.
-inline uint ma_resolve_offsets_32(uint of_raw, uint ll, bool active, uint count, uint lane,
-                                  thread uint& rep1, thread uint& rep2, thread uint& rep3) {
-    const uint off = of_raw - 3u;
-    const bool is_explicit = (!active) || (of_raw > 3u);
-    if (simd_all(is_explicit)) {
-        if (count >= 3u) {
-            rep1 = simd_broadcast(off, count - 1u);
-            rep2 = simd_broadcast(off, count - 2u);
-            rep3 = simd_broadcast(off, count - 3u);
-        } else if (count == 2u) {
-            rep3 = rep1;
-            rep2 = simd_broadcast(off, 0u);
-            rep1 = simd_broadcast(off, 1u);
-        } else if (count == 1u) {
-            rep3 = rep2; rep2 = rep1;
-            rep1 = simd_broadcast(off, 0u);
-        }
-        return off;
-    }
-    const bool is_rep1_only = is_explicit || (of_raw == 1u && ll != 0u);
-    if (simd_all(is_rep1_only)) {
-        const uint exp_mask = uint(simd_vote::vote_t(simd_ballot(active && (of_raw > 3u))));
-        const uint before_mask = exp_mask & ((1u << lane) - 1u);
-        const uint src_lane = before_mask ? (31u - clz(before_mask)) : 0u;
-        const uint prev_exp = simd_shuffle(off, src_lane);
-        uint my_off = (active && of_raw == 1u) ? (before_mask ? prev_exp : rep1) : off;
-        uint m = exp_mask;
-        if (m) {
-            const uint l1 = 31u - clz(m); m &= ~(1u << l1);
-            const uint v1 = simd_shuffle(off, l1);
-            if (m) {
-                const uint l2 = 31u - clz(m); m &= ~(1u << l2);
-                const uint v2 = simd_shuffle(off, l2);
-                if (m) {
-                    const uint l3 = 31u - clz(m);
-                    rep3 = simd_shuffle(off, l3);
-                } else {
-                    rep3 = rep1;
-                }
-                rep2 = v2; rep1 = v1;
-            } else {
-                rep3 = rep2; rep2 = rep1; rep1 = v1;
-            }
-        }
-        return my_off;
-    }
-    // Sparse-bitmask repeat-offset resolver: skips all `of_raw == 1 && ll != 0` lanes in O(1),
-    // stepping only over lanes that mutate (r1, r2, r3)!
-    const bool stays_r1 = (!active) || (of_raw == 1u && ll != 0u);
-    const uint mut_mask = uint(simd_vote::vote_t(simd_ballot(!stays_r1)));
-    uint my_off = rep1;
-    uint r1 = rep1, r2 = rep2, r3 = rep3;
-    uint cur = mut_mask;
-    while (cur != 0u) {
-        const uint k = ctz(cur);
-        cur &= cur - 1u;
-        const uint kofr = simd_broadcast(of_raw, k);
-        const uint kll = simd_broadcast(ll, k);
-        uint resolved;
-        if (kofr > 3u) {
-            resolved = kofr - 3u;
-            r3 = r2; r2 = r1; r1 = resolved;
+            extras = most_ll >= LONG_LITERALS || most_ml >= LONG_MATCH;
+            if (extras) { s = saved; continue; }
         } else {
-            const uint idx = kofr - (kll == 0u ? 0u : 1u);
-            if (idx == 0u) resolved = r1;
-            else if (idx == 1u) { resolved = r2; r2 = r1; r1 = resolved; }
-            else if (idx == 2u) { resolved = r3; r3 = r2; r2 = r1; r1 = resolved; }
-            else { resolved = r1 - 1u; r3 = r2; r2 = r1; r1 = resolved; }
-        }
-        if (lane == k) my_off = resolved;
-    }
-    const uint before = mut_mask & ((1u << lane) - 1u);
-    const uint src_lane = before ? (31u - clz(before)) : 0u;
-    const uint shuf_off = simd_shuffle(my_off, src_lane);
-    if (active && of_raw == 1u && ll != 0u) {
-        my_off = before ? shuf_off : rep1;
-    }
-    rep1 = r1; rep2 = r2; rep3 = r3;
-    return my_off;
-}
-
-inline void ma_copy_seq_fast(device uchar* dst, device const uchar* lp,
-                             uint ll, uint ml, uint my_off) {
-    if (((ulong(dst) & 7ul) == 0ul) && (ll + ml == 8u) && ll <= 7u && my_off >= 8u) {
-        const ulong lv = ma_load64_ua(lp);
-        const ulong mv = ma_load64_ua(dst + ll - my_off);
-        const ulong mask = (1ul << (ll * 8u)) - 1ul;
-        *((device ulong*)dst) = (lv & mask) | (mv << (ll * 8u));
-        return;
-    }
-    uint i = 0u;
-    if (((ulong(dst) & 7ul) == 0ul) && ll >= 8u) {
-        for (; i + 8u <= ll; i += 8u)
-            *((device ulong*)(dst + i)) = ma_load64_ua(lp + i);
-    }
-    for (; i < ll; ++i) dst[i] = lp[i];
-    device uchar* md = dst + ll;
-    device const uchar* mp = md - my_off;
-    uint j = 0u;
-    if (my_off >= 8u && ((ulong(md) & 7ul) == 0ul) && ml >= 8u) {
-        for (; j + 8u <= ml; j += 8u)
-            *((device ulong*)(md + j)) = ma_load64_ua(mp + j);
-    }
-    for (; j < ml; ++j) md[j] = mp[j];
-}
-
-// Helper to execute 32 lanes of (lit, match) copies with race-free parallel, TG-SRAM & wavefront paths.
-inline void ma_exec_chunk_32(device uchar* out_base, device const uchar* lit_base,
-                             threadgroup ulong* tg_chunk_u64,
-                             uint out_pos, uint lit_pos, uint chunk_out,
-                             uint my_out_rel, uint my_lit_rel,
-                             uint ll, uint ml, uint my_off, bool active, uint lane,
-                             uint strip, thread ulong& hdr0) {
-    const uint my_out = out_pos + my_out_rel;
-    const uint my_lit = lit_pos + my_lit_rel;
-
-    // Fast path: every match reads strictly before this 32-lane chunk, AND past strip header.
-    const bool past_strip = (!active) || (strip == 0u) || (my_out >= 8u && (my_out + ll - my_off) >= 8u);
-    const bool no_dep_word = (!active) || (my_off >= my_out_rel + 8u);
-    const bool aligned8 = (!active) || (((my_out & 7u) == 0u) && (ll + ml == 8u) && ll <= 7u);
-
-    if (simd_all(past_strip && no_dep_word && aligned8)) {
-        if (active) {
-            const ulong lv = ma_load64_ua(lit_base + my_lit);
-            const ulong mv = ma_load64_ua(out_base + (my_out - strip) + ll - my_off);
-            const ulong mask = (1ul << (ll * 8u)) - 1ul;
-            *((device ulong*)(out_base + (my_out - strip))) = (lv & mask) | (mv << (ll * 8u));
-        }
-        return;
-    }
-
-    // O(log 32) register-only pointer-jumping path for 8-byte aligned int64 columns
-    // (ps_supplycost, ps_suppkey, l_extendedprice, l_partkey, l_suppkey, o_custkey, o_totalprice):
-    // every active lane writes 1 aligned 64-bit word (ll + ml == 8) with any multiple-of-8 offset!
-    // Resolves all intra-chunk dependencies in <= 5 register simd_shuffles -> 1 coalesced 256B write!
-    const bool aligned8_mul8 = (!active) || (ll <= 7u && (ll + ml) == 8u && my_off >= 8u && ((my_off & 7u) == 0u));
-    const bool past_strip_w = (!active) || (strip == 0u) || (my_out >= my_off + strip);
-    if (out_pos >= strip + 8u && ((out_pos & 7u) == 0u) && simd_all(aligned8_mul8 && past_strip_w)) {
-        uint2 w_val = uint2(0u, 0u);
-        uint2 w_msk = uint2(0xffffffffu, 0xffffffffu);
-        uint dep = lane;
-        if (active) {
-            const ulong lv = ma_load64_ua(lit_base + my_lit);
-            const ulong lm = (ll == 0u) ? 0ul : ((1ul << (ll * 8u)) - 1ul);
-            const uint k = my_off >> 3;
-            if (k > lane) {
-                const ulong sv = *((device const ulong*)(out_base + (my_out - strip) - my_off));
-                const ulong full = (lv & lm) | (sv & ~lm);
-                w_val = uint2(uint(full), uint(full >> 32));
-                w_msk = uint2(0xffffffffu, 0xffffffffu);
-                dep = lane;
-            } else {
-                const ulong part = lv & lm;
-                w_val = uint2(uint(part), uint(part >> 32));
-                w_msk = uint2(uint(lm), uint(lm >> 32));
-                dep = lane - k;
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < STEPS; ++k) {
+                const Entries e = entries_at(t, s);
+                const Window w = window_at(words, s.at);
+                const uint code = e.of >> 10, value = funnel(1u, w.hi, 32u - code), extra = extra_bits(e), used = code + extra;
+                next_states(s, t, e, w, used);
+                put(o.records + k, record_of(value, e));
+                put(o.longs + count, funnel(w.hi, w.lo, 64u - used));
+                count = min(count + uint(extra != 0u), o.limit);
+                most_ll = max(most_ll, e.ll); most_ml = max(most_ml, e.ml); most = max(most, used); any |= value;
             }
+            if (most_ll >= HUGE_LITERALS || most_ml >= HUGE_MATCH || most > 37u) {
+                s = saved;
+                read_one(s, t, words, o, true);
+                --left;
+                continue;
+            }
+            extras = count != o.count;
         }
-        #pragma clang loop unroll(full)
-        for (uint step = 0u; step < 5u; ++step) {
-            if (simd_all((w_msk.x & w_msk.y) == 0xffffffffu)) break;
-            const uint2 sv = uint2(simd_shuffle(w_val.x, dep), simd_shuffle(w_val.y, dep));
-            const uint2 sm = uint2(simd_shuffle(w_msk.x, dep), simd_shuffle(w_msk.y, dep));
-            const uint sd = simd_shuffle(dep, dep);
-            w_val |= (sv & ~w_msk);
-            w_msk |= sm;
-            dep = sd;
-        }
-        if (active) {
-            *((device ulong*)(out_base + (my_out - strip))) = ulong(w_val.x) | (ulong(w_val.y) << 32);
-        }
-        return;
+        o.records += STEPS; o.count = count; o.seen |= any | (touched & 1u);
+        left -= STEPS;
     }
+    for (; left != 0u; --left) read_one(s, t, words, o, left != 1u);
+    if (last == 0u || s.at != first || (o.seen >> 20) != 0u || o.count == o.limit) state[b.page] = 1u;
+}
+// Stage 2: one SIMD group rebuilds one page from the records, in windows of up to 256 words of 8 bytes.
+//
+// Within a window everything is laid out so that a lane handles 8 consecutive records or words.
+constant uint LANE = 4u, WORDS = 32u * LANE, WINDOW = WORDS * 8u, SPARE = WORDS + 7u;
+constant uint PIECES = WORDS - 1u;            // sequences per window: piece numbers fit a byte, and 0 is the piece carried over
 
-    // O(1) SIMD-ballot parallel prefix path for monotonic/repeated 8-byte int64 columns
-    // (l_orderkey, o_orderkey, ps_partkey): my_off == 8, 8-byte aligned, ll <= 8, (ll+ml) % 8 == 0!
-    // Every lane inherits upper bytes [ll..7] from the most recent lane that wrote each byte,
-    // then writes (ll+ml)/8 aligned 64-bit words in parallel with ZERO wavefront barriers!
-    const bool rle8_ok = (!active) || (my_off == 8u && ll <= 8u && (ll + ml) >= 8u && (((ll + ml) & 7u) == 0u));
-    if (out_pos >= strip + 8u && ((out_pos & 7u) == 0u) && simd_all(rle8_ok)) {
-        const ulong w_prev = *((device const ulong*)(out_base + (out_pos - strip - 8u)));
-        ulong my_lit_w = 0ul;
-        if (active) {
-            device const uchar* lp = lit_base + my_lit;
-            for (uint b = 0u; b < ll; ++b) my_lit_w |= ulong(lp[b]) << (b * 8u);
+struct WindowMemory {
+    // For each piece: distance | end of its literals << 20;  place of its literals | first byte << 20.
+    // The place is that of the window's first byte if the literals went back that far, plus WINDOW.
+    uint2 piece[WORDS + 8u];
+    uint list[WORDS + 8u];                    // words to finish: word | piece at its first byte << 8 | first piece inside << 16
+    alignas(8) uchar cover[WORDS + 8u];       // by word: the piece that begins to cover first bytes of words here, or 0
+    alignas(8) uchar inside[WORDS + 8u];      // by word: the first piece that begins inside it, or 0
+    uchar open[WORDS + 8u];                   // by word: 1 while its bytes are not final
+    uint2 tail, top;                          // the incomplete last word; the frame's first word
+};
+inline uint lanes_with(bool here) { return uint(simd_vote::vote_t(simd_ballot(here))); }
+inline uint highest(uint lanes) { return 31u - clz(lanes); }
+// The low n bytes of a word, for n up to 8
+inline uint2 low_bytes(uint n) { return uint2(funnel(0u, ~0u, uint(max(32 - int(8u * n), 0))), funnel(0u, ~0u, min(64u - 8u * n, 63u))); }
+struct Literals { device const uchar* at; uint mask; };
+// 8 bytes from any address; reads up to 11 bytes
+inline uint2 load_bytes(device const uchar* at) {
+    const uint3 v = uint3(*(device const packed_uint3*)(ulong(at) & ~3ul));
+    const uint r = (uint(ulong(at)) & 3u) * 8u;
+    return uint2(funnel(v.y, v.x, r), funnel(v.z, v.y, r));
+}
+inline uint2 load_literals(Literals l, int at) { return load_bytes(l.at + (l.mask != 0u ? at : 0)); }
+inline uint byte_of(uint2 v, uint k) { return ((k < 4u ? v.x : v.y) >> (8u * (k & 3u))) & 255u; }
+inline uint2 with_byte(uint2 v, uint k, uint b) {
+    const uint s = 8u * (k & 3u);
+    return k < 4u ? uint2((v.x & ~(255u << s)) | b << s, v.y) : uint2(v.x, (v.y & ~(255u << s)) | b << s);
+}
+
+// Offsets that depend on the ones before the lane's records: OLD + which of the last three + 4 * how much less.
+constant uint OLD = 1u << 24;                 // more than any offset
+inline uint settle(uint offset, uint3 before) {
+    if (offset < OLD) return offset;
+    const uint which = offset & 3u, less = (offset - OLD) >> 2;
+    const uint v = which == 0u ? before.x : which == 1u ? before.y : before.z;
+    return v >= OLD ? v + 4u * less : v - less;
+}
+inline uint3 settle(uint3 offsets, uint3 before) { return uint3(settle(offsets.x, before), settle(offsets.y, before), settle(offsets.z, before)); }
+
+// The latest offsets after a lane's new ones, of which there may be fewer than three.
+inline uint3 with_offsets(uint3 last, uint3 fresh) {
+    return fresh.z != 0u ? fresh : fresh.y != 0u ? uint3(fresh.xy, last.x) : uint3(fresh.x, last.xy);
+}
+
+struct Page { device uchar* values; uint bytes, strip, largest_block; };
+// Bytes of the page from position `at` on, which may be before its start: those bytes have no meaning.
+inline uint2 page_bytes(Page page, threadgroup const WindowMemory& t, int at) {
+    const int place = at - int(page.strip);
+    if (place >= 0) return load_bytes(page.values + place);
+    uint2 v = 0u;
+    for (int k = 0; k < 8; ++k) if (at + k >= 0) v = with_byte(v, uint(k), at + k < int(page.strip) ? byte_of(t.top, uint(at + k)) : uint(page.values[place + k]));
+    return v;
+}
+
+// The part of a piece that lies in word w.
+struct Part { uint start, stop, distance; int literal, from; };     // bytes; literal and source for the word's first byte
+inline Part part_of(uint2 q, uint w, uint base) {
+    const int at = int(8u * w), start = max(int(q.y >> 20) - at, 0);
+    return {uint(start), uint(clamp(int(q.x >> 20) - at, start, 8)), q.x & 0xfffffu, int(q.y & 0xfffffu) + at - int(WINDOW), int(base) + at - int(q.x & 0xfffffu)};
+}
+// Whether the source of a part is final. Words after w are never asked for.
+inline bool is_final(threadgroup const WindowMemory& t, Part p, uint w, uint base) {
+    const int near = (p.from + int(p.stop) - int(base)) >> 3, end = (p.from + 7 - int(base)) >> 3;
+    const uint a = t.open[near >= 0 && near < int(w) ? uint(near) : SPARE], b = t.open[end >= 0 && end < int(w) ? uint(end) : SPARE];
+    return p.stop == 8u || (a | b) == 0u;
+}
+// One word made of any pieces, byte by byte where needed.
+inline uint2 build_word(threadgroup const WindowMemory& t, Page page, Literals literals, uint base, uint2 v, uint piece, uint inside, uint pieces, uint w, bool opening,
+                        thread bool& ready) {
+    piece = opening ? inside : piece;
+    do {
+        const Part p = part_of(t.piece[piece], w, base);
+        for (uint k = p.start; k < p.stop; ++k) v = with_byte(v, k, literals.at[uint(p.literal + int(k)) & literals.mask]);
+        if (p.stop < 8u) {
+            ready = ready && is_final(t, p, w, base);
+            const uint2 source = page_bytes(page, t, p.from);
+            for (uint k = p.stop; k < 8u; ++k) v = with_byte(v, k, k < p.distance ? byte_of(source, k) : byte_of(v, k - p.distance));
         }
-        const uint up_mask = (lane == 31u) ? 0xffffffffu : ((1u << (lane + 1u)) - 1u);
-        ulong w_out = 0ul;
-        #pragma clang loop unroll(full)
-        for (uint b = 0u; b < 8u; ++b) {
-            const uint my_b = uint((my_lit_w >> (b * 8u)) & 0xfful);
-            const uint mask_b = uint(simd_vote::vote_t(simd_ballot(active && (b < ll)))) & up_mask;
-            const uint src_lane = mask_b ? (31u - clz(mask_b)) : 0u;
-            const uint shuf_b = simd_shuffle(my_b, src_lane);
-            const uint final_b = mask_b ? shuf_b : uint((w_prev >> (b * 8u)) & 0xfful);
-            w_out |= ulong(final_b) << (b * 8u);
+        piece = piece >= inside ? piece + 1u : inside;
+    } while (inside != 0u && piece <= pieces && (t.piece[piece].y >> 23) == w);
+    return v;
+}
+// Finishes the words of t.list, in order.
+inline void finish_words(threadgroup WindowMemory& t, Page page, Literals literals, uint base, bool careful, uint head, uint2 head_word,
+                         uint pieces, uint full, uint count, uint lane) {
+    for (uint done = 0u; done < count; done += 32u) {
+        bool todo = done + lane < count;
+        const uint entry = t.list[todo ? done + lane : SPARE], w = entry & 255u, first = (entry >> 8) & 255u, inside = entry >> 16;
+        const uint2 q0 = t.piece[first], q1 = t.piece[inside], q2 = t.piece[inside + 1u];
+        const bool opening = w == 0u && head != 0u, two = inside != 0u;
+        const Part a = part_of(q0, w, base), b = part_of(q1, w, base);
+        // More than two pieces, a repeat of fewer than 8 bytes, or bytes from the frame's first word
+        const bool rare = todo && ((two && inside < pieces && (q2.y >> 23) == w) || (a.stop < 8u && !opening && (a.distance < 8u || a.from < int(page.strip)))
+                                   || (two && b.stop < 8u && (b.distance < 8u || b.from < int(page.strip))));
+        const bool copy_a = todo && !rare && !opening && a.stop < 8u, copy_b = todo && !rare && two && b.stop < 8u;
+        const uint2 la = load_literals(literals, todo && a.stop != 0u && !opening ? a.literal : 0), lb = load_literals(literals, todo && two && b.stop != b.start ? b.literal : 0);
+        const uint2 stop_a = low_bytes(a.stop), start_b = low_bytes(two ? b.start : 8u), stop_b = low_bytes(two ? b.stop : 8u);
+        while (simd_any(todo)) {
+            const bool ready_a = is_final(t, a, w, base) || opening, ready_b = is_final(t, b, w, base) || !two;
+            const uint2 sa = load_bytes(page.values + (copy_a ? a.from - int(page.strip) : 0)), sb = load_bytes(page.values + (copy_b ? b.from - int(page.strip) : 0));
+            uint2 v = opening ? head_word : (la & stop_a) | (sa & ~stop_a);
+            v = (v & start_b) | (((lb & stop_b) | (sb & ~stop_b)) & ~start_b);
+            bool ready = todo && ready_a && ready_b;
+            if (simd_any(todo && rare)) {
+                if (todo && rare) { ready = true; v = build_word(t, page, literals, base, head_word, first, inside, pieces, w, opening, ready); }
+            }
+            const uint at = base + 8u * w;
+            if (careful) {
+                if (ready && at < page.strip) t.top = v;
+                else if (ready && at + 8u <= page.bytes) *(device packed_uint2*)(page.values + (at - page.strip)) = packed_uint2(v);
+                if (ready && w == full) t.tail = v;
+            } else if (ready) *(device packed_uint2*)(page.values + (at - page.strip)) = packed_uint2(v);
+            t.open[ready ? w : SPARE] = 0u;
+            todo = todo && !ready;
+            simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
         }
-        if (active) {
-            device ulong* dst64 = (device ulong*)(out_base + (my_out - strip));
-            const uint nwords = (ll + ml) >> 3;
-            for (uint w = 0u; w < nwords; ++w) dst64[w] = w_out;
-        }
-        return;
     }
+}
 
-    // Fast TG-SRAM coalesced chunk staging (<= 512B chunk): handles intra-chunk wavefront
-    // dependencies in 4-cycle threadgroup SRAM with ZERO mem_device L1 flushes, then emits one
-    // 100% coalesced 64-bit aligned write (or coalesced byte flush if unaligned) to device memory!
-    const bool past_strip_tg = (!active) || (strip == 0u) || (my_out + ll >= my_off + strip);
-    if (chunk_out > 0u && chunk_out <= 512u && out_pos >= strip + 8u && simd_all(past_strip_tg)) {
-        threadgroup uchar* tg = (threadgroup uchar*)tg_chunk_u64;
-        const uint match_rel = my_out_rel + ll;
-        const bool ext_match = (!active) || (my_off >= match_rel + ml);
-        if (active) {
-            device const uchar* lp = lit_base + my_lit;
-            for (uint i = 0u; i < ll; ++i) tg[my_out_rel + i] = lp[i];
-            if (ext_match) {
-                device const uchar* mp = out_base + (my_out - strip) + ll - my_off;
-                if (ml <= 8u) {
-                    const ulong mv = ma_load64_ua(mp);
-                    for (uint j = 0u; j < ml; ++j) tg[match_rel + j] = uchar((mv >> (j * 8u)) & 0xfful);
-                } else {
-                    for (uint j = 0u; j < ml; ++j) tg[match_rel + j] = mp[j];
+inline bool rebuild_page(threadgroup WindowMemory& t, Page page, device const uchar* in, device const MAZstdBlock* blocks, uint first_block, uint block_count,
+                         device const uint* all_records, uint lane) {
+    const uint below = (1u << lane) - 1u, mine = lane * LANE;
+    uint base = 0u, head = 0u;                 // the window's first byte, a multiple of 8, and the bytes known of its first word
+    uint2 head_word = 0u;
+    uint3 last = uint3(1u, 4u, 8u);            // the latest offsets
+    for (uint block = first_block; block < first_block + block_count; ++block) {
+        const MAZstdBlock b = blocks[block];
+        const Literals literals = {in + b.literals, b.literal_mask};
+        device const uint* records = all_records + b.records;
+        device const uint* longs = records + ((b.sequences + 3u) & ~3u);
+        const uint begin = base + head;
+        uint used = 0u;                        // literals
+        uint next = 0u;                        // sequence; the one after the last stands for the remaining literals
+        uint rest = 0u, rest_literals = 0u, rest_place = 0u, rest_distance = 0u;   // of a sequence that did not fit
+        while (next <= b.sequences || rest != 0u) {
+            // ---- Lengths
+            const uint available = min(PIECES, b.sequences + 1u - next);
+            uint record[LANE], run[LANE], size[LANE];
+            {
+                #pragma clang loop unroll(full)
+                for (uint j = 0u; j < LANE; j += 4u) {
+                    const uint4 r = uint4(*(device const packed_uint4*)(records + next + mine + j));
+                    record[j] = r.x; record[j + 1u] = r.y; record[j + 2u] = r.z; record[j + 3u] = r.w;
                 }
             }
-        }
-        bool done = ext_match;
-        uint done_mask = uint(simd_vote::vote_t(simd_ballot(done)));
-        if (done_mask != 0xffffffffu) {
-            simdgroup_barrier(mem_flags::mem_threadgroup);
-            while (done_mask != 0xffffffffu) {
-                const uint first_undone = ctz(~done_mask);
-                const uint first_undone_match = simd_broadcast(match_rel, first_undone);
-                const bool ready = (!done) &&
-                    ((lane == first_undone) ||
-                     (my_off >= ml && (match_rel + ml <= my_off + first_undone_match)));
-                if (ready) {
-                    if (match_rel >= my_off) {
-                        const uint src_rel = match_rel - my_off;
-                        for (uint j = 0u; j < ml; ++j) tg[match_rel + j] = tg[src_rel + j];
-                    } else {
-                        const int base_off = int(out_pos - strip);
-                        for (uint j = 0u; j < ml; ++j) {
-                            const int rel = int(match_rel + j) - int(my_off);
-                            tg[match_rel + j] = (rel < 0) ? out_base[base_off + rel] : tg[uint(rel)];
-                        }
+            bool extras = false;
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) {
+                const bool real = mine + k < min(available, b.sequences - next);
+                const uint ll = (record[k] >> 20) & 63u, ml = record[k] >> 26;
+                record[k] = real ? record[k] : 1u | 1u << 20;       // no effect on offsets
+                run[k] = real ? ll : 0u; size[k] = real ? ll + ml + 3u : 0u;
+                extras = extras || (real && (ll >= 16u || ml >= 32u));
+            }
+            uint long_before[LANE];
+            if (simd_any(extras)) {
+                uint n = 0u;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) { long_before[k] = n; n += uint(size[k] != 0u && (((record[k] >> 20) & 63u) >= 16u || (record[k] >> 26) >= 32u)); }
+                const uint offset = simd_prefix_exclusive_sum(n);
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) {
+                    long_before[k] += offset;
+                    const uint x = longs[long_before[k]], ll = LENGTHS_LL[min((record[k] >> 20) & 63u, 35u)], ml = LENGTHS_ML[min(record[k] >> 26, 52u)];
+                    const uint lx = ll >> 20, mx = ml >> 20;
+                    const uint literal_run = (ll & 0xfffffu) + (x & ((1u << lx) - 1u)), match = (ml & 0xfffffu) + (funnel(0u, x, lx) & ((1u << mx) - 1u));
+                    run[k] = size[k] != 0u ? literal_run : 0u; size[k] = size[k] != 0u ? literal_run + match : 0u;
+                }
+            }
+            // ---- Positions
+            uint begin[LANE], place[LANE];
+            uint bytes = 0u, runs = 0u;
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) { begin[k] = bytes; place[k] = runs; bytes += min(size[k], 2u * WINDOW); runs += min(run[k], 2u * WINDOW); }
+            const uint start = simd_prefix_exclusive_sum(bytes) + head + min(rest, 2u * WINDOW), runs_before = simd_prefix_exclusive_sum(runs) + used;
+            uint taken = 0u, end = 0u, literal_end = 0u, place_end = 0u, last_place = 0u;
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) {
+                begin[k] += start; place[k] += runs_before;
+                if (mine + k + next == b.sequences) { run[k] = b.literal_count - min(place[k], b.literal_count); size[k] = run[k]; }   // remaining literals
+                const bool fits = mine + k < available && begin[k] < WINDOW;
+                taken += uint(fits);
+                end = fits ? begin[k] + size[k] : end; literal_end = fits ? begin[k] + run[k] : literal_end;
+                place_end = fits ? place[k] + run[k] : place_end; last_place = fits ? place[k] - begin[k] : last_place;
+                size[k] = fits ? size[k] : 0u;
+            }
+            const uint count = simd_sum(taken);
+            const uint last_lane = count != 0u ? (count - 1u) / LANE : 0u;
+            // ---- Offsets
+            uint offset[LANE];
+            uint3 now;
+            bool other = false;
+            {
+                uint3 f = 0u;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) {
+                    const uint value = record[k] & 0xfffffu;
+                    const bool fits = mine + k < count, fresh = fits && value > 3u;
+                    f = fresh ? uint3(value - 3u, f.xy) : f;
+                    offset[k] = f.x;
+                    other = other || (fits && !fresh && (value != 1u || (record[k] & (63u << 20)) == 0u));
+                }
+                now = f;
+            }
+            if (!simd_any(other)) {
+                const uint with = lanes_with(now.x != 0u);
+                const uint earlier = with & below;
+                const uint shared_offset = simd_shuffle(now.x, earlier ? highest(earlier) : 0u);
+                const uint incoming = earlier ? shared_offset : last.x;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) offset[k] = offset[k] != 0u ? offset[k] : incoming;
+                if (with != 0u) {
+                    const uint a = highest(with), rest_a = with ^ (1u << a), b = rest_a != 0u ? highest(rest_a) : a, rest_b = rest_a & ~(1u << b), c = rest_b != 0u ? highest(rest_b) : a;
+                    const uint3 fa = simd_broadcast(now, a), fb = simd_broadcast(now, b), fc = simd_broadcast(now, c);
+                    if (rest_b != 0u) last = with_offsets(last, fc);
+                    if (rest_a != 0u) last = with_offsets(last, fb);
+                    last = with_offsets(last, fa);
+                }
+            } else {
+                uint3 s = uint3(OLD, OLD + 1u, OLD + 2u);
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) {
+                    const uint value = record[k] & 0xfffffu;
+                    if (mine + k < count) {
+                        const uint which = value > 3u ? 4u : value - 1u + uint((record[k] & (63u << 20)) == 0u);
+                        const uint o = which == 4u ? value - 3u : which == 0u ? s.x : which == 1u ? s.y : which == 2u ? s.z : (s.x >= OLD ? s.x + 4u : s.x - 1u);
+                        if (which != 0u) s = uint3(o, s.x, which == 1u ? s.z : s.y);
                     }
-                    done = true;
+                    offset[k] = s.x;
                 }
-                simdgroup_barrier(mem_flags::mem_threadgroup);
-                done_mask = uint(simd_vote::vote_t(simd_ballot(done)));
+                // What the lanes up to this one do to the offsets
+                for (uint step = 1u; step < 32u; step *= 2u) {
+                    const uint3 earlier = simd_shuffle(s, (lane - step) & 31u);
+                    if (lane >= step) s = settle(s, earlier);
+                }
+                const uint3 before = simd_shuffle(s, (lane - 1u) & 31u);
+                const uint3 incoming = lane == 0u ? last : settle(before, last);
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) offset[k] = settle(offset[k], incoming);
+                last = settle(simd_broadcast(s, 31u), last);
+                if (any(last >= OLD)) return false;
             }
-        } else {
+            // ---- What does not fit is left for the next window
+            uint total = head + rest;
+            uint literal_stop = head + rest_literals, distance = rest_distance, shift = rest_place - head;      // of the last piece
+            t.piece[0] = uint2(rest_distance | min(literal_stop, WINDOW) << 20, ((shift + WINDOW) & 0xfffffu) | head << 20);
+            if (count != 0u) {
+                total = simd_broadcast_first(simd_shuffle(end, last_lane)); literal_stop = simd_shuffle(literal_end, last_lane);
+                distance = last.x; shift = simd_shuffle(last_place, last_lane);
+                used = simd_shuffle(place_end, last_lane);
+                if (used > b.literal_count) return false;
+                next += count;
+            }
+            if (simd_any(extras)) {
+                uint n = 0u;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) n += uint(mine + k < count && (((record[k] >> 20) & 63u) >= 16u || (record[k] >> 26) >= 32u));
+                longs += simd_sum(n);
+            }
+            rest = total > WINDOW ? total - WINDOW : 0u;
+            rest_literals = literal_stop > WINDOW ? literal_stop - WINDOW : 0u;
+            rest_place = shift + WINDOW; rest_distance = distance;
+            const uint window = min(total, WINDOW), full = window >> 3, live = (window + 7u) >> 3;
+            if (window > page.bytes - base) return false;
+            // ---- Pieces
+            #pragma clang loop unroll(full)
+            for (uint j = 0u; j < LANE; j += 4u) { *(threadgroup uint*)(t.cover + mine + j) = 0u; *(threadgroup uint*)(t.inside + mine + j) = 0u; }
             simdgroup_barrier(mem_flags::mem_threadgroup);
-        }
-        device uchar* dst_base = out_base + (out_pos - strip);
-        if ((out_pos & 7u) == 0u) {
-            const uint nwords = chunk_out >> 3;
-            device ulong* dst64 = (device ulong*)dst_base;
-            for (uint w = lane; w < nwords; w += 32u) dst64[w] = tg_chunk_u64[w];
-            const uint tail = nwords << 3;
-            if (tail + lane < chunk_out) dst_base[tail + lane] = tg[tail + lane];
-        } else {
-            for (uint i = lane; i < chunk_out; i += 32u) dst_base[i] = tg[i];
-        }
-        return;
-    }
-
-    const bool no_dep_general = (!active) || (my_off >= my_out_rel + ll + ml);
-    if (simd_all(no_dep_general && past_strip)) {
-        if (active) {
-            ma_copy_seq_fast(out_base + (my_out - strip), lit_base + my_lit, ll, ml, my_off);
-        }
-        return;
-    }
-
-    // Wavefront dependency loop (also handles strip header bytes < 8 cleanly via lane-ordered update!)
-    bool done = !active;
-    uint done_mask = uint(simd_vote::vote_t(simd_ballot(done)));
-    const bool touches_strip = (strip == 8u) && (out_pos < 8u);
-    while (done_mask != 0xffffffffu) {
-        const uint first_undone = ctz(~done_mask);
-        const uint first_undone_out = simd_broadcast(my_out_rel, first_undone);
-        bool ready = false;
-        if (!done) {
-            if (lane == first_undone) {
-                ready = true;
-            } else if (!touches_strip && ((my_off >= my_out_rel + ll + ml) ||
-                       ((my_out_rel + ll + ml - my_off) <= first_undone_out))) {
-                ready = true;
+            const uint from_before = simd_shuffle(begin[LANE - 1u], (lane - 1u) & 31u);
+            uint previous = lane != 0u ? from_before : 0u;
+            bool bad = false;
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) {
+                const uint number = mine + k + 1u, whole = (begin[k] + 7u) & ~7u;
+                bad = bad || (run[k] < size[k] && offset[k] - 1u >= base + begin[k] + run[k]);
+                // An invalid offset must not spill into the end of the literals: they are loaded before the check for `bad`.
+                t.piece[number] = uint2(insert_bits(offset[k], min(begin[k] + run[k], WINDOW), 20u, 12u), ((place[k] + WINDOW - begin[k]) & 0xfffffu) | begin[k] << 20);
+                t.cover[whole < begin[k] + size[k] ? min(whole >> 3, SPARE) : SPARE] = uchar(number);
+                t.inside[size[k] != 0u && whole != begin[k] && previous + 8u <= whole ? (whole >> 3) - 1u : SPARE] = uchar(number);
+                previous = begin[k];
             }
-        }
-        if (ready) {
-            device const uchar* lp = lit_base + my_lit;
-            const bool lane_past_strip = (strip == 0u) || (my_out >= 8u && (my_out + ll) >= (my_off + 8u));
-            if (lane_past_strip) {
-                ma_copy_seq_fast(out_base + (my_out - strip), lp, ll, ml, my_off);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            // ---- Words
+            uint cover[LANE], inside[LANE];
+            {
+                #pragma clang loop unroll(full)
+                for (uint j = 0u; j < LANE; j += 4u) {
+                    const uint4 c = uint4(uchar4(*(threadgroup const packed_uchar4*)(t.cover + mine + j))), i = uint4(uchar4(*(threadgroup const packed_uchar4*)(t.inside + mine + j)));
+                    cover[j] = c.x; cover[j + 1u] = c.y; cover[j + 2u] = c.z; cover[j + 3u] = c.w;
+                    inside[j] = i.x; inside[j + 1u] = i.y; inside[j + 2u] = i.z; inside[j + 3u] = i.w;
+                }
+                #pragma clang loop unroll(full)
+                for (uint k = 1u; k < LANE; ++k) cover[k] = max(cover[k], cover[k - 1u]);
+                const uint earlier = lanes_with(cover[LANE - 1u] != 0u) & below;
+                const uint shared_cover = simd_shuffle(cover[LANE - 1u], earlier ? highest(earlier) : 0u);
+                const uint incoming = earlier ? shared_cover : 0u;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) cover[k] = cover[k] != 0u ? cover[k] : incoming;
+            }
+            uint3 l[LANE]; uint2 v[LANE]; uint2 info[LANE];
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) info[k] = t.piece[cover[k]];
+            uint known[LANE], from[LANE];
+            bool waits[LANE];
+            bool linked = true, some = false;
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) {
+                const uint w = mine + k, at = 8u * w, d = info[k].x & 0xfffffu;
+                const bool here = w < live, opening = w == 0u && head != 0u;
+                known[k] = here && !opening ? uint(clamp(int(info[k].x >> 20) - int(at), 0, 8)) : 8u;
+                const bool copies = known[k] < 8u;
+                const bool outside = (d & 7u) == 0u && d >= at + 8u && base + at >= d + page.strip;
+                bad = bad || (copies && d - 1u >= base + at + known[k]);
+                waits[k] = (copies && !outside) || inside[k] != 0u;
+                linked = linked && (!waits[k] || (inside[k] == 0u && d == 8u));
+                some = some || waits[k];
+                from[k] = known[k] != 0u && here && !opening ? ((info[k].y & 0xfffffu) + at - WINDOW) & literals.mask : 0u;
+                l[k] = uint3(*(device const packed_uint3*)(ulong(literals.at + from[k]) & ~3ul));
+                v[k] = uint2(*(device const packed_uint2*)(page.values + (copies && outside ? base + at - d - page.strip : 0u)));
+                known[k] = !waits[k] && copies ? known[k] | 16u : known[k];
+            }
+            if (simd_any(bad)) return false;
+            const uint skew = uint(ulong(literals.at));
+            #pragma clang loop unroll(full)
+            for (uint k = 0u; k < LANE; ++k) {
+                const uint r = ((skew + from[k]) & 3u) * 8u;
+                const uint2 literal = uint2(funnel(l[k].y, l[k].x, r), funnel(l[k].z, l[k].y, r)), low = low_bytes(known[k] & 15u);
+                v[k] = (literal & low) | (v[k] & ~low);
+            }
+            if (lane == 0u && head != 0u) v[0] = head_word;
+            some = simd_any(some);
+            if (some && simd_all(linked && (lane != 0u || !waits[0]))) {
+                // Every open word repeats the upper bytes of the word before it. Word 0 has none in the window: it only
+                // waits if it repeats the levels, which are not stored with the values.
+                uint2 run_value = 0u; uint run_known = 0u;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) {
+                    const uint n = waits[k] ? known[k] & 15u : 8u;
+                    const uint2 low = low_bytes(n);
+                    run_value = (v[k] & low) | (run_value & ~low); run_known = max(run_known, n);
+                    v[k] = run_value; known[k] = run_known;
+                }
+                uint2 scan = run_value; uint scan_known = run_known;
+                for (uint step = 1u; step < 32u; step *= 2u) {
+                    const uint2 other_value = simd_shuffle(scan, (lane - step) & 31u); const uint other_known = simd_shuffle(scan_known, (lane - step) & 31u);
+                    if (lane >= step) { const uint2 low = low_bytes(scan_known); scan = (scan & low) | (other_value & ~low); scan_known = max(scan_known, other_known); }
+                }
+                const uint2 incoming = simd_shuffle(scan, (lane - 1u) & 31u);
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) { const uint2 low = low_bytes(known[k]); v[k] = (v[k] & low) | (incoming & ~low); }
+                some = false;
+            }
+            // ---- Store
+            // Words past the end of the window are stored too: the next window replaces them.
+            const bool careful = base < page.strip || base + WINDOW > page.bytes;
+            if (!careful) {
+                device packed_uint4* to = (device packed_uint4*)(page.values + (base + 8u * mine - page.strip));
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; k += 2u) to[k / 2u] = packed_uint4(uint4(v[k], v[k + 1u]));
             } else {
-                for (uint i = 0; i < ll; ++i)
-                    ma_write_frame_byte(out_base, hdr0, strip, my_out + i, lp[i]);
-                for (uint i = 0; i < ml; ++i) {
-                    const uint dst_p = my_out + ll + i;
-                    const uchar v = ma_read_frame_byte(out_base, hdr0, strip, dst_p - my_off);
-                    ma_write_frame_byte(out_base, hdr0, strip, dst_p, v);
+                if (base == 0u && lane == 0u) t.top = v[0];
+                for (uint k = 0u; k < LANE; ++k) {
+                    const uint at = base + 8u * (mine + k);
+                    if (mine + k < full && at >= page.strip) *(device packed_uint2*)(page.values + (at - page.strip)) = packed_uint2(v[k]);
+                    if (mine + k == full) t.tail = v[k];
                 }
             }
-            done = true;
+            if (some) {
+                uint n = 0u;
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) n += uint(waits[k]);
+                uint slot = simd_prefix_exclusive_sum(n);
+                const uint waiting = simd_broadcast(slot + n, 31u);
+                #pragma clang loop unroll(full)
+                for (uint k = 0u; k < LANE; ++k) {
+                    t.list[waits[k] ? slot : SPARE] = (mine + k) | cover[k] << 8 | inside[k] << 16;
+                    t.open[mine + k] = uchar(waits[k]);
+                    slot += uint(waits[k]);
+                }
+                simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+                t.list[SPARE] = 0u; t.open[SPARE] = 0u;
+                finish_words(t, page, literals, base, careful, head, head_word, count, full, waiting, lane);
+            }
+            simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+            base += full * 8u; head = window & 7u;
+            if (head != 0u) head_word = careful ? t.tail : uint2(*(device const packed_uint2*)(page.values + (base - page.strip)));
         }
-        if (touches_strip) {
-            // Broadcast updated hdr0 from first_undone lane to all lanes in this SIMDgroup.
-            hdr0 = ulong(simd_broadcast(uint(hdr0), first_undone)) |
-                   (ulong(simd_broadcast(uint(hdr0 >> 32), first_undone)) << 32);
-        }
-        simdgroup_barrier(mem_flags::mem_device);
-        done_mask = uint(simd_vote::vote_t(simd_ballot(done)));
+        if (base + head - begin > page.largest_block) return false;
     }
+    if (base + head != page.bytes) return false;
+    for (uint k = lane; k < head; k += 32u) page.values[base - page.strip + k] = uchar(byte_of(head_word, k));
+    return true;
 }
-
-// Stage 2 (Packed 32-bit): dynamic SIMDgroups/TG (encoded in strip_bytes>>8; 0 -> 8).
-kernel void ma_zstd_s2_packed(constant MAZstdS2Params& params [[buffer(0)]],
-                              device const uchar* src_buf [[buffer(1)]],
-                              device const uchar* lit_buf [[buffer(2)]],
-                              device const MAZstdBlockDesc* blocks [[buffer(3)]],
-                              device const uint* seq_offsets [[buffer(4)]],
-                              device const uint* seq_in [[buffer(5)]],
-                              device const MAZstdFrameDesc* frames [[buffer(6)]],
-                              device const uchar* frame_fallback [[buffer(7)]],
-                              device ulong* hdr_out [[buffer(8)]],
-                              uint group [[threadgroup_position_in_grid]],
-                              uint simd_id [[simdgroup_index_in_threadgroup]],
-                              uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup ulong tg_chunks[MA_GPU_SIMD_GROUPS][64];
-    const uint fptg = (params.strip_bytes >> 8) ? (params.strip_bytes >> 8) : MA_GPU_SIMD_GROUPS;
-    if (simd_id >= fptg) return;
-    threadgroup ulong* my_tg_chunk = &tg_chunks[simd_id][0];
-    const uint fid = group * fptg + simd_id;
-    if (fid >= params.frame_count || frame_fallback[fid]) return;
-
-    const MAZstdFrameDesc fr = frames[fid];
-    device uchar* out_base = fr.dst_ptr;
-    const uint strip = params.strip_bytes & 0xffu;
-    uint out_pos = 0u;
-    uint rep1 = 1u, rep2 = 4u, rep3 = 8u;
-    ulong hdr0 = 0ul;
-
-    for (uint bi = 0; bi < fr.block_count; ++bi) {
-        const uint bidx = fr.block_start + bi;
-        const MAZstdBlockDesc b = blocks[bidx];
-        const uint btype = (b.meta >> 24) & 0xffu;
-        if (btype == 0u) {
-            device const uchar* p = src_buf + b.lit_off;
-            if (strip == 8u && out_pos < 8u) {
-                for (uint i = 0; i < b.lit_len && out_pos + i < 8u; ++i)
-                    if (lane == 0u) ma_write_frame_byte(out_base, hdr0, strip, out_pos + i, p[i]);
-                hdr0 = ulong(simd_broadcast(uint(hdr0), 0u)) | (ulong(simd_broadcast(uint(hdr0 >> 32), 0u)) << 32);
-                const uint start_i = min(b.lit_len, 8u - out_pos);
-                for (uint i = start_i + lane; i < b.lit_len; i += 32u)
-                    out_base[out_pos + i - strip] = p[i];
-            } else {
-                for (uint i = lane; i < b.lit_len; i += 32u) out_base[out_pos + i - strip] = p[i];
-            }
-            out_pos += b.lit_len;
-            continue;
-        }
-        if (btype == 1u) {
-            const uchar v = src_buf[b.lit_off];
-            if (strip == 8u && out_pos < 8u) {
-                for (uint i = 0; i < b.lit_len && out_pos + i < 8u; ++i)
-                    if (lane == 0u) ma_write_frame_byte(out_base, hdr0, strip, out_pos + i, v);
-                hdr0 = ulong(simd_broadcast(uint(hdr0), 0u)) | (ulong(simd_broadcast(uint(hdr0 >> 32), 0u)) << 32);
-                const uint start_i = min(b.lit_len, 8u - out_pos);
-                for (uint i = start_i + lane; i < b.lit_len; i += 32u)
-                    out_base[out_pos + i - strip] = v;
-            } else {
-                for (uint i = lane; i < b.lit_len; i += 32u) out_base[out_pos + i - strip] = v;
-            }
-            out_pos += b.lit_len;
-            continue;
-        }
-
-        device const uchar* lit_base = (btype == 2u ? src_buf : lit_buf) + b.lit_off;
-        device const uint* sq = seq_in + seq_offsets[bidx];
-        const uint nseq = b.nseq;
-        uint lit_pos = 0u;
-
-        for (uint s = 0; s < nseq; s += 32u) {
-            const uint count = min(32u, nseq - s);
-            const bool active = (lane < count);
-            const uint rec = active ? sq[s + lane] : 0u;
-            const uint of_raw = active ? (rec & 0xffffffu) : 0u;
-            const uint ll = active ? ((rec >> 24) & 0xfu) : 0u;
-            const uint ml = active ? (((rec >> 28) & 0xfu) + 3u) : 0u;
-
-            const uint my_lit_rel = simd_prefix_exclusive_sum(ll);
-            const uint my_out_rel = simd_prefix_exclusive_sum(ll + ml);
-            const uint chunk_lit = simd_broadcast(my_lit_rel + ll, 31u);
-            const uint chunk_out = simd_broadcast(my_out_rel + ll + ml, 31u);
-
-            const uint my_off = ma_resolve_offsets_32(of_raw, ll, active, count, lane, rep1, rep2, rep3);
-            ma_exec_chunk_32(out_base, lit_base, my_tg_chunk, out_pos, lit_pos, chunk_out,
-                             my_out_rel, my_lit_rel, ll, ml, my_off, active, lane, strip, hdr0);
-
-            out_pos += chunk_out;
-            lit_pos += chunk_lit;
-        }
-
-        const uint rem = b.lit_len - lit_pos;
-        if (strip == 8u && out_pos < 8u) {
-            for (uint i = 0; i < rem && out_pos + i < 8u; ++i)
-                if (lane == 0u) ma_write_frame_byte(out_base, hdr0, strip, out_pos + i, lit_base[lit_pos + i]);
-            hdr0 = ulong(simd_broadcast(uint(hdr0), 0u)) | (ulong(simd_broadcast(uint(hdr0 >> 32), 0u)) << 32);
-            const uint start_i = min(rem, 8u - out_pos);
-            for (uint i = start_i + lane; i < rem; i += 32u)
-                out_base[out_pos + i - strip] = lit_base[lit_pos + i];
-        } else {
-            for (uint i = lane; i < rem; i += 32u)
-                out_base[out_pos + i - strip] = lit_base[lit_pos + i];
-        }
-        out_pos += rem;
+constant uint SIMDS = 2u;
+kernel void ma_zstd_pages(constant MAZstdPagesParams& p [[buffer(0)]], device const uchar* in [[buffer(1)]], device const MAZstdBlock* blocks [[buffer(2)]],
+                 device const uint* records [[buffer(3)]], device const MAZstdPage* pages [[buffer(4)]],
+                 device uchar* state [[buffer(5)]], device ulong* heads [[buffer(6)]], device atomic_uint* next [[buffer(7)]],
+                 uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup WindowMemory memory[SIMDS];
+    if (simd >= SIMDS) return;
+    for (;;) {
+        const uint page = simd_broadcast(lane == 0u ? atomic_fetch_add_explicit(next, 1u, memory_order_relaxed) : 0u, 0u);
+        if (page >= p.pages) return;
+        if (state[page] != 0u) continue;
+        const MAZstdPage out = pages[page];
+        const Page to = {out.values, out.bytes, p.strip, out.largest_block};
+        if (rebuild_page(memory[simd], to, in, blocks, out.first_block, out.blocks, records, lane)) {
+            if (lane == 0u && p.strip != 0u) heads[page] = ulong(memory[simd].top.x) | ulong(memory[simd].top.y) << 32;
+        } else if (lane == 0u) state[page] = 1u;
     }
-    if (strip == 8u && lane == 0u) hdr_out[fid] = hdr0;
-}
-
-// Stage 2 (Wide 64-bit): dynamic SIMDgroups/TG (encoded in strip_bytes>>8; 0 -> 8) so
-// low frame counts (e.g. partsupp 60..123 frames) saturate all 40 GPU cores!
-kernel void ma_zstd_s2_wide(constant MAZstdS2Params& params [[buffer(0)]],
-                            device const uchar* src_buf [[buffer(1)]],
-                            device const uchar* lit_buf [[buffer(2)]],
-                            device const MAZstdBlockDesc* blocks [[buffer(3)]],
-                            device const uint* seq_offsets [[buffer(4)]],
-                            device const uint2* seq_in [[buffer(5)]],
-                            device const MAZstdFrameDesc* frames [[buffer(6)]],
-                            device const uchar* frame_fallback [[buffer(7)]],
-                            device ulong* hdr_out [[buffer(8)]],
-                            uint group [[threadgroup_position_in_grid]],
-                            uint simd_id [[simdgroup_index_in_threadgroup]],
-                            uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup ulong tg_chunks[MA_GPU_SIMD_GROUPS][64];
-    const uint fptg = (params.strip_bytes >> 8) ? (params.strip_bytes >> 8) : MA_GPU_SIMD_GROUPS;
-    if (simd_id >= fptg) return;
-    threadgroup ulong* my_tg_chunk = &tg_chunks[simd_id][0];
-    const uint fid = group * fptg + simd_id;
-    if (fid >= params.frame_count || frame_fallback[fid]) return;
-
-    const MAZstdFrameDesc fr = frames[fid];
-    device uchar* out_base = fr.dst_ptr;
-    const uint strip = params.strip_bytes & 0xffu;
-    uint out_pos = 0u;
-    uint rep1 = 1u, rep2 = 4u, rep3 = 8u;
-    ulong hdr0 = 0ul;
-
-    for (uint bi = 0; bi < fr.block_count; ++bi) {
-        const uint bidx = fr.block_start + bi;
-        const MAZstdBlockDesc b = blocks[bidx];
-        const uint btype = (b.meta >> 24) & 0xffu;
-        if (btype == 0u) {
-            device const uchar* p = src_buf + b.lit_off;
-            if (strip == 8u && out_pos < 8u) {
-                for (uint i = 0; i < b.lit_len && out_pos + i < 8u; ++i)
-                    if (lane == 0u) ma_write_frame_byte(out_base, hdr0, strip, out_pos + i, p[i]);
-                hdr0 = ulong(simd_broadcast(uint(hdr0), 0u)) | (ulong(simd_broadcast(uint(hdr0 >> 32), 0u)) << 32);
-                const uint start_i = min(b.lit_len, 8u - out_pos);
-                for (uint i = start_i + lane; i < b.lit_len; i += 32u)
-                    out_base[out_pos + i - strip] = p[i];
-            } else {
-                for (uint i = lane; i < b.lit_len; i += 32u) out_base[out_pos + i - strip] = p[i];
-            }
-            out_pos += b.lit_len;
-            continue;
-        }
-        if (btype == 1u) {
-            const uchar v = src_buf[b.lit_off];
-            if (strip == 8u && out_pos < 8u) {
-                for (uint i = 0; i < b.lit_len && out_pos + i < 8u; ++i)
-                    if (lane == 0u) ma_write_frame_byte(out_base, hdr0, strip, out_pos + i, v);
-                hdr0 = ulong(simd_broadcast(uint(hdr0), 0u)) | (ulong(simd_broadcast(uint(hdr0 >> 32), 0u)) << 32);
-                const uint start_i = min(b.lit_len, 8u - out_pos);
-                for (uint i = start_i + lane; i < b.lit_len; i += 32u)
-                    out_base[out_pos + i - strip] = v;
-            } else {
-                for (uint i = lane; i < b.lit_len; i += 32u) out_base[out_pos + i - strip] = v;
-            }
-            out_pos += b.lit_len;
-            continue;
-        }
-
-        device const uchar* lit_base = (btype == 2u ? src_buf : lit_buf) + b.lit_off;
-        device const uint2* sq = seq_in + seq_offsets[bidx];
-        const uint nseq = b.nseq;
-        uint lit_pos = 0u;
-
-        for (uint s = 0; s < nseq; s += 32u) {
-            const uint count = min(32u, nseq - s);
-            const bool active = (lane < count);
-            const uint2 rec = active ? sq[s + lane] : uint2(0u, 0u);
-            const uint of_raw = active ? rec.x : 0u;
-            const uint ll = active ? (rec.y & 0xffffu) : 0u;
-            const uint ml = active ? (rec.y >> 16) : 0u;
-
-            const uint my_lit_rel = simd_prefix_exclusive_sum(ll);
-            const uint my_out_rel = simd_prefix_exclusive_sum(ll + ml);
-            const uint chunk_lit = simd_broadcast(my_lit_rel + ll, 31u);
-            const uint chunk_out = simd_broadcast(my_out_rel + ll + ml, 31u);
-
-            const uint my_off = ma_resolve_offsets_32(of_raw, ll, active, count, lane, rep1, rep2, rep3);
-            ma_exec_chunk_32(out_base, lit_base, my_tg_chunk, out_pos, lit_pos, chunk_out,
-                             my_out_rel, my_lit_rel, ll, ml, my_off, active, lane, strip, hdr0);
-
-            out_pos += chunk_out;
-            lit_pos += chunk_lit;
-        }
-
-        const uint rem = b.lit_len - lit_pos;
-        if (strip == 8u && out_pos < 8u) {
-            for (uint i = 0; i < rem && out_pos + i < 8u; ++i)
-                if (lane == 0u) ma_write_frame_byte(out_base, hdr0, strip, out_pos + i, lit_base[lit_pos + i]);
-            hdr0 = ulong(simd_broadcast(uint(hdr0), 0u)) | (ulong(simd_broadcast(uint(hdr0 >> 32), 0u)) << 32);
-            const uint start_i = min(rem, 8u - out_pos);
-            for (uint i = start_i + lane; i < rem; i += 32u)
-                out_base[out_pos + i - strip] = lit_base[lit_pos + i];
-        } else {
-            for (uint i = lane; i < rem; i += 32u)
-                out_base[out_pos + i - strip] = lit_base[lit_pos + i];
-        }
-        out_pos += rem;
-    }
-    if (strip == 8u && lane == 0u) hdr_out[fid] = hdr0;
 }

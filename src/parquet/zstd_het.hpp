@@ -1,10 +1,15 @@
 #pragma once
-// Heterogeneous 40-core Metal GPU + 16-core CPU Zstd frame decompression engine.
-// Supports both RAW-literal and Huffman-literal Zstd blocks, optional 8-byte
-// Parquet V1 definition-level header stripping straight into contiguous Arrow
-// output buffers, and overlapped CPU work while the GPU executes asynchronously.
+// Decodes whole columns of plain, Zstd-compressed Parquet pages with the CPU
+// and the GPU together.
+//
+// A DecodeWave holds the pages of all columns a query needs in one queue. Its
+// threads first unpack entropy tables and literals for some pages, so that the
+// GPU can rebuild them, then run the caller's own work, then decode pages from
+// the other end of the queue. Nobody waits until the queue is empty, and the
+// GPU's share is chosen so that both sides finish together.
 
-#include "fast_parquet.hpp"
+#include "zstd_entropy.hpp"
+#include "zstd_fast.hpp"
 
 #ifdef MA_ENABLE_METAL
 #include "../kernels/zstd_decode.h"
@@ -14,983 +19,825 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 
 namespace ma::parquet_scan::het {
 
 using namespace fast;
 
-struct ZstdFrameJob {
-    const MappedParquet* pq_override = nullptr; // if non-null, read from this file instead of `pq`
-    uint64_t src_off = 0;         // byte offset in MappedParquet::data()
-    uint32_t src_len = 0;         // compressed Zstd frame size
-    uint32_t uncomp_len = 0;      // full uncompressed page size (including optional def-level header)
-    uint8_t* dst_host = nullptr;  // host destination pointer (post-strip)
-    uint64_t dst_gpu = 0;         // Metal 3 GPU address of destination (post-strip), 0 if host-only
-    int64_t rows = 0;             // row count for verifying 8-byte V1 all-defined header
-    int64_t divisor = 1;          // optional exact post-decode division (1 or 100 for whole decimals)
-    uint8_t strip_bytes = 0;      // 0 (no strip) or 8 (strip & verify 8-byte V1 def-level header)
-    bool allow_gpu = true;        // false for non-ZSTD or unusual frames
+// A column chunk that should hold one page of plain fixed-width values.
+struct PageJob {
+    const MappedParquet* file = nullptr;
+    uint64_t offset = 0;      // of the page header; the Zstd frame follows it
+    uint32_t stored = 0;      // bytes of both in the file; 0 if the chunk is laid out differently
+    uint32_t bytes = 0;       // of decoded values, without definition levels
+    int64_t rows = 0;
+    uint8_t* host = nullptr;  // where the values go
+    uint64_t gpu = 0;         // the same place for kernels; 0 keeps the page on the CPU
+    bool optional = false;    // the page starts with definition levels
+    int row_group = 0, column = 0;
 };
 
-// Only a single PLAIN V1 page with an exact output size can write directly
-// into a fixed-width column. Optional columns also validate the decoded
-// definition levels before the result can be consumed.
-inline bool numeric_frame(const MappedParquet& mp, int rg, int column, size_t width,
-                          uint8_t* host, uint64_t gpu_base, ZstdFrameJob& job) {
-    const auto group = mp.row_group(rg);
-    const auto& cm = group.columns[column];
-    const auto& col = mp.column(column);
-    if (group.num_rows <= 0 || cm.has_dict_offset || cm.codec != CODEC_ZSTD ||
-        cm.total_compressed_size <= 0 || cm.data_page_offset < 0) return false;
-    const size_t off = static_cast<size_t>(cm.data_page_offset);
-    uint8_t buf[128];
-    const size_t probe = std::min<size_t>(sizeof(buf), cm.total_compressed_size);
-    if (!mp.pread_exact(off, buf, probe)) return false;
-    PageHeader ph{};
-    if (!parse_page_header(buf, probe, ph) || ph.type != PAGE_DATA_V1 ||
-        ph.num_values != group.num_rows || ph.encoding != ENC_PLAIN ||
-        ph.hdr_len + static_cast<size_t>(ph.compressed_size) != static_cast<size_t>(cm.total_compressed_size))
-        return false;
-    const size_t payload = static_cast<size_t>(group.num_rows) * width;
-    if (ph.uncompressed_size < 0 || static_cast<size_t>(ph.uncompressed_size) < payload) return false;
-    const size_t extra = static_cast<size_t>(ph.uncompressed_size) - payload;
-    if (!(col.repetition_type == 0 && extra == 0) &&
-        !(col.repetition_type == 1 && ph.def_level_encoding == ENC_RLE && extra >= 6 && extra <= 10))
-        return false;
-    const size_t offset = static_cast<size_t>(mp.rg_offset(rg)) * width;
-    job.pq_override = &mp;
-    job.src_off = off + ph.hdr_len;
-    job.src_len = static_cast<uint32_t>(ph.compressed_size);
-    job.uncomp_len = static_cast<uint32_t>(ph.uncompressed_size);
-    job.dst_host = host + offset;
-    job.dst_gpu = gpu_base ? gpu_base + offset : 0;
+// Describes one chunk from the footer alone. `stored` stays 0 if it cannot be such a page.
+inline PageJob page_job(const MappedParquet& mp, int row_group, int column, size_t width,
+                        uint8_t* host, uint64_t gpu_base) noexcept {
+    const auto group = mp.row_group(row_group);
+    const auto& chunk = group.columns[column];
+    const auto& schema = mp.column(column);
+    const uint64_t place = uint64_t(mp.rg_offset(row_group)) * width;
+    PageJob job;
+    job.file = &mp;
     job.rows = group.num_rows;
-    job.strip_bytes = static_cast<uint8_t>(extra);
+    job.host = host + place;
+    job.optional = schema.repetition_type == 1;
+    job.row_group = row_group;
+    job.column = column;
+    constexpr int64_t limit = 1 << 30;
+    if (group.num_rows <= 0 || group.num_rows > limit / int64_t(width) || chunk.has_dict_offset ||
+        chunk.codec != CODEC_ZSTD || chunk.data_page_offset < 0 || chunk.total_compressed_size <= 0 ||
+        chunk.total_compressed_size > limit || schema.repetition_type < 0 || schema.repetition_type > 1) return job;
+    job.offset = uint64_t(chunk.data_page_offset);
+    job.stored = uint32_t(chunk.total_compressed_size);
+    job.bytes = uint32_t(uint64_t(group.num_rows) * width);
+    job.gpu = gpu_base ? gpu_base + place : 0;
+    return job;
+}
+
+// Where the frame starts within a chunk, and what it decodes to.
+struct PageFrame {
+    size_t start = 0, stored = 0, raw = 0;
+    uint32_t strip = 0;  // bytes of definition levels before the values
+};
+
+// Reads a chunk into `at` and checks that it is the page its job describes.
+inline bool read_page(const PageJob& job, uint8_t* at, PageFrame& out) noexcept {
+    if (!job.stored || !job.file->pread_exact(job.offset, at, job.stored)) return false;
+    PageHeader head{};
+    if (!parse_page_header(at, job.stored, head) || head.type != PAGE_DATA_V1 || head.num_values != job.rows ||
+        head.encoding != ENC_PLAIN || head.hdr_len + size_t(head.compressed_size) != job.stored ||
+        uint32_t(head.uncompressed_size) < job.bytes) return false;
+    out = {head.hdr_len, size_t(head.compressed_size), size_t(head.uncompressed_size),
+           uint32_t(head.uncompressed_size) - job.bytes};
+    return job.optional ? out.strip >= 6 && out.strip <= 10 && head.def_level_encoding == ENC_RLE : out.strip == 0;
+}
+
+// Decodes one page with libzstd, for the frames that the tuned decoders refuse.
+inline bool decode_page(const PageJob& job, std::vector<uint8_t>& stored, std::vector<uint8_t>& raw) {
+    if (stored.size() < job.stored) stored.resize(job.stored);
+    PageFrame frame;
+    if (!read_page(job, stored.data(), frame)) return false;
+    if (raw.size() < frame.raw) raw.resize(frame.raw);
+    const size_t size = ZSTD_decompressDCtx(thread_dctx(), raw.data(), frame.raw, stored.data() + frame.start, frame.stored);
+    if (ZSTD_isError(size) || size != frame.raw) return false;
+    if (job.optional && check_v1_all_defined(raw.data(), size, job.rows) != frame.strip) return false;
+    std::memcpy(job.host, raw.data() + frame.strip, job.bytes);
     return true;
-}
-
-// Exact post-decode division helper (matches scan.cpp semantics).
-inline bool divide_exact_i64(int64_t* values, int64_t count, int64_t divisor) noexcept {
-    if (divisor == 1) return true;
-    bool fraction = false;
-    if (divisor == 100) {
-        for (int64_t i = 0; i < count; ++i) {
-            fraction |= (values[i] % 100) != 0;
-            values[i] /= 100;
-        }
-    } else {
-        for (int64_t i = 0; i < count; ++i) {
-            fraction |= (values[i] % divisor) != 0;
-            values[i] /= divisor;
-        }
-    }
-    return !fraction;
-}
-
-// Decode a single Zstd frame on CPU via pread into dst_host, verifying and stripping def-level header if needed.
-inline bool decode_frame_cpu(const MappedParquet& pq, const ZstdFrameJob& job,
-                             std::vector<uint8_t>& raw_scratch, std::vector<uint8_t>& scratch) noexcept {
-    const MappedParquet& src_pq = job.pq_override ? *job.pq_override : pq;
-    const uint8_t* src = src_pq.slice_ptr(job.src_off, job.src_len);
-    if (!src) {
-        if (raw_scratch.size() < job.src_len) raw_scratch.resize(job.src_len);
-        if (!src_pq.pread_exact(job.src_off, raw_scratch.data(), job.src_len)) return false;
-        src = raw_scratch.data();
-    }
-    if (job.strip_bytes == 0) {
-        if (auto raw = try_zstd_raw_slice(src, job.src_len); raw.data && raw.size == job.uncomp_len) {
-            std::memcpy(job.dst_host, raw.data, job.uncomp_len);
-        } else {
-            const size_t r = ZSTD_decompressDCtx(thread_dctx(), job.dst_host, job.uncomp_len, src, job.src_len);
-            if (ZSTD_isError(r) || r != job.uncomp_len) return false;
-        }
-        return job.divisor == 1 || divide_exact_i64(reinterpret_cast<int64_t*>(job.dst_host), job.rows, job.divisor);
-    }
-    const uint8_t* page = nullptr;
-    if (auto raw = try_zstd_raw_slice(src, job.src_len); raw.data && raw.size == job.uncomp_len) {
-        page = raw.data;
-    } else {
-        if (scratch.size() < job.uncomp_len) scratch.resize(job.uncomp_len);
-        const size_t r = ZSTD_decompressDCtx(thread_dctx(), scratch.data(), job.uncomp_len, src, job.src_len);
-        if (ZSTD_isError(r) || r != job.uncomp_len) return false;
-        page = scratch.data();
-    }
-    const size_t skip = check_v1_all_defined(page, job.uncomp_len, job.rows);
-    if (skip != job.strip_bytes || skip > job.uncomp_len) return false;
-    const size_t payload = job.uncomp_len - skip;
-    std::memcpy(job.dst_host, page + skip, payload);
-    return job.divisor == 1 || divide_exact_i64(reinterpret_cast<int64_t*>(job.dst_host), job.rows, job.divisor);
 }
 
 #ifdef MA_ENABLE_METAL
-namespace detail_zstd {
 
-static constexpr uint8_t LL_BITS[36] = {
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    1,1,1,1,2,2,3,3,4,6,7,8,9,10,11,12,
-    13,14,15,16
-};
-static constexpr uint8_t ML_BITS[53] = {
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    1,1,1,1,2,2,3,3,4,4,5,7,8,9,10,11,
-    12,13,14,15,16
-};
-static constexpr int16_t LL_DEF[36] = {
-    4,3,2,2,2,2,2,2,2,2,2,2,2,1,1,1,2,2,
-    2,2,2,2,2,2,2,3,2,1,1,1,1,1,-1,-1,-1,-1
-};
-static constexpr int16_t ML_DEF[53] = {
-    1,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1
-};
-static constexpr int16_t OF_DEF[29] = {
-    1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,-1,-1,-1,-1,-1
+// Uses the pages of a wave while others are still being decoded.
+class PageFollower {
+public:
+    virtual ~PageFollower() = default;
+    // A lane has decoded a page, whose values are in its cache.
+    virtual void decoded(unsigned lane, const PageJob& job) = 0;
+    // The GPU got these pages, and kernels that wait for `done` can read them. A page that the GPU
+    // cannot decode has other bytes at that point and reaches decoded() later.
+    virtual void submitted(std::vector<const PageJob*> jobs, std::shared_ptr<detail::gpu::Fence> done) = 0;
 };
 
-inline void build_fse_packed(const int16_t* norm, uint32_t nsyms, uint32_t tlog,
-                             uint32_t* tbl, int kind) noexcept {
-    const uint32_t tsz = 1u << tlog;
-    uint32_t high = tsz - 1u;
-    uint16_t snext[256];
-    uint8_t spos[512];
-    for (uint32_t s = 0; s < nsyms; ++s) {
-        if (norm[s] == -1) { spos[high--] = uint8_t(s); snext[s] = 1; }
-        else snext[s] = uint16_t(norm[s]);
-    }
-    const uint32_t step = (tsz >> 1) + (tsz >> 3) + 3u;
-    const uint32_t mask = tsz - 1u;
-    uint32_t pos = 0;
-    for (uint32_t s = 0; s < nsyms; ++s) {
-        for (int i = 0; i < norm[s]; ++i) {
-            spos[pos] = uint8_t(s);
-            do { pos = (pos + step) & mask; } while (pos > high);
+class DecodeWave {
+public:
+    // Reads a chunk that turned out not to be a single plain page. Any thread may call it.
+    using General = std::function<bool(const PageJob&)>;
+
+    // `outputs` holds the buffers behind PageJob::gpu. `other_us` estimates the caller's own work, in
+    // microseconds with every core busy, so that the GPU gets its fair share. It counts until enough
+    // tasks have been timed.
+    DecodeWave(ma_context* context, std::vector<PageJob> jobs, const std::vector<MTL::Buffer*>& outputs,
+               double other_us, General general)
+        : context_(context), jobs_(std::move(jobs)), general_(std::move(general)), other_us_(other_us) {
+        order_pages(!outputs.empty() && detail::storage_kind(context) == MA_BUFFER_METAL);
+        if (gpu_pages_) {
+            detail::gpu::require_gpu(context_, 1);
+            residency_.emplace(outputs);
         }
     }
-    for (uint32_t i = 0; i < tsz; ++i) {
-        const uint8_t s = spos[i];
-        const uint32_t ns = snext[s]++;
-        const uint32_t nb = tlog - (31u - __builtin_clz(ns));
-        const uint32_t nbase = (ns << nb) - tsz;
-        const uint32_t eb = (kind == 0) ? LL_BITS[s] : (kind == 1 ? s : (kind == 2 ? ML_BITS[s] : 0u));
-        tbl[i] = uint32_t(s) | (nb << 6) | (nbase << 10) | (eb << 19);
-    }
-}
+    DecodeWave(const DecodeWave&) = delete;
+    DecodeWave& operator=(const DecodeWave&) = delete;
 
-inline uint32_t read_fse_packed(const uint8_t* src, uint32_t sz, uint32_t max_sym, uint32_t max_log,
-                                uint8_t& out_log, uint32_t* out, uint32_t& out_len, int kind) noexcept {
-    if (sz < 1) return 0;
-    uint32_t bp = 0;
-    auto peek = [&](uint32_t n) noexcept -> uint32_t {
-        const uint32_t bo = bp >> 3, sh = bp & 7u;
-        uint32_t v = 0;
-        if (bo + 4 <= sz) v = load_u32(src + bo);
-        else for (uint32_t i = 0; i < 4 && bo + i < sz; ++i) v |= uint32_t(src[bo + i]) << (i * 8u);
-        return (v >> sh) & ((1u << n) - 1u);
-    };
-    const uint32_t alog = peek(4) + 5u;
-    bp += 4;
-    if (alog > max_log) return 0;
-    out_log = uint8_t(alog);
-    int rem = (1 << alog) + 1;
-    uint32_t th = 1u << alog, nb = alog + 1u;
-    int16_t norm[256] = {};
-    uint32_t sym = 0;
-    bool prev0 = false;
-    while (rem > 1 && sym <= max_sym) {
-        if (prev0) {
-            uint32_t r = peek(2); bp += 2;
-            while (r == 3 && sym <= max_sym) { sym += 3; r = peek(2); bp += 2; }
-            sym += r;
-            if (sym > max_sym) break;
+    // Tells `follower` about every page. Call this before run(). The follower must outlive the wave.
+    void set_follower(PageFollower& follower) { follower_ = &follower; }
+
+    // Runs body(lane) for each lane in [0, lanes). Its threads prepare pages for the GPU first and
+    // decode pages afterwards. Pass `more` if other regions follow: this one then ends early, after
+    // preparing no more than one batch.
+    template <class Body>
+    void run(unsigned lanes, Body&& body, bool more = false) {
+        if (gpu_pages_) {
+            std::lock_guard lock(mutex_);
+            if (!open_.load(std::memory_order_relaxed)) open_batch();
         }
-        const uint32_t mv = (2u * th - 1u) - uint32_t(rem);
-        const uint32_t lo = peek(nb - 1u);
-        uint32_t val;
-        if (lo < mv) { val = lo; bp += nb - 1u; }
-        else { val = peek(nb); bp += nb; if (val >= th) val -= mv; }
-        const int cnt = int(val) - 1;
-        rem -= (cnt < 0) ? -cnt : cnt;
-        norm[sym++] = int16_t(cnt);
-        prev0 = (cnt == 0);
-        while (rem < int(th)) { nb--; th >>= 1; }
-    }
-    if (rem != 1) return 0;
-    const uint32_t bytes = (bp + 7u) >> 3;
-    if (bytes > sz) return 0;
-    out_len = 1u << alog;
-    if (out) build_fse_packed(norm, sym, alog, out, kind);
-    return bytes;
-}
-
-// Fast CPU backward bitstream reader for Huffman literals.
-struct CpuRevBits {
-    const uint8_t* start = nullptr;
-    const uint8_t* ptr = nullptr;
-    uint64_t bitC = 0;
-    uint32_t bitsConsumed = 0;
-
-    bool init(const uint8_t* p, size_t len) noexcept {
-        if (len == 0 || p[len - 1] == 0) return false;
-        start = p;
-        const uint32_t top = 31u - __builtin_clz(uint32_t(p[len - 1]));
-        if (len >= 8) {
-            ptr = p + len - 8;
-            bitC = load_u64(ptr);
-            bitsConsumed = 8u - top;
-        } else {
-            ptr = p;
-            uint64_t v = 0;
-            for (size_t i = 0; i < len; ++i) v |= uint64_t(p[i]) << (i * 8u);
-            bitC = v;
-            bitsConsumed = 64u - uint32_t((len - 1u) * 8u + top);
-        }
-        return true;
-    }
-    inline void reload() noexcept {
-        const uint32_t bytes = bitsConsumed >> 3;
-        if (ptr >= start + bytes) {
-            ptr -= bytes;
-            bitsConsumed &= 7u;
-            bitC = load_u64(ptr);
-        } else if (ptr > start) {
-            const uint32_t avail = static_cast<uint32_t>(ptr - start);
-            ptr = start;
-            bitsConsumed -= avail << 3;
-            bitC = load_u64(ptr);
-        }
-    }
-    inline uint32_t peek(uint32_t nb) const noexcept {
-        return nb ? static_cast<uint32_t>((bitC << bitsConsumed) >> (64u - nb)) : 0u;
-    }
-    inline void consume(uint32_t nb) noexcept { bitsConsumed += nb; }
-    inline uint32_t read(uint32_t nb) noexcept {
-        const uint32_t v = peek(nb);
-        bitsConsumed += nb;
-        return v;
-    }
-    inline bool at_end_and_insufficient(uint32_t nb) const noexcept {
-        return ptr == start && bitsConsumed + nb > 64u;
-    }
-};
-
-struct CpuHuffTable {
-    uint16_t tbl[2048]; // (sym << 4) | nb_bits
-    uint32_t max_bits = 0;
-    bool valid = false;
-};
-
-inline uint32_t decode_huff_table_cpu(const uint8_t* src, uint32_t sz, CpuHuffTable& out) noexcept {
-    out.valid = false;
-    if (sz < 1) return 0;
-    const uint8_t hdr = src[0];
-    uint8_t weights[256];
-    uint32_t nsyms = 0;
-    uint32_t consumed = 0;
-    if (hdr >= 128) {
-        nsyms = uint32_t(hdr) - 127u;
-        const uint32_t nbytes = (nsyms + 1u) >> 1;
-        if (1u + nbytes > sz) return 0;
-        for (uint32_t i = 0; i < nsyms; ++i) {
-            const uint8_t b = src[1u + (i >> 1)];
-            weights[i] = (i & 1u) ? (b & 0xfu) : (b >> 4);
-        }
-        consumed = 1u + nbytes;
-    } else {
-        const uint32_t csz = hdr;
-        if (1u + csz > sz) return 0;
-        uint32_t tmp_fse[64];
-        uint8_t tlog = 0;
-        uint32_t tlen = 0;
-        const uint32_t hsz = read_fse_packed(src + 1u, csz, 12, 6, tlog, tmp_fse, tlen, 3);
-        if (!hsz || hsz >= csz) return 0;
-        CpuRevBits rb;
-        if (!rb.init(src + 1u + hsz, csz - hsz)) return 0;
-        uint32_t st1 = rb.read(tlog);
-        uint32_t st2 = rb.read(tlog);
-        rb.reload();
-        for (;;) {
-            if (nsyms >= 254) return 0;
-            const uint32_t e1 = tmp_fse[st1];
-            weights[nsyms++] = uint8_t(e1 & 63u);
-            const uint32_t nb1 = (e1 >> 6) & 15u;
-            if (rb.at_end_and_insufficient(nb1)) {
-                weights[nsyms++] = uint8_t(tmp_fse[st2] & 63u);
-                break;
-            }
-            st1 = ((e1 >> 10) & 511u) + rb.read(nb1);
-            rb.reload();
-
-            if (nsyms >= 254) return 0;
-            const uint32_t e2 = tmp_fse[st2];
-            weights[nsyms++] = uint8_t(e2 & 63u);
-            const uint32_t nb2 = (e2 >> 6) & 15u;
-            if (rb.at_end_and_insufficient(nb2)) {
-                weights[nsyms++] = uint8_t(tmp_fse[st1] & 63u);
-                break;
-            }
-            st2 = ((e2 >> 10) & 511u) + rb.read(nb2);
-            rb.reload();
-        }
-        consumed = 1u + csz;
-    }
-    uint32_t wsum = 0;
-    for (uint32_t i = 0; i < nsyms; ++i)
-        if (weights[i]) wsum += 1u << (weights[i] - 1u);
-    if (!wsum) return 0;
-    const uint32_t mb = (31u - __builtin_clz(wsum)) + 1u;
-    if (mb > 11u) return 0;
-    const uint32_t left = (1u << mb) - wsum;
-    if (left == 0 || (left & (left - 1u)) != 0) return 0;
-    weights[nsyms++] = uint8_t((31u - __builtin_clz(left)) + 1u);
-
-    uint32_t rcnt[12] = {};
-    for (uint32_t i = 0; i < nsyms; ++i) {
-        if (weights[i] > mb) return 0;
-        rcnt[weights[i]]++;
-    }
-    uint32_t rstart[12];
-    uint32_t cur = 0;
-    for (uint32_t w = 1; w <= mb; ++w) {
-        rstart[w] = cur;
-        cur += rcnt[w] << (w - 1u);
-    }
-    for (uint32_t s = 0; s < nsyms; ++s) {
-        const uint32_t w = weights[s];
-        if (!w) continue;
-        const uint32_t len = 1u << (w - 1u);
-        const uint32_t nb = mb + 1u - w;
-        const uint16_t entry = uint16_t((s << 4) | nb);
-        const uint32_t st = rstart[w];
-        for (uint32_t k = 0; k < len; ++k) out.tbl[st + k] = entry;
-        rstart[w] += len;
-    }
-    out.max_bits = mb;
-    out.valid = true;
-    return consumed;
-}
-
-inline bool decode_huff_stream_cpu(const uint8_t* src, size_t slen, uint8_t* dst, size_t dlen,
-                                   const CpuHuffTable& ht) noexcept {
-    CpuRevBits rb;
-    if (!rb.init(src, slen)) return false;
-    const uint32_t mb = ht.max_bits;
-    const uint16_t* tbl = ht.tbl;
-    size_t i = 0;
-    for (; i + 4 <= dlen; i += 4) {
-        rb.reload();
-        const uint16_t e0 = tbl[rb.peek(mb)]; rb.consume(e0 & 15u);
-        const uint16_t e1 = tbl[rb.peek(mb)]; rb.consume(e1 & 15u);
-        const uint16_t e2 = tbl[rb.peek(mb)]; rb.consume(e2 & 15u);
-        const uint16_t e3 = tbl[rb.peek(mb)]; rb.consume(e3 & 15u);
-        dst[i] = uint8_t(e0 >> 4);
-        dst[i + 1] = uint8_t(e1 >> 4);
-        dst[i + 2] = uint8_t(e2 >> 4);
-        dst[i + 3] = uint8_t(e3 >> 4);
-    }
-    for (; i < dlen; ++i) {
-        rb.reload();
-        const uint16_t e = tbl[rb.peek(mb)];
-        dst[i] = uint8_t(e >> 4);
-        rb.consume(e & 15u);
-    }
-    return true;
-}
-
-inline bool decode_huff_block_cpu(const uint8_t* hp, uint32_t hrem, uint8_t* dst, uint32_t lregen,
-                                  bool four_streams, bool has_tree, CpuHuffTable& ht) noexcept {
-    if (has_tree) {
-        const uint32_t tsz = decode_huff_table_cpu(hp, hrem, ht);
-        if (!tsz || tsz > hrem) return false;
-        hp += tsz;
-        hrem -= tsz;
-    } else if (!ht.valid) {
-        return false;
-    }
-    if (!four_streams) {
-        return decode_huff_stream_cpu(hp, hrem, dst, lregen, ht);
-    }
-    if (hrem < 6) return false;
-    const uint32_t s1 = uint32_t(hp[0]) | (uint32_t(hp[1]) << 8);
-    const uint32_t s2 = uint32_t(hp[2]) | (uint32_t(hp[3]) << 8);
-    const uint32_t s3 = uint32_t(hp[4]) | (uint32_t(hp[5]) << 8);
-    if (6u + s1 + s2 + s3 > hrem) return false;
-    const uint32_t s4 = hrem - 6u - s1 - s2 - s3;
-    const uint32_t seg = (lregen + 3u) >> 2;
-    if (3u * seg > lregen) return false;
-    const uint32_t seg4 = lregen - 3u * seg;
-    const uint8_t* sp = hp + 6u;
-
-    // Interleaved 4-stream Huffman decoder: breaks the 4-cycle serial dependency chain on Apple M4
-    // (4X ILP across all 4 independent streams simultaneously!).
-    CpuRevBits r0, r1, r2, r3;
-    if (!r0.init(sp, s1) || !r1.init(sp + s1, s2) ||
-        !r2.init(sp + s1 + s2, s3) || !r3.init(sp + s1 + s2 + s3, s4))
-        return false;
-    uint8_t* d0 = dst;
-    uint8_t* d1 = dst + seg;
-    uint8_t* d2 = dst + 2u * seg;
-    uint8_t* d3 = dst + 3u * seg;
-    const uint32_t mb = ht.max_bits;
-    const uint32_t sh = 64u - mb;
-    const uint16_t* tbl = ht.tbl;
-    uint32_t i = 0;
-    const uint32_t fast_end = seg4 & ~3u;
-    for (; i < fast_end; i += 4u) {
-        r0.reload(); r1.reload(); r2.reload(); r3.reload();
-        uint64_t b0 = r0.bitC, b1 = r1.bitC, b2 = r2.bitC, b3 = r3.bitC;
-        uint32_t c0 = r0.bitsConsumed, c1 = r1.bitsConsumed, c2 = r2.bitsConsumed, c3 = r3.bitsConsumed;
-        for (uint32_t k = 0; k < 4u; ++k) {
-            const uint16_t e0 = tbl[(b0 << c0) >> sh]; c0 += e0 & 15u; d0[i + k] = uint8_t(e0 >> 4);
-            const uint16_t e1 = tbl[(b1 << c1) >> sh]; c1 += e1 & 15u; d1[i + k] = uint8_t(e1 >> 4);
-            const uint16_t e2 = tbl[(b2 << c2) >> sh]; c2 += e2 & 15u; d2[i + k] = uint8_t(e2 >> 4);
-            const uint16_t e3 = tbl[(b3 << c3) >> sh]; c3 += e3 & 15u; d3[i + k] = uint8_t(e3 >> 4);
-        }
-        r0.bitsConsumed = c0; r1.bitsConsumed = c1; r2.bitsConsumed = c2; r3.bitsConsumed = c3;
-    }
-    auto finish = [&](CpuRevBits& rb, uint8_t* d, uint32_t len) {
-        for (uint32_t j = i; j < len; ++j) {
-            rb.reload();
-            const uint16_t e = tbl[rb.peek(mb)];
-            d[j] = uint8_t(e >> 4);
-            rb.consume(e & 15u);
-        }
-    };
-    finish(r0, d0, seg);
-    finish(r1, d1, seg);
-    finish(r2, d2, seg);
-    finish(r3, d3, seg4);
-    return true;
-}
-
-// Fast Pass-1A scan of one frame's block headers (no FSE build, no Huffman decode) to count
-// exact blocks, FSE entries, external literal bytes, and sequences.
-struct FrameCounts {
-    uint32_t blocks = 0;
-    uint32_t active_blocks = 0;
-    uint64_t fse_entries = 0;
-    uint64_t ext_lit_bytes = 0;
-    uint64_t total_seqs = 0;
-    bool ok = false;
-};
-
-inline FrameCounts prescan_frame(const uint8_t* f, uint32_t flen) noexcept {
-    FrameCounts c{};
-    if (flen < 6 || load_u32(f) != 0xFD2FB528u) return c;
-    const uint8_t fhd = f[4];
-    if ((fhd >> 2) & 1u) return c; // content checksum -> CPU fallback
-    const uint32_t fcs_flag = fhd >> 6;
-    const bool single_seg = ((fhd >> 5) & 1u) != 0;
-    const uint32_t did_flag = fhd & 3u;
-    if (did_flag != 0) return c; // dictionary ID -> CPU fallback
-    const uint32_t fcs_sz = fcs_flag == 0 ? (single_seg ? 1u : 0u) : (1u << fcs_flag);
-    uint32_t pos = 5u + (single_seg ? 0u : 1u) + fcs_sz;
-    while (pos + 3u <= flen) {
-        const uint32_t bh = uint32_t(f[pos]) | (uint32_t(f[pos + 1]) << 8) | (uint32_t(f[pos + 2]) << 16);
-        pos += 3u;
-        const bool last = (bh & 1u) != 0;
-        const uint32_t btype = (bh >> 1) & 3u;
-        const uint32_t bsz = bh >> 3;
-        if (btype == 0u) {
-            if (pos + bsz > flen) return c;
-            pos += bsz;
-        } else if (btype == 1u) {
-            if (pos + 1u > flen) return c;
-            pos += 1u;
-        } else if (btype == 2u) {
-            if (pos + bsz > flen) return c;
-            const uint8_t* bp = f + pos;
-            const uint8_t* bend = bp + bsz;
-            pos += bsz;
-            if (bp >= bend) return c;
-            const uint32_t lt = bp[0] & 3u;
-            const uint32_t sf = (bp[0] >> 2) & 3u;
-            uint32_t lhdr = 0, lregen = 0, lcomp = 0;
-            if (lt == 0u || lt == 1u) {
-                if (sf == 0u || sf == 2u) { lhdr = 1; lregen = bp[0] >> 3; }
-                else if (sf == 1u) { if (bend - bp < 2) return c; lhdr = 2; lregen = (bp[0] >> 4) | (uint32_t(bp[1]) << 4); }
-                else { if (bend - bp < 3) return c; lhdr = 3; lregen = (bp[0] >> 4) | (uint32_t(bp[1]) << 4) | (uint32_t(bp[2]) << 12); }
-                lcomp = (lt == 1u) ? 1u : lregen;
-                if (lt == 1u) c.ext_lit_bytes += (lregen + 7u) & ~7u;
-            } else {
-                if (sf == 0u || sf == 1u) {
-                    if (bend - bp < 3) return c;
-                    lhdr = 3;
-                    const uint32_t v = (bp[0] >> 4) | (uint32_t(bp[1]) << 4) | (uint32_t(bp[2]) << 12);
-                    lregen = v & 0x3ffu; lcomp = v >> 10;
-                } else if (sf == 2u) {
-                    if (bend - bp < 4) return c;
-                    lhdr = 4;
-                    const uint32_t v = (bp[0] >> 4) | (uint32_t(bp[1]) << 4) | (uint32_t(bp[2]) << 12) | (uint32_t(bp[3]) << 20);
-                    lregen = v & 0x3fffu; lcomp = v >> 14;
-                } else {
-                    if (bend - bp < 5) return c;
-                    lhdr = 5;
-                    const uint64_t v = (bp[0] >> 4) | (uint64_t(bp[1]) << 4) | (uint64_t(bp[2]) << 12) | (uint64_t(bp[3]) << 20) | (uint64_t(bp[4]) << 28);
-                    lregen = uint32_t(v & 0x3fffful); lcomp = uint32_t(v >> 18);
-                }
-                c.ext_lit_bytes += (lregen + 7u) & ~7u;
-            }
-            if (lhdr + lcomp >= bsz) return c;
-            const uint8_t* sp = bp + lhdr + lcomp;
-            uint32_t nseq = 0;
-            if (sp[0] < 128) { nseq = sp[0]; }
-            else if (sp[0] < 255) { if (bend - sp < 2) return c; nseq = ((sp[0] - 128u) << 8) + sp[1]; }
-            else { if (bend - sp < 3) return c; nseq = uint32_t(sp[1]) + (uint32_t(sp[2]) << 8) + 0x7f00u; }
-            if (nseq > 0) {
-                c.active_blocks++;
-                c.total_seqs += nseq;
-                c.fse_entries += 1280u; // upper bound (512 + 256 + 512)
-            }
-        } else {
-            return c;
-        }
-        c.blocks++;
-        if (last) {
-            c.ok = (pos == flen);
-            return c;
-        }
-    }
-    return c;
-}
-
-} // namespace detail_zstd
-#endif // MA_ENABLE_METAL
-
-// Execute a batch of Zstd frame decompression jobs across Metal GPU (40 cores) and CPU (16 cores)
-// simultaneously, plus an optional `cpu_overlap` callback executed on CPU while GPU runs!
-// All `dst_resources` are MTL::Buffer* backing the Metal 3 GPU addresses in `jobs[].dst_gpu`.
-// `wide_mode = false` uses compact 32-bit sequence buffers (ideal for int64/int32 columns);
-// `wide_mode = true` uses 64-bit sequence buffers (zero fallbacks on text columns like o_comment).
-inline bool decompress_heterogeneous(
-    ma_context* ctx,
-    MappedParquet& pq,
-    const std::vector<ZstdFrameJob>& jobs,
-#ifdef MA_ENABLE_METAL
-    const std::vector<MTL::Buffer*>& dst_resources,
-#endif
-    bool wide_mode = false,
-    int gpu_pct = 62,
-    std::function<void()> cpu_overlap = nullptr,
-    size_t min_gpu_frames = 400,
-    size_t min_gpu_bytes = (32u << 20),
-    bool* had_gpu_fallback = nullptr) {
-
-    const size_t n_all = jobs.size();
-    if (n_all == 0) {
-        if (cpu_overlap) cpu_overlap();
-        return true;
-    }
-
-    auto run_cpu_range = [&](size_t begin, size_t end) -> bool {
-        if (begin >= end) return true;
-        std::atomic<size_t> next{begin};
-        std::atomic<bool> ok{true};
-        const unsigned lanes = std::min<unsigned>(static_cast<unsigned>(end - begin),
-                                                  detail::parallel::hardware_lanes());
-        detail::parallel::run_lanes(lanes, [&](unsigned) {
-            std::vector<uint8_t> rscratch, scratch;
-            for (;;) {
-                const size_t i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= end || !ok.load(std::memory_order_relaxed)) break;
-                if (!decode_frame_cpu(pq, jobs[i], rscratch, scratch)) ok = false;
-            }
+        body_lanes_.store(std::max(lanes, 1u), std::memory_order_relaxed);
+        tasks_timed_ = 0;
+        const unsigned for_pages = unsigned(std::min<size_t>(pages_left_.load(), detail::parallel::hardware_lanes()));
+        detail::parallel::run_lanes(std::max(lanes, for_pages), [&](unsigned lane) {
+            task_timer() = {};
+            if (more) prepare_open();
+            else poll();
+            if (lane < lanes) body(lane);
+            if (!more) decode_pages(lane);
         });
-        return ok.load();
-    };
+    }
 
-    auto cpu_only_batch = [&] {
-        const bool ok = run_cpu_range(0, n_all);
-        if (cpu_overlap) cpu_overlap();
-        return ok;
-    };
+    // Clears memory with all threads.
+    void zero(void* at, size_t bytes) {
+        const unsigned lanes = bytes < (2u << 20) ? 1 : detail::parallel::hardware_lanes();
+        run(lanes, [&](unsigned lane) {
+            const size_t first = bytes / lanes * lane, end = lane + 1 == lanes ? bytes : bytes / lanes * (lane + 1);
+            std::memset(static_cast<uint8_t*>(at) + first, 0, end - first);
+        }, /*more=*/true);
+    }
 
-#ifdef MA_ENABLE_METAL
-    // Decide whether GPU dispatch is worthwhile (need Metal device, enough compressed bytes,
-    // and uniform strip_bytes across GPU-eligible frames).
-    size_t total_comp = 0;
-    std::vector<size_t> gpu_candidates;
-    std::vector<size_t> cpu_only;
-    uint8_t gpu_strip = 255;
-    gpu_candidates.reserve(n_all);
-    for (size_t i = 0; i < n_all; ++i) {
-        total_comp += jobs[i].src_len;
-        const bool eligible = jobs[i].allow_gpu && jobs[i].dst_gpu != 0 &&
-                              (jobs[i].strip_bytes == 0 || jobs[i].strip_bytes == 8) &&
-                              jobs[i].divisor == 1;
-        if (eligible && (gpu_strip == 255 || gpu_strip == jobs[i].strip_bytes)) {
-            gpu_strip = jobs[i].strip_bytes;
-            gpu_candidates.push_back(i);
-        } else {
-            cpu_only.push_back(i);
+    // The next task of a shared counter; the caller stops at `tasks`. Bodies take their tasks here so
+    // that the GPU does not run dry in the meantime. The time of tasks from number `alike` on says how
+    // long the rest will take.
+    int next(std::atomic<int>& counter, int tasks, int alike = 0) {
+        Timer& timer = task_timer();
+        if (timer.since) add_task_time(now_us() - timer.since, timer.alike);
+        poll();
+        const int task = counter.fetch_add(1, std::memory_order_relaxed);
+        tasks_left_.store(std::max(0, tasks - task), std::memory_order_relaxed);
+        timer = {now_us(), task >= alike};
+        return task;
+    }
+
+    // Prepares pages if the GPU can take some.
+    void poll() {
+        while (!gpu_drained_.load(std::memory_order_relaxed)) {
+            Batch* const batch = prepare_open();
+            if (now_us() < next_check_.load(std::memory_order_relaxed)) return;
+            std::lock_guard lock(mutex_);
+            // Another thread may have opened a batch while this one waited.
+            if (open_.load(std::memory_order_relaxed) == batch && !open_batch()) return;
         }
     }
 
-    const bool use_gpu = ctx && detail::storage_kind(ctx) == MA_BUFFER_METAL && !dst_resources.empty() &&
-                         gpu_candidates.size() >= min_gpu_frames && total_comp >= min_gpu_bytes &&
-                         gpu_pct > 0;
-    if (use_gpu && gpu_candidates.size() <= UINT32_MAX) {
-        using namespace ma::detail;
-        using namespace detail_zstd;
+    // Decodes pages until none is left. A body calls this if it has work that should come later.
+    void decode(unsigned lane) { decode_pages(lane); }
+    // Whether the GPU got pages. They are only checked in finish().
+    bool uses_gpu() {
+        std::lock_guard lock(mutex_);
+        return !batches_.empty();
+    }
 
-        const size_t N = gpu_candidates.size();
-        const size_t n_gpu = std::clamp<size_t>((N * static_cast<size_t>(gpu_pct)) / 100u, 1u, N);
+    // Decodes what is left and checks the GPU's pages. False if a page could not be read.
+    bool finish() {
+        do {
+            if (pages_left_.load()) run(0, [](unsigned) {});
+            for (auto& batch : batches_) settle(*batch);
+        } while (pages_left_.load() && !failed_.load());
+        if (!batches_.empty()) detail::record_gpu(context_, 1, 0, 0, 0);
+        return !failed_.load();
+    }
 
-        std::vector<size_t> gpu_idxs(gpu_candidates.begin(), gpu_candidates.begin() + n_gpu);
-        std::vector<size_t> cpu_idxs(gpu_candidates.begin() + n_gpu, gpu_candidates.end());
-        cpu_idxs.insert(cpu_idxs.end(), cpu_only.begin(), cpu_only.end());
-
-        // 16B leading + 16B trailing zero padding so branchless `ma_load64_rev` & `ma_load64_ua`
-        // never read out of bounds even on the very first/last bit of a frame.
-        std::vector<uint64_t> packed_src_off(n_gpu + 1, 16ull);
-        for (size_t fi = 0; fi < n_gpu; ++fi) {
-            const uint64_t len_aligned = (uint64_t(jobs[gpu_idxs[fi]].src_len) + 15ull) & ~15ull;
-            packed_src_off[fi + 1] = packed_src_off[fi] + len_aligned;
+private:
+    // Microseconds that a page takes, measured on an M4 Max with 512 KiB pages while both sides were busy:
+    // `cpu` to decode it and `prepare` to hand it to the GPU, with every core busy, and `gpu` to rebuild
+    // it there. Pages that compress well hold fewer sequences.
+    struct Cost {
+        double cpu, gpu, prepare;
+        explicit Cost(const PageJob& job) noexcept {
+            const double pages = job.bytes / 524288.0, ratio = double(job.stored) / std::max(job.bytes, 1u);
+            cpu = job.stored ? pages * std::min(13.0, 2 + 100 * ratio) : 13.0;
+            gpu = pages * std::min(15.0, 10 + 50 * ratio);
+            prepare = pages * (0.3 + 8 * ratio);
         }
-        const uint64_t tot_packed_src = packed_src_off[n_gpu] + 16ull;
+    };
+    // The GPU has a batch ready this long after it could have started on the next one, because most of a
+    // page has to be rebuilt in order.
+    static constexpr double kGpuLatency = 5600;     // of 512 KiB pages
+    static constexpr double kGpuWakeUp = 2500;      // more for the first batch
+    static constexpr double kAhead = 10000;         // the GPU needs no more pages while it has work for so long
+    static constexpr double kSettled = 8000;        // time of the lanes that a measured speed must outweigh
+    static constexpr double kRecheck = 300;         // before asking again whether the GPU needs pages
+    static constexpr uint32_t kMinPages = 32;
+    static constexpr uint32_t kMinMorePages = 160;  // for batches after the first
+    static constexpr uint32_t kMaxPages = 400;
+    // Larger pages stay with the CPU. One SIMD group rebuilds a page from front to back. If every word repeats the one
+    // before, it needs up to a second for this many bytes, and the screen stands still during a command of many seconds.
+    static constexpr uint32_t kMaxPageBytes = 4 << 20;
+    static constexpr uint64_t kMaxStored = 128 << 20;
+    static constexpr uint32_t kMaxInFlight = 6;
+    static constexpr int kTasks = 32;               // of the caller, to average their time over
+    // Smaller scratch buffers share an allocation, and Metal orders batches that share one.
+    static constexpr uint64_t kOwnAllocation = 256 << 10;
 
-        auto packed_src_buf = gpu::scratch(ctx, tot_packed_src, Fill::unfilled);
-        uint8_t* packed_src_ptr = mutable_data(packed_src_buf.get());
-        std::memset(packed_src_ptr, 0, 16);
-        std::memset(packed_src_ptr + packed_src_off[n_gpu], 0, 16);
-        std::vector<FrameCounts> counts(n_gpu);
-        {
-            std::atomic<size_t> next{0};
-            const unsigned lanes = std::min<unsigned>(static_cast<unsigned>(n_gpu), parallel::hardware_lanes());
-            parallel::run_lanes(lanes, [&](unsigned) {
-                for (;;) {
-                    const size_t fi = next.fetch_add(1, std::memory_order_relaxed);
-                    if (fi >= n_gpu) break;
-                    const auto& j = jobs[gpu_idxs[fi]];
-                    const MappedParquet& src_pq = j.pq_override ? *j.pq_override : pq;
-                    uint8_t* dst_p = packed_src_ptr + packed_src_off[fi];
-                    if (src_pq.pread_exact(j.src_off, dst_p, j.src_len)) {
-                        counts[fi] = prescan_frame(dst_p, j.src_len);
+    // Entries used in the arrays that the pages of a batch share.
+    struct Usage {
+        uint64_t blocks = 0, tables = 0, literals = 0, records = 0;
+    };
+
+    // An array inside one of a batch's allocations.
+    template <class T>
+    struct Array {
+        T* host = nullptr;
+        uint64_t offset = 0;
+    };
+
+    // Pages that the GPU rebuilds with one command buffer.
+    struct Batch {
+        uint32_t first = 0, count = 0, strip = 0;
+        std::vector<uint64_t> place;  // of each chunk in `packed`
+        std::vector<uint32_t> page;   // of each entry in `pages`
+        detail::BufferPtr inputs, records, results;
+        Array<uint8_t> packed, literals;
+        Array<uint16_t> tables;
+        Array<uint32_t> active;       // blocks with sequences
+        Array<MAZstdBlock> blocks;
+        Array<MAZstdPage> pages;
+        Array<uint8_t> state;         // in `results`, like the first bytes of each page
+        Array<uint8_t> heads;
+        Array<uint32_t> taken;        // pages that stage 2 has begun
+        std::mutex mutex;             // guards the next three
+        Usage used;
+        uint32_t active_blocks = 0, ready = 0;
+        Usage limit;
+        std::atomic<uint32_t> next{0}, left{0};
+        double cost = 0;              // expected microseconds on the GPU
+        bool first_in_line = false;   // the GPU was idle before
+        std::unique_ptr<detail::gpu::OverlappedBatch> work;  // last, so that it is waited for first
+    };
+    // The task that this thread is working on: when it took it, or zero, and whether the later ones are alike.
+    struct Timer { double since = 0; bool alike = false; };
+    static Timer& task_timer() noexcept {
+        static thread_local Timer timer;
+        return timer;
+    }
+    // Averages over about the last kTasks tasks. Lanes may overwrite each other's updates.
+    void add_task_time(double us, bool alike) noexcept {
+        spent_.fetch_add(uint64_t(1e3 * us), std::memory_order_relaxed);
+        if (!alike) return;
+        const int timed = tasks_timed_.fetch_add(1, std::memory_order_relaxed);
+        const double average = timed ? task_us_.load(std::memory_order_relaxed) : 0;
+        task_us_.store(average + (us - average) / std::min(timed + 1, kTasks), std::memory_order_relaxed);
+    }
+    // What is left of the caller's own work, in microseconds with every core busy.
+    double other_left_us() const noexcept {
+        if (decoding_only_.load(std::memory_order_relaxed)) return 0;
+        const int lanes = body_lanes_.load(std::memory_order_relaxed);
+        if (tasks_timed_.load(std::memory_order_relaxed) < kTasks)
+            return std::max(0.0, other_us_ - spent_.load(std::memory_order_relaxed) / 1e3 / lanes);
+        // Those that the lanes are working on are half done.
+        return task_us_.load(std::memory_order_relaxed) * (tasks_left_.load(std::memory_order_relaxed) + lanes / 2) / lanes;
+    }
+
+    // How much slower than expected the lanes decode pages, as far as they have.
+    double cpu_slowdown() const noexcept {
+        const double measured = decoding_.load(std::memory_order_relaxed) / 1e3;
+        const double expected = decoded_.load(std::memory_order_relaxed) / 1e3;
+        return std::clamp((measured + kSettled) / (expected + kSettled), 0.5, 4.0);
+    }
+
+    static double now_us() noexcept {
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // Definition levels of an all-valid page: a length, one run header and the level.
+    static uint32_t expected_strip(const PageJob& job) noexcept {
+        if (!job.optional) return 0;
+        uint32_t bytes = 4 + 1 + 1;
+        for (uint64_t run = uint64_t(job.rows) * 2; run >= 128; run >>= 7) ++bytes;
+        return bytes;
+    }
+
+    // Queues the columns that save the most CPU time per GPU time first. The GPU takes pages from
+    // the front and the CPU from the back, where the pages that only it can decode are.
+    void order_pages(bool gpu) {
+        const uint32_t count = uint32_t(jobs_.size());
+        auto usable = [&](const PageJob& job) {
+            const uint32_t strip = expected_strip(job);
+            return gpu && job.gpu && job.bytes <= kMaxPageBytes && (strip == 0 || strip == 8);
+        };
+        struct Run { uint32_t begin, end; double gain; };
+        std::vector<Run> runs;
+        for (uint32_t i = 0; i < count;) {
+            Run run{i, i, 0};
+            double saved = 0, spent = 0;
+            for (; i < count && jobs_[i].file == jobs_[run.begin].file && jobs_[i].column == jobs_[run.begin].column; ++i) {
+                if (!usable(jobs_[i])) continue;
+                const Cost cost(jobs_[i]);
+                saved += cost.cpu - cost.prepare;
+                spent += cost.gpu;
+                largest_page_ = std::max(largest_page_, jobs_[i].bytes);
+            }
+            run.end = i;
+            run.gain = spent > 0 ? saved / spent : 0;
+            runs.push_back(run);
+        }
+        std::stable_sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.gain > b.gain; });
+        std::vector<uint32_t> cpu_only;
+        order_.reserve(count);
+        for (const Run& run : runs)
+            for (uint32_t i = run.begin; i < run.end; ++i) (usable(jobs_[i]) ? order_ : cpu_only).push_back(i);
+        gpu_pages_ = uint32_t(order_.size());
+        order_.insert(order_.end(), cpu_only.begin(), cpu_only.end());
+        cpu_before_.resize(count + 1);
+        for (uint32_t i = 0; i < count; ++i) cpu_before_[i + 1] = cpu_before_[i] + Cost(jobs_[order_[i]]).cpu;
+        range_ = count;
+        pages_left_ = count;
+        gpu_drained_ = gpu_pages_ == 0;
+    }
+
+    // Pages that any lane may take.
+    class PageList {
+    public:
+        void push(uint32_t page) {
+            std::lock_guard lock(mutex_);
+            pages_.push_back(page);
+            size_.store(pages_.size(), std::memory_order_relaxed);
+        }
+        // -1 if there is none.
+        int64_t pop() {
+            if (!size_.load(std::memory_order_relaxed)) return -1;
+            std::lock_guard lock(mutex_);
+            if (pages_.empty()) return -1;
+            const uint32_t page = pages_.back();
+            pages_.pop_back();
+            size_.store(pages_.size(), std::memory_order_relaxed);
+            return page;
+        }
+
+    private:
+        std::mutex mutex_;
+        std::vector<uint32_t> pages_;
+        std::atomic<size_t> size_{0};
+    };
+
+    // The next page for the CPU, or -1.
+    int64_t take_page() {
+        if (failed_.load(std::memory_order_relaxed)) return -1;
+        uint64_t range = range_.load(std::memory_order_relaxed);
+        while (uint32_t(range >> 32) < uint32_t(range)) {
+            if (!range_.compare_exchange_weak(range, range - 1, std::memory_order_relaxed)) continue;
+            pages_left_.fetch_sub(1, std::memory_order_relaxed);
+            return order_[uint32_t(range) - 1];
+        }
+        const int64_t page = refused_.pop();
+        if (page >= 0) pages_left_.fetch_sub(1, std::memory_order_relaxed);
+        return page;
+    }
+    // Hands a page that was meant for the GPU to the CPU.
+    void refuse(uint32_t page) {
+        pages_left_.fetch_add(1, std::memory_order_relaxed);
+        refused_.push(page);
+    }
+
+    void decode_pages(unsigned lane) {
+        decoding_only_.store(true, std::memory_order_relaxed);
+        std::vector<uint8_t> stored, raw;
+        auto decoded = [&](const PageJob& job) {
+            if (follower_) follower_->decoded(lane, job);
+        };
+        auto decode_slowly = [&](const PageJob& job) {
+            if (decode_page(job, stored, raw) || (general_ && general_(job))) decoded(job);
+            else failed_ = true;
+        };
+#if defined(__aarch64__)
+        const double lanes = detail::parallel::hardware_lanes();
+        double since = 0;           // when this lane finished its last page, without what it did for the GPU
+        zfast::decode_frames(
+            [&](zfast::Lane& input, zfast::Frame& frame) {
+                const double before = now_us();
+                poll();
+                if (since) since += now_us() - before;
+                for (int64_t page; (page = take_page()) >= 0;) {
+                    const PageJob& job = jobs_[page];
+                    uint8_t* const at = input.input(job.stored);
+                    PageFrame found;
+                    if (at && read_page(job, at, found)) {
+                        frame = {at + found.start, found.stored, job.host, found.raw, found.strip, page};
+                        return true;
                     }
+                    slow_.push(uint32_t(page));
                 }
+                return false;
+            },
+            [&](const zfast::Frame& frame, bool ok, const uint8_t* levels) {
+                const PageJob& job = jobs_[frame.tag];
+                const double now = now_us();
+                if (since) {
+                    decoding_.fetch_add(uint64_t(1e3 * std::max(now - since, 0.0)), std::memory_order_relaxed);
+                    decoded_.fetch_add(uint64_t(1e3 * lanes * Cost(job).cpu), std::memory_order_relaxed);
+                }
+                since = now;
+                if (ok && frame.strip) ok = check_v1_all_defined(levels, frame.strip, job.rows) == frame.strip;
+                if (ok) decoded(job);
+                else slow_.push(uint32_t(frame.tag));
             });
+        // Whoever put a page there comes by here, so none is left behind.
+        for (int64_t page; (page = slow_.pop()) >= 0;) decode_slowly(jobs_[page]);
+#else
+        for (;;) {
+            poll();
+            const int64_t page = take_page();
+            if (page < 0) return;
+            decode_slowly(jobs_[page]);
         }
-
-        std::vector<uint32_t> blk_off(n_gpu + 1, 0);
-        std::vector<uint32_t> act_off(n_gpu + 1, 0);
-        std::vector<uint32_t> fse_off(n_gpu + 1, 0);
-        std::vector<uint32_t> lit_off(n_gpu + 1, 0);
-        std::vector<uint32_t> seq_frame_off(n_gpu + 1, 0);
-        for (size_t fi = 0; fi < n_gpu; ++fi) {
-            const auto& c = counts[fi];
-            // The GPU descriptors index all five buffers with 32-bit offsets.
-            // Fall back before dispatch if this batch (including padding) cannot fit.
-            if (c.ok && (c.blocks > UINT32_MAX - blk_off[fi] ||
-                         c.active_blocks > UINT32_MAX - act_off[fi] ||
-                         c.fse_entries > UINT32_MAX - fse_off[fi] ||
-                         c.ext_lit_bytes > UINT32_MAX - 16u - lit_off[fi] ||
-                         c.total_seqs > UINT32_MAX - seq_frame_off[fi]))
-                return cpu_only_batch();
-            blk_off[fi + 1] = blk_off[fi] + (c.ok ? c.blocks : 0u);
-            act_off[fi + 1] = act_off[fi] + (c.ok ? c.active_blocks : 0u);
-            fse_off[fi + 1] = fse_off[fi] + (c.ok ? c.fse_entries : 0u);
-            lit_off[fi + 1] = lit_off[fi] + (c.ok ? c.ext_lit_bytes : 0u);
-            seq_frame_off[fi + 1] = seq_frame_off[fi] + (c.ok ? c.total_seqs : 0u);
-        }
-
-        const uint32_t tot_blocks = blk_off[n_gpu];
-        const uint32_t tot_active = act_off[n_gpu];
-        const uint32_t tot_fse = std::max(1u, fse_off[n_gpu]);
-        const uint32_t tot_lit = lit_off[n_gpu] + 16u;
-        const uint32_t tot_seqs = std::max(1u, seq_frame_off[n_gpu]);
-
-        if (tot_blocks > 0) {
-            gpu::require_gpu(ctx, tot_seqs);
-            auto fse_buf  = gpu::scratch(ctx, uint64_t(tot_fse) * sizeof(uint32_t), Fill::unfilled);
-            auto lit_buf  = gpu::scratch(ctx, uint64_t(tot_lit), Fill::unfilled);
-            auto blk_buf  = gpu::scratch(ctx, uint64_t(tot_blocks) * sizeof(MAZstdBlockDesc), Fill::unfilled);
-            auto fr_buf   = gpu::scratch(ctx, uint64_t(n_gpu) * sizeof(MAZstdFrameDesc), Fill::unfilled);
-            auto soff_buf = gpu::scratch(ctx, uint64_t(tot_blocks) * sizeof(uint32_t), Fill::unfilled);
-            auto b2f_buf  = gpu::scratch(ctx, uint64_t(tot_blocks) * sizeof(uint32_t), Fill::unfilled);
-            auto act_buf  = gpu::scratch(ctx, uint64_t(std::max(1u, tot_active)) * sizeof(uint32_t), Fill::unfilled);
-            auto seq_buf  = gpu::scratch(ctx, uint64_t(tot_seqs) * (wide_mode ? 8ull : 4ull), Fill::device_unfilled);
-            auto fb_buf   = gpu::scratch(ctx, uint64_t(n_gpu), Fill::unfilled);
-            auto hdr_buf  = gpu::scratch(ctx, uint64_t(n_gpu) * sizeof(uint64_t), Fill::unfilled);
-
-            auto* fse_ptr  = reinterpret_cast<uint32_t*>(mutable_data(fse_buf.get()));
-            auto* lit_ptr  = mutable_data(lit_buf.get());
-            auto* blk_ptr  = reinterpret_cast<MAZstdBlockDesc*>(mutable_data(blk_buf.get()));
-            auto* fr_ptr   = reinterpret_cast<MAZstdFrameDesc*>(mutable_data(fr_buf.get()));
-            auto* soff_ptr = reinterpret_cast<uint32_t*>(mutable_data(soff_buf.get()));
-            auto* b2f_ptr  = reinterpret_cast<uint32_t*>(mutable_data(b2f_buf.get()));
-            auto* act_ptr  = reinterpret_cast<uint32_t*>(mutable_data(act_buf.get()));
-            auto* fb_ptr   = mutable_data(fb_buf.get());
-            std::memset(fb_ptr, 0, n_gpu);
-
-            {
-                const uint8_t* base = packed_src_ptr;
-                std::atomic<size_t> next{0};
-                const unsigned lanes = std::min<unsigned>(static_cast<unsigned>(n_gpu), parallel::hardware_lanes());
-                parallel::run_lanes(lanes, [&](unsigned) {
-                    CpuHuffTable ht{};
-                    for (;;) {
-                        const size_t fi = next.fetch_add(1, std::memory_order_relaxed);
-                        if (fi >= n_gpu) break;
-                        const auto& j = jobs[gpu_idxs[fi]];
-                        if (!counts[fi].ok) {
-                            fb_ptr[fi] = 1;
-                            fr_ptr[fi] = MAZstdFrameDesc{j.dst_gpu, blk_off[fi], 0u};
-                            continue;
-                        }
-                        const uint8_t* f = base + packed_src_off[fi];
-                        const uint32_t flen = j.src_len;
-                        const uint8_t fhd = f[4];
-                        const uint32_t fcs_flag = fhd >> 6;
-                        const bool single_seg = ((fhd >> 5) & 1u) != 0;
-                        const uint32_t fcs_sz = fcs_flag == 0 ? (single_seg ? 1u : 0u) : (1u << fcs_flag);
-                        uint32_t pos = 5u + (single_seg ? 0u : 1u) + fcs_sz;
-
-                        uint32_t bcur = blk_off[fi];
-                        uint32_t acur = act_off[fi];
-                        uint32_t fcur = fse_off[fi];
-                        uint32_t lcur = lit_off[fi];
-                        uint32_t scur = seq_frame_off[fi];
-                        uint32_t plo = 0, poo = 0, pmo = 0;
-                        uint8_t pll = 0, pol = 0, pml = 0;
-                        ht.valid = false;
-                        bool frame_ok = true;
-
-                        while (pos + 3u <= flen) {
-                            const uint32_t bh = uint32_t(f[pos]) | (uint32_t(f[pos + 1]) << 8) | (uint32_t(f[pos + 2]) << 16);
-                            pos += 3u;
-                            const bool last = (bh & 1u) != 0;
-                            const uint32_t btype = (bh >> 1) & 3u;
-                            const uint32_t bsz = bh >> 3;
-                            MAZstdBlockDesc bd{};
-                            if (btype == 0u) {
-                                bd.lit_off = uint64_t((f + pos) - base);
-                                bd.lit_len = bsz;
-                                bd.meta = 0u << 24;
-                                pos += bsz;
-                            } else if (btype == 1u) {
-                                bd.lit_off = uint64_t((f + pos) - base);
-                                bd.lit_len = bsz;
-                                bd.meta = 1u << 24;
-                                pos += 1u;
-                            } else {
-                                const uint8_t* bp = f + pos;
-                                const uint8_t* bend = bp + bsz;
-                                pos += bsz;
-                                const uint32_t lt = bp[0] & 3u;
-                                const uint32_t sf = (bp[0] >> 2) & 3u;
-                                uint32_t lhdr = 0, lregen = 0, lcomp = 0;
-                                bool four_streams = false;
-                                if (lt == 0u || lt == 1u) {
-                                    if (sf == 0u || sf == 2u) { lhdr = 1; lregen = bp[0] >> 3; }
-                                    else if (sf == 1u) { lhdr = 2; lregen = (bp[0] >> 4) | (uint32_t(bp[1]) << 4); }
-                                    else { lhdr = 3; lregen = (bp[0] >> 4) | (uint32_t(bp[1]) << 4) | (uint32_t(bp[2]) << 12); }
-                                    lcomp = (lt == 1u) ? 1u : lregen;
-                                } else {
-                                    four_streams = (sf != 0u);
-                                    if (sf == 0u || sf == 1u) {
-                                        lhdr = 3;
-                                        const uint32_t v = (bp[0] >> 4) | (uint32_t(bp[1]) << 4) | (uint32_t(bp[2]) << 12);
-                                        lregen = v & 0x3ffu; lcomp = v >> 10;
-                                    } else if (sf == 2u) {
-                                        lhdr = 4;
-                                        const uint32_t v = (bp[0] >> 4) | (uint32_t(bp[1]) << 4) | (uint32_t(bp[2]) << 12) | (uint32_t(bp[3]) << 20);
-                                        lregen = v & 0x3fffu; lcomp = v >> 14;
-                                    } else {
-                                        lhdr = 5;
-                                        const uint64_t v = (bp[0] >> 4) | (uint64_t(bp[1]) << 4) | (uint64_t(bp[2]) << 12) | (uint64_t(bp[3]) << 20) | (uint64_t(bp[4]) << 28);
-                                        lregen = uint32_t(v & 0x3fffful); lcomp = uint32_t(v >> 18);
-                                    }
-                                }
-                                uint32_t eff_btype = 2u;
-                                if (lt == 0u) {
-                                    bd.lit_off = uint64_t((bp + lhdr) - base);
-                                } else if (lt == 1u) {
-                                    std::memset(lit_ptr + lcur, bp[lhdr], lregen);
-                                    bd.lit_off = lcur;
-                                    lcur += (lregen + 7u) & ~7u;
-                                    eff_btype = 3u;
-                                } else {
-                                    if (!decode_huff_block_cpu(bp + lhdr, lcomp, lit_ptr + lcur, lregen,
-                                                               four_streams, lt == 2u, ht)) {
-                                        frame_ok = false;
-                                        break;
-                                    }
-                                    bd.lit_off = lcur;
-                                    lcur += (lregen + 7u) & ~7u;
-                                    eff_btype = 3u;
-                                }
-                                bd.lit_len = lregen;
-
-                                const uint8_t* sp = bp + lhdr + lcomp;
-                                if (sp[0] < 128) { bd.nseq = *sp++; }
-                                else if (sp[0] < 255) { bd.nseq = ((sp[0] - 128u) << 8) + sp[1]; sp += 2; }
-                                else { bd.nseq = uint32_t(sp[1]) + (uint32_t(sp[2]) << 8) + 0x7f00u; sp += 3; }
-
-                                if (bd.nseq > 0) {
-                                    if (sp >= bend) { frame_ok = false; break; }
-                                    const uint8_t mode = *sp++;
-                                    const uint32_t llm = (mode >> 6) & 3u;
-                                    const uint32_t ofm = (mode >> 4) & 3u;
-                                    const uint32_t mlm = (mode >> 2) & 3u;
-
-                                    uint32_t lo = fcur, olen = 0;
-                                    if (llm == 0u) { pll = 6; build_fse_packed(LL_DEF, 36, 6, fse_ptr + lo, 0); fcur += 64; }
-                                    else if (llm == 1u) { if (sp >= bend || *sp >= 36) { frame_ok = false; break; } uint8_t s = *sp++; pll = 0; fse_ptr[fcur++] = s | (uint32_t(LL_BITS[s]) << 19); }
-                                    else if (llm == 2u) { uint32_t c = read_fse_packed(sp, uint32_t(bend - sp), 35, 9, pll, fse_ptr + lo, olen, 0); if (!c) { frame_ok = false; break; } sp += c; fcur += olen; }
-                                    else { lo = plo; }
-                                    plo = lo;
-
-                                    uint32_t oo = fcur;
-                                    if (ofm == 0u) { pol = 5; build_fse_packed(OF_DEF, 29, 5, fse_ptr + oo, 1); fcur += 32; }
-                                    else if (ofm == 1u) { if (sp >= bend || *sp >= 32) { frame_ok = false; break; } uint8_t s = *sp++; pol = 0; fse_ptr[fcur++] = s | (uint32_t(s) << 19); }
-                                    else if (ofm == 2u) { uint32_t c = read_fse_packed(sp, uint32_t(bend - sp), 31, 8, pol, fse_ptr + oo, olen, 1); if (!c) { frame_ok = false; break; } sp += c; fcur += olen; }
-                                    else { oo = poo; }
-                                    poo = oo;
-
-                                    uint32_t mo = fcur;
-                                    if (mlm == 0u) { pml = 6; build_fse_packed(ML_DEF, 53, 6, fse_ptr + mo, 2); fcur += 64; }
-                                    else if (mlm == 1u) { if (sp >= bend || *sp >= 53) { frame_ok = false; break; } uint8_t s = *sp++; pml = 0; fse_ptr[fcur++] = s | (uint32_t(ML_BITS[s]) << 19); }
-                                    else if (mlm == 2u) { uint32_t c = read_fse_packed(sp, uint32_t(bend - sp), 52, 9, pml, fse_ptr + mo, olen, 2); if (!c) { frame_ok = false; break; } sp += c; fcur += olen; }
-                                    else { mo = pmo; }
-                                    pmo = mo;
-
-                                    if (sp >= bend || oo < lo || mo < lo || (oo - lo) > 65535u || (mo - lo) > 65535u) {
-                                        frame_ok = false; break;
-                                    }
-                                    bd.fse_off = lo;
-                                    bd.of_ml_rel = (oo - lo) | ((mo - lo) << 16);
-                                    bd.seq_off = uint64_t(sp - base);
-                                    bd.seq_len = uint32_t(bend - sp);
-                                    act_ptr[acur++] = bcur;
-                                }
-                                bd.meta = uint32_t(pll) | (uint32_t(pol) << 8) | (uint32_t(pml) << 16) | (eff_btype << 24);
-                            }
-                            blk_ptr[bcur] = bd;
-                            soff_ptr[bcur] = scur;
-                            b2f_ptr[bcur] = static_cast<uint32_t>(fi);
-                            scur += bd.nseq;
-                            bcur++;
-                            if (last) break;
-                        }
-                        if (!frame_ok) {
-                            fb_ptr[fi] = 1;
-                            blk_ptr[blk_off[fi]] = MAZstdBlockDesc{};
-                            while (acur < act_off[fi + 1]) act_ptr[acur++] = blk_off[fi];
-                        }
-                        fr_ptr[fi] = MAZstdFrameDesc{j.dst_gpu, blk_off[fi], bcur - blk_off[fi]};
-                    }
-                });
-            }
-
-            const gpu::Binding file_bind = gpu::bind_new(packed_src_buf, ctx);
-            // Saturate all 40 GPU cores in 1 exact wave for medium block counts (321..1280, e.g.
-            // partsupp 489 blocks -> 38 TGs x 13 blocks/TG, 23% more active cores & L1 cache!).
-            uint32_t s1_bptg = 32u, s1_lps = 4u;
-            if (tot_active <= 320u) {
-                s1_bptg = 8u; s1_lps = 1u;
-            } else if (tot_active <= 1280u) {
-                s1_bptg = (tot_active + 39u) / 40u;
-                s1_lps = (s1_bptg + MA_GPU_SIMD_GROUPS - 1u) / MA_GPU_SIMD_GROUPS;
-            } else if (tot_active <= 1600u) {
-                s1_bptg = 40u; s1_lps = 5u;
-            }
-            const MAZstdS1Params s1p{tot_active, (s1_bptg << 16) | s1_lps};
-            const uint32_t s2_fptg = std::clamp<uint32_t>(
-                static_cast<uint32_t>((n_gpu + 39u) / 40u), 1u, MA_GPU_SIMD_GROUPS);
-            const MAZstdS2Params s2p{static_cast<uint32_t>(n_gpu),
-                                     static_cast<uint32_t>(gpu_strip) | (s2_fptg << 8)};
-            {
-                gpu::Batch batch(ctx);
-                batch.use(dst_resources, MTL::ResourceUsageRead | MTL::ResourceUsageWrite);
-                if (tot_active > 0) {
-                    const bool use_sram = !wide_mode && tot_active <= 240u;
-                    const char* s1_name = wide_mode ? "ma_zstd_s1_wide"
-                                                    : (use_sram ? "ma_zstd_s1_packed_sram" : "ma_zstd_s1_packed");
-                    const uint64_t s1_groups = use_sram ? gpu::groups(tot_active, 3u)
-                                                        : gpu::groups(tot_active, s1_bptg);
-                    batch.dispatch(s1_name, s1p,
-                                   {file_bind, gpu::bind_new(fse_buf, ctx), gpu::bind_new(blk_buf, ctx),
-                                    gpu::bind_new(soff_buf, ctx), gpu::bind_new(seq_buf, ctx),
-                                    gpu::bind_new(fb_buf, ctx), gpu::bind_new(b2f_buf, ctx),
-                                    gpu::bind_new(act_buf, ctx)},
-                                   s1_groups);
-                }
-                batch.dispatch(wide_mode ? "ma_zstd_s2_wide" : "ma_zstd_s2_packed", s2p,
-                               {file_bind, gpu::bind_new(lit_buf, ctx), gpu::bind_new(blk_buf, ctx),
-                                gpu::bind_new(soff_buf, ctx), gpu::bind_new(seq_buf, ctx),
-                                gpu::bind_new(fr_buf, ctx), gpu::bind_new(fb_buf, ctx),
-                                gpu::bind_new(hdr_buf, ctx)},
-                               gpu::groups(n_gpu, s2_fptg));
-                batch.commit_async({fb_buf.get(), hdr_buf.get()});
-            }
-
-            struct SyncGuard {
-                ma_context* c;
-                ma_buffer* fb;
-                ma_buffer* hdr;
-                bool synced = false;
-                ~SyncGuard() {
-                    if (!synced) {
-                        try { (void)read(fb, c); (void)read(hdr, c); } catch (...) {}
-                    }
-                }
-            } guard{ctx, fb_buf.get(), hdr_buf.get(), false};
-
-            std::atomic<bool> cpu_ok{true};
-            if (!cpu_idxs.empty()) {
-                std::atomic<size_t> next{0};
-                const unsigned lanes = std::min<unsigned>(static_cast<unsigned>(cpu_idxs.size()),
-                                                          parallel::hardware_lanes());
-                parallel::run_lanes(lanes, [&](unsigned) {
-                    std::vector<uint8_t> rscratch, scratch;
-                    for (;;) {
-                        const size_t k = next.fetch_add(1, std::memory_order_relaxed);
-                        if (k >= cpu_idxs.size() || !cpu_ok.load(std::memory_order_relaxed)) break;
-                        if (!decode_frame_cpu(pq, jobs[cpu_idxs[k]], rscratch, scratch)) cpu_ok = false;
-                    }
-                });
-            }
-            if (cpu_overlap) cpu_overlap();
-
-            const auto fb_view = read(fb_buf.get(), ctx);
-            const auto hdr_view = read(hdr_buf.get(), ctx);
-            guard.synced = true;
-            if (!cpu_ok.load()) return false;
-
-            const auto* fb_res = fb_view.data;
-            const auto* hdr_res = reinterpret_cast<const uint64_t*>(hdr_view.data);
-            std::vector<size_t> fallback_jobs;
-            for (size_t fi = 0; fi < n_gpu; ++fi) {
-                const size_t ji = gpu_idxs[fi];
-                if (fb_res[fi] || (gpu_strip == 8u && !verify_stripped_hdr8(hdr_res[fi], jobs[ji].rows))) {
-                    fallback_jobs.push_back(ji);
-                }
-            }
-            if (!fallback_jobs.empty()) {
-                if (had_gpu_fallback) *had_gpu_fallback = true;
-                std::atomic<size_t> next{0};
-                std::atomic<bool> ok{true};
-                const unsigned lanes = std::min<unsigned>(static_cast<unsigned>(fallback_jobs.size()),
-                                                          parallel::hardware_lanes());
-                parallel::run_lanes(lanes, [&](unsigned) {
-                    std::vector<uint8_t> rscratch, scratch;
-                    for (;;) {
-                        const size_t k = next.fetch_add(1, std::memory_order_relaxed);
-                        if (k >= fallback_jobs.size() || !ok.load(std::memory_order_relaxed)) break;
-                        if (!decode_frame_cpu(pq, jobs[fallback_jobs[k]], rscratch, scratch)) ok = false;
-                    }
-                });
-                if (!ok.load()) return false;
-            }
-            record_gpu(ctx, 1, 0, 0, 0);
-            return true;
-        }
-    }
 #endif
+    }
 
-    return cpu_only_batch();
-}
+    // Opens a batch if the GPU would still finish before the CPU with more pages. Needs mutex_.
+    bool open_batch() {
+        // The lanes prepare no pages once this is set, so those of another batch would never be decoded.
+        if (gpu_drained_.load(std::memory_order_relaxed)) return false;
+        const double now = now_us();
+        const double latency = kGpuLatency * largest_page_ / 524288.0;
+        uint32_t in_flight = 0;
+        for (auto& batch : batches_) {
+            if (batch->work && batch->work->finished()) {
+                settle(*batch);
+                gpu_done_ += batch->cost;
+                gpu_slowdown_ = std::clamp((now - gpu_start_) / (gpu_done_ + latency), 0.5, 4.0);
+            }
+            in_flight += batch->inputs != nullptr;
+        }
+        if (!in_flight) gpu_queued_ = gpu_done_ = 0;
+        open_.store(nullptr, std::memory_order_relaxed);
+        uint64_t range = range_.load(std::memory_order_relaxed);
+        const uint32_t first = uint32_t(range >> 32), end = std::min(gpu_pages_, uint32_t(range));
+        if (first >= end || failed_.load(std::memory_order_relaxed)) {
+            gpu_drained_.store(true, std::memory_order_relaxed);
+            return false;
+        }
+        next_check_.store(now + kRecheck, std::memory_order_relaxed);
+        const double free = in_flight ? gpu_start_ + gpu_slowdown_ * gpu_queued_ : now;
+        if (in_flight >= kMaxInFlight || free > now + kAhead) return false;
+
+        const double slowdown = cpu_slowdown();
+        double cpu = now + other_left_us() + slowdown * (cpu_before_[uint32_t(range)] - cpu_before_[first]);
+        double gpu = latency + (batches_.empty() ? kGpuWakeUp : 0), ready = now;
+        uint32_t wanted = 0;
+        while (first + wanted < end) {
+            const Cost cost(jobs_[order_[first + wanted]]);
+            gpu += cost.gpu;
+            cpu += cost.prepare - slowdown * cost.cpu;
+            if (wanted < kMaxPages) ready += cost.prepare;  // of the next batch, by all lanes
+            if (std::max(free, ready) + gpu_slowdown_ * gpu > cpu) break;
+            ++wanted;
+        }
+        if (wanted < (batches_.empty() ? kMinPages : kMinMorePages)) return false;
+        const uint32_t batches = (wanted + kMaxPages - 1) / kMaxPages;
+        uint32_t count = (wanted + batches - 1) / batches;
+
+        auto batch = std::make_unique<Batch>();
+        batch->first = first;
+        batch->strip = expected_strip(jobs_[order_[first]]);
+        batch->place.reserve(count);
+        // Zeros around the chunks keep the kernels' wide loads inside the buffer.
+        uint64_t place = 16;
+        for (uint32_t i = 0; i < count; ++i) {
+            const PageJob& job = jobs_[order_[first + i]];
+            if (expected_strip(job) != batch->strip || (i && place + job.stored > kMaxStored)) {
+                count = i;
+                break;
+            }
+            batch->place.push_back(place);
+            place += (uint64_t(job.stored) + 15) & ~uint64_t(15);
+            const uint64_t blocks = job.bytes / (128 << 10) + 2;
+            batch->limit.blocks += 2 * blocks;
+            batch->limit.tables += kTables * blocks;
+            batch->limit.literals += std::min<uint64_t>(job.bytes, uint64_t(job.stored) + (16 << 10));
+            batch->cost += Cost(job).gpu;
+        }
+        batch->count = count;
+        batch->left = count;
+        batch->page.resize(count);
+        try {
+            allocate(*batch, place + 16);
+        } catch (const detail::Error& error) {
+            if (error.status != MA_EOOM) throw;
+            gpu_drained_.store(true, std::memory_order_relaxed);
+            return false;
+        }
+        do {
+            if (first + count > uint32_t(range)) return false;  // the CPU got there first
+        } while (!range_.compare_exchange_weak(range, uint64_t(first + count) << 32 | uint32_t(range),
+                                               std::memory_order_relaxed));
+        if (!in_flight) gpu_start_ = ready;
+        gpu_queued_ += batch->cost;
+        batch->first_in_line = !in_flight;
+        batches_.push_back(std::move(batch));
+        open_.store(batches_.back().get(), std::memory_order_release);
+        return true;
+    }
+
+    void allocate(Batch& b, uint64_t packed_bytes) {
+        uint64_t size = 0;
+        auto place = [&](auto& array, uint64_t count) {
+            array.offset = size;
+            size += (count * sizeof(*array.host) + 255) & ~uint64_t(255);
+        };
+        auto create = [&](detail::BufferPtr& buffer, auto&... arrays) {
+            buffer = detail::gpu::scratch(context_, std::max(size, kOwnAllocation), detail::Fill::unfilled);
+            uint8_t* const host = detail::mutable_data(buffer.get());
+            ((arrays.host = reinterpret_cast<decltype(arrays.host)>(host + arrays.offset)), ...);
+            size = 0;
+        };
+        place(b.packed, packed_bytes);
+        place(b.literals, b.limit.literals + 16);
+        place(b.tables, b.limit.tables);
+        place(b.blocks, b.limit.blocks);
+        place(b.active, b.limit.blocks);
+        place(b.pages, b.count);
+        create(b.inputs, b.packed, b.literals, b.tables, b.blocks, b.active, b.pages);
+        place(b.state, b.count);
+        place(b.heads, uint64_t(b.count) * 8);
+        place(b.taken, 1);
+        create(b.results, b.state, b.heads, b.taken);
+        std::memset(b.packed.host, 0, 16);
+        std::memset(b.packed.host + packed_bytes - 16, 0, 16);
+        std::memset(b.state.host, 0, b.count);
+        *b.taken.host = 0;
+    }
+
+    // Helps to prepare the open batch, if there is one, and returns it.
+    Batch* prepare_open() {
+        Batch* const batch = open_.load(std::memory_order_acquire);
+        while (batch) {
+            const uint32_t page = batch->next.fetch_add(1, std::memory_order_relaxed);
+            if (page >= batch->count) break;
+            prepare(*batch, page);
+        }
+        return batch;
+    }
+
+    void prepare(Batch& b, uint32_t page) {
+        const uint32_t index = order_[b.first + page];
+        const PageJob& job = jobs_[index];
+        uint8_t* const at = b.packed.host + b.place[page];
+        PageFrame frame;
+        if (!read_page(job, at, frame) || frame.strip != b.strip ||
+            !describe(b, page, job.gpu, at + frame.start, frame)) refuse(index);
+        pages_left_.fetch_sub(1, std::memory_order_relaxed);
+        if (b.left.fetch_sub(1, std::memory_order_acq_rel) == 1) commit(b);
+    }
+
+    // Unpacks the literals and entropy tables of one frame and describes its blocks to the GPU.
+    bool describe(Batch& b, uint32_t page, uint64_t destination, const uint8_t* at, const PageFrame& frame) {
+        namespace zstd = detail_zstd;
+        zstd::BlockReader reader;
+        zstd::BlockReader::Block block;
+        if (!reader.open(at, frame.stored, frame.raw)) return false;
+        Usage need;
+        uint32_t active_blocks = 0;
+        do {
+            if (!reader.next(block) || 3 * uint64_t(block.sequences) > std::min<uint64_t>(frame.raw, reader.largest_block)) return false;
+            ++need.blocks;
+            if (repeats(block)) need.literals += 16;
+            else if (block.literal_type) need.literals += (block.size + 7) & ~7u;
+            if (!block.sequences) continue;
+            ++active_blocks;
+            need.records += records_of(block.sequences);
+            need.tables += kTables;
+        } while (!reader.last);
+        if (!reader.finished()) return false;
+        Usage next;
+        {
+            std::lock_guard lock(b.mutex);
+            next = b.used;
+            const Usage used{next.blocks + need.blocks, next.tables + need.tables, next.literals + need.literals, next.records + need.records};
+            if (used.blocks > b.limit.blocks || used.tables > b.limit.tables || used.literals > b.limit.literals || used.records > UINT32_MAX) return false;
+            b.used = used;
+        }
+
+        // Tables of literal lengths, offsets and match lengths. Blocks may repeat the previous one.
+        Table tables[3];
+        zstd::CpuHuffTable huffman;
+        const uint32_t first = uint32_t(next.blocks);
+        reader.open(at, frame.stored, frame.raw);
+        for (uint32_t k = first; k < first + need.blocks; ++k) {
+            reader.next(block);
+            MAZstdBlock& desc = b.blocks.host[k] = {};
+            desc.literal_count = block.size;
+            desc.literal_mask = ~0u;
+            desc.sequences = block.sequences;
+            const uint8_t* literals = block.data;
+            if (repeats(block) || block.literal_type) {
+                uint8_t* const out = b.literals.host + next.literals;
+                if (repeats(block)) {
+                    std::memset(out, *block.data, 16);
+                    desc.literal_mask = 0;
+                    next.literals += 16;
+                } else {
+                    if (!zstd::decode_huff_block_cpu(block.data, block.literal_stored, out, block.size,
+                                                     block.four_streams, block.literal_type == 2, huffman)) return false;
+                    next.literals += (block.size + 7) & ~7u;
+                }
+                literals = out;
+            }
+            desc.literals = uint32_t(literals - b.packed.host);
+            if (!block.sequences) continue;
+            const uint8_t* p = block.rest;
+            const uint32_t modes = *p++;
+            if (modes & 3) return false;
+            for (int kind = 0; kind < 3; ++kind) {
+                const size_t used = read_table(b, next.tables, (modes >> (6 - 2 * kind)) & 3, kind, p, block.end, tables[kind]);
+                if (used == SIZE_MAX) return false;
+                p += used;
+            }
+            // The kernels address the other two tables forward from the first.
+            for (int kind = 1; kind < 3; ++kind) {
+                Table& t = tables[kind];
+                if (t.start >= tables[0].start) continue;
+                std::memcpy(b.tables.host + next.tables, b.tables.host + t.start, sizeof(uint16_t) << t.log);
+                t.start = uint32_t(next.tables);
+                next.tables += uint64_t(1) << t.log;
+            }
+            const uint32_t offsets = tables[1].start - tables[0].start, matches = tables[2].start - tables[0].start;
+            if (p >= block.end || offsets > UINT16_MAX || matches > UINT16_MAX) return false;
+            desc.tables = tables[0].start;
+            desc.more_tables = offsets | matches << 16;
+            desc.logs = tables[0].log | tables[1].log << 8 | tables[2].log << 16;
+            desc.stream = uint32_t(p - b.packed.host);
+            desc.stream_bytes = uint32_t(block.end - p);
+            desc.records = uint32_t(next.records);
+            next.records += records_of(block.sequences);
+        }
+        // Every block is valid, so the page takes its place among those that the GPU rebuilds.
+        uint32_t entry, active;
+        {
+            std::lock_guard lock(b.mutex);
+            entry = b.ready++;
+            active = b.active_blocks;
+            b.active_blocks += active_blocks;
+        }
+        for (uint32_t k = first; k < first + need.blocks; ++k) {
+            b.blocks.host[k].page = entry;
+            if (b.blocks.host[k].sequences) b.active.host[active++] = k;
+        }
+        b.pages.host[entry] = {destination, first, uint32_t(need.blocks), uint32_t(frame.raw), reader.largest_block};
+        b.page[entry] = page;
+        return true;
+    }
+    // Whether a block's literals are all the same byte.
+    static bool repeats(const detail_zstd::BlockReader::Block& block) noexcept {
+        return block.type == 1 || (block.type == 2 && block.literal_type == 1);
+    }
+    // Records that stage 1 may write for a block, with those of the second list.
+    static uint32_t records_of(uint32_t sequences) noexcept {
+        return ((sequences + 3) & ~3u) + std::min(sequences, ma_zstd_long_limit(sequences)) + 1;
+    }
+
+    static constexpr uint32_t kTables = 512 + 256 + 512;  // entries of a block's largest tables
+    struct Table { uint32_t start = 0, log = 0; bool valid = false; };
+
+    // Writes one entropy table at `at`, if the block has its own. Returns the bytes it takes in the
+    // block, or SIZE_MAX if it is invalid.
+    static size_t read_table(Batch& b, uint64_t& at, uint32_t mode, int kind, const uint8_t* p, const uint8_t* end, Table& t) {
+        namespace zstd = detail_zstd;
+        static constexpr uint32_t max_symbol[3] = {35, 31, 52}, max_log[3] = {9, 8, 9};
+        if (mode == 3) return t.valid ? 0 : SIZE_MAX;
+        uint16_t* const out = b.tables.host + at;
+        size_t used = 0;
+        if (mode == 0) {
+            static constexpr const int16_t* counts[3] = {zstd::LL_DEF, zstd::OF_DEF, zstd::ML_DEF};
+            static constexpr uint32_t symbols[3] = {36, 29, 53}, logs[3] = {6, 5, 6};
+            zstd::build_fse_packed(counts[kind], symbols[kind], logs[kind], out);
+            t.log = logs[kind];
+        } else if (mode == 1) {
+            if (p >= end || *p > max_symbol[kind]) return SIZE_MAX;
+            zstd::put_entry(out, 0, 0, *p, 0, 0);
+            t.log = 0;
+            used = 1;
+        } else {
+            zstd::Norm norm;
+            used = zstd::read_fse_packed(p, size_t(end - p), max_symbol[kind], max_log[kind], out, norm);
+            if (!used) return SIZE_MAX;
+            t.log = norm.log;
+        }
+        t.start = uint32_t(at);
+        t.valid = true;
+        at += uint64_t(1) << t.log;
+        return used;
+    }
+
+    void commit(Batch& b) {
+        namespace gpu = detail::gpu;
+        if (!b.ready) return drop(b);
+        try {
+            // Stage 2 loads whole windows of records, also past the end of a block.
+            const uint64_t bytes = (b.used.records + 256) * sizeof(uint32_t);
+            b.records = gpu::scratch(context_, std::max(bytes, kOwnAllocation), detail::Fill::device_unfilled);
+        } catch (const detail::Error& error) {
+            if (error.status != MA_EOOM) throw;
+            for (uint32_t entry = 0; entry < b.ready; ++entry) refuse(order_[b.first + b.page[entry]]);
+            b.ready = 0;
+            return drop(b);
+        }
+        gpu::Batch batch(context_, /*concurrent=*/true);
+        batch.use(*residency_);
+        auto bind = [&](const detail::BufferPtr& buffer, uint64_t offset) {
+            gpu::Binding binding = gpu::bind_new(buffer, context_);
+            binding.offset += offset;
+            return binding;
+        };
+        auto input = [&](const auto& array) { return bind(b.inputs, array.offset); };
+        auto result = [&](const auto& array) { return bind(b.results, array.offset); };
+        if (b.active_blocks) {
+            const uint32_t per_group = b.active_blocks <= 640 ? 8 : 20, simds = b.active_blocks <= 640 ? 8 : 4;
+            batch.dispatch("ma_zstd_sequences", MAZstdSequencesParams{b.active_blocks, per_group << 16 | simds},
+                           {input(b.packed), input(b.tables), input(b.blocks), input(b.active), bind(b.records, 0), result(b.state)},
+                           gpu::groups(b.active_blocks, per_group));
+            batch.barrier();
+        }
+        batch.dispatch("ma_zstd_pages", MAZstdPagesParams{b.ready, b.strip},
+                       {input(b.packed), input(b.blocks), bind(b.records, 0), input(b.pages), result(b.state), result(b.heads), result(b.taken)},
+                       gpu::groups(std::min(b.ready, 400u), 2));
+        std::shared_ptr<gpu::Fence> done;
+        if (follower_) {
+            done = std::make_shared<gpu::Fence>();
+            batch.signal(*done);
+        }
+        auto work = batch.commit_overlapped();
+        if (follower_) {
+            std::vector<const PageJob*> jobs;
+            for (uint32_t entry = 0; entry < b.ready; ++entry) jobs.push_back(&jobs_[order_[b.first + b.page[entry]]]);
+            follower_->submitted(std::move(jobs), std::move(done));
+        }
+        std::lock_guard lock(mutex_);
+        if (b.first_in_line) gpu_start_ = now_us();
+        b.work = std::move(work);
+    }
+
+    // Forgets a batch without any page for the GPU.
+    void drop(Batch& b) {
+        std::lock_guard lock(mutex_);
+        gpu_queued_ -= b.cost;
+        b.inputs.reset();
+        b.results.reset();
+    }
+
+    // Waits for a batch and hands the pages that the GPU could not decode to the CPU.
+    void settle(Batch& b) {
+        if (b.work) {
+            b.work->wait();
+            (void)detail::read(b.results.get(), context_);
+            for (uint32_t entry = 0; entry < b.ready; ++entry) {
+                const uint32_t page = order_[b.first + b.page[entry]];
+                // A kernel sets the state of a page that it cannot decode.
+                if (b.state.host[entry] ||
+                    (b.strip && check_v1_all_defined(b.heads.host + 8 * entry, 8, jobs_[page].rows) != 8)) refuse(page);
+            }
+            b.work.reset();
+        }
+        b.inputs.reset();
+        b.records.reset();
+        b.results.reset();
+    }
+
+    ma_context* context_;
+    std::vector<PageJob> jobs_;
+    General general_;
+    PageFollower* follower_ = nullptr;
+    double other_us_;
+    std::atomic<bool> decoding_only_{false};  // a lane has found none of that work left
+    std::atomic<uint64_t> spent_{0};     // nanoseconds that lanes have spent on tasks
+    std::atomic<double> task_us_{0};     // that a lane needs for a task
+    std::atomic<int> tasks_timed_{0}, tasks_left_{0};
+    std::atomic<unsigned> body_lanes_{1};
+    std::atomic<uint64_t> decoding_{0};  // nanoseconds that lanes have spent on decoding pages
+    std::atomic<uint64_t> decoded_{0};   // and what those pages should take
+    std::atomic<bool> failed_{false};
+
+    // Pages in the order they are taken, and the CPU time of all pages before each.
+    std::vector<uint32_t> order_;
+    std::vector<double> cpu_before_;
+    uint32_t gpu_pages_ = 0;          // pages at the front that the GPU may take
+    uint32_t largest_page_ = 0;
+    std::atomic<uint64_t> range_{0};  // of `order_` that nobody has taken: first << 32 | end
+    std::atomic<size_t> pages_left_{0};  // to decode or to prepare, including refused ones
+
+    PageList refused_;  // pages that came back from the GPU's side
+    // Pages for libzstd or the general reader. It may use decode_frames() itself, so they wait until that
+    // is through. All lanes share them, because one lane can come upon a whole column of them.
+    PageList slow_;
+
+    std::optional<detail::gpu::Residency> residency_;
+    std::mutex mutex_;                // guards the batches and what follows
+    std::vector<std::unique_ptr<Batch>> batches_;
+    // The batches since the GPU was last idle: when the first of them started, what they should take, and
+    // how much of that is done.
+    double gpu_start_ = 0, gpu_queued_ = 0, gpu_done_ = 0;
+    double gpu_slowdown_ = 1;         // measured time over expected time
+    std::atomic<Batch*> open_{nullptr};
+    std::atomic<double> next_check_{0};
+    std::atomic<bool> gpu_drained_{true};
+};
+
+#endif // MA_ENABLE_METAL
 
 } // namespace ma::parquet_scan::het

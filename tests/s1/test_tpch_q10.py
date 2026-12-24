@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 import metal_arrow as ma
 from metal_arrow import _tpch_fused as tf
 from metal_arrow.parquet import _plugin
+from tpch_tables import SINGLE_PAGES
 
 
 def _decimal(*values):
@@ -60,7 +61,7 @@ class FusedRevenueTests(unittest.TestCase):
     def write(self, name, **columns):
         pq.write_table(
             pa.table(columns), self.root / f"{name}.parquet", compression="zstd",
-            store_decimal_as_integer=True, use_dictionary=False,
+            store_decimal_as_integer=True, use_dictionary=False, **SINGLE_PAGES,
         )
 
     def test_q10_keeps_customers_with_zero_revenue(self):

@@ -10,12 +10,14 @@ import os
 from pathlib import Path
 import platform
 from statistics import median
-from time import perf_counter_ns
+from time import perf_counter_ns, sleep
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from benchmarks.tpch.spec import TPCH_PRIMARY_KEYS, TPCH_SPECS
+
+QUIXOTE_LIMITS = {"memory_limit": "16 GiB", "query_memory_limit": "8 GiB"}
 
 
 def ordered_rows(table, key_positions):
@@ -65,8 +67,8 @@ def engine(name, root, sql, stack, threads):
     if name in ("quixote", "quixote_sql"):
         import quixote as qe
         from benchmarks.tpch.queries import TPCH_QUERIES
-        runtime = stack.enter_context(qe.Runtime(cpu_threads=threads, io_threads=8, memory_limit="16 GiB"))
-        session = stack.enter_context(qe.Session(runtime, query_memory_limit="8 GiB"))
+        runtime = stack.enter_context(qe.Runtime(cpu_threads=threads, io_threads=8, memory_limit=QUIXOTE_LIMITS["memory_limit"]))
+        session = stack.enter_context(qe.Session(runtime, query_memory_limit=QUIXOTE_LIMITS["query_memory_limit"]))
         if name == "quixote_sql":
             for table, keys in TPCH_PRIMARY_KEYS.items():
                 session.register(table, root / f"{table}.parquet", primary_key=list(keys))
@@ -121,8 +123,14 @@ def run(args, gate=None):
         if args.engine in ("metal_scan", "metal_optimized"):
             count_keys.extend(["native_scans", "fallback_scans"])
         report = dict(engine=args.engine, version=version, python=platform.python_version(),
-                      pyarrow=pa.__version__, threads=args.threads, repeats=args.repeats,
+                      pyarrow=pa.__version__, threads=args.threads, repeats=args.repeats, pause_s=args.pause,
                       dataset=json.loads((root / "manifest.json").read_text()), queries=results)
+        if args.engine.startswith("quixote"):
+            report.update(QUIXOTE_LIMITS)
+        elif counters:
+            from metal_arrow._context import _default_memory_limit
+            from .metal_common import library_checksums
+            report.update(memory_limit=f"{_default_memory_limit() / 2**30:g} GiB", libraries=library_checksums())
         print(args.engine, version, root.name, flush=True)
         if gate is not None:
             report["schedule"] = "interleaved"
@@ -140,6 +148,8 @@ def run(args, gate=None):
                 for trial in range(args.repeats + 1):
                     if gate is not None and trial:
                         gate.recv()
+                    if args.pause:
+                        sleep(args.pause)
                     before = counters() if counters else None
                     start = perf_counter_ns()
                     table = execute(n)
@@ -195,4 +205,5 @@ if __name__ == "__main__":
     parser.add_argument("--queries", nargs="+", type=int, default=list(range(1, 23)))
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--threads", type=int, default=16)
+    parser.add_argument("--pause", type=float, default=0, help="idle seconds before each execution")
     run(parser.parse_args())

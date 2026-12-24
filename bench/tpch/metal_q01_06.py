@@ -1,5 +1,6 @@
 """Metal Arrow plans for TPC-H Q01–Q06 from Parquet."""
 
+import pyarrow as pa
 import pyarrow.compute as pc
 
 import metal_arrow as ma
@@ -61,8 +62,8 @@ def _finish_totals(totals, flags, statuses):
     }, execution="cpu")
     out = finish(result, sum_qty=2, sum_base_price=2, sum_disc_price=4, sum_charge=6)
     codes = out["code"].to_pylist()
-    out = out.set_column(0, "l_returnflag", pc.take(flags, [c // len(statuses) for c in codes]))
-    return out.add_column(1, "l_linestatus", pc.take(statuses, [c % len(statuses) for c in codes]))
+    out = out.set_column(0, "l_returnflag", pa.array([flags[c // len(statuses)] for c in codes], pa.string()))
+    return out.add_column(1, "l_linestatus", pa.array([statuses[c % len(statuses)] for c in codes], pa.string()))
 
 
 def _nations(root, name):

@@ -171,6 +171,8 @@ in `gpu_columns_test`.
 
 - **Metal 4 submission and untracked resources.** They require a measured
   advantage and their own dependency and synchronization tests
-  (`docs/implementation-plan-v0.1.md:822`).
+  (`docs/implementation-plan-v0.1.md:822`). Since 2026-12-23 the decoders of
+  Parquet pages are an exception for untracked resources, with
+  `fence_orders_untracked_writes` in `tests/native/batch_guard_test.cpp`.
 - **GPU-planned outputs.** Output planning stays on the host (ADR 0005). Moving
   it onto the GPU would change how failures and budgets surface.

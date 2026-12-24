@@ -10,14 +10,14 @@ from .run import run
 ENGINES = ("quixote", "metal_optimized", "quixote_sql", "metal_scan", "duckdb", "polars")
 
 
-def compare(root, out, repeats, threads, queries, engines=ENGINES):
+def compare(root, out, repeats, threads, queries, engines=ENGINES, pause=0):
     ctx = multiprocessing.get_context("spawn")
     workers = []
     try:
         for name in engines:
             parent, child = ctx.Pipe()
             args = argparse.Namespace(root=root, out=out / f"{name}.json", threads=threads,
-                                      engine=name, queries=queries, repeats=repeats)
+                                      engine=name, queries=queries, repeats=repeats, pause=pause)
             process = ctx.Process(target=run, args=(args, child), name=name)
             process.start()
             child.close()
@@ -55,5 +55,6 @@ if __name__ == "__main__":
     parser.add_argument("--threads", default=16, type=int)
     parser.add_argument("--queries", nargs="+", type=int, default=list(range(1, 23)))
     parser.add_argument("--engines", choices=ENGINES, nargs="+", default=ENGINES)
+    parser.add_argument("--pause", type=float, default=0, help="idle seconds before each execution")
     args = parser.parse_args()
-    compare(args.root, args.out, args.repeats, args.threads, args.queries, args.engines)
+    compare(args.root, args.out, args.repeats, args.threads, args.queries, args.engines, args.pause)
