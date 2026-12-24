@@ -36,7 +36,7 @@ constexpr uint8_t poison = 0xA5;  // where nothing has been written
 constexpr double endless = 1e9;   // microseconds of the caller's own work
 constexpr size_t most_pages = 400;  // that the GPU takes at once
 constexpr size_t largest_page = 4 << 20;  // bytes of values of one for the GPU
-#if defined(__has_feature) && __has_feature(thread_sanitizer)
+#if defined(__has_feature) && (__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
 constexpr unsigned patience = 40;   // seconds until the GPU counts as hung. Metal's cache of kernels opens slowly here.
 #else
 constexpr unsigned patience = 10;
