@@ -8,7 +8,7 @@ import pyarrow as pa
 
 from test_native_arrow import ArrowSchema
 from test_native_gpu import ExecutionInfo
-from test_native_selection import AUTO, CPU, EINVAL, ENOTSUP, EOOM, EOVERFLOW, GPU
+from test_native_selection import AUTO, CPU, EINVAL, EOOM, EOVERFLOW, GPU
 from test_native_table import (
     AggSpec,
     ExprNode,
@@ -540,7 +540,7 @@ class GroupSumTests(NativeTableCase):
         c_key = c.c_int64(0)
         spec = agg_spec(AGG_SUM, 1)
         name = c.c_char_p(b"sum")
-        low, high = -(1 << 63), (1 << 63) - 1
+        high = (1 << 63) - 1
 
         cases = [
             ([None, None, None], [10, None, -3]),
