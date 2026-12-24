@@ -1,0 +1,158 @@
+{
+  "version": "0.1.2",
+  "python": "3.13.3",
+  "pyarrow": "27.0.0",
+  "native_available": false,
+  "runs": {
+    "sf10": {
+      "writer": "DuckDB version v1.5.5 (build d8cdaa33fd)",
+      "with_price": {
+        "columns": [
+          "l_orderkey",
+          "l_partkey",
+          "l_shipdate",
+          "l_extendedprice"
+        ],
+        "rows": 59986052,
+        "median_ms": 672.055834,
+        "ms": [
+          680.805167,
+          646.659625,
+          681.636,
+          656.21525,
+          672.055834
+        ],
+        "gpu_dispatches": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "without_price": {
+        "columns": [
+          "l_orderkey",
+          "l_partkey",
+          "l_shipdate"
+        ],
+        "rows": 59986052,
+        "median_ms": 410.09875,
+        "ms": [
+          414.447416,
+          410.09875,
+          407.572541,
+          411.301,
+          405.075708
+        ],
+        "gpu_dispatches": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "sf10-polars": {
+      "writer": "Polars (python) version 2.2.0 (build 08b2814ce6386c0efe0fea512912353f42a8b7b6)",
+      "with_price": {
+        "columns": [
+          "l_orderkey",
+          "l_partkey",
+          "l_shipdate",
+          "l_extendedprice"
+        ],
+        "rows": 59986052,
+        "median_ms": 651.913209,
+        "ms": [
+          652.041,
+          663.220791,
+          651.913209,
+          646.18025,
+          625.710458
+        ],
+        "gpu_dispatches": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "without_price": {
+        "columns": [
+          "l_orderkey",
+          "l_partkey",
+          "l_shipdate"
+        ],
+        "rows": 59986052,
+        "median_ms": 403.532083,
+        "ms": [
+          407.13875,
+          402.074541,
+          404.038792,
+          401.449667,
+          403.532083
+        ],
+        "gpu_dispatches": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "sf10-pyarrow-snappy": {
+      "writer": "parquet-cpp-arrow version 20.0.0",
+      "with_price": {
+        "columns": [
+          "l_orderkey",
+          "l_partkey",
+          "l_shipdate",
+          "l_extendedprice"
+        ],
+        "rows": 59986052,
+        "median_ms": 967.176042,
+        "ms": [
+          937.224833,
+          983.599333,
+          967.176042,
+          980.216125,
+          947.369708
+        ],
+        "gpu_dispatches": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "without_price": {
+        "columns": [
+          "l_orderkey",
+          "l_partkey",
+          "l_shipdate"
+        ],
+        "rows": 59986052,
+        "median_ms": 273.052417,
+        "ms": [
+          273.052417,
+          271.984458,
+          272.571083,
+          286.269875,
+          279.312791
+        ],
+        "gpu_dispatches": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  }
+}

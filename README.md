@@ -392,6 +392,10 @@ the sums of pooled per-query medians were 0.716 s versus 3.003 s on DuckDB's
 files, 1.053 s versus 2.974 s on those of Polars and 0.951 s versus 6.743 s on
 those of PyArrow. The pages have the details.
 
+The [0.1.3 wheel checks](bench/results/tpch-parquet-wheel-m4-max-2026-12-24/README.md)
+compare public `read_parquet` calls with the 0.1.2 PyPI wheel. They also verify
+the installed reader on all 22 queries at SF1, SF10 and SF100.
+
 ## Pandas GPU examples
 
 Three [runnable pandas examples](examples/README.md) demonstrate explicit GPU
