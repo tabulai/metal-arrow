@@ -61,7 +61,7 @@ class GpuPageTests(unittest.TestCase):
                         self.assertEqual(counted["gpu_operations"], operations[query] + 1)
 
     def test_group_that_no_plan_reads(self):
-        # One row group is compressed with Snappy, which the plans do not support. If it is the first one of a large
+        # One row group is compressed with GZIP, which the plans do not support. If it is the first one of a large
         # table, they decline at once, otherwise when they come to it, while the GPU works on pages of others.
         t = self.many_groups(random.Random(4))
         t.write(self.root)
@@ -70,7 +70,7 @@ class GpuPageTests(unittest.TestCase):
             path, columns, sizes = self.root / f"{name}.parquet", table(name, getattr(t, name), True), t.sizes[name]
             groups = [group for group, rows in enumerate(sizes) if rows]
             for group in (groups[0], groups[len(groups) // 2], groups[-1]):
-                write_table(path, columns, sizes, codec=lambda i, group=group: "snappy" if i == group else "zstd")
+                write_table(path, columns, sizes, codec=lambda i, group=group: "gzip" if i == group else "zstd")
                 for query in plans:
                     with self.subTest(table=name, group=group, plan=query.__name__):
                         counted = self.answer(query, declines=True)[1]

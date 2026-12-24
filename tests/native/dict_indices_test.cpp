@@ -63,9 +63,8 @@ void put_repeated(Bytes& out, unsigned width, uint32_t index, uint32_t count) {
 // What the format says, one bit at a time: the indices, or nothing if the data is damaged.
 std::optional<std::vector<uint32_t>> decode(unsigned width, const Bytes& data, uint32_t size, int64_t rows) {
     std::vector<uint32_t> out;
-    if (!size || width > 16) return {};
+    if (!size) return {};
     if (!width) return std::vector<uint32_t>(size_t(rows), 0u);
-    if (size > 1u << width) return {};
     size_t at = 0;
     while (int64_t(out.size()) < rows) {
         uint64_t header = 0;
@@ -105,26 +104,47 @@ std::optional<std::vector<uint32_t>> decode(unsigned width, const Bytes& data, u
 
 template<class Out> Out value_of(uint32_t index) { return Out(index * 0x9E3779B1u >> 7) ^ Out(index); }
 
-// Compares map_indices() with decode() and returns whether the data was accepted.
-template<class Out> bool compare(unsigned width, const Bytes& data, uint32_t size, int64_t rows) {
-    static Guarded input(1 << 20), output(sizeof(Out) << 17), table_memory(sizeof(Out) << 16);
+// Puts indices right before an unreadable page.
+IndexRuns place(unsigned width, const Bytes& data) {
+    static Guarded input(1 << 20);
     uint8_t* const at = input.last(data.size() + kIndexPadding);
     std::copy(data.begin(), data.end(), at);
     std::fill_n(at + data.size(), kIndexPadding, uint8_t(0xEE));
-    const size_t entries = size_t(1) << std::min(width, 16u);
+    return {at, at + data.size(), width};
+}
+
+// Compares map_indices() and map_each() with decode() for the rows of a page from `first` to `end`, and returns whether
+// they accepted the data. Without the last rows of the page, nobody looks at what follows.
+template<class Out>
+bool compare(unsigned width, const Bytes& data, uint32_t size, int64_t rows, int64_t first, int64_t end) {
+    static Guarded output(sizeof(Out) << 17), table_memory(sizeof(Out) << 16);
+    const size_t entries = size_t(1) << std::min(width, 16u), count = size_t(end - first);
     Out* const table = reinterpret_cast<Out*>(table_memory.last(entries * sizeof(Out)));
     for (size_t i = 0; i < entries; ++i) table[i] = value_of<Out>(uint32_t(i));
     constexpr size_t kFront = 8;  // entries before the output, which must keep their value
-    Out* const front = reinterpret_cast<Out*>(output.last((size_t(rows) + kFront) * sizeof(Out)));
-    std::fill_n(front, kFront + size_t(rows), Out(0x5A));
+    Out* const front = reinterpret_cast<Out*>(output.last((count + kFront) * sizeof(Out)));
+    std::fill_n(front, kFront + count, Out(0x5A));
 
     const auto expected = decode(width, data, size, rows);
-    const bool ok = map_indices(width, at, at + data.size(), table, size, front + kFront, rows);
-    CHECK(ok == expected.has_value());
-    for (size_t i = 0; i < kFront; ++i) CHECK(front[i] == Out(0x5A));
-    if (ok)
-        for (size_t i = 0; i < size_t(rows); ++i) CHECK(front[kFront + i] == value_of<Out>((*expected)[i]));
+    IndexRuns indices = place(width, data);
+    indices.to_end = end == rows;
+    const bool there = skip_indices(indices, first);
+    bool ok = false;
+    const auto check = [&](bool accepted) {
+        CHECK(accepted == expected.has_value() || (!expected && count < size_t(rows)));
+        for (size_t i = 0; i < kFront; ++i) CHECK(front[i] == Out(0x5A));
+        for (size_t i = 0; expected && i < count; ++i)
+            CHECK(front[kFront + i] == value_of<Out>((*expected)[size_t(first) + i]));
+        ok = accepted;
+    };
+    if (width <= kMaxTableWidth) check(there && map_indices(indices, table, size, front + kFront, end - first));
+    else CHECK(!map_indices(indices, table, size, front + kFront, end - first));
+    std::fill_n(front, kFront + count, Out(0x5A));
+    check(there && map_each(indices, size, front + kFront, end - first, value_of<Out>));
     return ok;
+}
+template<class Out> bool compare(unsigned width, const Bytes& data, uint32_t size, int64_t rows) {
+    return compare<Out>(width, data, size, rows, 0, rows);
 }
 bool compare_all(unsigned width, const Bytes& data, uint32_t size, int64_t rows) {
     const bool ok = compare<uint8_t>(width, data, size, rows);
@@ -215,11 +235,12 @@ void damaged_pages_are_refused() {
         Bytes longer = good;
         longer.push_back(0);
         CHECK(!compare_all(width, longer, size, rows));
-        CHECK(!compare_all(width, good, size + 1, rows));  // more values than the width can address
         CHECK(!compare_all(width, good, 0, rows));
     }
     CHECK(!compare_all(17, {3, 0, 0, 0}, 1, 1));
     CHECK(!compare_all(0, {}, 0, 5));
+    // A dictionary may have more values than the indices of an early page can express.
+    CHECK(compare_all(2, {3, 0b11'10'01'00, 0b00'01'10'11}, 200, 8));
     // A header beyond 32 bits, whose lower bits would describe the run that follows.
     CHECK(compare_all(8, {131, 128, 128, 128, 0, 1, 2, 3, 4, 5, 6, 7, 8}, 256, 8));
     CHECK(!compare_all(8, {131, 128, 128, 128, 16, 1, 2, 3, 4, 5, 6, 7, 8}, 256, 8));
@@ -229,6 +250,36 @@ void damaged_pages_are_refused() {
     for (const Bytes& data : {Bytes{0, 0}, Bytes{1}, Bytes{128, 128, 128, 128, 128, 1}, Bytes{128, 128, 128, 128, 16, 0},
                               Bytes{255, 255, 255, 255, 15}, Bytes{254, 255, 255, 255, 15, 0}})
         CHECK(!compare_all(8, data, 256, 100));
+}
+
+// Rows that begin and end anywhere in the runs of a page, with indices of any width.
+void parts_of_pages() {
+    Random random(4);
+    for (int round = 0; round < 6000; ++round) {
+        const unsigned width = below(random, round % 4 ? 21 : 33);
+        const uint32_t all = width < 32 ? (1u << width) - 1 : UINT32_MAX - 1;
+        const uint32_t size = round % 3 ? 1 + below(random, std::max(all, 1u)) : std::max(all, 1u);
+        const int64_t rows = 1 + below(random, round % 2 ? 2000 : 60);
+        const Bytes data = width ? random_page(random, width, size, rows, round % 5 ? 20 : 3) : Bytes{};
+        const int64_t first = below(random, uint32_t(rows)), end = first + 1 + below(random, uint32_t(rows - first));
+        for (const auto& [from, to] : {std::pair(first, end), {int64_t(0), end}, {first, rows}}) {
+            CHECK(compare<uint8_t>(width, data, size, rows, from, to));
+            CHECK(compare<int64_t>(width, data, size, rows, from, to));
+        }
+    }
+    // Damaged ones, too. Readers may accept them if the rows do not reach the damage.
+    int accepted = 0;
+    for (int round = 0; round < 20000; ++round) {
+        const unsigned width = 1 + below(random, 20);
+        const uint32_t size = 1 + below(random, 1u << width);
+        const int64_t rows = 2 + below(random, 200);
+        Bytes data = random_page(random, width, size, rows, 6);
+        if (round % 2) data.resize(below(random, uint32_t(data.size())));
+        else data[below(random, uint32_t(data.size()))] ^= uint8_t(1u << below(random, 8));
+        const int64_t first = below(random, uint32_t(rows)), end = first + 1 + below(random, uint32_t(rows - first));
+        accepted += compare<uint16_t>(width, data, size, rows, first, end);
+    }
+    CHECK(accepted > 1000 && accepted < 19000);
 }
 
 // Random bytes and damaged pages: both decoders have to agree on which ones to accept.
@@ -259,6 +310,7 @@ int main() {
     every_width_and_run_layout();
     unknown_index_is_refused();
     damaged_pages_are_refused();
+    parts_of_pages();
     random_bytes();
     std::puts("dictionary indices: ok");
 }

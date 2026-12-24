@@ -209,14 +209,14 @@ private:
 // Reads a string column with all lanes and the GPU.
 //
 // The GPU takes pages from the front of a queue, in batches, and the lanes rebuild those that it has finished.
-// While there are none, they read whole pages from the other end on their own. When the queue is empty, a lane
+// While there are none, they read pages from the other end on their own. When the queue is empty, a lane
 // waits for the GPU only as long as that is worth it and then reads a page of an unfinished batch.
 class TextPages {
     struct Page;
     struct Batch;
 
 public:
-    // The text of one page, which grows block by block. It starts with the definition levels, if there are any.
+    // The text of one page, which grows block by block.
     class Text {
     public:
         // Rebuilds one more piece. False at the end of the page and if it cannot be decoded here.
@@ -230,6 +230,8 @@ public:
         }
         const uint8_t* data() const noexcept { return writer_.data(); }
         size_t size() const noexcept { return writer_.size(); }
+        // Whether it starts with definition levels.
+        bool levels() const noexcept { return levels_; }
         // Whether all of the page is there.
         bool complete() const noexcept { return good_ && blocks_.last && !writer_.sequences_left(); }
 
@@ -245,6 +247,7 @@ public:
             block_ = page.first_block;
             blocks_ = {};
             huffman_.valid = false;
+            levels_ = page.levels;
             good_ = page.usable && batch.decoded(page) &&
                     blocks_.open(batch.input + page.at + page.frame, page.stored - page.frame, page.size);
             if (!good_) return;
@@ -277,23 +280,18 @@ public:
         TextWriter writer_;
         PaddedBuffer buffer_, literal_buffer_;
         uint8_t* literals_ = nullptr;
-        bool good_ = false;
+        bool levels_ = false, good_ = false;
     };
 
     // `latency` says how many microseconds the GPU takes for a batch. It only gets pages if there are others that
     // keep the lanes busy until then.
     TextPages(ma_context* context, const MappedParquet& file, int column, double latency = kGpuLatency)
         : context_(context), file_(file), column_(column), latency_(latency) {
-        const int groups = file.num_row_groups();
-        std::vector<Page> others;
-        for (int rg = 0; rg < groups; ++rg) {
-            const Page page = describe_chunk(rg);
-            (page.stored ? pages_ : others).push_back(page);
-            stored_ += page.stored;
-        }
-        gpu_pages_ = uint32_t(pages_.size());
-        pages_.insert(pages_.end(), others.begin(), others.end());
-        queue_.set(0, uint32_t(groups));
+        pages_ = find_pages();
+        const auto others = std::stable_partition(pages_.begin(), pages_.end(), [](const Page& page) { return page.stored; });
+        gpu_pages_ = uint32_t(others - pages_.begin());
+        for (const Page& page : pages_) stored_ += page.stored;
+        queue_.set(0, uint32_t(pages_.size()));
         if (gpu_pages_ < kMinPages) return;
 
         batches_ = std::vector<Batch>(gpu_pages_ / kMinPages);
@@ -315,8 +313,9 @@ public:
         guard([&] { fill_batches(); });
     }
 
-    // Passes each row group to one of the lanes that call this. If the GPU decoded its sequences, that lane calls
-    // rebuild(row_group, Text&). If this returns false, and for all other row groups, it calls read(row_group).
+    // Passes the rows of each page to one of the lanes that call this. If the GPU decoded its sequences, that lane
+    // calls rebuild(const RowRange&, Text&). If this returns false, and for all other pages, it calls
+    // read(const RowRange&).
     template <class Rebuild, class Read>
     void run(Rebuild&& rebuild, Read&& read) {
         guard([&] {
@@ -326,11 +325,11 @@ public:
                 fill_batches();
                 if (const auto [batch, page] = take_decoded(); batch) {
                     text.start(*batch, *page);
-                    if (!rebuild(page->row_group, text)) read(page->row_group);
+                    if (!rebuild(page->rows, text)) read(page->rows);
                     finish_page(*batch);
                     polls = 0;
                 } else if (const Page* const other = take_undecoded(polls >= most_polls_)) {
-                    read(other->row_group);
+                    read(other->rows);
                     polls = 0;
                 } else if (waiting()) {
                     ++polls;
@@ -357,10 +356,9 @@ private:
     static constexpr uint32_t kMaxSequences = (128 << 10) / 3;  // of a block, as a match has at least three bytes
 
     struct Page {
-        int row_group = 0;
+        RowRange rows;
         uint32_t stored = 0;       // bytes with the page header; 0 if the GPU cannot help
         uint64_t offset = 0;       // in the file
-        int64_t rows = 0;
         uint64_t result = 0;       // where the results of its batch start, if it is the first page
         // Known once it is prepared.
         uint64_t at = 0;           // in the batch's input
@@ -368,6 +366,7 @@ private:
         uint32_t size = 0;         // of the text
         uint32_t first_block = 0;  // of those with sequences
         uint32_t blocks = 0;       // how many there are
+        bool levels = false;       // whether the text starts with definition levels
         bool usable = false;
     };
 
@@ -409,17 +408,35 @@ private:
         }
     }
 
-    Page describe_chunk(int row_group) const {
-        const RowGroupView group = file_.row_group(row_group);
-        const ChunkMeta& chunk = group.columns[column_];
-        Page page;
-        page.row_group = row_group;
-        page.offset = uint64_t(chunk.data_page_offset);
-        page.rows = group.num_rows;
-        if (group.num_rows > 0 && !chunk.has_dict_offset && chunk.codec == CODEC_ZSTD && chunk.data_page_offset >= 0 &&
-            chunk.total_compressed_size > 0 && chunk.total_compressed_size <= kMaxStored)
-            page.stored = uint32_t(chunk.total_compressed_size);
-        return page;
+    // All data pages of the column. A chunk that may be a single one is described from the footer alone.
+    std::vector<Page> find_pages() const {
+        const SharedPages::Chunk* const first = first_chunk(file_, column_);
+        const bool one_page = !first || !first->good || first->layout.data.size() == 1;
+        std::vector<ChunkPlace> chunks;
+        for (int group = 0; group < file_.stored_groups(); ++group)
+            if (file_.stored_group(group).num_rows) chunks.push_back({&file_, group, column_});
+        if (!one_page) read_layouts(chunks);
+        std::vector<Page> pages;
+        for (const ChunkPlace& place : chunks) {
+            const RowGroupView group = file_.stored_group(place.group);
+            const ChunkMeta& chunk = group.columns[column_];
+            const auto add = [&](const RowRange& rows, uint64_t offset, uint64_t stored, bool plain) {
+                Page page;
+                page.rows = rows;
+                page.offset = offset;
+                if (plain && chunk.codec == CODEC_ZSTD && stored <= kMaxStored) page.stored = uint32_t(stored);
+                pages.push_back(page);
+            };
+            if (one_page || !place.pages().good) {
+                add({place.group, 0, group.num_rows}, uint64_t(chunk.data_page_offset), uint64_t(chunk.total_compressed_size),
+                    !chunk.has_dict_offset && chunk.data_page_offset >= 0 && chunk.total_compressed_size > 0);
+                continue;
+            }
+            for (const PagePlace& page : place.pages().layout.data)
+                add({place.group, page.first, page.header.num_values}, chunk_begin(chunk) + page.header_at(), page.stored(),
+                    page.header.encoding == ENC_PLAIN && page.header.compressed);
+        }
+        return pages;
     }
 
     // A page whose sequences are decoded, if there is one.
@@ -553,13 +570,14 @@ private:
     bool describe(Batch& b, Page& page) {
         namespace zstd = detail_zstd;
         uint8_t* const at = b.input + page.at;
-        PageHeader head{};
+        PageHeader head;
         if (!file_.pread_exact(page.offset, at, page.stored) || !parse_page_header(at, page.stored, head) ||
-            head.type != PAGE_DATA_V1 || head.num_values != page.rows || head.encoding != ENC_PLAIN ||
-            (file_.column(column_).repetition_type == 1 && head.def_level_encoding != ENC_RLE) ||
-            head.hdr_len + size_t(head.compressed_size) != page.stored) return false;
-        page.frame = uint32_t(head.hdr_len);
-        page.size = uint32_t(head.uncompressed_size);
+            !head.is_data() || head.num_values != page.rows.rows || head.num_nulls || head.encoding != ENC_PLAIN ||
+            !head.compressed || head.hdr_len + size_t(head.compressed_size) != page.stored) return false;
+        page.levels = head.type == PAGE_DATA_V1 && file_.column(column_).repetition_type == 1;
+        if (page.levels && head.def_level_encoding != ENC_RLE) return false;
+        page.frame = uint32_t(head.hdr_len + size_t(head.level_bytes));
+        page.size = uint32_t(head.value_bytes());
         zstd::BlockReader reader;
         zstd::BlockReader::Block block;
         if (!reader.open(at + page.frame, page.stored - page.frame, page.size)) return false;

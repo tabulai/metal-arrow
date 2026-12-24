@@ -326,10 +326,10 @@ def read_parquet(path, columns=None, *, transforms=None, engine="auto", context=
 
     Map source names to transforms from metal_arrow.parquet. Unspecified
     columns retain their logical types. The native reader supports flat,
-    non-null signed int32/int64 and date32 columns, physical INT64 decimals
-    with an explicit transformation, and transformed UTF-8 columns. Other
-    projections use PyArrow. Pass engine="native" to disallow fallback or
-    engine="pyarrow" to force it.
+    non-null signed int32/int64 and date32 columns, decimals stored as INT64
+    or in up to eight bytes with an explicit transformation, and transformed
+    UTF-8 columns. Other projections use PyArrow. Pass engine="native" to
+    disallow fallback or engine="pyarrow" to force it.
 
     filter is an expression over transformed values, and isin maps integer
     columns to the keys to keep. Keys outside signed int64 raise OverflowError.

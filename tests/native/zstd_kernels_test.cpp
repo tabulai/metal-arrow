@@ -195,6 +195,7 @@ public:
         CHECK(fd >= 0 && write(fd, all.data(), all.size()) == ssize_t(all.size()));
         close(fd);
         CHECK(reader.open_file(name));
+        fast::share_pages(reader, INT64_MAX, 1);
         unlink(name);
     }
     fast::MappedParquet reader;
@@ -324,7 +325,7 @@ void decode_values(const std::vector<Page>& pages, const Setup& setup) {
     bool failed;
     {
         // The caller claims to have so much work of its own that the GPU gets all pages.
-        het::DecodeWave wave(&context, std::move(jobs), outputs, 1e9, [&](const het::PageJob& job) {
+        het::DecodeWave wave(&context, std::move(jobs), outputs, 1e9, [&](const het::PageJob& job, fast::RowGroupPages&) {
             ++given_up[size_t(job.row_group)];
             return true;
         });
@@ -380,7 +381,8 @@ void decode_texts(const std::vector<Page>& pages, const Setup& setup) {
     bool failed;
     {
         het::TextPages texts(&context, file.reader, 0, setup.latency);
-        const auto read_decoded = [&](int page, het::TextPages::Text& text) {
+        const auto read_decoded = [&](const fast::RowRange& rows, het::TextPages::Text& text) {
+            const int page = rows.group;
             while (text.next()) {}
             if (!text.complete()) return false;
             const Page& p = pages[size_t(page)];
@@ -396,8 +398,8 @@ void decode_texts(const std::vector<Page>& pages, const Setup& setup) {
         failed = fails([&] {
             ma::detail::parallel::run_lanes(setup.lanes, [&](unsigned) {
                 texts.prepare();
-                texts.run(read_decoded, [&](int page) {
-                    ++by_cpu[size_t(page)];
+                texts.run(read_decoded, [&](const fast::RowRange& rows) {
+                    ++by_cpu[size_t(rows.group)];
                     // Otherwise the lanes would have read these small pages before the first batch is decoded.
                     if (setup.lanes > 1) std::this_thread::sleep_for(std::chrono::microseconds(150));
                 });

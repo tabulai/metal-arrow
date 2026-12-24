@@ -4,7 +4,7 @@
 // they assume about schemas, values and overflow, and throw Error(MA_ENOTSUP) if it does not hold.
 // The caller then runs an earlier plan.
 
-#include "column_pages.hpp"
+#include "column_values.hpp"
 #include "ordered_words.hpp"
 #include "row_filters.hpp"
 #include "string_gather.hpp"
@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,8 @@ inline MappedParquet open_table(const char* root, const char* name) {
     MappedParquet mp;
     if (!mp.open_file(path.c_str()))
         throw Error(MA_ENOTSUP, std::string("failed to open parquet fast path: ") + path);
+    // Some writers put a million rows into a row group, too many for one lane at a time.
+    share_pages(mp, 128 << 10, 64 << 10);
     return mp;
 }
 
@@ -79,8 +82,11 @@ inline int require_int_col(const MappedParquet& mp, std::string_view name) {
     return require_col(mp, name, idx >= 0 && mp.column(idx).physical_type == PT_INT32 ? PT_INT32 : PT_INT64);
 }
 
+// A decimal column whose stored integers fit 64 bits. The readers present them as such, however they are stored.
 inline int require_decimal_i64(const MappedParquet& mp, std::string_view name, int32_t scale) {
-    const int idx = require_col(mp, name, PT_INT64, scale);
+    const int found = mp.find_column(name);
+    const bool fixed = found >= 0 && is_fixed_decimal(mp.column(found));
+    const int idx = require_col(mp, name, fixed ? PT_FIXED_LEN_BYTE_ARRAY : PT_INT64, scale);
     if (!mp.column(idx).is_decimal) throw Error(MA_ENOTSUP, "expected decimal parquet column");
     return idx;
 }
@@ -240,66 +246,6 @@ inline void parallel_zero(void* ptr, size_t bytes) {
     });
 }
 
-// A table for map_indices: an entry for every index that `width` bits can express.
-template<class Out> class IndexTable {
-public:
-    explicit IndexTable(unsigned width) : size_(size_t(1) << width) {
-        if (size_ > small_.size()) large_.resize(size_);
-    }
-    Out* data() noexcept { return large_.empty() ? small_.data() : large_.data(); }
-    // Entries from `count` on belong to no value of the dictionary.
-    void clear_from(size_t count) noexcept { std::fill(data() + count, data() + size_, Out{}); }
-
-private:
-    size_t size_;
-    std::array<Out, 4096> small_;  // not initialized
-    std::vector<Out> large_;
-};
-
-template<class T> inline T load_value(const uint8_t* values, int64_t i) noexcept {
-    T value;
-    std::memcpy(&value, values + size_t(i) * sizeof(T), sizeof(T));
-    return value;
-}
-
-// The dictionary and the indices of a chunk of numbers of type T.
-template<class T> inline bool open_number_dict(const MappedParquet& mp, int rg, int col, RowGroupPages& pages,
-                                               DictChunkView& out) {
-    return open_dict_chunk(mp, rg, col, pages, out) && out.dict_count > 0 &&
-           out.dict_count <= int32_t(1) << out.bit_width && out.dict_size == size_t(out.dict_count) * sizeof(T);
-}
-
-// Writes fn(value, valid) for each row of one row group of a number column. With a dictionary, fn runs
-// once for each of its values, used or not. `valid` is true before each call; if fn clears it for any
-// value, the column cannot be used.
-template<class T, class Out, class Fn>
-inline bool read_rg_mapped(const MappedParquet& mp, int rg, int col, Out* dst, RowGroupPages& pages, Fn&& fn) {
-    const int64_t rows = mp.row_group(rg).num_rows;
-    if (!rows) return true;
-    bool ok = true;
-    const auto map = [&](const uint8_t* values, int64_t i) {
-        bool valid = true;
-        const Out out = fn(load_value<T>(values, i), valid);
-        ok &= valid;
-        return out;
-    };
-    if (mp.row_group(rg).columns[col].has_dict_offset) {
-        DictChunkView dict{};
-        if (!open_number_dict<T>(mp, rg, col, pages, dict)) return false;
-        IndexTable<Out> table(dict.bit_width);
-        Out* const entries = table.data();
-        for (int32_t k = 0; k < dict.dict_count; ++k) entries[k] = map(dict.dict_data, k);
-        table.clear_from(size_t(dict.dict_count));
-        return ok && map_indices(dict.bit_width, dict.idx_data, dict.idx_end, entries, uint32_t(dict.dict_count),
-                                 dst, rows);
-    }
-    const uint8_t* values = nullptr;
-    size_t bytes = 0;
-    if (!open_plain_chunk(mp, rg, col, pages, values, bytes) || bytes != size_t(rows) * sizeof(T)) return false;
-    for (int64_t i = 0; i < rows; ++i) dst[i] = map(values, i);
-    return ok;
-}
-
 template<class Out, class Fn>
 inline bool read_rg_mapped_i32(const MappedParquet& mp, int rg, int col, Out* dst, RowGroupPages& pages, Fn&& fn) {
     return read_rg_mapped<int32_t>(mp, rg, col, dst, pages, [&](int32_t v, bool&) { return Out(fn(v)); });
@@ -324,78 +270,34 @@ inline bool read_rg_i32(const MappedParquet& mp, int rg, int col, int32_t* dst, 
     return read_rg_mapped<int32_t>(mp, rg, col, dst, pages, [](int32_t v, bool&) { return v; });
 }
 
-inline bool read_rg_i64(const MappedParquet& mp, int rg, int col, int64_t* dst, RowGroupPages& pages) {
-    return read_rg_mapped<int64_t>(mp, rg, col, dst, pages, [](int64_t v, bool&) { return v; });
+template<class Rows>
+inline bool read_rg_i64(const MappedParquet& mp, const Rows& rows, int col, int64_t* dst, RowGroupPages& pages) {
+    return read_rg_mapped<int64_t>(mp, rows, col, dst, pages, [](int64_t v, bool&) { return v; });
 }
 
 // One row group of an INT32 or INT64 column.
 inline bool read_rg_int(const MappedParquet& mp, int rg, int col, int64_t* dst, RowGroupPages& pages) {
-    if (mp.column(col).physical_type == PT_INT64) return read_rg_i64(mp, rg, col, dst, pages);
+    if (mp.column(col).physical_type != PT_INT32) return read_rg_i64(mp, rg, col, dst, pages);
     return read_rg_mapped<int32_t>(mp, rg, col, dst, pages, [](int32_t v, bool&) { return int64_t(v); });
 }
 
-// One row group of an INT64 column. Points into `pages` for PLAIN chunks that are aligned, and into
-// `copy` for all others.
+// One row group of a column of 64-bit values. Points into `pages` if they lie there one after the other, and
+// into `copy` otherwise.
 inline bool open_rg_i64_view(const MappedParquet& mp, int rg, int col, const int64_t*& out,
                              std::vector<int64_t>& copy, RowGroupPages& pages) {
-    const int64_t rows = mp.row_group(rg).num_rows;
     out = nullptr;
-    if (!rows) return true;
-    if (!mp.row_group(rg).columns[col].has_dict_offset) {
-        const uint8_t* values = nullptr;
-        size_t bytes = 0;
-        if (!open_plain_chunk(mp, rg, col, pages, values, bytes) || bytes != size_t(rows) * 8) return false;
-        if (reinterpret_cast<uintptr_t>(values) % alignof(int64_t) == 0) {
-            out = reinterpret_cast<const int64_t*>(values);
-            return true;
-        }
+    const ColumnView view = pages.get(mp, rg, col);
+    if (!view || value_width(mp.column(col)) != sizeof(int64_t)) return false;
+    if (view.parts.empty()) return true;
+    const ColumnPart& first = view.parts.front();
+    if (view.parts.size() == 1 && first.plain && reinterpret_cast<uintptr_t>(first.data) % alignof(int64_t) == 0) {
+        out = reinterpret_cast<const int64_t*>(first.data);
+        return true;
     }
-    if (copy.size() < size_t(rows)) copy.resize(size_t(rows));
-    if (!read_rg_i64(mp, rg, col, copy.data(), pages)) return false;
-    out = copy.data();
-    return true;
-}
-
-// The next string of a PLAIN page or dictionary, or false if it does not end before `end`.
-inline bool next_string(const uint8_t*& data, const uint8_t* end, std::string_view& out) noexcept {
-    if (end - data < 4) return false;
-    const uint32_t size = load_u32(data);
-    data += 4;
-    if (size_t(end - data) < size) return false;
-    out = {reinterpret_cast<const char*>(data), size};
-    data += size;
-    return true;
-}
-
-// Writes fn(string) for each row of one row group of a string column.
-template<class Out, class Fn>
-inline bool read_rg_mapped_str(const MappedParquet& mp, int rg, int col, Out* dst, RowGroupPages& pages, Fn&& fn) {
     const int64_t rows = mp.row_group(rg).num_rows;
-    if (!rows) return true;
-    std::string_view s;
-    if (mp.row_group(rg).columns[col].has_dict_offset) {
-        DictChunkView dict{};
-        if (!open_dict_chunk(mp, rg, col, pages, dict) || dict.dict_count <= 0 ||
-            dict.dict_count > int32_t(1) << dict.bit_width) return false;
-        IndexTable<Out> table(dict.bit_width);
-        const uint8_t* at = dict.dict_data;
-        for (int32_t k = 0; k < dict.dict_count; ++k) {
-            if (!next_string(at, dict.dict_data + dict.dict_size, s)) return false;
-            table.data()[k] = fn(s);
-        }
-        table.clear_from(size_t(dict.dict_count));
-        return map_indices(dict.bit_width, dict.idx_data, dict.idx_end, table.data(), uint32_t(dict.dict_count),
-                           dst, rows);
-    }
-    const uint8_t* at = nullptr;
-    size_t bytes = 0;
-    if (!open_plain_chunk(mp, rg, col, pages, at, bytes)) return false;
-    const uint8_t* const end = at + bytes;
-    for (int64_t i = 0; i < rows; ++i) {
-        if (!next_string(at, end, s)) return false;
-        dst[i] = fn(s);
-    }
-    return at == end;
+    if (copy.size() < size_t(rows)) copy.resize(size_t(rows));
+    out = copy.data();
+    return read_rg_i64(mp, rg, col, copy.data(), pages);
 }
 
 // Zeroes the words of a bit for each row that need it before mark_less() runs for all row groups.
@@ -412,28 +314,28 @@ class DayColumns {
 public:
     // False if a column cannot be read or the dates are more than 65535 days apart.
     bool read(const MappedParquet& mp, int rg, std::initializer_list<int> columns, RowGroupPages& pages) {
-        const RowGroupView group = mp.row_group(rg);
         int32_t first = INT32_MAX, last = INT32_MIN;
-        for (const int col : columns) {
-            const uint8_t* dates = nullptr;
-            int64_t count = group.num_rows;
-            if (group.columns[col].has_dict_offset) {
-                DictChunkView dict{};
-                if (!open_number_dict<int32_t>(mp, rg, col, pages, dict)) return false;
-                dates = dict.dict_data;
-                count = dict.dict_count;
-            } else if (size_t bytes = 0; !open_plain_chunk(mp, rg, col, pages, dates, bytes) ||
-                                         bytes != size_t(count) * sizeof(int32_t)) {
-                return false;
-            }
+        const auto widen = [&](const ColumnPart& dates) {
+            const uint8_t* const from = dates.data;
+            const int64_t count = dates.rows;
+            int32_t low = first, high = last;  // not in memory, for the sake of vector instructions
             for (int64_t i = 0; i < count; ++i) {
-                first = std::min(first, load_value<int32_t>(dates, i));
-                last = std::max(last, load_value<int32_t>(dates, i));
+                low = std::min(low, load_value<int32_t>(from, i));
+                high = std::max(high, load_value<int32_t>(from, i));
             }
+            first = low;
+            last = high;
+        };
+        for (const int col : columns) {
+            const ColumnView view = pages.get(mp, rg, col);
+            if (!view || value_width(mp.column(col)) != sizeof(int32_t)) return false;
+            widen(view.dictionary);
+            for (const ColumnPart& part : view.parts)
+                if (part.plain) widen(part);
         }
         if (int64_t(last) - first > UINT16_MAX) return false;
         first_ = first;
-        rows_ = size_t(group.num_rows);
+        rows_ = size_t(mp.row_group(rg).num_rows);
         if (days_.size() < columns.size() * rows_) days_.resize(columns.size() * rows_);
         uint16_t* out = days_.data();
         for (const int col : columns) {
@@ -462,8 +364,9 @@ inline bool read_col_int_parallel(const MappedParquet& mp, int col, int64_t* dst
     parallel::run_lanes(lanes, [&](unsigned) {
         RowGroupPages pages;
         for (;;) {
-            const int rg = next.fetch_add(1, std::memory_order_relaxed);
-            if (rg >= nrg || !ok.load(std::memory_order_relaxed)) break;
+            const int task = next.fetch_add(1, std::memory_order_relaxed);
+            if (task >= nrg || !ok.load(std::memory_order_relaxed)) break;
+            const int rg = mp.nth(task);
             if (!read_rg_int(mp, rg, col, dst + mp.rg_offset(rg), pages))
                 ok = false;
         }
@@ -471,20 +374,27 @@ inline bool read_col_int_parallel(const MappedParquet& mp, int col, int64_t* dst
     return ok.load();
 }
 
-// Sets found[i] to 1 for the strings of a row group that have both words in order, and to 0 for the others.
-inline bool read_rg_in_order_str(const MappedParquet& mp, int rg, int col, uint8_t* found,
-                                 OrderedWords& words, RowGroupPages& pages) {
-    const int64_t rows = mp.row_group(rg).num_rows;
-    if (!rows) return true;
-    if (mp.row_group(rg).columns[col].has_dict_offset)
-        return read_rg_mapped_str(mp, rg, col, found, pages,
-                                  [&](std::string_view text) { return uint8_t(words.in(text)); });
+// Sets found[i] to 1 for the strings of a part of a column that have both words in order, and to 0 for the others.
+inline bool find_in_order(const ColumnPart& strings, uint8_t* found, OrderedWords& words) {
     static_assert(OrderedWords::kPad <= PaddedBuffer::kBack);
-    const uint8_t* text = nullptr;
-    size_t bytes = 0;
-    if (!open_plain_chunk(mp, rg, col, pages, text, bytes)) return false;
-    words.start(0, rows, found);
-    return words.more(text, bytes) && words.filled(bytes);
+    const size_t bytes = size_t(strings.end - strings.data);
+    words.start(0, strings.rows, found);
+    return words.more(strings.data, bytes) && words.filled(bytes);
+}
+
+// The same for one row group or RowRange.
+template<class Rows>
+inline bool read_rg_in_order_str(const MappedParquet& mp, const Rows& rows, int col, uint8_t* found,
+                                 OrderedWords& words, RowGroupPages& pages) {
+    const ColumnView view = pages.get(mp, rows, col);
+    if (!view || mp.column(col).physical_type != PT_BYTE_ARRAY) return false;
+    IndexTable<uint8_t> table(view);
+    if (view.dictionary.rows && !find_in_order(view.dictionary, table.data(), words)) return false;
+    for (const ColumnPart& part : view.parts) {
+        if (!(part.plain ? find_in_order(part, found, words) : table.map(part, found))) return false;
+        found += part.rows;
+    }
+    return true;
 }
 
 // All strings of a small table's column.
@@ -505,8 +415,8 @@ inline bool read_all_strings(const MappedParquet& mp, int col, std::vector<std::
     return true;
 }
 
-// A column of 64-bit values without a dictionary.
-struct PlainColumn {
+// A column of 64-bit values.
+struct WideColumn {
     const MappedParquet* file = nullptr;
     int column = -1;
 };
@@ -515,108 +425,103 @@ struct PlainColumn {
 // the other columns belongs in `meanwhile(wave)`, which runs it with wave.run() and returns false if
 // it fails. `other_us` estimates that work in microseconds with every core busy.
 template <class Meanwhile>
-bool load_columns(ma_context* ctx, const std::vector<PlainColumn>& columns, std::vector<BufferPtr>& out,
+bool load_columns(ma_context* ctx, const std::vector<WideColumn>& columns, std::vector<BufferPtr>& out,
                   double other_us, Meanwhile&& meanwhile) {
     out.clear();
-    // The first row group of each column says whether this can work, before all lanes read their pages.
-    for (const auto& [file, column] : columns)
-        for (int rg = 0; rg < file->num_row_groups(); ++rg) {
-            if (!file->row_group(rg).num_rows) continue;
-            if (!may_be_one_page(*file, rg, column)) return false;
-            break;
-        }
     std::vector<MTL::Buffer*> resources;
-    std::vector<het::PageJob> jobs;
-    size_t chunks = 0;
-    for (const auto& [file, column] : columns) chunks += size_t(file->num_row_groups());
-    jobs.reserve(chunks);
+    het::JobList jobs;
     for (const auto& [file, column] : columns) {
         auto buffer = gpu::scratch(ctx, std::max<uint64_t>(16, uint64_t(file->num_rows()) * 8), Fill::unfilled);
         const uint64_t address = gpu::address(buffer.get(), ctx);
+        if (!jobs.add(*file, column, {8, mutable_data(buffer.get()), address})) return false;
         if (address) resources.push_back(gpu::resource(buffer.get(), ctx));
-        for (int rg = 0; rg < file->num_row_groups(); ++rg)
-            if (file->row_group(rg).num_rows)
-                jobs.push_back(het::page_job(*file, rg, column, 8, mutable_data(buffer.get()), address));
         out.push_back(std::move(buffer));
     }
-    het::DecodeWave wave(ctx, std::move(jobs), resources, other_us, [](const het::PageJob& job) {
-        RowGroupPages pages;
-        return read_rg_i64(*job.file, job.row_group, job.column, reinterpret_cast<int64_t*>(job.host), pages);
+    het::DecodeWave wave(ctx, jobs.build(), resources, other_us, [](const het::PageJob& job, RowGroupPages& pages) {
+        return read_rg_i64(*job.file, job.range(), job.column, reinterpret_cast<int64_t*>(job.host), pages);
     });
     return meanwhile(wave) && wave.finish();
 }
 
-// Single rows of one row group of an INT32 or INT64 column, for when few are needed. Asking for them
+// How many row groups of 65,536 rows make as much work as a table. Estimates are per such row group. Smaller ones count
+// as much, because each of them has to be found, read and set up.
+inline double row_group_units(const MappedParquet& mp) noexcept {
+    return std::max(double(mp.num_rows()) / (64 << 10), double(mp.num_row_groups()));
+}
+
+// Single rows of one row group of a column of 32-bit or 64-bit integers, for when few are needed. Asking for them
 // in increasing order is fastest.
 class RowPicker {
 public:
     bool open(const MappedParquet& mp, int rg, int col, RowGroupPages& pages) {
         *this = {};
-        const int64_t rows = mp.row_group(rg).num_rows;
-        if (!rows) return true;
-        wide_ = mp.column(col).physical_type == PT_INT64;
-        if (!wide_ && mp.column(col).physical_type != PT_INT32) return false;
-        if (mp.row_group(rg).columns[col].has_dict_offset) {
-            DictChunkView dict{};
-            if (!(wide_ ? open_number_dict<int64_t>(mp, rg, col, pages, dict)
-                        : open_number_dict<int32_t>(mp, rg, col, pages, dict))) return false;
-            values_ = dict.dict_data;
-            count_ = uint32_t(dict.dict_count);
-            bits_ = dict.bit_width;
-            first_ = next_ = dict.idx_data;
-            end_ = dict.idx_end;
-            if (!bits_) run_end_ = uint64_t(rows);  // all rows have index 0
-            return true;
-        }
-        size_t bytes = 0;
-        plain_ = true;
-        count_ = uint32_t(rows);
-        return open_plain_chunk(mp, rg, col, pages, values_, bytes) && bytes == size_t(rows) * (wide_ ? 8 : 4);
+        view_ = pages.get(mp, rg, col);
+        wide_ = value_width(mp.column(col)) == 8;
+        start(0, 0);
+        const int32_t type = mp.column(col).physical_type;
+        return view_ && (type == PT_INT32 || type == PT_INT64 || is_fixed_decimal(mp.column(col)));
     }
 
     // False if the column is damaged or has no such row.
     bool get(uint32_t row, int64_t& out) noexcept {
-        uint32_t id = row;
-        if (!plain_) {
-            if (row < run_begin_) {
-                next_ = first_;
-                run_begin_ = run_end_ = 0;
-            }
-            while (row >= run_end_)
-                if (!next_run()) return false;
-            id = repeated_;
-            if (run_) {
-                const uint64_t bit = (row - run_begin_) * bits_;
-                id = uint32_t(load_u64(run_ + bit / 8) >> bit % 8) & ((1u << bits_) - 1u);
-            }
-        }
-        if (id >= count_) return false;
-        out = wide_ ? load_value<int64_t>(values_, id) : load_value<int32_t>(values_, id);
-        return true;
+        if (row < begin_) start(0, 0);
+        while (part_ < view_.parts.size() && row - begin_ >= uint64_t(view_.parts[part_].rows))
+            start(part_ + 1, begin_ + uint64_t(view_.parts[part_].rows));
+        if (part_ == view_.parts.size()) return false;
+        const ColumnPart& part = view_.parts[part_];
+        const uint64_t place = row - begin_;
+        if (part.plain) return load(part, place, out);
+        uint32_t index = 0;
+        return find_index(part, place + part.skip, index) && load(view_.dictionary, index, out);
     }
 
 private:
-    bool next_run() noexcept {
-        const uint32_t header = rle_header(next_, end_);
+    void start(size_t part, uint64_t row) noexcept {
+        part_ = part;
+        begin_ = row;
+        run_begin_ = run_end_ = 0;
+        if (part < view_.parts.size()) next_ = view_.parts[part].data;
+    }
+    bool load(const ColumnPart& values, uint64_t i, int64_t& out) const noexcept {
+        if (i >= uint64_t(values.rows)) return false;
+        out = wide_ ? load_value<int64_t>(values.data, int64_t(i)) : load_value<int32_t>(values.data, int64_t(i));
+        return true;
+    }
+    // Index number `at`, counted from the start of the part's first run.
+    bool find_index(const ColumnPart& part, uint64_t at, uint32_t& out) noexcept {
+        if (!part.width) return true;  // all indices are 0
+        if (at < run_begin_) start(part_, begin_);
+        while (at >= run_end_)
+            if (!next_run(part)) return false;
+        out = repeated_;
+        if (run_) {
+            const uint64_t bit = (at - run_begin_) * part.width;
+            out = uint32_t(load_u64(run_ + bit / 8) >> bit % 8 & ((uint64_t(1) << part.width) - 1));
+        }
+        return true;
+    }
+    bool next_run(const ColumnPart& part) noexcept {
+        const uint32_t header = rle_header(next_, part.end);
         const uint64_t count = header >> 1;
-        const uint64_t bytes = header & 1u ? count * bits_ : (bits_ + 7) / 8;
-        if (!count || uint64_t(end_ - next_) < bytes) return false;
+        const uint64_t bytes = header & 1u ? count * part.width : (part.width + 7) / 8;
+        if (!count || uint64_t(part.end - next_) < bytes) return false;
         run_begin_ = run_end_;
         run_end_ += header & 1u ? count * 8 : count;
         run_ = header & 1u ? next_ : nullptr;
+        repeated_ = 0;
         if (!run_) std::memcpy(&repeated_, next_, bytes);
         next_ += bytes;
         return true;
     }
 
-    const uint8_t* values_ = nullptr;  // the dictionary, or all rows
-    uint32_t count_ = 0;               // values there
-    bool wide_ = false, plain_ = false;
-    unsigned bits_ = 0;
-    const uint8_t *first_ = nullptr, *next_ = nullptr, *end_ = nullptr;  // all runs, and those after this one
-    const uint8_t* run_ = nullptr;                    // its indices if they are bit-packed
-    uint32_t repeated_ = 0;                           // its index otherwise
-    uint64_t run_begin_ = 0, run_end_ = 0;            // its rows
+    ColumnView view_;
+    bool wide_ = false;
+    size_t part_ = 0;                       // the current one
+    uint64_t begin_ = 0;                    // its first row
+    const uint8_t* next_ = nullptr;         // its runs after the current one
+    const uint8_t* run_ = nullptr;          // the indices of the current run if they are bit-packed
+    uint32_t repeated_ = 0;                 // its index otherwise
+    uint64_t run_begin_ = 0, run_end_ = 0;  // its indices, from the start of the part's first run
 };
 
 // Helper to build Arrow arrays & export a RecordBatch via Arrow C Data Interface.

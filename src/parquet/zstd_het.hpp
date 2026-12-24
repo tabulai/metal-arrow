@@ -2,84 +2,228 @@
 // Decodes whole columns of plain, Zstd-compressed Parquet pages with the CPU
 // and the GPU together.
 //
+// Columns that are stored in other ways take part, too, but only the CPU decodes them.
+//
 // A DecodeWave holds the pages of all columns a query needs in one queue. Its
 // threads first unpack entropy tables and literals for some pages, so that the
 // GPU can rebuild them, then run the caller's own work, then decode pages from
 // the other end of the queue. Nobody waits until the queue is empty, and the
 // GPU's share is chosen so that both sides finish together.
 
+#include "column_pages.hpp"
 #include "zstd_entropy.hpp"
 #include "zstd_fast.hpp"
+#include "ma/detail/parallel.hpp"
 
 #ifdef MA_ENABLE_METAL
 #include "../kernels/zstd_decode.h"
 #include "../runtime/gpu_support.hpp"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <tuple>
+#include <vector>
 
 namespace ma::parquet_scan::het {
 
 using namespace fast;
 
-// A column chunk that should hold one page of plain fixed-width values.
+// Rows of one column chunk with fixed-width values: those of a page of plain, Zstd-compressed values, or some that
+// only the general reader can decode.
 struct PageJob {
     const MappedParquet* file = nullptr;
     uint64_t offset = 0;      // of the page header; the Zstd frame follows it
-    uint32_t stored = 0;      // bytes of both in the file; 0 if the chunk is laid out differently
+    uint32_t stored = 0;      // bytes of both in the file; 0 if the general reader has to decode these rows
     uint32_t bytes = 0;       // of decoded values, without definition levels
+    uint32_t page_bytes = 0;  // roughly, of the pages behind these rows once they are decompressed
     int64_t rows = 0;
     uint8_t* host = nullptr;  // where the values go
     uint64_t gpu = 0;         // the same place for kernels; 0 keeps the page on the CPU
     bool optional = false;    // the page starts with definition levels
-    int row_group = 0, column = 0;
+    int row_group = 0;        // as it is stored
+    int column = 0;
+    int64_t first = 0;        // row of the row group
+
+    RowRange range() const noexcept { return {row_group, first, rows}; }
 };
 
-// Describes one chunk from the footer alone. `stored` stays 0 if it cannot be such a page.
-inline PageJob page_job(const MappedParquet& mp, int row_group, int column, size_t width,
-                        uint8_t* host, uint64_t gpu_base) noexcept {
-    const auto group = mp.row_group(row_group);
-    const auto& chunk = group.columns[column];
-    const auto& schema = mp.column(column);
-    const uint64_t place = uint64_t(mp.rg_offset(row_group)) * width;
+// Where the values of a column go. They are `width` bytes wide.
+struct Destination {
+    size_t width = 0;
+    uint8_t* host = nullptr;
+    uint64_t gpu = 0;  // the same place for kernels, or 0
+};
+
+// Describes some rows for the general reader.
+inline PageJob general_job(const MappedParquet& mp, const RowRange& rows, int column, const Destination& to) noexcept {
     PageJob job;
     job.file = &mp;
-    job.rows = group.num_rows;
-    job.host = host + place;
-    job.optional = schema.repetition_type == 1;
-    job.row_group = row_group;
+    job.bytes = job.page_bytes = uint32_t(uint64_t(rows.rows) * to.width);
+    job.rows = rows.rows;
+    job.host = to.host + uint64_t(mp.first_row(rows)) * to.width;
+    job.row_group = rows.group;
     job.column = column;
-    constexpr int64_t limit = 1 << 30;
-    if (group.num_rows <= 0 || group.num_rows > limit / int64_t(width) || chunk.has_dict_offset ||
-        chunk.codec != CODEC_ZSTD || chunk.data_page_offset < 0 || chunk.total_compressed_size <= 0 ||
-        chunk.total_compressed_size > limit || schema.repetition_type < 0 || schema.repetition_type > 1) return job;
-    job.offset = uint64_t(chunk.data_page_offset);
-    job.stored = uint32_t(chunk.total_compressed_size);
-    job.bytes = uint32_t(uint64_t(group.num_rows) * width);
-    job.gpu = gpu_base ? gpu_base + place : 0;
+    job.first = rows.first;
     return job;
 }
 
-// Where the frame starts within a chunk, and what it decodes to.
+// Definition levels of a version 1 page without nulls: a length, one run header and the level.
+inline uint32_t level_bytes(int64_t rows) noexcept {
+    uint32_t bytes = 4 + 1 + 1;
+    for (uint64_t run = uint64_t(rows) * 2; run >= 128; run >>= 7) ++bytes;
+    return bytes;
+}
+
+// Describes a page of `stored` bytes with its header at `offset`, or leaves it to the general reader if it is too large.
+// `levels` tells whether it starts with definition levels.
+inline PageJob page_job(const MappedParquet& mp, const RowRange& rows, int column, const Destination& to, uint64_t offset,
+                        uint64_t stored, bool levels) noexcept {
+    constexpr uint64_t limit = 1 << 30;
+    PageJob job = general_job(mp, rows, column, to);
+    if (uint64_t(rows.rows) > limit / to.width || stored > limit) return job;
+    job.offset = offset;
+    job.stored = uint32_t(stored);
+    job.gpu = to.gpu ? to.gpu + uint64_t(mp.first_row(rows)) * to.width : 0;
+    job.optional = levels;
+    return job;
+}
+
+// Describes a whole chunk from the footer alone, as one page if it can be one.
+inline PageJob page_job(const MappedParquet& mp, int row_group, int column, size_t width, uint8_t* host,
+                        uint64_t gpu_base) noexcept {
+    const RowGroupView group = mp.stored_group(row_group);
+    const ChunkMeta& chunk = group.columns[column];
+    const ColumnMeta& schema = mp.column(column);
+    const RowRange rows{row_group, 0, group.num_rows};
+    const Destination to{width, host, gpu_base};
+    if (rows.rows <= 0 || chunk.has_dict_offset || chunk.codec != CODEC_ZSTD || chunk.data_page_offset < 0 ||
+        chunk.total_compressed_size <= 0 || schema.repetition_type < 0 || schema.repetition_type > 1 ||
+        schema.physical_type == PT_FIXED_LEN_BYTE_ARRAY) return general_job(mp, rows, column, to);
+    return page_job(mp, rows, column, to, uint64_t(chunk.data_page_offset), uint64_t(chunk.total_compressed_size),
+                    schema.repetition_type == 1);
+}
+
+// Splits columns into jobs.
+class JobList {
+public:
+    // False if the first pages of the column show that nothing here can read it.
+    bool add(const MappedParquet& file, int column, const Destination& to) {
+        Column added{&file, column, to};
+        if (value_width(file.column(column)) != to.width) return false;
+        const SharedPages::Chunk* const first = first_chunk(file, column);
+        if (!first) return true;
+        if (!first->good) return false;
+        const ChunkLayout& layout = first->layout;
+        size_t bytes = layout.has_dictionary ? layout.dictionary.header.value_bytes() : 0;
+        for (const PagePlace& page : layout.data) {
+            if (page.header.num_nulls || (page.header.encoding != ENC_PLAIN && !layout.has_dictionary)) return false;
+            bytes += page.header.value_bytes();
+        }
+        added.page_bytes = double(bytes) / double(layout.data.back().end());
+        added.one_page = layout.data.size() == 1;
+        added.version2 = layout.data.front().header.type == PAGE_DATA_V2;
+        columns_.push_back(added);
+        return true;
+    }
+
+    std::vector<PageJob> build() const {
+        std::vector<ChunkPlace> unknown;
+        each_chunk([&](const Column& column, const RowRange& rows) {
+            if (!column.one_page && may_have_jobs(column, rows)) unknown.push_back({column.file, rows.group, column.column});
+        });
+        read_layouts(unknown);
+        std::vector<PageJob> jobs;
+        each_chunk([&](const Column& column, const RowRange& rows) {
+            if (!may_have_jobs(column, rows)) add_general(column, rows, jobs);
+            else if (column.one_page) add_chunk(column, rows, jobs);
+            else add_pages(column, rows, jobs);
+        });
+        return jobs;
+    }
+
+private:
+    static constexpr int64_t kMostRows = 128 << 10, kRows = 64 << 10;  // of a job for the general reader
+
+    struct Column {
+        const MappedParquet* file;
+        int column;
+        Destination to;
+        // As in the first chunk.
+        double page_bytes = 0;  // for each row
+        bool one_page = false, version2 = false;
+    };
+
+    template <class Fn> void each_chunk(Fn&& fn) const {
+        for (const Column& column : columns_)
+            for (int group = 0; group < column.file->stored_groups(); ++group)
+                if (const int64_t rows = column.file->stored_group(group).num_rows) fn(column, RowRange{group, 0, rows});
+    }
+    // Whether a chunk has pages with a codec and a type for which there are jobs.
+    static bool may_have_jobs(const Column& column, const RowRange& rows) noexcept {
+        return column.file->column(column.column).physical_type != PT_FIXED_LEN_BYTE_ARRAY &&
+               column.file->stored_group(rows.group).columns[column.column].codec == CODEC_ZSTD;
+    }
+
+    static void add_chunk(const Column& column, const RowRange& rows, std::vector<PageJob>& jobs) {
+        PageJob job = page_job(*column.file, rows.group, column.column, column.to.width, column.to.host, column.to.gpu);
+        if (!job.stored) return add_general(column, rows, jobs);
+        job.optional = job.optional && !column.version2;
+        jobs.push_back(job);
+    }
+
+    static void add_pages(const Column& column, const RowRange& rows, std::vector<PageJob>& jobs) {
+        const MappedParquet& file = *column.file;
+        const SharedPages::Chunk& pages = ChunkPlace{&file, rows.group, column.column}.pages();
+        if (!pages.good) return add_general(column, rows, jobs);
+        const size_t begin = chunk_begin(file.stored_group(rows.group).columns[column.column]);
+        int64_t from = 0;  // the first row that has no job yet
+        for (const PagePlace& page : pages.layout.data) {
+            const PageHeader& header = page.header;
+            const bool levels = file.column(column.column).repetition_type == 1 && header.type == PAGE_DATA_V1;
+            const size_t bytes = size_t(header.num_values) * column.to.width + (levels ? level_bytes(header.num_values) : 0);
+            if (header.encoding != ENC_PLAIN || !header.compressed || header.value_bytes() != bytes) continue;
+            if (from < page.first) add_general(column, {rows.group, from, page.first - from}, jobs);
+            from = page.end();
+            jobs.push_back(page_job(file, {rows.group, page.first, header.num_values}, column.column, column.to,
+                                    begin + page.header_at(), page.stored(), levels));
+        }
+        if (from < rows.rows) add_general(column, {rows.group, from, rows.rows - from}, jobs);
+    }
+
+    static void add_general(const Column& column, const RowRange& rows, std::vector<PageJob>& jobs) {
+        const int64_t step = rows.rows > kMostRows ? kRows : rows.rows;
+        for (int64_t first = 0; first < rows.rows; first += step) {
+            jobs.push_back(general_job(*column.file, {rows.group, rows.first + first, std::min(step, rows.rows - first)},
+                                       column.column, column.to));
+            jobs.back().page_bytes = uint32_t(std::min(column.page_bytes * double(jobs.back().rows), double(UINT32_MAX)));
+        }
+    }
+
+    std::vector<Column> columns_;
+};
+
+// Where the frame starts in what a job reads, and what it decodes to.
 struct PageFrame {
     size_t start = 0, stored = 0, raw = 0;
     uint32_t strip = 0;  // bytes of definition levels before the values
 };
 
-// Reads a chunk into `at` and checks that it is the page its job describes.
+// Reads a page into `at` and checks that it is the one its job describes.
 inline bool read_page(const PageJob& job, uint8_t* at, PageFrame& out) noexcept {
     if (!job.stored || !job.file->pread_exact(job.offset, at, job.stored)) return false;
-    PageHeader head{};
-    if (!parse_page_header(at, job.stored, head) || head.type != PAGE_DATA_V1 || head.num_values != job.rows ||
-        head.encoding != ENC_PLAIN || head.hdr_len + size_t(head.compressed_size) != job.stored ||
-        uint32_t(head.uncompressed_size) < job.bytes) return false;
-    out = {head.hdr_len, size_t(head.compressed_size), size_t(head.uncompressed_size),
-           uint32_t(head.uncompressed_size) - job.bytes};
+    PageHeader head;
+    if (!parse_page_header(at, job.stored, head) || !head.is_data() || head.num_values != job.rows || head.num_nulls ||
+        head.encoding != ENC_PLAIN || !head.compressed || head.hdr_len + size_t(head.compressed_size) != job.stored ||
+        head.value_bytes() < job.bytes) return false;
+    out = {head.hdr_len + size_t(head.level_bytes), size_t(head.compressed_size - head.level_bytes), head.value_bytes(),
+           uint32_t(head.value_bytes() - job.bytes)};
     return job.optional ? out.strip >= 6 && out.strip <= 10 && head.def_level_encoding == ENC_RLE : out.strip == 0;
 }
 
@@ -102,7 +246,7 @@ inline bool decode_page(const PageJob& job, std::vector<uint8_t>& stored, std::v
 class PageFollower {
 public:
     virtual ~PageFollower() = default;
-    // A lane has decoded a page, whose values are in its cache.
+    // A lane has decoded the rows of a job, whose values are in its cache.
     virtual void decoded(unsigned lane, const PageJob& job) = 0;
     // The GPU got these pages, and kernels that wait for `done` can read them. A page that the GPU
     // cannot decode has other bytes at that point and reaches decoded() later.
@@ -111,8 +255,9 @@ public:
 
 class DecodeWave {
 public:
-    // Reads a chunk that turned out not to be a single plain page. Any thread may call it.
-    using General = std::function<bool(const PageJob&)>;
+    // Reads the rows of a job that is not a single plain page, whatever the others in the file are. Any thread may
+    // call it, each with pages of its own.
+    using General = std::function<bool(const PageJob&, RowGroupPages&)>;
 
     // `outputs` holds the buffers behind PageJob::gpu. `other_us` estimates the caller's own work, in
     // microseconds with every core busy, so that the GPU gets its fair share. It counts until enough
@@ -131,6 +276,8 @@ public:
 
     // Tells `follower` about every page. Call this before run(). The follower must outlive the wave.
     void set_follower(PageFollower& follower) { follower_ = &follower; }
+    // All jobs, among them those that the follower hears of.
+    std::span<const PageJob> jobs() const noexcept { return jobs_; }
 
     // Runs body(lane) for each lane in [0, lanes). Its threads prepare pages for the GPU first and
     // decode pages afterwards. Pass `more` if other regions follow: this one then ends early, after
@@ -207,12 +354,12 @@ public:
 private:
     // Microseconds that a page takes, measured on an M4 Max with 512 KiB pages while both sides were busy:
     // `cpu` to decode it and `prepare` to hand it to the GPU, with every core busy, and `gpu` to rebuild
-    // it there. Pages that compress well hold fewer sequences.
+    // it there. Pages that compress well hold fewer sequences. The general reader also has to look up values.
     struct Cost {
         double cpu, gpu, prepare;
         explicit Cost(const PageJob& job) noexcept {
             const double pages = job.bytes / 524288.0, ratio = double(job.stored) / std::max(job.bytes, 1u);
-            cpu = job.stored ? pages * std::min(13.0, 2 + 100 * ratio) : 13.0;
+            cpu = job.stored ? pages * std::min(13.0, 2 + 100 * ratio) : pages * 1.5 + job.page_bytes / 524288.0 * 13.0;
             gpu = pages * std::min(15.0, 10 + 50 * ratio);
             prepare = pages * (0.3 + 8 * ratio);
         }
@@ -271,6 +418,14 @@ private:
         bool first_in_line = false;   // the GPU was idle before
         std::unique_ptr<detail::gpu::OverlappedBatch> work;  // last, so that it is waited for first
     };
+    // Asks for the rows of a job that only the general reader can decode.
+    struct GeneralRequest {
+        const PageJob* job = nullptr;
+        const MappedParquet* file = nullptr;
+        std::span<const int> columns;
+
+        RowRange range() const noexcept { return job->range(); }
+    };
     // The task that this thread is working on: when it took it, or zero, and whether the later ones are alike.
     struct Timer { double since = 0; bool alike = false; };
     static Timer& task_timer() noexcept {
@@ -306,21 +461,16 @@ private:
         return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
-    // Definition levels of an all-valid page: a length, one run header and the level.
-    static uint32_t expected_strip(const PageJob& job) noexcept {
-        if (!job.optional) return 0;
-        uint32_t bytes = 4 + 1 + 1;
-        for (uint64_t run = uint64_t(job.rows) * 2; run >= 128; run >>= 7) ++bytes;
-        return bytes;
-    }
+    static uint32_t expected_strip(const PageJob& job) noexcept { return job.optional ? level_bytes(job.rows) : 0; }
 
     // Queues the columns that save the most CPU time per GPU time first. The GPU takes pages from
-    // the front and the CPU from the back, where the pages that only it can decode are.
+    // the front and the CPU from the back, where the pages that only it can decode are. Behind those are the
+    // jobs for the general reader, which have a queue of their own.
     void order_pages(bool gpu) {
         const uint32_t count = uint32_t(jobs_.size());
         auto usable = [&](const PageJob& job) {
             const uint32_t strip = expected_strip(job);
-            return gpu && job.gpu && job.bytes <= kMaxPageBytes && (strip == 0 || strip == 8);
+            return gpu && job.stored && job.gpu && job.bytes <= kMaxPageBytes && (strip == 0 || strip == 8);
         };
         struct Run { uint32_t begin, end; double gain; };
         std::vector<Run> runs;
@@ -339,15 +489,28 @@ private:
             runs.push_back(run);
         }
         std::stable_sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.gain > b.gain; });
-        std::vector<uint32_t> cpu_only;
+        std::vector<uint32_t> cpu_only, general;
         order_.reserve(count);
         for (const Run& run : runs)
-            for (uint32_t i = run.begin; i < run.end; ++i) (usable(jobs_[i]) ? order_ : cpu_only).push_back(i);
+            for (uint32_t i = run.begin; i < run.end; ++i)
+                (usable(jobs_[i]) ? order_ : jobs_[i].stored ? cpu_only : general).push_back(i);
         gpu_pages_ = uint32_t(order_.size());
         order_.insert(order_.end(), cpu_only.begin(), cpu_only.end());
+        uint64_t total = 0;
+        for (const PageJob& job : jobs_) total += job.page_bytes;
+        const auto is_short = [&](uint32_t i) { return uint64_t(jobs_[i].page_bytes) * count < total; };
+        // One piece of each row group in turn, as MappedParquet orders them.
+        const auto turn = [&](uint32_t i) {
+            const PageJob& job = jobs_[i];
+            const int groups = job.row_group / MappedParquet::kGroupsAtATime;
+            return std::tuple(is_short(i), job.file, groups, job.first, job.row_group, job.column);
+        };
+        std::sort(general.begin(), general.end(), [&](uint32_t a, uint32_t b) { return turn(a) < turn(b); });
+        range_ = next_general_ = uint32_t(order_.size());
+        order_.insert(order_.end(), general.begin(), general.end());
+        short_begin_ = uint32_t(count - std::count_if(general.begin(), general.end(), is_short));
         cpu_before_.resize(count + 1);
         for (uint32_t i = 0; i < count; ++i) cpu_before_[i + 1] = cpu_before_[i] + Cost(jobs_[order_[i]]).cpu;
-        range_ = count;
         pages_left_ = count;
         gpu_drained_ = gpu_pages_ == 0;
     }
@@ -390,6 +553,16 @@ private:
         if (page >= 0) pages_left_.fetch_sub(1, std::memory_order_relaxed);
         return page;
     }
+    // The next job for the general reader, if its place in `order_` is before `end`, or -1.
+    int64_t take_general(uint32_t end) {
+        uint32_t place = next_general_.load(std::memory_order_relaxed);
+        while (place < end && !failed_.load(std::memory_order_relaxed)) {
+            if (!next_general_.compare_exchange_weak(place, place + 1, std::memory_order_relaxed)) continue;
+            pages_left_.fetch_sub(1, std::memory_order_relaxed);
+            return order_[place];
+        }
+        return -1;
+    }
     // Hands a page that was meant for the GPU to the CPU.
     void refuse(uint32_t page) {
         pages_left_.fetch_add(1, std::memory_order_relaxed);
@@ -399,13 +572,31 @@ private:
     void decode_pages(unsigned lane) {
         decoding_only_.store(true, std::memory_order_relaxed);
         std::vector<uint8_t> stored, raw;
+        RowGroupPages pages;
         auto decoded = [&](const PageJob& job) {
             if (follower_) follower_->decoded(lane, job);
         };
         auto decode_slowly = [&](const PageJob& job) {
-            if (decode_page(job, stored, raw) || (general_ && general_(job))) decoded(job);
+            if (decode_page(job, stored, raw) || (general_ && general_(job, pages))) decoded(job);
             else failed_ = true;
         };
+        const auto read_general = [&](const GeneralRequest& request, RowGroupPages& found) {
+            if (general_ && general_(*request.job, found)) decoded(*request.job);
+            else failed_ = true;
+        };
+        const auto decode_general = [&](uint32_t end) {
+            general_jobs_.start([&](GeneralRequest& request) {
+                poll();
+                const int64_t job = take_general(end);
+                if (job < 0) return false;
+                request = {&jobs_[size_t(job)], jobs_[size_t(job)].file, std::span(&jobs_[size_t(job)].column, 1)};
+                return true;
+            }, read_general);
+        };
+        // The lanes finish together if the longest jobs come first and the short ones last. But what the GPU cannot
+        // take always comes before the pages if it takes part.
+        const auto all = uint32_t(order_.size());
+        decode_general(uses_gpu() ? all : short_begin_);
 #if defined(__aarch64__)
         const double lanes = detail::parallel::hardware_lanes();
         double since = 0;           // when this lane finished its last page, without what it did for the GPU
@@ -444,10 +635,12 @@ private:
         for (;;) {
             poll();
             const int64_t page = take_page();
-            if (page < 0) return;
+            if (page < 0) break;
             decode_slowly(jobs_[page]);
         }
 #endif
+        decode_general(all);
+        general_jobs_.finish(read_general);
     }
 
     // Opens a batch if the GPU would still finish before the CPU with more pages. Needs mutex_.
@@ -478,7 +671,9 @@ private:
         if (in_flight >= kMaxInFlight || free > now + kAhead) return false;
 
         const double slowdown = cpu_slowdown();
-        double cpu = now + other_left_us() + slowdown * (cpu_before_[uint32_t(range)] - cpu_before_[first]);
+        const double pages = cpu_before_[uint32_t(range)] - cpu_before_[first];
+        const double general = cpu_before_.back() - cpu_before_[next_general_.load(std::memory_order_relaxed)];
+        double cpu = now + other_left_us() + slowdown * (pages + general);
         double gpu = latency + (batches_.empty() ? kGpuWakeUp : 0), ready = now;
         uint32_t wanted = 0;
         while (first + wanted < end) {
@@ -818,7 +1013,10 @@ private:
     std::vector<double> cpu_before_;
     uint32_t gpu_pages_ = 0;          // pages at the front that the GPU may take
     uint32_t largest_page_ = 0;
-    std::atomic<uint64_t> range_{0};  // of `order_` that nobody has taken: first << 32 | end
+    std::atomic<uint64_t> range_{0};  // of the pages in `order_` that nobody has taken: first << 32 | end
+    std::atomic<uint32_t> next_general_{0};  // the place there of the next job for the general reader
+    uint32_t short_begin_ = 0;        // the place of the first short one
+    RowGroupStream<GeneralRequest> general_jobs_;
     std::atomic<size_t> pages_left_{0};  // to decode or to prepare, including refused ones
 
     PageList refused_;  // pages that came back from the GPU's side

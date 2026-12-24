@@ -6,6 +6,7 @@
 // The CPU and the GPU get separate memory for their output, so that the test sees who decoded a page.
 // Damaged pages are compared with what libzstd makes of them.
 
+#include "../../src/parquet/tpch_common.hpp"
 #include "../../src/parquet/zstd_het.hpp"
 
 #include "ma_runtime.h"
@@ -29,8 +30,9 @@
 
 namespace {
 using namespace ma::detail;
-using ma::parquet_scan::fast::MappedParquet;
+namespace fast = ma::parquet_scan::fast;
 namespace het = ma::parquet_scan::het;
+using fast::MappedParquet;
 using Values = std::vector<int64_t>;
 
 constexpr uint8_t kPoison = 0xA5;
@@ -62,18 +64,25 @@ struct Column {
     bool optional = false, nulls = false, dictionary = false;
 };
 
+struct Paging {
+    int64_t bytes = 1 << 30;             // after which a page ends
+    bool version2 = false;
+    int64_t dictionary_bytes = 1 << 30;  // after which the rest of a chunk has plain pages
+};
+
 // A file of INT64 columns and what they hold.
 class File {
 public:
-    File(std::vector<Column> columns, std::vector<int64_t> groups, int64_t page_bytes = 1 << 30) : columns_(std::move(columns)) {
+    File(std::vector<Column> columns, std::vector<int64_t> groups, const Paging& paging = {}) : columns_(std::move(columns)) {
         char name[] = "/tmp/ma-decode-wave-XXXXXX";
         const int fd = mkstemp(name);
         CHECK(fd >= 0);
         close(fd);
         path_ = name;
-        write(groups, page_bytes);
+        write(groups, paging);
         CHECK(reader.open_file(path_.c_str()));
         CHECK(reader.num_row_groups() == int(groups.size()));
+        fast::share_pages(reader, INT64_MAX, 1);
     }
     ~File() { unlink(path_.c_str()); }
     File(const File&) = delete;
@@ -81,19 +90,20 @@ public:
 
     const std::vector<Column>& columns() const { return columns_; }
     const std::string& path() const { return path_; }
-    const int64_t* values(int row_group, int column) const {
-        return expected_[size_t(column)].data() + reader.rg_offset(row_group);
+    const int64_t* values(const fast::RowRange& rows, int column) const {
+        return expected_[size_t(column)].data() + reader.first_row(rows);
     }
     MappedParquet reader;
 
 private:
-    void write(const std::vector<int64_t>& groups, int64_t page_bytes) {
+    void write(const std::vector<int64_t>& groups, const Paging& paging) {
         ::parquet::schema::NodeVector fields;
         ::parquet::WriterProperties::Builder properties;
         properties.compression(::parquet::Compression::ZSTD)->version(::parquet::ParquetVersion::PARQUET_1_0)
-            ->data_page_version(::parquet::ParquetDataPageVersion::V1)->data_pagesize(page_bytes)
-            ->write_batch_size(page_bytes < 1 << 20 ? 512 : 1 << 30)->disable_dictionary();
-        // Newer versions of Arrow also limit the rows of a page. Here only `page_bytes` does.
+            ->data_page_version(paging.version2 ? ::parquet::ParquetDataPageVersion::V2 : ::parquet::ParquetDataPageVersion::V1)
+            ->data_pagesize(paging.bytes)->dictionary_pagesize_limit(paging.dictionary_bytes)
+            ->write_batch_size(paging.bytes < 1 << 20 ? 512 : 1 << 30)->disable_dictionary();
+        // Newer versions of Arrow also limit the rows of a page. Here only `paging` does.
         [](auto& p) { if constexpr (requires { p.max_rows_per_page(1 << 30); }) p.max_rows_per_page(1 << 30); }(properties);
         for (size_t c = 0; c < columns_.size(); ++c) {
             const std::string name = "c" + std::to_string(c);
@@ -151,7 +161,8 @@ struct Settings {
     int tasks = 0;         // of the caller
     int regions = 0;       // of the caller, before the last one
     std::function<void()> before_last = {};  // called between those regions and the last one
-    const std::vector<Values>* expected = nullptr;  // per page, instead of the file's values
+    bool whole_chunks = false;  // whose layout nobody has looked at before. The general reader knows what they hold.
+    const std::vector<Values>* expected = nullptr;  // of each whole chunk, instead of the file's values
 };
 
 bool untouched(const uint8_t* at, size_t bytes) {
@@ -160,8 +171,8 @@ bool untouched(const uint8_t* at, size_t bytes) {
 
 [[noreturn]] void report(const het::PageJob& job, const uint8_t* found, const uint8_t* expected, bool on_host) {
     const auto [a, b] = std::mismatch(found, found + job.bytes, expected);
-    std::fprintf(stderr, "column %d, row group %d, decoded by the %s: byte %td is %u, not %u\n", job.column, job.row_group,
-                 on_host ? "CPU" : "GPU", a - found, *a, *b);
+    std::fprintf(stderr, "column %d, row group %d from row %lld on, decoded by the %s: byte %td is %u, not %u\n", job.column,
+                 job.row_group, static_cast<long long>(job.first), on_host ? "CPU" : "GPU", a - found, *a, *b);
     if (const char* const path = std::getenv("MA_TEST_BAD_PAGE")) {
         std::vector<uint8_t> stored(job.stored);
         CHECK(job.file->pread_exact(job.offset, stored.data(), stored.size()));
@@ -177,6 +188,7 @@ Outcome decode(ma_context* context, const File& file, const Settings& settings) 
     std::vector<BufferPtr> device;
     std::vector<MTL::Buffer*> resources;
     std::vector<het::PageJob> jobs;
+    het::JobList list;
     for (size_t c = 0; c < columns; ++c) {
         uint64_t address = 0;
         device.emplace_back();
@@ -186,20 +198,24 @@ Outcome decode(ma_context* context, const File& file, const Settings& settings) 
             address = gpu::address(device.back().get(), context);
             resources.push_back(gpu::resource(device.back().get(), context));
         }
-        for (int rg = 0; rg < mp.num_row_groups(); ++rg)
-            jobs.push_back(het::page_job(mp, rg, int(c), 8, host[c].data(), address));
+        if (!settings.whole_chunks) CHECK(list.add(mp, int(c), {8, host[c].data(), address}));
+        else
+            for (int rg = 0; rg < mp.stored_groups(); ++rg)
+                jobs.push_back(het::page_job(mp, rg, int(c), 8, host[c].data(), address));
     }
+    if (!settings.whole_chunks) jobs = list.build();
     std::atomic<int> general{0};
     Outcome out;
     std::vector<uint32_t> work(100000, 7);
     std::vector<std::atomic<int>> seen(size_t(settings.tasks) + 1);
     {
         const auto copy = jobs;
-        het::DecodeWave wave(context, std::move(jobs), resources, settings.other_us, [&](const het::PageJob& job) {
-            // The plans read such chunks with a reader that knows more layouts, or give up.
+        het::DecodeWave wave(context, std::move(jobs), resources, settings.other_us, [&](const het::PageJob& job, fast::RowGroupPages& pages) {
             if (settings.expected) return false;
             ++general;
-            std::memcpy(job.host, file.values(job.row_group, job.column), size_t(job.rows) * 8);
+            auto* const out = reinterpret_cast<int64_t*>(job.host);
+            if (!settings.whole_chunks) return ma::parquet_scan::tpch::read_rg_i64(mp, job.range(), job.column, out, pages);
+            std::memcpy(out, file.values(job.range(), job.column), size_t(job.rows) * 8);
             return true;
         });
         for (int r = 0; r < settings.regions; ++r) wave.zero(work.data(), work.size() * 4);
@@ -217,9 +233,9 @@ Outcome decode(ma_context* context, const File& file, const Settings& settings) 
     if (!out.ok) return out;
     for (size_t j = 0; j < jobs.size(); ++j) {
         const het::PageJob& job = jobs[j];
-        const size_t size = size_t(job.rows) * 8, place = size_t(mp.rg_offset(job.row_group)) * 8;
+        const size_t size = size_t(job.rows) * 8, place = size_t(mp.first_row(job.range())) * 8;
         const void* const expected = settings.expected ? static_cast<const void*>((*settings.expected)[j].data())
-                                                       : file.values(job.row_group, job.column);
+                                                       : file.values(job.range(), job.column);
         if (std::memcmp(job.host, expected, size) == 0) {
             ++out.by_cpu;  // the general reader's pages, too
             continue;
@@ -296,26 +312,66 @@ void small_pages(ma_context* context) {
     }
 }
 
-// Chunks that are not one plain page without nulls go to the general reader, whoever took them first.
+// Chunks that turn out not to be one plain page without nulls go to the general reader, whoever took them first.
 void other_layouts(ma_context* context) {
     const std::vector<int64_t> groups(40, 16384);
     for (const double other_us : {0.0, kBusy}) {
-        const File nulls({{Kind::random, true, true}, {Kind::random, true}}, groups);
-        Outcome out = decode(context, nulls, {.other_us = other_us});
+        const Settings settings{.other_us = other_us, .whole_chunks = true};
+        Outcome out = decode(context, File({{Kind::random, true, true}, {Kind::random, true}}, groups), settings);
         CHECK(out.ok && out.by_general == 40 && out.by_gpu + out.by_cpu == 40);
-        const File dictionary({{Kind::sparse, false, false, true}, {Kind::random}}, groups);
-        out = decode(context, dictionary, {.other_us = other_us});
+        out = decode(context, File({{Kind::sparse, false, false, true}, {Kind::random}}, groups), settings);
         CHECK(out.ok && out.by_general == 40 && out.by_gpu + out.by_cpu == 40);
-        const File many_pages({{Kind::random}}, groups, 10000);
-        out = decode(context, many_pages, {.other_us = other_us});
+        out = decode(context, File({{Kind::random}}, groups, {.bytes = 10000}), settings);
         CHECK(out.ok && out.by_general == 40);
+        // The first chunk of a column stands for all others, but here only that one has a single page.
+        out = decode(context, File({{Kind::random}, {Kind::price, true}}, {100, 30000, 50, 20000, 65536}, {.bytes = 90000}),
+                     {.other_us = other_us});
+        CHECK(out.ok && out.by_general == 2 * 3 && out.by_gpu + out.by_cpu == 2 * 2);
+    }
+}
+
+// Chunks of several pages. The general reader gets those that are coded with a dictionary, and those of version 2 that
+// did not become smaller and are therefore not compressed. Of the others, the GPU decodes all but the ones that are so
+// small that their definition levels have another size than the kernels can skip.
+void several_pages(ma_context* context) {
+    for (const int layout : {0, 1, 2, 3, 4, 5, 6, 7}) {
+        const bool optional = layout & 1, version2 = layout & 2, dictionary = layout & 4;
+        std::vector<Column> columns = all_kinds(optional);
+        for (Column& column : columns) column.dictionary = dictionary;
+        File file(columns, {70000, 5, 0, 140000, 1, 9999, 65536},
+                  {.bytes = 100000, .version2 = version2, .dictionary_bytes = 30000});
+        // The jobs do not depend on how the row groups are shown to the plans.
+        if (version2) fast::share_pages(file.reader, 30000, 7000);
+        int plain = 0, for_gpu = 0, others = 0;
+        for (int rg = 0; rg < file.reader.stored_groups(); ++rg)
+            for (int c = 0; file.reader.stored_group(rg).num_rows && c < int(columns.size()); ++c) {
+                const auto& chunk = file.reader.shared_pages()->chunk(file.reader, rg, c);
+                CHECK(chunk.good);
+                for (const fast::PagePlace& page : chunk.layout.data) {
+                    const bool is_plain = page.header.encoding == fast::ENC_PLAIN && page.header.compressed;
+                    plain += is_plain;
+                    others += !is_plain;
+                    for_gpu += is_plain && (!optional || version2 || page.header.num_values >= 8192);
+                }
+            }
+        CHECK(for_gpu > 60 && bool(others) == (dictionary || version2));
+        Outcome out = decode(context, file, {.gpu = false});
+        CHECK(out.ok && out.by_cpu == plain && bool(out.by_general) == bool(others));
+        out = decode(context, file, {.other_us = kBusy, .tasks = 100});
+        CHECK(out.ok && out.by_gpu == for_gpu && out.by_cpu == plain - for_gpu);
+        for (double other_us = 0; other_us < 6000; other_us += 1000) {
+            out = decode(context, file, {.other_us = other_us, .regions = int(other_us / 1000) % 3});
+            CHECK(out.ok && out.by_gpu <= for_gpu && out.by_gpu + out.by_cpu == plain);
+        }
     }
 }
 
 // Lanes share the pages for the general reader. One lane alone finds most of them, because it takes no
-// time to see what they are, and here the first one to read a page waits for all others.
+// time to see what they are, and here the first one to read a page waits for all others. If it is known from the
+// start that they are for the general reader, a lane has two of them under way.
 void general_pages_are_shared(ma_context* context) {
     for (const bool nulls : {false, true}) {
+        const int others = nulls ? 199 : 198;
         const File file({{Kind::sparse, nulls, nulls, !nulls}}, std::vector<int64_t>(200, 4096));
         std::vector<het::PageJob> jobs;
         std::vector<int64_t> values(size_t(file.reader.num_rows()));
@@ -324,9 +380,9 @@ void general_pages_are_shared(ma_context* context) {
         std::condition_variable changed;
         int begun = 0, done = 0;
         bool in_time = false;
-        het::DecodeWave wave(context, std::move(jobs), {}, 0, [&](const het::PageJob&) {
+        het::DecodeWave wave(context, std::move(jobs), {}, 0, [&](const het::PageJob&, fast::RowGroupPages&) {
             std::unique_lock lock(mutex);
-            if (!begun++) in_time = changed.wait_for(lock, std::chrono::seconds(20), [&] { return done == 199; });
+            if (!begun++) in_time = changed.wait_for(lock, std::chrono::seconds(20), [&] { return done >= others; });
             ++done;
             changed.notify_all();
             return true;
@@ -402,11 +458,11 @@ void damaged_pages(ma_context* context, int rounds, bool on_gpu) {
             job.host = reinterpret_cast<uint8_t*>(out.data());  // without the other row groups
             std::vector<uint8_t> stored, raw;
             if (!het::decode_page(job, stored, raw)) all = false;
-            else if (std::memcmp(out.data(), good.values(page % 36, page / 36), 16384 * 8)) ++changed;
+            else if (std::memcmp(out.data(), good.values(job.range(), page / 36), 16384 * 8)) ++changed;
         }
         for (const bool gpu : {false, true}) {
             if (gpu && !on_gpu) continue;
-            const Outcome out = decode(context, file, {.gpu = gpu, .other_us = gpu ? kBusy : 0, .expected = &expected});
+            const Outcome out = decode(context, file, {.gpu = gpu, .other_us = gpu ? kBusy : 0, .whole_chunks = true, .expected = &expected});
             CHECK(out.ok == all);
             by_gpu += out.by_gpu;
         }
@@ -424,6 +480,7 @@ int main(int argc, char** argv) {
     one_kind_at_a_time(context);
     small_pages(context);
     other_layouts(context);
+    several_pages(context);
     general_pages_are_shared(context);
     little_memory();
     memory_comes_back();

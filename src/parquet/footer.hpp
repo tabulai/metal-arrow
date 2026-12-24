@@ -241,6 +241,7 @@ private:
 struct ColumnMeta {
     std::string name;
     int32_t physical_type = -1;
+    int32_t type_length = 0;      // bytes of a fixed-length value
     int32_t repetition_type = -1; // 0=REQUIRED, 1=OPTIONAL, 2=REPEATED
     int32_t converted_type = -1;  // 0=UTF8, 5=DECIMAL, 6=DATE
     int32_t scale = 0;
@@ -682,6 +683,7 @@ private:
             else if (id == 10 && type == thrift::kStruct) read_logical_type(in, out);
             else if (type != thrift::kI32) in.skip(type);
             else if (id == 1) out.physical_type = int32_t(in.integer());
+            else if (id == 2) out.type_length = int32_t(in.integer());
             else if (id == 3) out.repetition_type = int32_t(in.integer());
             else if (id == 5) children = int32_t(in.integer());
             else if (id == 6) out.converted_type = int32_t(in.integer());

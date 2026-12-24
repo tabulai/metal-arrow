@@ -53,7 +53,7 @@ static ma_status tpch_q01(ma_context* ctx, const char* root, int32_t cutoff_day,
         std::optional<q01::PriceSums> price_sums;
 
         auto encode = [&](het::DecodeWave& wave) -> bool {
-            price_sums.emplace(ctx, codes.get(), prices[0].get(), static_cast<size_t>(nrg));
+            price_sums.emplace(ctx, codes.get(), prices[0].get(), wave.jobs());
             wave.set_follower(*price_sums);
             std::atomic<int> next{0};
             std::atomic<bool> ok{true};
@@ -78,8 +78,9 @@ static ma_status tpch_q01(ma_context* ctx, const char* root, int32_t cutoff_day,
                     return static_cast<uint8_t>(v);
                 };
                 for (;;) {
-                    const int rg = wave.next(next, nrg);
-                    if (rg >= nrg || !ok.load(std::memory_order_relaxed)) break;
+                    const int task = wave.next(next, nrg);
+                    if (task >= nrg || !ok.load(std::memory_order_relaxed)) break;
+                    const int rg = li.nth(task);
                     const int64_t n = li.row_group(rg).num_rows;
                     if (!n) continue;
                     in.resize(static_cast<size_t>(n));
@@ -95,13 +96,13 @@ static ma_status tpch_q01(ma_context* ctx, const char* root, int32_t cutoff_day,
                         break;
                     }
                     q01::encode(in, static_cast<size_t>(n), code + li.rg_offset(rg), mine);
-                    price_sums->encoded(lane, rg, li.rg_offset(rg), n);
+                    price_sums->encoded(lane, li.rg_offset(rg), n);
                 }
                 counts[lane] = mine;
             });
             return ok.load();
         };
-        if (!load_columns(ctx, {{&li, c_prc}}, prices, /*other_us=*/16.0 * nrg, encode))
+        if (!load_columns(ctx, {{&li, c_prc}}, prices, /*other_us=*/16.0 * row_group_units(li), encode))
             throw Error(MA_ENOTSUP, "q01 fast scan unsupported");
 
         q01::Totals totals{};
@@ -172,8 +173,9 @@ extern "C" ma_status metal_arrow_tpch_q06(ma_context* ctx, const char* root,
                 RowGroupPages pages;
                 std::vector<uint8_t> in_dates, small_qty;
                 for (;;) {
-                    const int rg = wave.next(next, nrg);
-                    if (rg >= nrg || !ok.load(std::memory_order_relaxed)) break;
+                    const int task = wave.next(next, nrg);
+                    if (task >= nrg || !ok.load(std::memory_order_relaxed)) break;
+                    const int rg = li.nth(task);
                     const int64_t n = li.row_group(rg).num_rows;
                     if (!n) continue;
                     const size_t ns = static_cast<size_t>(n);
@@ -202,7 +204,7 @@ extern "C" ma_status metal_arrow_tpch_q06(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li, c_prc}}, bufs,
-                          /*other_us=*/7 * li.num_row_groups(), overlap_pack))
+                          /*other_us=*/7 * row_group_units(li), overlap_pack))
             throw Error(MA_ENOTSUP, "q06 fast scan unsupported");
 
         const uint64_t groups = gpu::groups(static_cast<uint64_t>(rows), MA_GPU_THREADS * MA_DISCOUNT_ROUNDS);
@@ -368,10 +370,11 @@ extern "C" ma_status metal_arrow_tpch_q02(ma_context* ctx, const char* root,
         auto find_offers = [&](het::DecodeWave& wave) {
             std::atomic<int> tables_left{part_mp.num_row_groups() + supp_mp.num_row_groups()};
             std::atomic<bool> ok{true};
+            RowGroupStream<> stream;
             wave.run(queue.lanes(), [&](unsigned lane) {
                 Columns c;
                 stream_when_ready(
-                    ok, [&](RowGroupRequest& request, bool no_wait) { return queue.take(request, no_wait, wave); },
+                    stream, ok, [&](RowGroupRequest& request, bool no_wait) { return queue.take(request, no_wait, wave); },
                     [&](const RowGroupRequest& request) {
                         return request.file != &ps_mp || !tables_left.load(std::memory_order_acquire);
                     },
@@ -391,7 +394,7 @@ extern "C" ma_status metal_arrow_tpch_q02(ma_context* ctx, const char* root,
             return ok.load();
         };
         std::vector<BufferPtr> cost_buf;
-        if (!load_columns(ctx, {{&ps_mp, ps_cst_c}}, cost_buf, /*other_us=*/31.3 * ps_mp.num_row_groups(), find_offers))
+        if (!load_columns(ctx, {{&ps_mp, ps_cst_c}}, cost_buf, /*other_us=*/31.3 * row_group_units(ps_mp), find_offers))
             throw Error(MA_ENOTSUP, "q02 parallel scan unsupported");
 
         // The lowest cost of each wanted part, and the offers that have it.
@@ -520,7 +523,7 @@ extern "C" ma_status metal_arrow_tpch_q03(ma_context* ctx, const char* root,
                     const int t = wave.next(next, total, total - l_nrg);
                     if (t >= total || !ok.load(std::memory_order_relaxed)) break;
                     if (t < c_nrg) {
-                        const int rg = t;
+                        const int rg = cust_mp.nth(t);
                         const int64_t n = cust_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -540,7 +543,7 @@ extern "C" ma_status metal_arrow_tpch_q03(ma_context* ctx, const char* root,
                             }
                         }
                     } else if (t < c_nrg + o_nrg) {
-                        const int rg = t - c_nrg;
+                        const int rg = ord_mp.nth(t - c_nrg);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const int64_t base = ord_mp.rg_offset(rg);
@@ -568,7 +571,7 @@ extern "C" ma_status metal_arrow_tpch_q03(ma_context* ctx, const char* root,
                             }
                         }
                     } else {
-                        const int rg = t - c_nrg - o_nrg;
+                        const int rg = li_mp.nth(t - c_nrg - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -592,7 +595,7 @@ extern "C" ma_status metal_arrow_tpch_q03(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_prc_c}, {&ord_mp, o_ck_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/14.4 * li_mp.num_row_groups(), overlap_q03))
+                          /*other_us=*/14.4 * row_group_units(li_mp), overlap_q03))
             throw Error(MA_ENOTSUP, "q03 fast scan unsupported");
 
         // About a tenth of all orders qualify. If many more do, the kernel finds no slot within its
@@ -730,7 +733,7 @@ extern "C" ma_status metal_arrow_tpch_q04(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < o_nrg) {
-                        const int rg = t;
+                        const int rg = ord_mp.nth(t);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -752,7 +755,7 @@ extern "C" ma_status metal_arrow_tpch_q04(ma_context* ctx, const char* root,
                         }
                         keep_common(dst, in_d.data(), n);
                     } else {
-                        const int rg = t - o_nrg;
+                        const int rg = li_mp.nth(t - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         pages.load(li_mp, rg, {l_cd_c, l_rd_c});
@@ -766,7 +769,7 @@ extern "C" ma_status metal_arrow_tpch_q04(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/7.5 * li_mp.num_row_groups(), overlap_q04))
+                          /*other_us=*/7.5 * row_group_units(li_mp), overlap_q04))
             throw Error(MA_ENOTSUP, "q04 fast scan unsupported");
 
         auto in_qtr_buf = gpu::scratch(ctx, obits_bytes, Fill::zero);
@@ -882,7 +885,7 @@ extern "C" ma_status metal_arrow_tpch_q05(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < c_nrg) {
-                        const int rg = t;
+                        const int rg = cust_mp.nth(t);
                         const int64_t n = cust_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -900,7 +903,7 @@ extern "C" ma_status metal_arrow_tpch_q05(ma_context* ctx, const char* root,
                             if (!set_once(cust_nat[ck], rn.nation_code[nk])) { ok = false; break; }
                         }
                     } else if (t < c_nrg + s_nrg) {
-                        const int rg = t - c_nrg;
+                        const int rg = supp_mp.nth(t - c_nrg);
                         const int64_t n = supp_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -918,7 +921,7 @@ extern "C" ma_status metal_arrow_tpch_q05(ma_context* ctx, const char* root,
                             if (!set_once(supp_nat[sk], rn.nation_code[nk])) { ok = false; break; }
                         }
                     } else if (t < c_nrg + s_nrg + o_nrg) {
-                        const int rg = t - c_nrg - s_nrg;
+                        const int rg = ord_mp.nth(t - c_nrg - s_nrg);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         if (!read_rg_mapped_i32(ord_mp, rg, o_dt_c, o_in_yr + ord_mp.rg_offset(rg),
@@ -928,7 +931,7 @@ extern "C" ma_status metal_arrow_tpch_q05(ma_context* ctx, const char* root,
                             ok = false; break;
                         }
                     } else {
-                        const int rg = t - c_nrg - s_nrg - o_nrg;
+                        const int rg = li_mp.nth(t - c_nrg - s_nrg - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         uint8_t* dst = l_factor + li_mp.rg_offset(rg);
@@ -947,7 +950,7 @@ extern "C" ma_status metal_arrow_tpch_q05(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_sk_c}, {&li_mp, l_prc_c}, {&ord_mp, o_ck_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/8 * li_mp.num_row_groups(), overlap_q05))
+                          /*other_us=*/8 * row_group_units(li_mp), overlap_q05))
             throw Error(MA_ENOTSUP, "q05 fast scan unsupported");
 
         const uint32_t num_bins = static_cast<uint32_t>(rn.code_name.size());

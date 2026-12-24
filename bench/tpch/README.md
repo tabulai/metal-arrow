@@ -1,7 +1,8 @@
 # Local TPC-H comparison
 
 Run the 22 DuckDB TPC-H extension queries over identical compressed Parquet
-files. See [the comparison after speeding up the page decoders](../results/tpch-fast-decoding-m4-max-2026-12-23/README.md),
+files. See [the comparison on files of DuckDB, Polars and PyArrow](../results/tpch-file-layouts-m4-max-2026-12-24/README.md),
+[the comparison after speeding up the page decoders](../results/tpch-fast-decoding-m4-max-2026-12-23/README.md),
 [the four-engine SF100 comparison](../results/tpch-fused-sf100-m4-max-2026-12-22/README.md),
 [the fused SF10 comparison](../results/tpch-neon-sf10-m4-max-2026-12-22/README.md),
 [the Q6 and Q13 rerun](../results/tpch-q6-q13-sf10-m4-max-2026-12-16/README.md),
@@ -44,9 +45,12 @@ the official TPC-H power and throughput metrics.
   for it to help. On an M4 Max that applies to Q1, Q2, Q11 and Q22 at SF1
   and to Q2, Q11 and Q22 at SF10, as their dispatch counts of zero show.
   The plan of Q16 uses only the CPU at every size. Each execution reads its
-  inputs again. The plans need Zstd or uncompressed files with a single
-  version 1 page in each column chunk, integer decimals and no nulls. DuckDB
-  writes such files with `COMPRESSION ZSTD`. The plans always use all cores:
+  inputs again. The plans read uncompressed, Snappy and Zstd files with any
+  number of version 1 or 2 pages in a column chunk, plain or
+  dictionary-encoded values, and decimals stored as INT64 or in up to eight
+  bytes. DuckDB, Polars and PyArrow write such files by default. There must
+  be no nulls. The GPU only takes plain Zstd pages, so it has less to do in
+  files with other pages. The plans always use all cores:
   `--threads` does not limit them, so compare engines only with `--threads`
   set to the number of cores.
   If a plan declines the schema, layout or key range, the benchmark uses
@@ -188,15 +192,15 @@ idle for half a second before each execution, as in interactive work.
 
 Other programs lay out Parquet files differently. This writes the SF1 tables
 again as Polars does by default. The other choices are `duckdb`, `duckdb-zstd`,
-`pyarrow` and `pyarrow-integers`:
+`pyarrow`, `pyarrow-integers` and `pyarrow-snappy`:
 
 ```sh
 python -m bench.tpch.rewrite .build/tpch/sf1 .build/tpch/sf1-polars polars
 ```
 
-`pyarrow` keeps PyArrow's fixed-length decimals, which most queries of
-`metal_optimized` and `metal_scan` cannot read. Use `pyarrow-integers` to
-compare engines.
+`pyarrow-snappy` has PyArrow's defaults: Snappy and decimals of a fixed
+length in bytes. The other two choices for PyArrow use Zstd, and
+`pyarrow-integers` also stores the decimals as integers.
 
 Each attempt waits for 30 seconds averaging at least 90% CPU idle with no
 five-second sample below 85%. During execution the monitor samples process

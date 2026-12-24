@@ -1,8 +1,8 @@
 // Reading a text column on the CPU and the GPU together, src/parquet/zstd_text.hpp.
 //
-// Every row group has to reach one lane, once. If the GPU decoded the sequences of its page, the text that the
-// lane rebuilds has to be, at every step, the beginning of the text that was compressed. The test writes its files
-// itself, so that it can ask libzstd for all kinds of frames. libzstd also decodes each one before the GPU does.
+// Every page has to reach one lane, once. If the GPU decoded its sequences, the text that the lane rebuilds has to be,
+// at every step, the beginning of the text that was compressed. The test writes its files itself, so that it can ask
+// libzstd for all kinds of frames. libzstd also decodes each one before the GPU does.
 
 #define ZSTD_STATIC_LINKING_ONLY  // for one of the parameters
 #include "../../src/parquet/zstd_text.hpp"
@@ -16,7 +16,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -95,6 +97,13 @@ struct Compression {
     std::vector<std::pair<ZSTD_cParameter, int>> parameters;
 };
 
+// How each chunk is cut into pages.
+struct Paging {
+    uint32_t pages = 1;       // at least one row each
+    bool version2 = false;
+    bool dictionary = false;  // which the first page uses
+};
+
 // Writes the compact protocol of Thrift.
 class Writer {
 public:
@@ -128,27 +137,44 @@ private:
     std::vector<int> ids_;
 };
 
-// A file of string columns, whose row groups have these sizes. The pages have no dictionary and no nulls.
+// A file of string columns without nulls, whose row groups have these sizes.
 class File {
 public:
     struct Page {
+        uint32_t first = 0, rows = 0;  // in the row group
         std::string text, frame;
-        uint64_t offset = 0, stored = 0;  // with the page header
+        bool plain = true, levels = false;  // whether the text starts with definition levels
     };
 
     File(const std::vector<Column>& columns, const std::vector<uint32_t>& groups, const Compression& compression,
-         uint32_t seed = 1) {
+         const Paging& paging = {}, uint32_t seed = 1) {
         std::mt19937 random(seed);
         std::string file = "PAR1";
         for (const uint32_t rows : groups)
             for (const Column& column : columns) {
-                Page& page = pages_.emplace_back();
-                page.offset = file.size();
+                Chunk& chunk = chunks_.emplace_back();
+                chunk.offset = chunk.data = file.size();
                 if (!rows) continue;
-                page.text = make_page(column, rows, random);
-                page.frame = compress(page.text, compression);
-                file += header(page, rows) + page.frame;
-                page.stored = file.size() - page.offset;
+                if (paging.dictionary) {
+                    const std::string frame = compress(make_strings(column, 0, 9, random), compression);
+                    file += header({0, 9, make_strings(column, 0, 9, random), frame}, kDictionary, "") + frame;
+                    chunk.data = file.size();
+                }
+                for (uint32_t left = rows, pages = std::min(paging.pages, rows); pages; --pages) {
+                    Page& page = chunk.pages.emplace_back();
+                    page.first = rows - left;
+                    page.rows = pages == 1 ? left : 1 + random() % (2 * (left / pages) - 1);
+                    left -= page.rows;
+                    page.plain = !paging.dictionary || page.first;
+                    page.levels = column.optional && !paging.version2;
+                    const std::string levels = column.optional ? make_levels(page.rows, paging.version2) : "";
+                    // Nobody here decodes the pages with indices.
+                    page.text = (page.levels ? levels : "") + make_strings(column, page.first, page.rows, random);
+                    page.frame = compress(page.text, compression);
+                    const std::string apart = paging.version2 ? levels : "";
+                    file += header(page, paging.version2 ? kVersion2 : kVersion1, apart) + apart + page.frame;
+                }
+                chunk.stored = file.size() - chunk.offset;
             }
         columns_ = columns.size();
         const std::string end = footer(columns, groups);
@@ -165,27 +191,44 @@ public:
         const bool opened = reader.open_file(name);
         unlink(name);
         CHECK(opened && reader.num_row_groups() == int(groups.size()));
+        fast::share_pages(reader, INT64_MAX, 1);
     }
 
-    const Page& page(int row_group, int column) const { return pages_[size_t(row_group) * columns_ + size_t(column)]; }
+    const std::vector<Page>& pages(int row_group, int column) const {
+        return chunks_[size_t(row_group) * columns_ + size_t(column)].pages;
+    }
+    size_t count_pages(int column) const {
+        size_t count = 0;
+        for (int rg = 0; rg < reader.num_row_groups(); ++rg) count += pages(rg, column).size();
+        return count;
+    }
 
     fast::MappedParquet reader;
 
 private:
-    static std::string make_page(const Column& column, uint32_t rows, std::mt19937& random) {
-        Writer w;
-        if (column.optional) {
-            w.varint(uint64_t(rows) << 1);  // one run of definition levels
-            w.out += '\1';
-            const auto size = uint32_t(w.out.size());
-            w.out.insert(0, reinterpret_cast<const char*>(&size), sizeof(size));
-        }
-        for (uint32_t row = 0; row < rows; ++row) {
+    struct Chunk {
+        std::vector<Page> pages;
+        uint64_t offset = 0, data = 0, stored = 0;  // of the chunk, of its first data page, and all of its bytes
+    };
+    enum { kVersion1 = 0, kDictionary = 2, kVersion2 = 3 };
+
+    static std::string make_strings(const Column& column, uint32_t first, uint32_t rows, std::mt19937& random) {
+        std::string out;
+        for (uint32_t row = first; row < first + rows; ++row) {
             const std::string text = make_text(column.kind, random, row);
             const auto size = uint32_t(text.size());
-            w.out.append(reinterpret_cast<const char*>(&size), sizeof(size));
-            w.out += text;
+            out.append(reinterpret_cast<const char*>(&size), sizeof(size));
+            out += text;
         }
+        return out;
+    }
+    // One run of definition levels. Version 1 has its size in front.
+    static std::string make_levels(uint32_t rows, bool version2) {
+        Writer w;
+        w.varint(uint64_t(rows) << 1);
+        w.out += '\1';
+        const auto size = uint32_t(w.out.size());
+        if (!version2) w.out.insert(0, reinterpret_cast<const char*>(&size), sizeof(size));
         return w.out;
     }
     static std::string compress(const std::string& text, const Compression& compression) {
@@ -201,18 +244,29 @@ private:
         CHECK(ZSTD_decompress(again.data(), again.size(), out.data(), size) == text.size() && again == text);
         return out;
     }
-    static std::string header(const Page& page, uint32_t rows) {
+    // `levels` are stored in front of the frame.
+    static std::string header(const Page& page, int type, const std::string& levels) {
         Writer w;
         w.begin();
-        w.number(1, kI32, 0);
-        w.number(2, kI32, page.text.size());
-        w.number(3, kI32, page.frame.size());
-        w.field(5, kStruct);
+        w.number(1, kI32, uint64_t(type));
+        w.number(2, kI32, levels.size() + page.text.size());
+        w.number(3, kI32, levels.size() + page.frame.size());
+        w.field(type == kDictionary ? 7 : type == kVersion2 ? 8 : 5, kStruct);
         w.begin();
-        w.number(1, kI32, rows);
-        w.number(2, kI32, 0);
-        w.number(3, kI32, 3);
-        w.number(4, kI32, 3);
+        w.number(1, kI32, page.rows);
+        if (type == kVersion2) {
+            w.number(2, kI32, 0);
+            w.number(3, kI32, page.rows);
+            w.number(4, kI32, page.plain ? 0 : 8);
+            w.number(5, kI32, levels.size());
+            w.number(6, kI32, 0);
+        } else {
+            w.number(2, kI32, page.plain ? 0 : 8);
+            if (type == kVersion1) {
+                w.number(3, kI32, 3);
+                w.number(4, kI32, 3);
+            }
+        }
         w.end();
         w.end();
         return w.out;
@@ -245,9 +299,9 @@ private:
             w.list(1, kStruct, columns.size());
             uint64_t bytes = 0;
             for (size_t c = 0; c < columns.size(); ++c) {
-                const Page& page = pages_[g * columns.size() + c];
+                const Chunk& chunk = chunks_[g * columns.size() + c];
                 w.begin();
-                w.number(2, kI64, page.offset);
+                w.number(2, kI64, chunk.offset);
                 w.field(3, kStruct);
                 w.begin();
                 w.number(1, kI32, 6);
@@ -257,12 +311,13 @@ private:
                 w.text("c" + std::to_string(c));
                 w.number(4, kI32, 6);
                 w.number(5, kI64, groups[g]);
-                w.number(6, kI64, page.stored - page.frame.size() + page.text.size());
-                w.number(7, kI64, page.stored);
-                w.number(9, kI64, page.offset);
+                w.number(6, kI64, chunk.stored);
+                w.number(7, kI64, chunk.stored);
+                w.number(9, kI64, chunk.data);
+                if (chunk.data != chunk.offset) w.number(11, kI64, chunk.offset);
                 w.end();
                 w.end();
-                bytes += page.stored;
+                bytes += chunk.stored;
             }
             w.number(2, kI64, bytes);
             w.number(3, kI64, groups[g]);
@@ -272,7 +327,7 @@ private:
         return w.out;
     }
 
-    std::vector<Page> pages_;
+    std::vector<Chunk> chunks_;
     size_t columns_ = 0;
 };
 
@@ -304,7 +359,7 @@ ma_context* make_context(uint64_t limit = uint64_t(2) << 30) {
 }
 
 struct Outcome {
-    int rebuilt = 0, read = 0;  // row groups
+    int rebuilt = 0, read = 0;  // pages
 };
 
 struct Settings {
@@ -315,8 +370,18 @@ struct Settings {
 };
 
 Outcome read_column(ma_context* context, const File& file, int column, const Settings& settings = {}) {
-    const int groups = file.reader.num_row_groups();
-    std::vector<std::atomic<int>> visits(static_cast<size_t>(groups));
+    std::mutex mutex;
+    std::set<const File::Page*> visited;
+    const auto visit = [&](const fast::RowRange& rows) -> const File::Page& {
+        const std::vector<File::Page>& pages = file.pages(rows.group, column);
+        const auto page = std::find_if(pages.begin(), pages.end(), [&](const auto& p) { return p.first == rows.first; });
+        CHECK(page != pages.end() && page->rows == rows.rows);
+        return *page;
+    };
+    const auto finish = [&](const File::Page& page) {
+        std::lock_guard lock(mutex);
+        CHECK(visited.insert(&page).second);
+    };
     std::atomic<int> rebuilt{0}, read{0};
     // Without any latency, the GPU gets pages even if there are few.
     het::TextPages pages(context, file.reader, column, /*latency=*/0);
@@ -325,24 +390,26 @@ Outcome read_column(ma_context* context, const File& file, int column, const Set
     const auto lane = [&](unsigned) {
         pages.prepare();
         pages.run(
-            [&](int row_group, het::TextPages::Text& text) {
-                const File::Page& expected = file.page(row_group, column);
+            [&](const fast::RowRange& rows, het::TextPages::Text& text) {
+                const File::Page& expected = visit(rows);
+                CHECK(expected.plain);
                 size_t checked = 0;
                 while (text.next()) {
                     CHECK(text.size() >= checked && text.size() <= expected.text.size());
                     CHECK(!std::memcmp(text.data() + checked, expected.text.data() + checked, text.size() - checked));
+                    CHECK(text.levels() == expected.levels);
                     checked = text.size();
-                    if (settings.refuse && row_group % 2) return false;
+                    if (settings.refuse && rows.group % 2) return false;
                 }
                 if (!text.complete()) return false;
                 CHECK(checked == expected.text.size());
                 note_kinds(expected);
-                ++visits[size_t(row_group)];
+                finish(expected);
                 ++rebuilt;
                 return true;
             },
-            [&](int row_group) {
-                ++visits[size_t(row_group)];
+            [&](const fast::RowRange& rows) {
+                finish(visit(rows));
                 ++read;
             });
     };
@@ -350,8 +417,7 @@ Outcome read_column(ma_context* context, const File& file, int column, const Set
         for (unsigned k = 0; k < settings.lanes; ++k) lane(k);
     else
         parallel::run_lanes(settings.lanes, lane);
-    for (const auto& count : visits) CHECK(count == 1);
-    CHECK(rebuilt + read == groups);
+    CHECK(visited.size() == file.count_pages(column) && size_t(rebuilt + read) == visited.size());
     return {rebuilt, read};
 }
 
@@ -421,6 +487,23 @@ void every_kind_of_text(ma_context* context) {
     CHECK(read_column(context, large, 0).read > 0);
 }
 
+// Chunks of several pages, of which some have indices of a dictionary. The GPU gets all others.
+void several_pages(ma_context* context) {
+    for (const bool version2 : {false, true})
+        for (const bool dictionary : {false, true}) {
+            const File file({{Kind::comments, true}, {Kind::phrase}, {Kind::some_long, true}}, {9000, 0, 7000, 1, 3, 12'000},
+                            {3}, {.pages = 11, .version2 = version2, .dictionary = dictionary});
+            for (int column = 0; column < 3; ++column) {
+                int plain = 0;
+                for (int rg = 0; rg < file.reader.num_row_groups(); ++rg)
+                    for (const File::Page& page : file.pages(rg, column)) plain += page.plain;
+                CHECK(file.count_pages(column) == 37 && plain == (dictionary ? 32 : 37));
+                expect_rebuilt(plain, context, file, column);
+                for (int round = 0; round < 5; ++round) read_column(context, file, column, {.lanes = 16, .head_start = 0ms});
+            }
+        }
+}
+
 // Lanes that run one after the other, a lane that does not want all of a page, many lanes, and few pages.
 void other_callers(ma_context* context) {
     const File file({{Kind::comments}}, std::vector<uint32_t>(50, 3000), {});
@@ -458,7 +541,8 @@ void failing_lane(ma_context* context) {
             het::TextPages pages(context, file.reader, 0, /*latency=*/0);
             parallel::run_lanes(8, [&](unsigned) {
                 pages.prepare();
-                pages.run([&](int, het::TextPages::Text&) { visit(); return true; }, [&](int) { visit(); });
+                pages.run([&](const fast::RowRange&, het::TextPages::Text&) { visit(); return true; },
+                          [&](const fast::RowRange&) { visit(); });
             });
         } catch (const std::runtime_error&) {
             caught = true;
@@ -473,6 +557,7 @@ void failing_lane(ma_context* context) {
 int main() {
     ma_context* const context = make_context();
     every_kind_of_text(context);
+    several_pages(context);
     other_callers(context);
     little_memory();
     failing_lane(context);

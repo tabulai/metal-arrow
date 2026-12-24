@@ -203,14 +203,17 @@ encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factori
 
 An optional reader decodes projected columns into Metal Arrow's own buffers.
 It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
-Zstd pages are decompressed with a bundled copy of Zstandard 1.5.7
-([third_party/zstd](third_party/zstd/README.md)), which decoded the TPC-H
-SF10 line item pages about a fifth faster than the copy inside Arrow C++.
-In large unfiltered projections on Metal, numeric chunks of one plain Zstd
-page go straight into their destination buffers. Metal and the CPU share
-these pages, each with a decoder written for them, and the bundled copy
-reads what these decoders leave. Other fields and filtered scans retain the
-shared page reader.
+Its own page readers take uncompressed, Snappy and Zstd pages of version 1
+and 2 with plain or dictionary-encoded values, any number of them in a
+column chunk. That covers the files that DuckDB, Polars and PyArrow write by
+default. The CPU cores share the work on large row groups, which hold up to
+a million rows in PyArrow's files. Column chunks with another layout go
+through libparquet.
+In large unfiltered projections on Metal, plain Zstd pages of numbers go
+straight into their destination buffers. Metal and the CPU share these pages,
+each with a decoder written for them. A bundled copy of Zstandard 1.5.7
+([third_party/zstd](third_party/zstd/README.md)) reads what these decoders
+leave.
 Set `MA_PARQUET_LIBZSTD=1` to route public Parquet reads through libparquet.
 Do this for files that may be damaged. The GPU decoders are written to refuse
 damaged pages, but this has only been tested on the CPU.
@@ -252,12 +255,13 @@ returns the first zero-based label index or null for a miss.
 like SQL's `substring(text, 1, 2)`.
 
 The direct path reads one local file with flat, non-null data. It supports
-signed int32, int64, date32, transformed INT64-backed decimals and transformed
-UTF-8 strings with up to 64 labels. It decodes row groups in parallel and
-reuses predicate results for repeated dictionary values. Other projections
-use PyArrow. `mp.native_available()` checks the local build. Pass
-`engine="native"` to require a direct scan or `engine="pyarrow"` to use
-the reference path. Rebuild the reader after changing Arrow C++ versions.
+signed int32, int64, date32, transformed decimals that are stored as INT64 or
+in up to eight bytes, and transformed UTF-8 strings with up to 64 labels. It
+decodes row groups in parallel and reuses predicate results for repeated
+dictionary values. Other projections use PyArrow. `mp.native_available()`
+checks the local build. Pass `engine="native"` to require a direct scan or
+`engine="pyarrow"` to use the reference path. Rebuild the reader after
+changing Arrow C++ versions.
 
 Pass `filter` to keep only matching rows, and `isin` to keep rows whose
 integer column holds one of a set of keys, for example the keys a later
@@ -358,11 +362,13 @@ was 0.440 s versus 2.148 s for Quixote's hand-written plans and 0.826 s for
 release 0.1.2 in the same session. Metal Arrow won all 22 queries in each of
 four runs. On small inputs some of these plans finish on the CPU without using
 the GPU. At SF10 these are Q2, Q11, Q16 and Q22. The specialized plans are
-programs for just these 22 queries, and no public function runs them. They
-need Parquet files like those that DuckDB writes with Zstd. At SF1, Quixote
-was faster with files as Polars writes them, and with PyArrow files that use
-Zstd and integer decimals. With PyArrow's default decimals most of these
-queries fail. The page has the details.
+programs for just these 22 queries, and no public function runs them.
+The [comparison on files of DuckDB, Polars and PyArrow](bench/results/tpch-file-layouts-m4-max-2026-12-24/README.md)
+runs the same plans on Parquet files as these programs write them by default.
+Metal Arrow won all 22 queries on each kind of file at SF1 and SF10. At SF10
+the sums of pooled per-query medians were 0.716 s versus 3.003 s on DuckDB's
+files, 1.053 s versus 2.974 s on those of Polars and 0.951 s versus 6.743 s on
+those of PyArrow. The pages have the details.
 
 ## Pandas GPU examples
 

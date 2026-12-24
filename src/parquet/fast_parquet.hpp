@@ -12,9 +12,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string_view>
+#include <vector>
 
 #include <zstd.h>
 
@@ -57,12 +60,21 @@ struct PageHeader {
     int32_t num_values = 0;
     int32_t encoding = -1;
     int32_t def_level_encoding = -1;
+    // These differ only in version 2, where the levels come first and are never compressed.
+    int32_t num_nulls = 0;
+    int32_t level_bytes = 0;
+    bool compressed = true;
     size_t hdr_len = 0;
+
+    bool is_data() const noexcept { return type == PAGE_DATA_V1 || type == PAGE_DATA_V2; }
+    // Of the page without the levels that lie outside of what is compressed.
+    size_t value_bytes() const noexcept { return size_t(uncompressed_size - level_bytes); }
 };
 
 inline bool parse_page_header(const uint8_t* base, size_t max_len, PageHeader& out) noexcept {
     thrift::Reader in(base, base + max_len);
     out = {};
+    int64_t level_bytes = 0;
     int16_t id = 0;
     uint8_t type = 0;
     while (in.field(id, type)) {
@@ -78,11 +90,28 @@ inline bool parse_page_header(const uint8_t* base, size_t max_len, PageHeader& o
                 else if (part == 3 && type == thrift::kI32 && data) out.def_level_encoding = int32_t(in.integer());
                 else in.skip(type);
             }
+        } else if (id == 8 && type == thrift::kStruct) {  // DataPageHeaderV2
+            int16_t part = 0;
+            while (in.field(part, type)) {
+                if (part == 1 && type == thrift::kI32) out.num_values = int32_t(in.integer());
+                else if (part == 2 && type == thrift::kI32) out.num_nulls = int32_t(in.integer());
+                else if (part == 4 && type == thrift::kI32) out.encoding = int32_t(in.integer());
+                else if ((part == 5 || part == 6) && type == thrift::kI32) {
+                    const int64_t bytes = in.integer();
+                    if (bytes < 0 || bytes > INT32_MAX) return false;
+                    level_bytes += bytes;
+                } else {
+                    if (part == 7) out.compressed = type != thrift::kFalse;
+                    in.skip(type);
+                }
+            }
         } else {
             in.skip(type);
         }
     }
-    if (in.failed() || out.type < 0 || out.uncompressed_size < 0 || out.compressed_size < 0) return false;
+    if (in.failed() || out.type < 0 || out.uncompressed_size < 0 || out.compressed_size < 0 ||
+        level_bytes > std::min(out.uncompressed_size, out.compressed_size)) return false;
+    out.level_bytes = int32_t(level_bytes);
     out.hdr_len = size_t(in.position() - base);
     return true;
 }
@@ -110,7 +139,7 @@ inline RawSlice try_zstd_raw_slice(const uint8_t* f, size_t flen) noexcept {
 }
 
 // Check V1 optional column definition levels are all 1s. Returns byte length of def-level section
-// (including 4-byte length prefix), or 0 if not a single all-defined RLE run.
+// (including 4-byte length prefix), or 0 if not a single all-defined RLE run. Needs only the bytes of the section.
 inline size_t check_v1_all_defined(const uint8_t* page, size_t page_sz, int64_t rows) noexcept {
     if (page_sz < 6) return 0;
     const uint32_t levels_len = load_u32(page);
@@ -120,6 +149,41 @@ inline size_t check_v1_all_defined(const uint8_t* page, size_t page_sz, int64_t 
     if (rle_header(p, limit) != static_cast<uint64_t>(rows) * 2u || p != limit - 1 || *p != 1u) return 0;
     return 4u + levels_len;
 }
+
+// The same for definition levels in any number of runs, as some writers make them. Needs the whole section.
+inline size_t skip_defined_levels(const uint8_t* page, size_t page_sz, int64_t rows) noexcept {
+    if (const size_t bytes = check_v1_all_defined(page, page_sz, rows)) return bytes;
+    if (page_sz < 4 || load_u32(page) > page_sz - 4) return 0;
+    const size_t bytes = 4 + size_t(load_u32(page));
+    const uint8_t *p = page + 4, *const end = page + bytes;
+    while (rows > 0) {
+        const uint32_t header = rle_header(p, end);
+        const int64_t count = header >> 1;
+        if (!count) return 0;
+        if (!(header & 1u)) {
+            if (p == end || *p++ != 1) return 0;
+            rows -= count;
+            continue;
+        }
+        if (count > end - p) return 0;  // each byte has eight levels
+        for (const uint8_t* const run_end = p + count; p < run_end; ++p, rows -= 8) {
+            const unsigned used = rows >= 8 ? 255u : rows > 0 ? (1u << rows) - 1u : 0u;
+            if ((*p & used) != used) return 0;
+        }
+    }
+    return bytes;
+}
+
+// Some consecutive rows of one row group in a file.
+struct RowRange {
+    int group = 0;
+    int64_t first = 0, rows = 0;
+
+    bool operator==(const RowRange&) const = default;
+};
+
+// Pages in memory that several lanes use; see column_pages.hpp.
+class SharedPages;
 
 // An open Parquet file and what its footer says.
 class MappedParquet {
@@ -165,15 +229,74 @@ public:
         if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
         file_size_ = 0;
         footer_ = {};
+        pieces_.clear();
+        shared_.reset();
     }
 
     size_t file_size() const noexcept { return file_size_; }
     int64_t num_rows() const noexcept { return footer_.num_rows(); }
     int num_columns() const noexcept { return static_cast<int>(footer_.columns().size()); }
-    int num_row_groups() const noexcept { return footer_.num_row_groups(); }
     const ColumnMeta& column(int i) const noexcept { return footer_.columns()[static_cast<size_t>(i)]; }
-    RowGroupView row_group(int r) const noexcept { return footer_.row_group(r); }
-    int64_t rg_offset(int r) const noexcept { return footer_.first_row(r); }
+
+    // The row groups, or the pieces of them after split().
+    int num_row_groups() const noexcept {
+        return pieces_.empty() ? footer_.num_row_groups() : static_cast<int>(pieces_.size()) - 1;
+    }
+    RowGroupView row_group(int r) const noexcept {
+        if (pieces_.empty()) return footer_.row_group(r);
+        const RowRange& rows = pieces_[static_cast<size_t>(r)].range;
+        return {rows.rows, footer_.row_group(rows.group).columns};
+    }
+    // The rows before it. `r` may also be the number of row groups.
+    int64_t rg_offset(int r) const noexcept {
+        return pieces_.empty() ? footer_.first_row(r) : pieces_[static_cast<size_t>(r)].before;
+    }
+    // Where its rows are stored. Readers take a RowRange of their own, too.
+    RowRange range(int r) const noexcept {
+        return pieces_.empty() ? RowRange{r, 0, footer_.row_group(r).num_rows} : pieces_[static_cast<size_t>(r)].range;
+    }
+    static const RowRange& range(const RowRange& rows) noexcept { return rows; }
+    // Lanes should take the row groups in this order. Pieces of one stored row group need the same pages, so
+    // lanes that begin with different ones seldom wait for each other.
+    int nth(int i) const noexcept { return pieces_.empty() ? i : pieces_[static_cast<size_t>(i)].nth; }
+
+    // Row groups as they are in the file.
+    int stored_groups() const noexcept { return footer_.num_row_groups(); }
+    RowGroupView stored_group(int g) const noexcept { return footer_.row_group(g); }
+    bool is_whole(const RowRange& rows) const noexcept { return rows.rows == stored_group(rows.group).num_rows; }
+    int64_t first_row(const RowRange& rows) const noexcept { return footer_.first_row(rows.group) + rows.first; }
+
+    // From so many stored row groups the lanes take pieces in turn. That is enough for all lanes, and with more of
+    // them the shared pages would stay in memory for longer.
+    static constexpr int kGroupsAtATime = 32;
+
+    // From here on, shows row groups of more than `most` rows as several that have at most `rows` each, so that
+    // lanes can work on one together. `shared` has the pages that they need in common.
+    void split(int64_t most, int64_t rows, std::shared_ptr<SharedPages> shared) {
+        shared_ = std::move(shared);
+        pieces_.clear();
+        const int groups = stored_groups();
+        std::vector<int> begins;  // the first piece of each row group
+        bool any = false;
+        for (int g = 0; g < groups; ++g) {
+            const int64_t count = stored_group(g).num_rows, step = count > most ? rows : std::max<int64_t>(count, 1);
+            any |= count > most;
+            begins.push_back(static_cast<int>(pieces_.size()));
+            for (int64_t first = 0; first == 0 || first < count; first += step)
+                pieces_.push_back({{g, first, std::min(step, count - first)}, footer_.first_row(g) + first});
+        }
+        begins.push_back(static_cast<int>(pieces_.size()));
+        if (!any) return pieces_.clear();
+        pieces_.push_back({{}, num_rows()});
+        // One piece of each row group in turn, for some row groups at a time.
+        for (int from = 0, i = 0; from < groups; from += kGroupsAtATime) {
+            const int to = std::min(from + kGroupsAtATime, groups);
+            for (int k = 0, end = i + begins[size_t(to)] - begins[size_t(from)]; i < end; ++k)
+                for (int g = from; g < to; ++g)
+                    if (const int piece = begins[size_t(g)] + k; piece < begins[size_t(g) + 1]) pieces_[size_t(i++)].nth = piece;
+        }
+    }
+    const std::shared_ptr<SharedPages>& shared_pages() const noexcept { return shared_; }
 
     int find_column(std::string_view name) const noexcept {
         int found = -1;
@@ -192,6 +315,8 @@ private:
         std::swap(mapped_, o.mapped_);
         std::swap(file_size_, o.file_size_);
         std::swap(footer_, o.footer_);
+        std::swap(pieces_, o.pieces_);
+        std::swap(shared_, o.shared_);
     }
 
     // The file ends with the footer, its length in four bytes, and "PAR1".
@@ -214,10 +339,18 @@ private:
         return footer_.read(size, [&](size_t at, uint8_t* to, size_t n) { return pread_exact(begin + at, to, n); });
     }
 
+    struct Piece {
+        RowRange range;
+        int64_t before = 0;  // rows of the file
+        int nth = 0;         // the piece that is at this place in the order of nth()
+    };
+
     int fd_ = -1;
     const uint8_t* mapped_ = nullptr;
     size_t file_size_ = 0;
     Footer footer_;
+    std::vector<Piece> pieces_;  // empty without split(), and otherwise with one more behind the last row
+    std::shared_ptr<SharedPages> shared_;
 };
 
 // Fast exact date32 days-since-1970 -> Gregorian year (Howard Hinnant's algorithm).

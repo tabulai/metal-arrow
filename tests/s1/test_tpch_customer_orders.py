@@ -426,14 +426,15 @@ class CustomerOrderTests(unittest.TestCase):
         for name, whole in columns.items():
             t.write(self.root)
             for at, column in enumerate(whole.column_names):
-                for few_values in (True, False):
+                for few_values, version in itertools.product((True, False), ("1.0", "2.0")):
                     for row in (0, len(whole) - 1):
                         values = whole.column(at).combine_chunks()
                         holed = pa.concat_arrays([values[:row], pa.nulls(1, values.type), values[row + 1:]])
                         write_table(self.root / f"{name}.parquet", whole.set_column(at, whole.field(at), holed),
-                                    dictionary=few_values)
+                                    dictionary=few_values, data_page_version=version)
                         for query, reads in READS.items():
-                            with self.subTest(column=column, row=row, dictionary=few_values, plan=query.__name__):
+                            with self.subTest(column=column, row=row, dictionary=few_values, version=version,
+                                              plan=query.__name__):
                                 # count(o_orderkey) in Q13 leaves out orders without a key.
                                 if column in reads.split() or (query, column) == (q13, "o_orderkey"):
                                     self.assertIsNone(self.rows(query))
@@ -443,22 +444,23 @@ class CustomerOrderTests(unittest.TestCase):
     def test_page_layouts(self):
         t = small_tables(orders=1000)
         everything = set(PLANS)
-        no_money = everything - {q06, q18, q22}
+        small_pages = {"data_page_size": 1000, "write_batch_size": 50}
         for must_answer, options in (
             (everything, {"codec": "none"}),
             (everything, {"version": "1.0"}),
             (everything, {"compression_level": 19}),
             (everything, {"write_page_index": True, "write_page_checksum": True}),
-            (no_money, {"store_decimal_as_integer": False}),
+            (everything, {"store_decimal_as_integer": False}),
+            (everything, {"codec": "snappy"}),
+            (everything, {"data_page_version": "2.0"}),
+            (everything, {"data_page_version": "2.0", "codec": "none"}),
+            (everything, small_pages),
+            (everything, {**small_pages, "dictionary": False, "codec": "none"}),
+            (everything, {**small_pages, "data_page_version": "2.0", "codec": "snappy", "store_decimal_as_integer": False}),
+            (everything, {"dictionary": True, "dictionary_pagesize_limit": 1000, "write_batch_size": 500}),
             ({q06}, {"write_statistics": False}),
-            (set(), {"codec": "snappy"}),
             (set(), {"codec": "gzip"}),
             (set(), {"codec": "lz4"}),
-            (set(), {"data_page_version": "2.0"}),
-            (set(), {"data_page_version": "2.0", "codec": "none"}),
-            (set(), {"data_page_size": 1000, "write_batch_size": 50}),
-            (set(), {"data_page_size": 1000, "write_batch_size": 50, "dictionary": False, "codec": "none"}),
-            (set(), {"dictionary": True, "dictionary_pagesize_limit": 1000, "write_batch_size": 500}),
             (set(), {"dictionary": False, "column_encoding": {"o_custkey": "DELTA_BINARY_PACKED",
                                                                "l_orderkey": "DELTA_BINARY_PACKED",
                                                                "l_shipdate": "BYTE_STREAM_SPLIT"}}),

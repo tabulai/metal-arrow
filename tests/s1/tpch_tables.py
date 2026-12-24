@@ -8,7 +8,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-# The plans read chunks of a single version 1 page. Newer versions of PyArrow write version 2 pages of 20,000 rows
+# As DuckDB stores a column chunk: in one version 1 page. Newer versions of PyArrow write version 2 pages of 20,000 rows
 # if nobody asks for anything else.
 SINGLE_PAGES = {"data_page_version": "1.0"}
 if "max_rows_per_page" in inspect.signature(pq.write_table).parameters:
@@ -59,7 +59,8 @@ def table(name, rows, required=False):
 
 def write_table(path, columns, sizes=None, *, dictionary=FEW_VALUES, codec="zstd", **options):
     """Writes row groups of these sizes, which may be none, or a single one. `dictionary` and `codec` hold for all of
-    them, or are functions of the row group's number. Each column of a row group is one page, as the plans need it."""
+    them, or are functions of the row group's number. Each column of a row group is one page, unless `options` tell
+    otherwise."""
     sizes = [len(columns)] if sizes is None else sizes
     assert sum(sizes) == len(columns)
     chosen = [tuple(v(i) if callable(v) else v for v in (dictionary, codec)) for i in range(len(sizes))]

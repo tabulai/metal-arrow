@@ -241,6 +241,7 @@ class File {
         }
         close(file);
         CHECK(reader.open_file(path));
+        fast::share_pages(reader, INT64_MAX, 1);
         unlink(path);
         CHECK(reader.num_row_groups() == int(pages.size()) && reader.num_rows() == rows);
         for (size_t i = 0; i < pages.size(); ++i) check_stored(int(i), *pages[i]);
@@ -795,7 +796,7 @@ std::optional<size_t> try_decode(ma_context* context, const Table& table, const 
     std::atomic<int64_t> nulls{0};
     announce("the GPU decodes " + name, patience);
     {
-        het::DecodeWave wave(context, std::move(jobs), resources, settings.other_us, [&](const het::PageJob&) {
+        het::DecodeWave wave(context, std::move(jobs), resources, settings.other_us, [&](const het::PageJob&, fast::RowGroupPages&) {
             ++nulls;
             return true;
         });
@@ -964,8 +965,8 @@ void decode_text(ma_context* context, const File& file, const std::vector<const 
         text.prepare();
         usleep(wait * 1000);
         text.run(
-            [&](int row_group, het::TextPages::Text& out) {
-                const Case& c = pages[size_t(row_group)]->frame;
+            [&](const fast::RowRange& rows, het::TextPages::Text& out) {
+                const Case& c = pages[size_t(rows.group)]->frame;
                 size_t checked = 0;
                 for (; out.next(); checked = out.size()) {
                     CHECK(out.size() <= c.raw_len);
@@ -976,11 +977,11 @@ void decode_text(ma_context* context, const File& file, const std::vector<const 
                 }
                 if (!out.complete()) return false;
                 CHECK(out.size() == c.raw_len);
-                by_gpu[size_t(row_group)] = 1;
-                ++seen[size_t(row_group)];
+                by_gpu[size_t(rows.group)] = 1;
+                ++seen[size_t(rows.group)];
                 return true;
             },
-            [&](int row_group) { ++seen[size_t(row_group)]; });
+            [&](const fast::RowRange& rows) { ++seen[size_t(rows.group)]; });
     });
     announce("results of " + name);
     for (const auto& times : seen) CHECK(times == 1);

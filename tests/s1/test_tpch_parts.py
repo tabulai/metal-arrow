@@ -681,7 +681,7 @@ class PartsTests(PlanTests):
             table, path = as_arrow(db[name], required=True), self.root / f"{name}.parquet"
             size, whole, parts = groups[name], path.read_bytes(), []
             middle = table.num_rows // size // 2 * size
-            for begin, end, codec in ((0, middle, "zstd"), (middle, middle + size, "snappy"),
+            for begin, end, codec in ((0, middle, "zstd"), (middle, middle + size, "gzip"),
                                       (middle + size, table.num_rows, "zstd")):
                 parts.append(io.BytesIO())
                 pq.write_table(table.slice(begin, end - begin), parts[-1], row_group_size=size, **{
@@ -711,14 +711,18 @@ class PartsTests(PlanTests):
         db = random_tables(random.Random(7))
         # Keys that also fit into 32 bits.
         db["lineitem"]["l_partkey"] = [k if abs(k) < 1 << 31 else 0 for k in db["lineitem"]["l_partkey"]]
-        for options in ({"data_page_version": "2.0"}, {"compression": "snappy"}, {"compression": "gzip"},
-                        {"data_page_size": 256, "write_batch_size": 16}, {"store_decimal_as_integer": False},
-                        {"use_dictionary": True, "dictionary_pagesize_limit": 100, "write_batch_size": 16},
-                        {"integers": pa.int32()}, {"integers": pa.int64()}, {"write_statistics": False}):
+        small_pages = {"data_page_size": 256, "write_batch_size": 16}
+        for may_decline, options in (
+                ((), {"data_page_version": "2.0"}), ((), {"compression": "snappy"}), ((), small_pages),
+                ((), {"store_decimal_as_integer": False}), ((), {**small_pages, "dictionary_pagesize_limit": 100}),
+                ((), {**small_pages, "dictionary_pagesize_limit": 100, "data_page_version": "2.0",
+                      "compression": "snappy", "store_decimal_as_integer": False}),
+                (QUERIES, {"compression": "gzip"}), (QUERIES, {"write_statistics": False}),
+                (QUERIES, {"integers": pa.int32()}), (QUERIES, {"integers": pa.int64()})):
             for dictionary in (False, True):
                 with self.subTest(dictionary=dictionary, **options):
                     self.write(db, row_group_size=700, **{"use_dictionary": dictionary, **options})
-                    self.check(db, may_decline=QUERIES)
+                    self.check(db, may_decline=may_decline)
 
     def test_missing_values_decline(self):
         class Watched(dict):

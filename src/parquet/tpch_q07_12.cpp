@@ -144,7 +144,7 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < c_nrg) {
-                        const int rg = t;
+                        const int rg = cust_mp.nth(t);
                         const int64_t n = cust_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -162,7 +162,7 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
                             if (!set_once(cust_nat[ck], nk_code[nk])) { ok = false; break; }
                         }
                     } else if (t < c_nrg + s_nrg) {
-                        const int rg = t - c_nrg;
+                        const int rg = supp_mp.nth(t - c_nrg);
                         const int64_t n = supp_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -180,7 +180,7 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
                             if (!set_once(supp_nat[sk], nk_code[nk])) { ok = false; break; }
                         }
                     } else {
-                        const int rg = t - c_nrg - s_nrg;
+                        const int rg = li_mp.nth(t - c_nrg - s_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -213,7 +213,7 @@ extern "C" ma_status metal_arrow_tpch_q07(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_sk_c}, {&li_mp, l_prc_c}, {&ord_mp, o_ck_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/11.9 * li_mp.num_row_groups(), overlap_q07))
+                          /*other_us=*/11.9 * row_group_units(li_mp), overlap_q07))
             throw Error(MA_ENOTSUP, "q07 fast scan unsupported");
 
         const uint64_t groups = gpu::groups(static_cast<uint64_t>(li_rows), MA_GPU_THREADS * MA_TPCH_ROUNDS);
@@ -377,7 +377,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < p_nrg) {
-                        const int rg = t;
+                        const int rg = part_mp.nth(t);
                         const int64_t n = part_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -397,7 +397,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
                             }
                         }
                     } else if (t < p_nrg + c_nrg) {
-                        const int rg = t - p_nrg;
+                        const int rg = cust_mp.nth(t - p_nrg);
                         const int64_t n = cust_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -415,7 +415,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
                             if (!set_once(cust_amer[ck], 1u)) { ok = false; break; }
                         }
                     } else if (t < p_nrg + c_nrg + s_nrg) {
-                        const int rg = t - p_nrg - c_nrg;
+                        const int rg = supp_mp.nth(t - p_nrg - c_nrg);
                         const int64_t n = supp_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -433,7 +433,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
                             if (!set_once(supp_cls[sk], nk_cls[nk])) { ok = false; break; }
                         }
                     } else if (t < p_nrg + c_nrg + s_nrg + o_nrg) {
-                        const int rg = t - p_nrg - c_nrg - s_nrg;
+                        const int rg = ord_mp.nth(t - p_nrg - c_nrg - s_nrg);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         if (!read_rg_mapped_i32(ord_mp, rg, o_dt_c, o_year + ord_mp.rg_offset(rg),
@@ -444,7 +444,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
                             ok = false; break;
                         }
                     } else {
-                        const int rg = t - p_nrg - c_nrg - s_nrg - o_nrg;
+                        const int rg = li_mp.nth(t - p_nrg - c_nrg - s_nrg - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         if (!read_rg_mapped_i64(li_mp, rg, l_disc_c, l_factor + li_mp.rg_offset(rg),
@@ -462,7 +462,7 @@ extern "C" ma_status metal_arrow_tpch_q08(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_pk_c}, {&li_mp, l_sk_c}, {&li_mp, l_prc_c}, {&ord_mp, o_ck_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/9.9 * li_mp.num_row_groups(), overlap_q08))
+                          /*other_us=*/9.9 * row_group_units(li_mp), overlap_q08))
             throw Error(MA_ENOTSUP, "q08 fast scan unsupported");
 
         const uint64_t groups = gpu::groups(static_cast<uint64_t>(li_rows), MA_GPU_THREADS * MA_TPCH_ROUNDS);
@@ -600,7 +600,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < p_nrg) {
-                        const int rg = t;
+                        const int rg = part_mp.nth(t);
                         const int64_t n = part_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -622,7 +622,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
                             }
                         }
                     } else if (t < p_nrg + s_nrg) {
-                        const int rg = t - p_nrg;
+                        const int rg = supp_mp.nth(t - p_nrg);
                         const int64_t n = supp_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -640,7 +640,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
                             if (!set_once(supp_nat[sk], static_cast<uint8_t>(nk + 1))) { ok = false; break; }
                         }
                     } else if (t < p_nrg + s_nrg + o_nrg) {
-                        const int rg = t - p_nrg - s_nrg;
+                        const int rg = ord_mp.nth(t - p_nrg - s_nrg);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         bool y_ok = true;
@@ -656,7 +656,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
                             ok = false; break;
                         }
                     } else {
-                        const int rg = t - p_nrg - s_nrg - o_nrg;
+                        const int rg = li_mp.nth(t - p_nrg - s_nrg - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -685,7 +685,7 @@ extern "C" ma_status metal_arrow_tpch_q09(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_pk_c}, {&li_mp, l_sk_c}, {&li_mp, l_prc_c}, {&ps_mp, ps_cst_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}, {&ps_mp, ps_pk_c}, {&ps_mp, ps_sk_c}}, bufs,
-                          /*other_us=*/13.1 * li_mp.num_row_groups(), overlap_q09))
+                          /*other_us=*/13.1 * row_group_units(li_mp), overlap_q09))
             throw Error(MA_ENOTSUP, "q09 fast scan unsupported");
 
         uint32_t num_parts = 0;
@@ -844,12 +844,12 @@ extern "C" ma_status metal_arrow_tpch_q10(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < o_nrg) {
-                        const int rg = t;
+                        const int rg = ord_mp.nth(t);
                         if (!read_rg_i32(ord_mp, rg, o_dt_c, o_dt_all + ord_mp.rg_offset(rg), pages)) {
                             ok = false; break;
                         }
                     } else {
-                        const int rg = t - o_nrg;
+                        const int rg = li_mp.nth(t - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -872,7 +872,7 @@ extern "C" ma_status metal_arrow_tpch_q10(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_prc_c}, {&ord_mp, o_ck_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/8.4 * li_mp.num_row_groups(), overlap_q10))
+                          /*other_us=*/8.4 * row_group_units(li_mp), overlap_q10))
             throw Error(MA_ENOTSUP, "q10 fast scan unsupported");
 
         // About a twenty-fifth of all orders qualify. If many more do, the kernel finds no slot within its
@@ -947,26 +947,28 @@ extern "C" ma_status metal_arrow_tpch_q10(ma_context* ctx, const char* root,
         // Only the row groups whose key range holds a winner are read. In a group with one row per key
         // of its range, a winner's row should be at key - min, so its strings can be fetched along with
         // the keys that prove it.
-        auto may_hold = [&](int rg, int64_t ck) {
-            const ChunkMeta& keys = cust_mp.row_group(rg).columns[c_ck_c];
+        auto may_hold = [&](const ChunkMeta& keys, int64_t ck) {
             return !keys.has_i64_minmax || (ck >= keys.min_i64 && ck <= keys.max_i64);
         };
-        std::vector<int> groups;
+        std::vector<uint8_t> wanted(static_cast<size_t>(cust_mp.stored_groups()), 0u);
         std::vector<int64_t> row_ids(out_n, -1);
         std::vector<uint8_t> candidates(out_n, 0u);
-        for (int rg = 0; rg < cust_mp.num_row_groups(); ++rg) {
-            const ChunkMeta& keys = cust_mp.row_group(rg).columns[c_ck_c];
-            const int64_t n = cust_mp.row_group(rg).num_rows;
-            bool wanted = false;
+        for (int group = 0; group < cust_mp.stored_groups(); ++group) {
+            const int64_t n = cust_mp.stored_group(group).num_rows, first = cust_mp.first_row({group, 0, n});
+            const ChunkMeta& keys = cust_mp.stored_group(group).columns[c_ck_c];
+            const bool dense = keys.has_i64_minmax && keys.min_i64 > 0 && keys.max_i64 - keys.min_i64 == n - 1;
             for (size_t i = 0; i < out_n; ++i) {
                 const int64_t ck = static_cast<int64_t>(winners[i].ck);
-                if (!may_hold(rg, ck)) continue;
-                wanted = true;
-                const bool dense = keys.has_i64_minmax && keys.min_i64 > 0 && keys.max_i64 - keys.min_i64 == n - 1;
-                row_ids[i] = dense && !candidates[i] ? cust_mp.rg_offset(rg) + (ck - keys.min_i64) : -1;
+                if (!may_hold(keys, ck)) continue;
+                wanted[static_cast<size_t>(group)] = 1u;
+                row_ids[i] = dense && !candidates[i] ? first + (ck - keys.min_i64) : -1;
                 candidates[i] = 1u;
             }
-            if (wanted && n) groups.push_back(rg);
+        }
+        std::vector<int> groups;
+        for (int task = 0; task < cust_mp.num_row_groups(); ++task) {
+            const int rg = cust_mp.nth(task);
+            if (wanted[static_cast<size_t>(cust_mp.range(rg).group)] && cust_mp.row_group(rg).num_rows) groups.push_back(rg);
         }
         std::vector<int64_t> out_bal(out_n, 0), found(out_n, -1);
         std::vector<std::string> out_nname(out_n);
@@ -978,7 +980,7 @@ extern "C" ma_status metal_arrow_tpch_q10(ma_context* ctx, const char* root,
             if (!read_rg_i64(cust_mp, rg, c_ck_c, keys.data(), pages)) return false;
             for (size_t i = 0; i < out_n; ++i) {
                 const int64_t ck = static_cast<int64_t>(winners[i].ck);
-                if (!may_hold(rg, ck)) continue;
+                if (!may_hold(cust_mp.row_group(rg).columns[c_ck_c], ck)) continue;
                 int64_t at = -1;
                 for (size_t r = 0; r < n; ++r) at = keys[r] == ck ? static_cast<int64_t>(r) : at;
                 if (at < 0) continue;
@@ -1122,12 +1124,13 @@ extern "C" ma_status metal_arrow_tpch_q11(ma_context* ctx, const char* root,
         auto find_stocks = [&](het::DecodeWave& wave) {
             std::atomic<int> suppliers_left{supp_mp.num_row_groups()};
             std::atomic<bool> ok{true};
+            RowGroupStream<> stream;
             const unsigned lanes = queue.lanes();
             wave.run(lanes, [&](unsigned lane) {
                 std::fill(values + parts * lane / lanes, values + parts * (lane + 1) / lanes, 0);
                 Columns c;
                 stream_when_ready(
-                    ok, [&](RowGroupRequest& request, bool no_wait) { return queue.take(request, no_wait, wave); },
+                    stream, ok, [&](RowGroupRequest& request, bool no_wait) { return queue.take(request, no_wait, wave); },
                     [&](const RowGroupRequest& request) {
                         return request.file == &supp_mp || !suppliers_left.load(std::memory_order_acquire);
                     },
@@ -1142,7 +1145,7 @@ extern "C" ma_status metal_arrow_tpch_q11(ma_context* ctx, const char* root,
             return ok.load();
         };
         std::vector<BufferPtr> cost_buf;
-        if (!load_columns(ctx, {{&ps_mp, ps_cst_c}}, cost_buf, /*other_us=*/25.3 * ps_nrg, find_stocks))
+        if (!load_columns(ctx, {{&ps_mp, ps_cst_c}}, cost_buf, /*other_us=*/25.3 * row_group_units(ps_mp), find_stocks))
             throw Error(MA_ENOTSUP, "q11 fast scan unsupported");
 
         // A value fits 47 bits and is not negative. So if the total fits, the sums of all parts do.
@@ -1254,7 +1257,7 @@ extern "C" ma_status metal_arrow_tpch_q12(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < o_nrg) {
-                        const int rg = t;
+                        const int rg = ord_mp.nth(t);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         if (!read_rg_mapped_str(ord_mp, rg, o_pr_c, is_high + ord_mp.rg_offset(rg), pages,
@@ -1262,7 +1265,7 @@ extern "C" ma_status metal_arrow_tpch_q12(ma_context* ctx, const char* root,
                             ok = false; break;
                         }
                     } else {
-                        const int rg = t - o_nrg;
+                        const int rg = li_mp.nth(t - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -1299,7 +1302,7 @@ extern "C" ma_status metal_arrow_tpch_q12(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/11.2 * li_mp.num_row_groups(), overlap_q12))
+                          /*other_us=*/11.2 * row_group_units(li_mp), overlap_q12))
             throw Error(MA_ENOTSUP, "q12 fast scan unsupported");
 
         uint64_t n_cand = 0;

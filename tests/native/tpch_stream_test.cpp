@@ -1,148 +1,39 @@
 // Lanes that share row groups and look up single strings, src/parquet/tpch_stream.hpp and string_gather.hpp,
 // with files that Arrow C++ writes.
-//
-// Nothing promises that lanes run at the same time. So the test also runs them one after the other, which never
-// comes to an end if a lane waits for work that no running lane has taken.
+
+#include "parquet_table.hpp"
 
 #include "../../src/parquet/string_gather.hpp"
 #include "../../src/parquet/tpch_stream.hpp"
 
-#include <arrow/io/file.h>
-#include <parquet/api/writer.h>
-#include <unistd.h>
-
-#include <cstdio>
-#include <cstdlib>
-#include <random>
 #include <set>
-#include <string>
-#include <thread>
-#include <vector>
-
-#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "CHECK failed: %s:%d: %s\n", __FILE__, __LINE__, #x); std::abort(); } } while (0)
 
 namespace {
-using namespace ma::parquet_scan::fast;
-using namespace ma::parquet_scan::tpch;
-using Random = std::mt19937;
+using namespace ma_test;
 
-struct Layout {
-    bool optional, dictionary, compressed, snappy = false;
-};
-constexpr Layout kLayouts[] = {
-    {false, false, true}, {true, false, true}, {false, true, true}, {true, true, false}, {true, false, false}};
-
-// A file with one column of each kind, and what it holds.
-class Table {
-public:
-    enum { kKey, kSize, kName, kColumns };
-
-    Table(std::vector<int64_t> groups, Layout layout, uint32_t seed) {
-        Random random(seed);
-        char name[] = "/tmp/ma-tpch-stream-XXXXXX";
-        const int fd = mkstemp(name);
-        CHECK(fd >= 0);
-        close(fd);
-        path_ = name;
-        std::vector<std::string> labels(60);
-        for (std::string& label : labels) label = text(random);
-        for (int64_t rows : groups)
-            for (; rows; --rows) {
-                keys.push_back(int64_t(random()) - (int64_t(1) << 31) + (random() % 9 ? 0 : int64_t(1) << 40));
-                sizes.push_back(int32_t(random()));
-                names.push_back(layout.dictionary ? labels[random() % labels.size()] : text(random));
-                if (layout.dictionary) keys.back() %= 100, sizes.back() %= 100;
-            }
-        write(groups, layout);
-        CHECK(file.open_file(path_.c_str()));
-        CHECK(file.num_row_groups() == int(groups.size()) && file.num_rows() == int64_t(keys.size()));
-        CHECK(!keys.empty() && file.row_group(0).columns[kName].has_dict_offset == layout.dictionary);
-    }
-    ~Table() { unlink(path_.c_str()); }
-    Table(const Table&) = delete;
-    Table& operator=(const Table&) = delete;
-
-    // Compares a column of one row group with what was written.
-    void check(int row_group, int column, RowGroupPages& pages) const {
-        const size_t begin = size_t(file.rg_offset(row_group)), rows = size_t(file.row_group(row_group).num_rows);
-        if (column == kName) {
-            std::vector<size_t> found(rows);
-            const std::hash<std::string_view> hash;
-            CHECK(read_rg_mapped_str(file, row_group, column, found.data(), pages, hash));
-            for (size_t i = 0; i < rows; ++i) CHECK(found[i] == hash(names[begin + i]));
-        } else {
-            std::vector<int64_t> found(rows);
-            CHECK(read_rg_mapped_int(file, row_group, column, found.data(), pages, [](int64_t v) { return v ^ 5; }));
-            for (size_t i = 0; i < rows; ++i)
-                CHECK((found[i] ^ 5) == (column == kKey ? keys[begin + i] : sizes[begin + i]));
-        }
-    }
-
-    MappedParquet file;
-    std::vector<int64_t> keys;
-    std::vector<int32_t> sizes;
-    std::vector<std::string> names;
-
-private:
-    static std::string text(Random& random) {
-        std::string out(random() % 8 ? random() % 20 : random() % 300, ' ');
-        for (char& c : out) c = char(random());
-        return out;
-    }
-
-    void write(const std::vector<int64_t>& groups, Layout layout) {
-        using namespace ::parquet;
-        const auto repetition = layout.optional ? Repetition::OPTIONAL : Repetition::REQUIRED;
-        const auto schema = std::static_pointer_cast<schema::GroupNode>(schema::GroupNode::Make(
-            "schema", Repetition::REQUIRED, {schema::PrimitiveNode::Make("key", repetition, Type::INT64),
-                                             schema::PrimitiveNode::Make("size", repetition, Type::INT32),
-                                             schema::PrimitiveNode::Make("name", repetition, Type::BYTE_ARRAY)}));
-        WriterProperties::Builder properties;
-        const auto zstd = layout.compressed ? Compression::ZSTD : Compression::UNCOMPRESSED;
-        properties.compression(layout.snappy ? Compression::SNAPPY : zstd)
-            ->data_page_version(ParquetDataPageVersion::V1)->data_pagesize(1 << 30)->write_batch_size(1 << 30);
-        layout.dictionary ? properties.enable_dictionary() : properties.disable_dictionary();
-        auto out = ::arrow::io::FileOutputStream::Open(path_).ValueOrDie();
-        auto writer = ParquetFileWriter::Open(out, schema, properties.build());
-        size_t begin = 0;
-        for (const int64_t rows : groups) {
-            const std::vector<int16_t> levels(size_t(rows), 1);
-            const int16_t* const defined = layout.optional ? levels.data() : nullptr;
-            const auto first = names.begin() + ptrdiff_t(begin);
-            const std::vector<ByteArray> strings(first, first + rows);
-            auto* const group = writer->AppendRowGroup();
-            static_cast<Int64Writer*>(group->NextColumn())->WriteBatch(rows, defined, nullptr, keys.data() + begin);
-            static_cast<Int32Writer*>(group->NextColumn())->WriteBatch(rows, defined, nullptr, sizes.data() + begin);
-            static_cast<ByteArrayWriter*>(group->NextColumn())->WriteBatch(rows, defined, nullptr, strings.data());
-            begin += size_t(rows);
-        }
-        writer->Close();
-        CHECK(out->Close().ok());
-    }
-
-    std::string path_;
-};
+const Layout kLayouts[] = {
+    {},
+    {.optional = true},
+    {.dictionary = true},
+    {.optional = true, .dictionary = true, .codec = Compression::UNCOMPRESSED},
+    {.optional = true, .codec = Compression::UNCOMPRESSED},
+    // Pages that end anywhere, of row groups that are shown in pieces.
+    {.optional = true, .page_bytes = 700, .most = 100, .piece = 64},
+    {.dictionary = true, .codec = Compression::SNAPPY, .version2 = true, .page_bytes = 200, .dictionary_bytes = 900,
+     .most = 60, .piece = 25}};
 
 struct Failure {};
-enum class Order { one_by_one, together };
 
 // Runs lanes and returns how many of them failed.
 template <class Lane> int run(Order order, unsigned lanes, Lane&& lane) {
     std::atomic<int> failed{0};
-    const auto guarded = [&](unsigned i) {
+    run_in_order(order, lanes, [&](unsigned i) {
         try {
             lane(i);
         } catch (const Failure&) {
             ++failed;
         }
-    };
-    if (order == Order::one_by_one) {
-        for (unsigned i = 0; i < lanes; ++i) guarded(i);
-    } else {
-        std::vector<std::thread> threads;
-        for (unsigned i = 0; i < lanes; ++i) threads.emplace_back(guarded, i);
-        for (std::thread& thread : threads) thread.join();
-    }
+    });
     return failed;
 }
 
@@ -168,6 +59,7 @@ struct Share {
         std::atomic<bool> ok{true};
         std::vector<std::atomic<int>> first_seen(static_cast<size_t>(firsts));
         std::vector<std::atomic<int>> second_seen(static_cast<size_t>(second.file.num_row_groups()));
+        RowGroupStream<> stream;
 
         const int failed = run(order, lanes, [&](unsigned lane) {
             Random random(seed + lane);
@@ -197,7 +89,7 @@ struct Share {
                 left.fetch_sub(1, std::memory_order_release);
                 return true;
             };
-            one_at_a_time ? load_when_ready(ok, take, ready, visit) : stream_when_ready(ok, take, ready, visit);
+            one_at_a_time ? load_when_ready(ok, take, ready, visit) : stream_when_ready(stream, ok, take, ready, visit);
         });
 
         CHECK(ok == (trouble == Trouble::none));
@@ -209,9 +101,11 @@ struct Share {
 
 void sharing_row_groups() {
     const Table few({200, 1, 0, 300, 7}, kLayouts[0], 1), many(std::vector<int64_t>(45, 60), kLayouts[1], 2),
-        others(std::vector<int64_t>(70, 40), kLayouts[2], 3);
+        others(std::vector<int64_t>(70, 40), kLayouts[2], 3), pieces({900, 400}, kLayouts[5], 4),
+        other_pieces({700, 0, 300}, kLayouts[6], 5);
     uint32_t seed = 0;
-    for (const auto& [first, second] : {std::pair(&few, &many), std::pair(&many, &few), std::pair(&many, &others)})
+    for (const auto& [first, second] : {std::pair(&few, &many), {&many, &few}, {&many, &others}, {&pieces, &other_pieces},
+                                        {&other_pieces, &many}})
         for (const bool one_at_a_time : {false, true})
             for (const bool second_leads : {false, true})
                 for (const Trouble trouble : {Trouble::none, Trouble::refused, Trouble::thrown, Trouble::not_taken})
@@ -305,7 +199,7 @@ void single_strings() {
         });
         for (size_t row = 0; row < table->names.size(); ++row) CHECK(names[int64_t(row)] == table->names[row]);
         RowGroupPages pages;
-        CHECK(!StringColumn(table->file, 9).add(0, pages));
+        CHECK(!StringColumn(table->file, Table::kKey).add(0, pages));
     }
 
     // Any rows in any order, from all files at once, while the lanes also have something else to do.
@@ -342,9 +236,9 @@ void single_strings() {
         CHECK(!gather_multi_strings({{&table->file, Table::kName, &rows, &found}}, 5, fails));
         CHECK(gather_multi_strings({{&table->file, Table::kName, &none, &found}}) && found.empty());
     }
-    // One row group among many has a codec that is not read here.
+    // One file among several has a codec that is not read here.
     for (const bool dictionary : {false, true}) {
-        const Table other({300, 5}, {false, dictionary, true, true}, 9);
+        const Table other({300, 5}, {.dictionary = dictionary, .codec = Compression::GZIP}, 9);
         const std::vector<int64_t> rows{4, 63, 200}, last{302};
         std::vector<std::string> all, one;
         const StringGatherReq good{&tables[0]->file, Table::kName, &rows, &all};

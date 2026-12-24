@@ -28,11 +28,16 @@ def pyarrow(source, path):
 
 
 def pyarrow_integers(source, path):
-    # By default PyArrow stores decimals as fixed-length bytes, which most queries of metal_optimized cannot read.
+    # By default PyArrow stores decimals as fixed-length bytes.
     pq.write_table(pq.read_table(source), path, compression="zstd", store_decimal_as_integer=True)
 
 
-WRITERS = {"duckdb": duckdb, "duckdb-zstd": duckdb_zstd, "polars": polars, "pyarrow": pyarrow, "pyarrow-integers": pyarrow_integers}
+def pyarrow_snappy(source, path):
+    pq.write_table(pq.read_table(source), path)
+
+
+WRITERS = {"duckdb": duckdb, "duckdb-zstd": duckdb_zstd, "polars": polars, "pyarrow": pyarrow,
+           "pyarrow-integers": pyarrow_integers, "pyarrow-snappy": pyarrow_snappy}
 
 
 def rewrite(source, target, writer):

@@ -94,36 +94,43 @@ void codes_and_counts() {
     }
 }
 
-// Who decodes the page of a row group. The GPU cannot decode a page that comes back, so its kernel
-// reads wrong prices, and a lane decodes the page again before or after its codes are written.
+// Who decodes a page. The GPU cannot decode a page that comes back, so its kernel reads wrong prices, and a lane
+// decodes the page again before or after its codes are written.
 enum class Page { cpu, gpu, back_early, back_late };
 
-// Plays the wave for a table that is cut into row groups.
+// Plays the wave for a table whose prices are cut into pages of these sizes. The codes come in `parts`.
 class Wave {
 public:
-    Wave(ma_context* context, const Rows& rows, std::vector<size_t> sizes, std::vector<Page> pages)
+    Wave(ma_context* context, const Rows& rows, std::vector<size_t> sizes, std::vector<Page> pages,
+         const std::vector<size_t>& parts)
         : context_(context), rows_(rows), pages_(std::move(pages)),
           codes_(gpu::scratch(context, rows.size() * sizeof(uint16_t), Fill::unfilled)),
-          prices_(gpu::scratch(context, rows.size() * sizeof(int64_t), Fill::unfilled)),
-          sums_(context, codes_.get(), prices_.get(), sizes.size()), jobs_(sizes.size()),
+          prices_(gpu::scratch(context, rows.size() * sizeof(int64_t), Fill::unfilled)), jobs_(sizes.size()),
           counts_(parallel::max_lanes) {
         auto* const prices = reinterpret_cast<int64_t*>(mutable_data(prices_.get()));
-        int64_t first = 0;
-        for (size_t rg = 0; rg < sizes.size(); ++rg) {
-            jobs_[rg].rows = int64_t(sizes[rg]);
-            jobs_[rg].host = reinterpret_cast<uint8_t*>(prices + first);
-            jobs_[rg].row_group = int(rg);
-            if (pages_[rg] == Page::gpu) decode(rg);
-            else std::fill_n(prices + first, sizes[rg], -1);
-            first += int64_t(sizes[rg]);
+        // The jobs of a wave need not be in the order of their rows.
+        size_t first = 0;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            het::PageJob& job = jobs_[(i + 5) % sizes.size()];
+            job.rows = int64_t(sizes[i]);
+            job.host = reinterpret_cast<uint8_t*>(prices + first);
+            first += sizes[i];
         }
-        CHECK(size_t(first) == rows.size());
+        CHECK(first == rows.size());
+        for (size_t j = 0; j < jobs_.size(); ++j)
+            if (pages_[j] == Page::gpu) decode(j);
+            else std::fill_n(prices + first_row(j), jobs_[j].rows, -1);
+        for (const size_t part : parts) begins_.push_back(begins_.back() + part);
+        CHECK(begins_.back() == rows.size());
+        sums_.emplace(context, codes_.get(), prices_.get(), jobs_);
     }
+    Wave(ma_context* context, const Rows& rows, std::vector<size_t> sizes, std::vector<Page> pages)
+        : Wave(context, rows, sizes, std::move(pages), sizes) {}
 
-    // What happens in a wave: a number for the codes of each row group, one for each page, and one
-    // for the batch with all pages of the GPU.
+    // What happens in a wave: a number for each page, one for the batch with all pages of the GPU, and one for each
+    // part of the codes.
     std::vector<size_t> events() const {
-        std::vector<size_t> all(2 * jobs_.size() + 1);
+        std::vector<size_t> all(jobs_.size() + begins_.size());
         for (size_t i = 0; i < all.size(); ++i) all[i] = i;
         return all;
     }
@@ -132,33 +139,33 @@ public:
         std::atomic<size_t> next{0};
         parallel::run_lanes(lanes, [&](unsigned lane) {
             for (size_t i; (i = next.fetch_add(1)) < events.size();) {
-                const size_t event = events[i], rg = event % jobs_.size();
-                if (event == 2 * jobs_.size()) submit(lane);
-                else if (event < jobs_.size()) encode(lane, rg);
-                else if (pages_[rg] == Page::cpu) decoded(lane, rg);
+                const size_t event = events[i];
+                if (event > jobs_.size()) encode(lane, begins_[event - jobs_.size() - 1], begins_[event - jobs_.size()]);
+                else if (event == jobs_.size()) submit(lane);
+                else if (pages_[event] == Page::cpu) decoded(lane, event);
             }
         });
         // Long enough for the kernels to read the wrong prices of the pages that come back.
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        for (size_t rg = 0; rg < jobs_.size(); ++rg)
-            if (pages_[rg] == Page::back_late) decoded(unsigned(rg) % lanes, rg);
+        for (size_t j = 0; j < jobs_.size(); ++j)
+            if (pages_[j] == Page::back_late) decoded(unsigned(j) % lanes, j);
         uint8_t highest = 0;
         for (const q01::Counts& counts : counts_) {
             counts.add_to(totals);
             highest = std::max(highest, counts.highest_rate);
         }
-        return sums_.add_to(totals, highest);
+        return sums_->add_to(totals, highest);
     }
 
 private:
-    size_t first_row(size_t rg) const { return size_t(jobs_[rg].host - jobs_[0].host) / sizeof(int64_t); }
-    void decode(size_t rg) { std::memcpy(jobs_[rg].host, &rows_.prices[first_row(rg)], size_t(jobs_[rg].rows) * 8); }
-    void decoded(unsigned lane, size_t rg) {
-        decode(rg);
-        sums_.decoded(lane, jobs_[rg]);
+    size_t first_row(size_t job) const { return size_t(jobs_[job].host - mutable_data(prices_.get())) / sizeof(int64_t); }
+    void decode(size_t job) { std::memcpy(jobs_[job].host, &rows_.prices[first_row(job)], size_t(jobs_[job].rows) * 8); }
+    void decoded(unsigned lane, size_t job) {
+        decode(job);
+        sums_->decoded(lane, jobs_[job]);
     }
-    void encode(unsigned lane, size_t rg) {
-        const size_t first = first_row(rg), rows = size_t(jobs_[rg].rows);
+    void encode(unsigned lane, size_t first, size_t end) {
+        const size_t rows = end - first;
         q01::Columns in;
         in.resize(rows);
         auto copy = [&](std::vector<uint8_t> q01::Columns::* column) {
@@ -171,28 +178,29 @@ private:
         copy(&q01::Columns::discount);
         copy(&q01::Columns::tax);
         q01::encode(in, rows, reinterpret_cast<uint16_t*>(mutable_data(codes_.get())) + first, counts_[lane]);
-        sums_.encoded(lane, int(rg), int64_t(first), int64_t(rows));
+        sums_->encoded(lane, int64_t(first), int64_t(rows));
     }
     void submit(unsigned lane) {
         std::vector<const het::PageJob*> jobs;
-        for (size_t rg = 0; rg < jobs_.size(); ++rg)
-            if (pages_[rg] != Page::cpu) jobs.push_back(&jobs_[rg]);
+        for (size_t j = 0; j < jobs_.size(); ++j)
+            if (pages_[j] != Page::cpu) jobs.push_back(&jobs_[j]);
         if (jobs.empty()) return;
         auto done = std::make_shared<gpu::Fence>();
         gpu::Batch batch(context_);
         batch.signal(*done);
         decoding_ = batch.commit_overlapped();
-        sums_.submitted(std::move(jobs), std::move(done));
-        for (size_t rg = 0; rg < jobs_.size(); ++rg)
-            if (pages_[rg] == Page::back_early) decoded(lane, rg);
+        sums_->submitted(std::move(jobs), std::move(done));
+        for (size_t j = 0; j < jobs_.size(); ++j)
+            if (pages_[j] == Page::back_early) decoded(lane, j);
     }
 
     ma_context* context_;
     const Rows& rows_;
     std::vector<Page> pages_;
     BufferPtr codes_, prices_;
-    q01::PriceSums sums_;
     std::vector<het::PageJob> jobs_;
+    std::vector<size_t> begins_{0};  // of the parts of the codes, and the end
+    std::optional<q01::PriceSums> sums_;
     std::vector<q01::Counts> counts_;  // of each lane
     std::unique_ptr<gpu::OverlappedBatch> decoding_;
 };
@@ -212,7 +220,11 @@ void sums_in_any_order(ma_context* context) {
             pages.push_back(Page(round % 5 == 4 ? random() % 2 : random() % 4));
         }
         const Rows table = random_rows(rows, round % 2 ? 10 : highest_rate, random);
-        Wave wave(context, table, sizes, pages);
+        // The codes come with the rows of a page, or with others, among them none.
+        std::vector<size_t> parts;
+        for (size_t left = round % 3 ? rows : 0; left; left -= parts.back())
+            parts.push_back(std::min<size_t>(left, random() % (round % 5 ? 12000 : 70000)));
+        Wave wave(context, table, sizes, pages, parts.empty() ? sizes : parts);
         auto events = wave.events();
         std::shuffle(events.begin(), events.end(), random);
         q01::Totals totals{};

@@ -1,6 +1,7 @@
 // The readers of single columns when the footer lies about them: contradictory or wrong statistics,
 // unsigned numbers, decimals and impossible offsets, and then with any damage to files and compressed pages.
 // Nothing here runs on the GPU, which must never decode damaged pages: it might not recover.
+#include "../../src/parquet/string_gather.hpp"
 #include "../../src/parquet/tpch_common.hpp"
 
 #include <unistd.h>
@@ -60,9 +61,14 @@ struct Column {
     std::vector<int64_t> values{7, 7, 7, 7, 7, 7, 7, 7};
     std::vector<std::string> texts;  // if there are any, the column has these instead
     int level = 0;           // of Zstd, 0 for pages that are not compressed
+    bool snappy = false;     // instead of Zstd
     bool wide = false;       // INT64 instead of INT32
     bool dictionary = false;
-    size_t pages = 1;        // that share the values, without a dictionary
+    size_t pages = 1;        // that share the values
+    size_t plain_pages = 0;  // of them at the end, although there is a dictionary
+    bool optional = false;   // with definition levels, but no nulls
+    bool version2 = false;   // of the data pages
+    size_t decimal_bytes = 0;  // of a big-endian decimal instead of INT32 or INT64
     int converted_type = -1;
     int scale = 0;           // of a decimal
     int unsigned_bits = 0;   // of an unsigned logical type; 0 without one
@@ -71,55 +77,95 @@ struct Column {
 };
 
 std::string bytes_of(const Column& column) {
-    const size_t width = column.wide ? 8 : 4;
-    const int type = !column.texts.empty() ? PT_BYTE_ARRAY : column.wide ? PT_INT64 : PT_INT32;
+    const size_t width = column.decimal_bytes ? column.decimal_bytes : column.wide ? 8 : 4;
+    const int type = !column.texts.empty() ? PT_BYTE_ARRAY : column.decimal_bytes ? PT_FIXED_LEN_BYTE_ARRAY
+                                           : column.wide ? PT_INT64 : PT_INT32;
     std::string file = "PAR1";
-    auto page = [&](bool dictionary, int encoding, size_t count, const std::string& data) {
+    const auto compress = [&](const std::string& data) {
         std::string stored = data;
-        if (column.level) {
+        if (column.snappy) {  // short literals, and a copy where a value follows an equal one
+            Writer w;
+            w.varint(data.size());
+            for (size_t at = 0; at < data.size();) {
+                const size_t length = std::min<size_t>(data.size() - at, 8);
+                const bool same = at >= 8 && length > 3 && !data.compare(at, length, data, at - 8, length);
+                w.out += same ? std::string{char((length - 4) << 2 | 1), 8} : char((length - 1) << 2) + data.substr(at, length);
+                at += length;
+            }
+            stored = w.out;
+        } else if (column.level) {
             stored.resize(ZSTD_compressBound(data.size()));
             stored.resize(ZSTD_compress(stored.data(), stored.size(), data.data(), data.size(), column.level));
         }
+        return stored;
+    };
+    auto page = [&](bool dictionary, int encoding, size_t count, const std::string& data) {
+        std::string levels;
+        if (column.optional && !dictionary) {
+            Writer run;  // so many times level 1
+            run.varint(count << 1);
+            levels = run.out + '\1';
+            if (!column.version2) levels = bytes_of(int64_t(levels.size()), 4) + levels;
+        }
+        const bool apart = column.version2 && !dictionary;  // levels that are not compressed
+        const std::string stored = apart ? levels + compress(data) : compress(levels + data);
         Writer w;
         w.begin();
-        w.number(1, thrift::kI32, dictionary ? 2 : 0);
-        w.number(2, thrift::kI32, int64_t(data.size()));
+        w.number(1, thrift::kI32, dictionary ? PAGE_DICTIONARY : apart ? PAGE_DATA_V2 : PAGE_DATA_V1);
+        w.number(2, thrift::kI32, int64_t(levels.size() + data.size()));
         w.number(3, thrift::kI32, int64_t(stored.size()));
-        w.field(dictionary ? 7 : 5, thrift::kStruct);
+        w.field(dictionary ? 7 : apart ? 8 : 5, thrift::kStruct);
         w.begin();
         w.number(1, thrift::kI32, int64_t(count));
-        w.number(2, thrift::kI32, encoding);
-        if (!dictionary) {
-            w.number(3, thrift::kI32, ENC_RLE);
-            w.number(4, thrift::kI32, ENC_RLE);
+        if (apart) {
+            w.number(2, thrift::kI32, 0);
+            w.number(3, thrift::kI32, int64_t(count));
+            w.number(4, thrift::kI32, encoding);
+            w.number(5, thrift::kI32, int64_t(levels.size()));
+            w.number(6, thrift::kI32, 0);
+        } else {
+            w.number(2, thrift::kI32, encoding);
+            if (!dictionary) {
+                w.number(3, thrift::kI32, ENC_RLE);
+                w.number(4, thrift::kI32, ENC_RLE);
+            }
         }
         w.end();
         w.end();
         file += w.out + stored;
     };
+    const auto stored_value = [&](int64_t v) {
+        std::string out = bytes_of(v, std::min<size_t>(width, 8));
+        out.resize(width, v < 0 ? '\xff' : '\0');
+        if (column.decimal_bytes) std::reverse(out.begin(), out.end());
+        return out;
+    };
     std::vector<int64_t> distinct;
-    std::string plain, indices(1, 8);  // the indices take a byte each, in one bit-packed run
-    CHECK(column.values.size() % 8 == 0 && column.values.size() < 512);
-    indices.push_back(char(column.values.size() / 8 << 1 | 1));
+    std::vector<std::string> plain, indices;  // of each row; an index takes a byte
     for (const int64_t v : column.values) {
         auto at = std::find(distinct.begin(), distinct.end(), v);
         if (at == distinct.end()) at = distinct.insert(at, v);
-        indices.push_back(char(at - distinct.begin()));
-        plain += bytes_of(v, width);
+        indices.emplace_back(1, char(at - distinct.begin()));
+        plain.push_back(stored_value(v));
     }
     if (type == PT_BYTE_ARRAY) plain.clear();
-    for (const std::string& text : column.texts) plain += bytes_of(int64_t(text.size()), 4) + text;
-    const size_t count = type == PT_BYTE_ARRAY ? column.texts.size() : column.values.size();
+    for (const std::string& text : column.texts) plain.push_back(bytes_of(int64_t(text.size()), 4) + text);
+    const size_t count = plain.size(), each = count / column.pages;
+    CHECK(count % column.pages == 0 && (!column.dictionary || (each % 8 == 0 && each < 512)));
     const auto begin = int64_t(file.size());
     if (column.dictionary) {
         std::string values;
-        for (const int64_t v : distinct) values += bytes_of(v, width);
+        for (const int64_t v : distinct) values += stored_value(v);
         page(true, ENC_PLAIN, distinct.size(), values);
     }
     const auto data = int64_t(file.size());
-    if (column.dictionary) page(false, ENC_RLE_DICTIONARY, count, indices);
-    else for (size_t part = plain.size() / column.pages, at = 0; at < plain.size(); at += part)
-        page(false, ENC_PLAIN, count / column.pages, plain.substr(at, part));
+    for (size_t part = 0; part < column.pages; ++part) {
+        const bool indexed = column.dictionary && part + column.plain_pages < column.pages;
+        std::string bytes;
+        if (indexed) bytes = {8, char(each / 8 << 1 | 1)};  // one run of eight bits for each index
+        for (size_t i = part * each; i < (part + 1) * each; ++i) bytes += indexed ? indices[i] : plain[i];
+        page(false, indexed ? ENC_RLE_DICTIONARY : ENC_PLAIN, each, bytes);
+    }
 
     const auto rows = int64_t(count), size = int64_t(file.size()) - begin;
     Writer w;
@@ -132,7 +178,8 @@ std::string bytes_of(const Column& column) {
     w.end();
     w.begin();
     w.number(1, thrift::kI32, type);
-    w.number(3, thrift::kI32, 0);
+    if (column.decimal_bytes) w.number(2, thrift::kI32, int64_t(column.decimal_bytes));
+    w.number(3, thrift::kI32, column.optional);
     w.text(4, "x");
     if (column.converted_type >= 0) w.number(6, thrift::kI32, column.converted_type);
     if (column.scale) w.number(7, thrift::kI32, column.scale);
@@ -157,13 +204,13 @@ std::string bytes_of(const Column& column) {
     w.field(3, thrift::kStruct);
     w.begin();
     w.number(1, thrift::kI32, type);
-    w.number(4, thrift::kI32, column.level ? CODEC_ZSTD : CODEC_UNCOMPRESSED);
+    w.number(4, thrift::kI32, column.snappy ? CODEC_SNAPPY : column.level ? CODEC_ZSTD : CODEC_UNCOMPRESSED);
     w.number(5, thrift::kI64, rows);
     w.number(6, thrift::kI64, size);
     w.number(7, thrift::kI64, column.stored_size.value_or(size));
     w.number(9, thrift::kI64, column.data_offset.value_or(data));
     if (column.dictionary) w.number(11, thrift::kI64, column.dictionary_offset.value_or(begin));
-    if (column.range) {
+    if (column.range && !column.decimal_bytes) {
         w.field(12, thrift::kStruct);
         w.begin();
         w.number(3, thrift::kI64, 0);
@@ -180,14 +227,15 @@ std::string bytes_of(const Column& column) {
     return file + w.out + bytes_of(int64_t(w.out.size()), 4) + "PAR1";
 }
 
-// Null if the file cannot be opened. It is open until the next call.
-const MappedParquet* open(const std::string& file) {
+// Null if the file cannot be opened. It is open until the next call. Larger row groups than `most` are shown in pieces.
+const MappedParquet* open(const std::string& file, int64_t most = INT64_MAX, int64_t piece = 1) {
     char path[] = "/tmp/ma_column_pages_XXXXXX";
     const int fd = ::mkstemp(path);
     CHECK(fd >= 0 && ::write(fd, file.data(), file.size()) == ssize_t(file.size()) && !::close(fd));
-    static MappedParquet opened;
+    static thread_local MappedParquet opened;
     const bool good = opened.open_file(path);
     CHECK(!::unlink(path));
+    if (good) share_pages(opened, most, piece);
     return good ? &opened : nullptr;
 }
 
@@ -277,24 +325,89 @@ void wrong_statistics() {
     }
 }
 
-// The first header of a chunk says whether it has several pages.
-void several_pages() {
-    for (const bool dictionary : {false, true})
-        for (const int level : {0, 3})
-            CHECK(may_be_one_page(write({.level = level, .dictionary = dictionary}), 0, 0));
-    for (const size_t pages : {size_t(2), size_t(8)}) CHECK(!may_be_one_page(write({.pages = pages}), 0, 0));
-    CHECK(!may_be_one_page(write({.stored_size = 0}), 0, 0));
+// Reads the numbers of a file in every way there is. False if a reader declines them.
+bool read_numbers(const MappedParquet& file, std::vector<int64_t>& out) {
+    out.assign(size_t(file.num_rows()), 0);
+    bool good = true;
+    RowGroupPages pages;
+    for (int rg = 0; rg < file.num_row_groups(); ++rg) {
+        const int64_t first = file.rg_offset(rg), rows = file.row_group(rg).num_rows;
+        good &= read_rg_int(file, rg, 0, out.data() + first, pages);
+        RowPicker picker;
+        if (!picker.open(file, rg, 0, pages)) continue;
+        int64_t number = 0;
+        for (int64_t row = 0; row < rows; ++row) {
+            const bool there = picker.get(uint32_t(row), number);
+            CHECK(!good || (there && number == out[size_t(first + row)]));
+        }
+        CHECK(!picker.get(uint32_t(rows), number));
+    }
+    DecodedPage dictionary;
+    if (file.stored_groups() && read_dictionary(file, 0, 0, dictionary))
+        CHECK(std::count(dictionary.part.data, dictionary.part.end, 0) >= 0);  // reads all of it
+    if (value_width(file.column(0)) != 8) return good;
+    std::vector<int64_t> again(out.size());
+    namespace het = ma::parquet_scan::het;
+    het::JobList jobs;
+    if (!jobs.add(file, 0, {8, reinterpret_cast<uint8_t*>(again.data()), 0})) return false;
+    het::DecodeWave wave(nullptr, jobs.build(), {}, 0, [](const het::PageJob& job, RowGroupPages& own) {
+        return read_rg_i64(*job.file, job.range(), job.column, reinterpret_cast<int64_t*>(job.host), own);
+    });
+    if (wave.finish()) CHECK(!good || again == out);
+    else CHECK(!good);
+    return good;
+}
+
+// Layouts of numbers that the readers know, with sixteen rows.
+std::vector<Column> known_layouts() {
+    std::vector<Column> out;
+    for (const bool version2 : {false, true})
+        for (const int codec : {0, 1, 2})
+            for (const size_t decimal_bytes : {0, 7})
+                for (const bool optional : {false, true})
+                    for (const int kind : {0, 1, 2, 3}) {
+                        Column column{.values = {}, .level = codec == 1 ? 3 : 0, .snappy = codec == 2, .wide = true,
+                                      .dictionary = kind > 1, .pages = kind % 2 ? 2u : 1u, .plain_pages = kind == 3,
+                                      .optional = optional, .version2 = version2, .decimal_bytes = decimal_bytes, .range = {}};
+                        if (decimal_bytes) column.converted_type = 5;
+                        for (int64_t i = 0; i < 16; ++i)
+                            column.values.push_back((i % 5 ? i / 4 * 1000 : -i) << (decimal_bytes ? 30 : 40));
+                        out.push_back(column);
+                    }
+    return out;
+}
+
+void layouts_of_numbers() {
+    for (const Column& column : known_layouts())
+        for (const int64_t piece : {16, 5, 3, 1}) {
+            const MappedParquet* const file = open(bytes_of(column), piece, piece);
+            CHECK(file && file->num_row_groups() == (16 + piece - 1) / piece);
+            const auto& chunk = file->shared_pages()->chunk(*file, 0, 0);
+            CHECK(chunk.good && chunk.layout.data.size() == column.pages && chunk.layout.has_dictionary == column.dictionary);
+            std::vector<int64_t> numbers;
+            CHECK(read_numbers(*file, numbers) && numbers == column.values);
+        }
+    // Decimals of every length, also the ones with nothing but sign bytes in front.
+    for (size_t bytes = 1; bytes <= 8; ++bytes) {
+        Column column{.values = {}, .decimal_bytes = bytes, .converted_type = 5, .range = {}};
+        const int64_t highest = INT64_MAX >> (64 - 8 * bytes);
+        for (int64_t i = 0; i < 24; ++i)
+            column.values.push_back(i % 3 == 0 ? highest - i / 3 : i % 3 == 1 ? -highest - 1 + i / 3 : i - 12);
+        std::vector<int64_t> numbers;
+        CHECK(read_numbers(*open(bytes_of(column)), numbers) && numbers == column.values);
+    }
+    // Longer ones, and bytes that are no decimals, are not read.
+    std::vector<int64_t> numbers;
+    CHECK(!read_numbers(*open(bytes_of(Column{.decimal_bytes = 9, .converted_type = 5})), numbers));
+    CHECK(!read_numbers(*open(bytes_of(Column{.decimal_bytes = 7})), numbers));
 }
 
 void impossible_offsets() {
     Column column{.dictionary = true};
     const auto dictionary = [&] {
-        PaddedBuffer stored, decoded;
-        const uint8_t* values = nullptr;
-        size_t bytes = 0;
-        int32_t count = 0;
-        return open_dict_page_only(write(column), 0, 0, stored, decoded, values, bytes, count) &&
-               count == 1 && bytes == 4 && load_u32(values) == 7;
+        DecodedPage page;
+        return read_dictionary(write(column), 0, 0, page) && page.part.rows == 1 &&
+               page.part.end - page.part.data == 4 && load_u32(page.part.data) == 7;
     };
     CHECK(dictionary());
     column.data_offset = int64_t(1) << 61;
@@ -305,6 +418,9 @@ void impossible_offsets() {
     column.stored_size = INT64_MAX;
     column.data_offset = INT64_MAX;
     CHECK(!dictionary());
+    column = {.stored_size = 0};
+    std::vector<int64_t> numbers;
+    CHECK(!read_numbers(write(column), numbers));
 }
 
 void damaged_files() {
@@ -314,35 +430,29 @@ void damaged_files() {
         for (const size_t wrong : {size_t(0), size - 1, size + 1, intact.size() - 11, intact.size(), size_t(UINT32_MAX)})
             CHECK(!open(intact.substr(0, intact.size() - 8) + bytes_of(int64_t(wrong), 4) + "PAR1"));
         for (size_t cut = 0; cut < intact.size(); ++cut) CHECK(!open(intact.substr(0, cut)));
-
-        // Whatever else is damaged, the readers stay within their memory. The numbers may differ.
-        unsigned opened = 0, read = 0;
-        for (size_t bit = 0; bit < intact.size() * 8; ++bit) {
-            std::string damaged = intact;
-            damaged[bit / 8] = char(damaged[bit / 8] ^ 1 << bit % 8);
-            const MappedParquet* const file = open(damaged);
-            if (!file || !file->num_columns()) continue;
-            ++opened;
-            for (int rg = 0; rg < file->num_row_groups(); ++rg) {
-                if (file->row_group(rg).num_rows > 1000) continue;
-                RowGroupPages pages;
-                std::vector<int64_t> numbers(size_t(file->row_group(rg).num_rows));
-                const bool good = read_rg_int(*file, rg, 0, numbers.data(), pages);
-                CHECK(may_be_one_page(*file, rg, 0) || !good || numbers.empty());
-                read += good;
-                PaddedBuffer stored, decoded;
-                const uint8_t* values = nullptr;
-                size_t bytes = 0;
-                int32_t count = 0;
-                if (open_dict_page_only(*file, rg, 0, stored, decoded, values, bytes, count))
-                    CHECK(std::count(values, values + bytes, 0) >= 0);  // reads them all
-                RowPicker picker;
-                int64_t number = 0;
-                if (picker.open(*file, rg, 0, pages)) picker.get(uint32_t(numbers.size()) - 1, number);
-            }
-        }
-        CHECK(opened > 100 && read > 100);
     }
+    // Whatever else is damaged, the readers stay within their memory. The numbers may differ.
+    std::vector<Column> layouts = known_layouts();
+    layouts.push_back({});
+    layouts.push_back({.dictionary = true});
+    std::atomic<size_t> next{0};
+    ma::detail::parallel::run_lanes(8, [&](unsigned) {
+        for (size_t i; (i = next++) < layouts.size();) {
+            const std::string intact = bytes_of(layouts[i]);
+            unsigned opened = 0, read = 0;
+            for (size_t bit = i % 3; bit < intact.size() * 8; bit += 3) {
+                std::string damaged = intact;
+                damaged[bit / 8] = char(damaged[bit / 8] ^ 1 << bit % 8);
+                // Whole row groups, or pieces that share pages.
+                const MappedParquet* const file = open(damaged, bit % 3 ? 4 : INT64_MAX, 3);
+                if (!file || !file->num_columns() || file->num_rows() > 1000) continue;
+                ++opened;
+                std::vector<int64_t> numbers;
+                read += read_numbers(*file, numbers);
+            }
+            CHECK(opened > 50 && read > 50);
+        }
+    });
 }
 
 // A few strings are found while their page is decoded, and it is only decoded that far.
@@ -357,8 +467,12 @@ void damaged_strings() {
         column.texts.push_back(std::move(text));
     }
     const std::vector<int64_t> rows{4500, 0, 4501, 17, 1, 2999};
-    for (const int level : {1, 3, 19}) {
+    for (const int level : {1, 3, 19, 4, 5}) {
         column.level = level;
+        column.pages = level == 4 ? 3 : 1;
+        column.version2 = level == 4;
+        column.optional = level > 3;
+        column.snappy = level == 5;
         const std::string intact = bytes_of(column);
         const size_t page = intact.size() - load_u32(intact.data() + intact.size() - 8) - 12;
         unsigned read = 0, refused = 0;
@@ -390,7 +504,7 @@ int main() {
     unsigned_numbers();
     decimal_numbers();
     wrong_statistics();
-    several_pages();
+    layouts_of_numbers();
     impossible_offsets();
     damaged_files();
     damaged_strings();

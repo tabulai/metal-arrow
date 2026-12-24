@@ -104,12 +104,12 @@ extern "C" ma_status metal_arrow_tpch_q18(ma_context* ctx, const char* root,
                     const int task = wave.next(next, tasks, 2 * c_nrg);
                     if (task >= tasks || !ok.load(std::memory_order_relaxed)) break;
                     if (task < 2 * c_nrg) {
-                        const int rg = task % c_nrg;
+                        const int rg = cust_mp.nth(task % c_nrg);
                         if (!(task < c_nrg ? read_rg_i64(cust_mp, rg, c_ck_c, c_keys + cust_mp.rg_offset(rg), pages)
                                            : c_names.add(rg, pages))) { ok = false; break; }
                         continue;
                     }
-                    const int rg = task - 2 * c_nrg;
+                    const int rg = li_mp.nth(task - 2 * c_nrg);
                     if (!read_rg_mapped_i64(li_mp, rg, l_qt_c, l_qty + li_mp.rg_offset(rg), pages,
                             [](int64_t v, bool& valid) -> uint8_t {
                                 if (v < 0 || (v % 100) != 0 || (v / 100) > 255) { valid = false; return 0u; }
@@ -124,7 +124,7 @@ extern "C" ma_status metal_arrow_tpch_q18(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_ok_c}, {&ord_mp, o_tp_c}, {&ord_mp, o_ok_c}, {&ord_mp, o_ck_c}}, bufs,
-                          /*other_us=*/2.3 * li_mp.num_row_groups() + 45.0 * cust_mp.num_row_groups(), overlap_q18))
+                          /*other_us=*/2.3 * row_group_units(li_mp) + 45.0 * row_group_units(cust_mp), overlap_q18))
             throw Error(MA_ENOTSUP, "q18 fast scan unsupported");
 
         const auto* o_keys   = reinterpret_cast<const int64_t*>(read(bufs[2].get(), ctx).data);
@@ -235,7 +235,7 @@ extern "C" ma_status metal_arrow_tpch_q18(ma_context* ctx, const char* root,
                 RowGroupPages pages;
                 RowPicker dates;
                 for (int task; (task = next.fetch_add(1, std::memory_order_relaxed)) < o_nrg + c_nrg && ok.load(std::memory_order_relaxed);)
-                    if (!(task < c_nrg ? find_customers(task) : read_dates(task - c_nrg, pages, dates))) ok = false;
+                    if (!(task < c_nrg ? find_customers(task) : read_dates(ord_mp.nth(task - c_nrg), pages, dates))) ok = false;
             });
             if (!ok) throw Error(MA_ENOTSUP, "q18 late gather failed");
         }
@@ -336,7 +336,7 @@ extern "C" ma_status metal_arrow_tpch_q19(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < p_nrg) {
-                        const int rg = t;
+                        const int rg = part_mp.nth(t);
                         const int64_t n = part_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -370,7 +370,7 @@ extern "C" ma_status metal_arrow_tpch_q19(ma_context* ctx, const char* root,
                             if (pk <= 0 || pk > p_max || !set_once(part_bkt[pk], b)) { ok = false; break; }
                         }
                     } else {
-                        const int rg = t - p_nrg;
+                        const int rg = li_mp.nth(t - p_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -408,7 +408,7 @@ extern "C" ma_status metal_arrow_tpch_q19(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_pk_c}, {&li_mp, l_prc_c}}, bufs,
-                          /*other_us=*/12 * li_mp.num_row_groups(), overlap_q19))
+                          /*other_us=*/12 * row_group_units(li_mp), overlap_q19))
             throw Error(MA_ENOTSUP, "q19 fast scan unsupported");
 
         const uint64_t groups = gpu::groups(static_cast<uint64_t>(li_rows), MA_GPU_THREADS * MA_TPCH_ROUNDS);
@@ -633,7 +633,7 @@ extern "C" ma_status metal_arrow_tpch_q20(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_pk_c}, {&li_mp, l_sk_c}}, bufs,
-                          /*other_us=*/19.9 * li_mp.num_row_groups(), overlap_q20))
+                          /*other_us=*/19.9 * row_group_units(li_mp), overlap_q20))
             throw Error(MA_ENOTSUP, "q20 fast scan unsupported");
 
         const uint32_t num_forest = next_fid.load(std::memory_order_relaxed);
@@ -796,7 +796,7 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
                     const int t = wave.next(next, tot, tot - l_nrg);
                     if (t >= tot || !ok.load(std::memory_order_relaxed)) break;
                     if (t < s_nrg) {
-                        const int rg = t;
+                        const int rg = supp_mp.nth(t);
                         const int64_t n = supp_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         const size_t ns = static_cast<size_t>(n);
@@ -819,7 +819,7 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
                     } else if (t < 2 * s_nrg) {
                         if (!names.add(t - s_nrg, pages)) { ok = false; break; }
                     } else if (t < 2 * s_nrg + o_nrg) {
-                        const int rg = t - 2 * s_nrg;
+                        const int rg = ord_mp.nth(t - 2 * s_nrg);
                         const int64_t n = ord_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         if (!read_rg_mapped_str(ord_mp, rg, o_st_c, finished + ord_mp.rg_offset(rg), pages,
@@ -827,7 +827,7 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
                             ok = false; break;
                         }
                     } else {
-                        const int rg = t - 2 * s_nrg - o_nrg;
+                        const int rg = li_mp.nth(t - 2 * s_nrg - o_nrg);
                         const int64_t n = li_mp.row_group(rg).num_rows;
                         if (!n) continue;
                         pages.load(li_mp, rg, {l_cd_c, l_rd_c});
@@ -841,7 +841,7 @@ extern "C" ma_status metal_arrow_tpch_q21(ma_context* ctx, const char* root,
 
         std::vector<BufferPtr> bufs;
         if (!load_columns(ctx, {{&li_mp, l_sk_c}, {&li_mp, l_ok_c}, {&ord_mp, o_ok_c}}, bufs,
-                          /*other_us=*/8.3 * li_mp.num_row_groups(), overlap_q21))
+                          /*other_us=*/8.3 * row_group_units(li_mp), overlap_q21))
             throw Error(MA_ENOTSUP, "q21 fast scan unsupported");
 
         auto order_f_buf   = gpu::scratch(ctx, obits_bytes, Fill::device_unfilled);
@@ -1025,27 +1025,30 @@ extern "C" ma_status metal_arrow_tpch_q22(ma_context* ctx, const char* root,
             }
         };
 
-        std::vector<PlainColumn> gpu_columns;
+        std::vector<WideColumn> gpu_columns;
         if (!orders_on_cpu) gpu_columns.push_back({&ord_mp, o_ck_c});
         std::vector<BufferPtr> o_bufs;
         auto overlap_q22 = [&](het::DecodeWave& wave) {
             std::atomic<int> next_customers{0}, next_orders{0};
             std::atomic<bool> ok{true};
+            RowGroupStream<> stream;
             wave.zero(has_orders, words * sizeof(uint64_t));
             wave.run(lanes, [&](unsigned lane) {
                 RowGroupPages pages;
                 std::vector<int8_t> codes;
                 std::vector<uint32_t> rows;
-                for (int rg; ok.load(std::memory_order_relaxed) && (rg = wave.next(next_customers, c_nrg)) < c_nrg;)
-                    if (!read_customers(rg, pages, codes, rows, lane)) ok = false;
+                for (int task; ok.load(std::memory_order_relaxed) && (task = wave.next(next_customers, c_nrg)) < c_nrg;)
+                    if (!read_customers(cust_mp.nth(task), pages, codes, rows, lane)) ok = false;
                 if (!orders_on_cpu) return;
                 auto& marks = lane_marks[lane];
                 marks.assign(words, 0);
                 std::vector<int64_t> copy;
-                stream_row_groups(
+                stream.run(
                     [&](RowGroupRequest& order) {
-                        order = {&ord_mp, next_orders.fetch_add(1, std::memory_order_relaxed), {&o_ck_c, 1}};
-                        return order.row_group < o_nrg && ok.load(std::memory_order_relaxed);
+                        const int task = next_orders.fetch_add(1, std::memory_order_relaxed);
+                        if (task >= o_nrg || !ok.load(std::memory_order_relaxed)) return false;
+                        order = {&ord_mp, ord_mp.nth(task), {&o_ck_c, 1}};
+                        return true;
                     },
                     [&](const RowGroupRequest& order, RowGroupPages& orders) {
                         const int64_t* keys = nullptr;
@@ -1056,7 +1059,7 @@ extern "C" ma_status metal_arrow_tpch_q22(ma_context* ctx, const char* root,
             });
             return ok.load();
         };
-        if (!load_columns(ctx, gpu_columns, o_bufs, /*other_us=*/91.0 * c_nrg, overlap_q22))
+        if (!load_columns(ctx, gpu_columns, o_bufs, /*other_us=*/91.0 * row_group_units(cust_mp), overlap_q22))
             throw Error(MA_ENOTSUP, "q22 fast scan unsupported");
         if (!orders_on_cpu) {
             const MAQ22MarkParams params{static_cast<uint32_t>(o_rows), max_ck};

@@ -33,6 +33,18 @@ inline uint32_t rle_header(const uint8_t*& data, const uint8_t* end) noexcept {
 // This many bytes after the indices must be readable.
 inline constexpr size_t kIndexPadding = 16;
 
+// The dictionary indices of some rows of a data page.
+struct IndexRuns {
+    const uint8_t* data = nullptr;
+    const uint8_t* end = nullptr;  // of the page
+    unsigned width = 0;            // bits of an index
+    uint32_t skip = 0;             // indices of earlier rows at the start of the first run
+    bool to_end = true;            // whether these rows are the last ones of the page
+};
+
+// Wider indices need map_each() instead of a table.
+inline constexpr unsigned kMaxTableWidth = 16;
+
 namespace detail_indices {
 
 #if defined(__aarch64__)
@@ -173,65 +185,166 @@ inline bool map_groups(const uint8_t* data, size_t groups, const Out* table, uin
 }
 
 template<unsigned bits, class Out>
-inline bool map_runs(const uint8_t* data, const uint8_t* end, const Out* table, uint32_t size, Out* out,
-                     int64_t rows) noexcept {
-    constexpr uint32_t mask = (1u << bits) - 1u;
-    if (size > mask + 1u) return false;
+inline bool map_runs(const IndexRuns& in, const Out* table, uint32_t size, Out* out, int64_t rows) noexcept {
+    size = std::min(size, 1u << bits);  // the dictionary may have grown after this page
+    const uint8_t *data = in.data, *const end = in.end;
+    int64_t skip = in.skip;
+    const auto map_single = [&](int64_t first, int64_t count) {
+        for (int64_t i = first; i < first + count; ++i) {
+            const auto id = uint32_t(detail::cpu::load_bits(data, uint64_t(i) * bits, bits));
+            if (id >= size) return false;
+            *out++ = table[id];
+        }
+        return true;
+    };
     while (rows > 0) {
         const uint32_t header = rle_header(data, end);
         const int64_t count = header >> 1;
+        const int64_t first = std::exchange(skip, 0);
         if (!count) return false;
         if (!(header & 1u)) {
             constexpr int bytes = (bits + 7) / 8;
-            if (end - data < bytes || count > rows) return false;
+            const int64_t wanted = std::min(count - first, rows);
+            if (end - data < bytes || wanted <= 0 || (count - first > rows && in.to_end)) return false;
             uint32_t id = 0;
             std::memcpy(&id, data, bytes);
             data += bytes;
             if (id >= size) return false;
-            std::fill_n(out, count, table[id]);
-            out += count;
-            rows -= count;
+            std::fill_n(out, wanted, table[id]);
+            out += wanted;
+            rows -= wanted;
             continue;
         }
-        if (end - data < count * int64_t(bits)) return false;
+        if (end - data < count * int64_t(bits) || first >= count * 8) return false;
         const uint8_t* const run_end = data + count * int64_t(bits);
-        // A run with more than what is left is the last one: its last group is padded.
-        const int64_t full = std::min(count, rows / 8);
-        if (!map_groups<bits>(data, size_t(full), table, size, out)) return false;
-        data += full * int64_t(bits);
-        out += full * 8;
-        rows -= full * 8;
-        if (full != count) {
-            for (int64_t i = 0; i < rows; ++i) {
-                const auto id = uint32_t(detail::cpu::load_bits(data, uint64_t(i) * bits, bits));
-                if (id >= size) return false;
-                out[i] = table[id];
-            }
-            data = run_end;
-            rows = 0;
-        }
+        // The last run has more than what is left if its last group is padded or if other rows follow.
+        const int64_t wanted = std::min(count * 8 - first, rows);
+        const int64_t before = std::min(wanted, -first & 7), groups = (wanted - before) / 8, middle = first + before;
+        if (!map_single(first, before)) return false;
+        if (groups && !map_groups<bits>(data + middle / 8 * int64_t(bits), size_t(groups), table, size, out)) return false;
+        out += groups * 8;
+        if (!map_single(middle + groups * 8, wanted - before - groups * 8)) return false;
+        data = run_end;
+        rows -= wanted;
     }
-    return data == end;
+    return !in.to_end || data == end;
 }
 
 } // namespace detail_indices
 
-// Writes table[index] for each of the `rows` indices in [data, end) to `out`. The dictionary has
-// `size` values; the table must have an entry for all indices that `width` bits can express, but only
-// the first `size` are used. False if the data is damaged; then `out` holds anything.
+// Leaves out the first `rows` indices. False if the data is damaged or has fewer.
+inline bool skip_indices(IndexRuns& in, int64_t rows) noexcept {
+    if (!in.width) return true;
+    for (uint64_t left = uint64_t(in.skip) + uint64_t(rows);;) {
+        if (in.data == in.end) return !left;
+        const uint8_t* data = in.data;
+        const uint32_t header = rle_header(data, in.end);
+        const uint64_t count = header >> 1, values = header & 1u ? count * 8 : count;
+        if (!count) return false;
+        if (left < values) {
+            in.skip = uint32_t(left);
+            return true;
+        }
+        const uint64_t bytes = header & 1u ? count * in.width : (in.width + 7) / 8;
+        if (uint64_t(in.end - data) < bytes) return false;
+        in.data = data + bytes;
+        in.skip = 0;
+        left -= values;
+    }
+}
+
+// Writes table[index] for each of the `rows` indices to `out`. The dictionary has `size` values; the table
+// must have an entry for all indices that the width can express, but only the first `size` are used. False if
+// the data is damaged; then `out` holds anything.
 template<class Out>
-inline bool map_indices(unsigned width, const uint8_t* data, const uint8_t* end, const Out* table, uint32_t size,
-                        Out* out, int64_t rows) noexcept {
+inline bool map_indices(const IndexRuns& in, const Out* table, uint32_t size, Out* out, int64_t rows) noexcept {
     if (!size) return false;
-    if (!width) {
+    if (!in.width) {
         std::fill_n(out, rows, table[0]);
         return true;
     }
     bool ok = false;
     [&]<unsigned... i>(std::integer_sequence<unsigned, i...>) {
-        ((width == i + 1 ? void(ok = detail_indices::map_runs<i + 1>(data, end, table, size, out, rows)) : void()), ...);
-    }(std::make_integer_sequence<unsigned, 16>{});
+        ((in.width == i + 1 ? void(ok = detail_indices::map_runs<i + 1>(in, table, size, out, rows)) : void()), ...);
+    }(std::make_integer_sequence<unsigned, kMaxTableWidth>{});
     return ok;
+}
+
+// Reads indices of any width, one batch after the other.
+class IndexReader {
+public:
+    explicit IndexReader(const IndexRuns& in) noexcept : in_(in), mask_(in.width < 32 ? (1u << in.width) - 1u : ~0u) {}
+
+    // Writes the next `count` indices. False if the data is damaged or ends before.
+    bool read(uint32_t* out, size_t count) noexcept {
+        if (!in_.width) {
+            std::fill_n(out, count, 0u);
+            return true;
+        }
+        while (count) {
+            if (!left_ && !next_run()) return false;
+            const size_t n = size_t(std::min<uint64_t>(count, left_));
+            if (packed_) {
+                uint64_t bit = next_ * in_.width;
+                for (size_t i = 0; i < n; ++i, bit += in_.width) {
+                    uint64_t word;
+                    std::memcpy(&word, packed_ + bit / 8, 8);
+                    out[i] = uint32_t(word >> bit % 8) & mask_;
+                }
+                next_ += n;
+            } else {
+                std::fill_n(out, n, repeated_);
+            }
+            out += n;
+            count -= n;
+            left_ -= n;
+        }
+        return true;
+    }
+    // Whether the runs end where the page does, once all indices are read.
+    bool finished() const noexcept { return !in_.to_end || !in_.width || (in_.data == in_.end && (packed_ || !left_)); }
+
+private:
+    bool next_run() noexcept {
+        const uint32_t header = rle_header(in_.data, in_.end);
+        const uint64_t count = header >> 1, skip = std::exchange(in_.skip, 0u);
+        const uint64_t bytes = header & 1u ? count * in_.width : (in_.width + 7) / 8;
+        left_ = header & 1u ? count * 8 : count;
+        if (left_ <= skip || uint64_t(in_.end - in_.data) < bytes) return false;
+        left_ -= skip;
+        next_ = skip;
+        packed_ = header & 1u ? in_.data : nullptr;
+        repeated_ = 0;
+        if (!packed_) std::memcpy(&repeated_, in_.data, bytes);
+        in_.data += bytes;
+        return true;
+    }
+
+    IndexRuns in_;
+    uint32_t mask_;
+    const uint8_t* packed_ = nullptr;  // the current run if it is bit-packed
+    uint64_t next_ = 0;                // index in it
+    uint32_t repeated_ = 0;            // the index of all its rows otherwise
+    uint64_t left_ = 0;                // in the current run
+};
+
+// Writes look(index) for each of the `rows` indices, one by one. This suits dictionaries that are too large for
+// a table. False if the data is damaged or an index is not below `size`.
+template<class Out, class Look>
+inline bool map_each(const IndexRuns& in, uint32_t size, Out* out, int64_t rows, Look&& look) {
+    std::array<uint32_t, 1024> ids;
+    IndexReader reader(in);
+    while (rows > 0) {
+        const size_t count = size_t(std::min<int64_t>(rows, int64_t(ids.size())));
+        if (!reader.read(ids.data(), count)) return false;
+        uint32_t largest = 0;
+        for (size_t i = 0; i < count; ++i) largest = std::max(largest, ids[i]);
+        if (largest >= size) return false;
+        for (size_t i = 0; i < count; ++i) out[i] = look(ids[i]);
+        out += count;
+        rows -= int64_t(count);
+    }
+    return reader.finished();
 }
 
 } // namespace ma::parquet_scan::fast

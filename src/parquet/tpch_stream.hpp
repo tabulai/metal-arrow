@@ -8,9 +8,12 @@
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 #ifdef __APPLE__
 #include <pthread.h>
 #include <sys/sysctl.h>
@@ -62,9 +65,9 @@ public:
             if (no_wait && tables_[i].waits) continue;
             const int row_groups = tables_[i].file->num_row_groups();
             if (next_[i].load(std::memory_order_relaxed) >= row_groups) continue;
-            const int row_group = next_[i].fetch_add(1, std::memory_order_relaxed);
-            if (row_group >= row_groups) continue;
-            request = {tables_[i].file, row_group, tables_[i].columns};
+            const int task = next_[i].fetch_add(1, std::memory_order_relaxed);
+            if (task >= row_groups) continue;
+            request = {tables_[i].file, tables_[i].file->nth(task), tables_[i].columns};
             return true;
         }
         return false;
@@ -83,22 +86,22 @@ private:
     size_t slow_first_;
 };
 
-// Streams row groups on one of several lanes. Those that are not ready once they are decoded are set
-// aside. With a few of them the lane only takes tasks that wait for nothing. Once none is left, other
-// lanes are finishing the last of those, and the lane waits for them. If `ok` becomes false, as it
-// does when a lane fails, all lanes stop.
+// Streams row groups on one of several lanes, which share `stream`. Those that are not ready once they
+// are decoded are set aside. With a few of them the lane only takes tasks that wait for nothing. Once
+// none is left, other lanes are finishing the last of those, and the lane waits for them. If `ok`
+// becomes false, as it does when a lane fails, all lanes stop.
 //   take(RowGroupRequest&, bool no_wait) -> bool            false if there is no such task
 //   ready(const RowGroupRequest&) -> bool                   whether visit() has what it needs
 //   visit(const RowGroupRequest&, RowGroupPages&) -> bool   false if the plan cannot go on
 template <class Take, class Ready, class Visit>
-void stream_when_ready(std::atomic<bool>& ok, Take&& take, Ready&& ready, Visit&& visit) try {
+void stream_when_ready(RowGroupStream<>& stream, std::atomic<bool>& ok, Take&& take, Ready&& ready, Visit&& visit) try {
     constexpr size_t kMaxEarly = 8;
     std::vector<std::pair<RowGroupRequest, RowGroupPages>> early;
     const auto visit_if_ok = [&](const RowGroupRequest& request, RowGroupPages& pages) {
         if (ok.load(std::memory_order_relaxed) && !visit(request, pages)) ok = false;
     };
     for (bool more = true; more && ok.load(std::memory_order_relaxed); early.clear()) {
-        stream_row_groups(
+        stream.run(
             [&](RowGroupRequest& request) {
                 if (!ok.load(std::memory_order_relaxed)) return false;
                 const bool no_wait = early.size() >= kMaxEarly;
@@ -249,12 +252,15 @@ inline bool distinct_keys(const MappedParquet& file, int column, uint64_t last) 
     const int row_groups = file.num_row_groups();
     std::atomic<int> next{0};
     std::atomic<bool> ok{true};
+    RowGroupStream<> stream;
     parallel::run_lanes(std::min(static_cast<unsigned>(row_groups), parallel::hardware_lanes()), [&](unsigned) {
         std::vector<int64_t> copy;
-        stream_row_groups(
+        stream.run(
             [&](RowGroupRequest& request) {
-                request = {&file, next.fetch_add(1, std::memory_order_relaxed), {&column, 1}};
-                return request.row_group < row_groups && ok.load(std::memory_order_relaxed);
+                const int task = next.fetch_add(1, std::memory_order_relaxed);
+                if (task >= row_groups || !ok.load(std::memory_order_relaxed)) return false;
+                request = {&file, file.nth(task), {&column, 1}};
+                return true;
             },
             [&](const RowGroupRequest& request, RowGroupPages& pages) {
                 const int64_t rows = file.row_group(request.row_group).num_rows;
@@ -276,18 +282,12 @@ public:
     // Numbers the labels in the column's first dictionary, which are often all there are. Lanes find
     // these without a lock. Must not run at the same time as get().
     void prepare(const MappedParquet& file, int column) {
-        PaddedBuffer stored, decoded;
-        const uint8_t* at = nullptr;
-        size_t bytes = 0;
-        int32_t count = 0;
-        if (!file.num_row_groups() || !open_dict_page_only(file, 0, column, stored, decoded, at, bytes, count)) return;
-        for (int32_t i = 0; i < count && known_.size() < kMax && bytes >= 4; ++i) {
-            const size_t length = load_u32(at);
-            if (length > bytes - 4) return;
-            known_.try_emplace(std::string(reinterpret_cast<const char*>(at + 4), length), static_cast<uint16_t>(known_.size()));
-            at += 4 + length;
-            bytes -= 4 + length;
-        }
+        DecodedPage page;
+        if (!file.stored_groups() || !read_dictionary(file, 0, column, page)) return;
+        const uint8_t* at = page.part.data;
+        std::string_view label;
+        for (int64_t i = 0; i < page.part.rows && known_.size() < kMax && next_string(at, page.part.end, label); ++i)
+            known_.try_emplace(std::string(label), static_cast<uint16_t>(known_.size()));
     }
 
     uint16_t get(std::string_view label) {
@@ -330,36 +330,27 @@ public:
 
     // Keeps the pages of one row group. False if they are damaged or of another kind.
     bool add(int row_group, RowGroupPages& pages) {
-        const int64_t rows = file_->row_group(row_group).num_rows;
-        if (!rows) return true;
+        const ColumnView view = pages.get(*file_, row_group, column_);
+        if (!view || file_->column(column_).physical_type != PT_BYTE_ARRAY) return false;
         Group& group = groups_[static_cast<size_t>(row_group)];
-        size_t bytes = 0;
-        int64_t strings = rows;
-        if (file_->row_group(row_group).columns[column_].has_dict_offset) {
-            DictChunkView view;
-            if (!open_dict_chunk(*file_, row_group, column_, pages, view)) return false;
-            std::vector<uint32_t> same(size_t(1) << view.bit_width);
-            std::iota(same.begin(), same.end(), 0u);
-            group.label.resize(static_cast<size_t>(rows));
-            if (!map_indices(view.bit_width, view.idx_data, view.idx_end, same.data(),
-                             static_cast<uint32_t>(view.dict_count), group.label.data(), rows)) return false;
-            group.strings = view.dict_data;
-            bytes = view.dict_size;
-            strings = view.dict_count;
-        } else if (!open_plain_chunk(*file_, row_group, column_, pages, group.strings, bytes)) {
-            return false;
-        }
-        size_t at = 0;
-        for (int64_t i = 0; i < strings; ++i) {
-            if (i % kStep == 0) group.places.push_back(static_cast<uint32_t>(at));
-            if (bytes - at < 4) return false;
-            const uint32_t length = load_u32(group.strings + at);
-            at += 4;
-            if (bytes - at < length) return false;
-            at += length;
+        if (!add_strings(view.dictionary, group)) return false;
+        // Without a dictionary and other pages, the number of a string is that of its row.
+        const bool labels = view.parts.size() > 1 || view.dictionary.rows;
+        if (labels) group.label.resize(static_cast<size_t>(file_->row_group(row_group).num_rows));
+        uint32_t* label = group.label.data();
+        for (const ColumnPart& part : view.parts) {
+            const auto first = static_cast<uint32_t>(group.places.size()) * kStep;
+            if (part.plain) {
+                if (!add_strings(part, group)) return false;
+                if (labels) std::iota(label, label + part.rows, first);
+            } else if (!map_each(part.indices(), static_cast<uint32_t>(view.dictionary.rows), label, part.rows,
+                                 [](uint32_t index) { return index; })) {
+                return false;
+            }
+            label += labels ? part.rows : 0;
         }
         group.pages = pages.take();
-        return at == bytes;
+        return true;
     }
 
     // Valid as long as this object. All row groups must be there.
@@ -368,19 +359,30 @@ public:
         const Group& group = groups_[static_cast<size_t>(row_group)];
         size_t string = static_cast<size_t>(row - file_->rg_offset(row_group));
         if (!group.label.empty()) string = group.label[string];
-        const uint8_t* at = group.strings + group.places[string / kStep];
+        const uint8_t* at = group.places[string / kStep];
         for (size_t i = string % kStep; i; --i) at += 4 + load_u32(at);
         return {reinterpret_cast<const char*>(at + 4), load_u32(at)};
     }
 
 private:
-    static constexpr int64_t kStep = 64;
+    static constexpr uint32_t kStep = 64;
     struct Group {
         RowGroupPages pages;
-        const uint8_t* strings = nullptr;  // each after its length: those of the rows or the dictionary
-        std::vector<uint32_t> places;      // of every kStep-th string
-        std::vector<uint32_t> label;       // of each row, if there is a dictionary
+        // All strings are numbered, those of the dictionary first. Each page starts with a multiple of kStep.
+        std::vector<const uint8_t*> places;  // of every kStep-th string, with its length in front
+        std::vector<uint32_t> label;         // the string of each row, or empty if they have the same numbers
     };
+
+    static bool add_strings(const ColumnPart& part, Group& group) {
+        const uint8_t* at = part.data;
+        std::string_view text;
+        for (int64_t i = 0; i < part.rows; ++i) {
+            if (i % kStep == 0) group.places.push_back(at);
+            if (!next_string(at, part.end, text)) return false;
+        }
+        return at == part.end;
+    }
+
     const MappedParquet* file_;
     int column_;
     std::vector<Group> groups_;
