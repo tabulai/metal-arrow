@@ -29,7 +29,8 @@ def xcrun(*arguments):
 
 class KernelsForGpusTest(unittest.TestCase):
     def test_every_kernel_compiles_for_m1_to_m4(self):
-        metallib = Path(_ffi.library_path()).resolve().parent / "kernels/metal_arrow.metallib"
+        library = Path(_ffi.library_path()).resolve()
+        metallib = library.parent / "kernels/metal_arrow.metallib"
         if not metallib.exists():
             self.skipTest("the library is not in a build folder with Metal")
         if not shutil.which("xcrun") or xcrun("-find", "metal-tt").returncode:
@@ -37,8 +38,9 @@ class KernelsForGpusTest(unittest.TestCase):
         # Ask the library itself: builds with the Parquet reader contain more kernels, and macros generate many of the names.
         kernels = re.findall(r" T (\w+)$", xcrun("metal-nm", str(metallib)).stdout, re.MULTILINE)
         self.assertGreater(len(kernels), 500)
-        # The oldest macOS that the library supports, and the version of the SDK.
-        versions = dict.fromkeys(("15.0", xcrun("--show-sdk-version").stdout.strip()))
+        # The oldest macOS that this build supports (15.0 by default, 26.0 in the wheels), and the version of the SDK.
+        oldest = re.search(r"minos (\S+)", xcrun("vtool", "-show-build", str(library)).stdout)[1]
+        versions = dict.fromkeys((oldest, xcrun("--show-sdk-version").stdout.strip()))
 
         def refused(version, gpu, names):
             """The kernels that do not compile, each with the compiler's error. It rarely names the kernel, so halve the list."""

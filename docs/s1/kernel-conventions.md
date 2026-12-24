@@ -21,7 +21,7 @@ are the stable reference, not line numbers.
 | Parameter struct sizes | the `static_assert` list (`src/runtime/metal_compute.cpp:16-22`) |
 | Parameters trivially copyable, a multiple of 8 bytes and at most 4 KiB; at most 30 bound buffers | `Batch` guards, added in X0: `static_assert` in the typed `dispatch` (the `batch_params_*` tests build misuses that must fail with each message), `MA_EBACKEND` before encoding in the raw one (`batch_guards`) |
 | Static threadgroup memory at most 16 KiB; SIMD width; kernel names | `kernel_inventory` (`tests/native/kernel_inventory_test.cpp`, X0): in a plain run over the built metallib, every function is an `ma_*` kernel whose pipeline has 32-lane SIMD groups, admits 256-thread threadgroups and declares at most 16 KiB of static threadgroup memory. `kernel_inventory_rejects_*` run it over a fixture that breaks the naming and memory rules |
-| Every kernel compiles for the GPUs of the M1 to M4 | `tests/s1/test_kernels_for_gpus.py`: offline with `metal-tt`, over the built metallib, for macOS 15.0 and for the version of the SDK, whose GPU compilers differ |
+| Every kernel compiles for the GPUs of the M1 to M4 | `tests/s1/test_kernels_for_gpus.py`: offline with `metal-tt`, over the built metallib, for the oldest macOS that the build supports (15.0 by default) and for the version of the SDK. macOS 15 and macOS 26 have different GPU compilers |
 | Exact IEEE arithmetic | compile flags (`CMakeLists.txt:48-50`) |
 | No out-of-bounds access | `_validated` ctest runs under Metal API and shader validation (`CMakeLists.txt:135-143`) |
 | Every logical output byte written | poisoned runs, where unwritten bytes read 0xA5 (`include/ma_runtime.h:24-27`) |
