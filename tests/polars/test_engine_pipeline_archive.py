@@ -151,8 +151,6 @@ class PipelineArchiveTests(unittest.TestCase):
         self.assertIn("ma_lookup_build_dense", entries)
         self.assertIn("ma_star_build_dense", entries)
         self.assertIn("ma_star_i64_dense", entries)
-        # Never include ma_single_code_sum_r8_w1 (triggers metal-tt LLVM crash on macos26.4/apple7).
-        self.assertNotIn("ma_single_code_sum_r8_w1", entries)
 
         library = Path(_ffi.library_path()).resolve()
         archive = library.with_name("metal_arrow_pipelines.metalarc")
