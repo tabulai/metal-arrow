@@ -134,11 +134,26 @@ and [ABI conventions](docs/s1/abi-conventions.md). Their native tests build on
 `tests/native/route_harness.hpp`, which compares the CPU route with forced GPU
 and also checks command-buffer counts, memory budgets and steady-state reuse.
 
-To check Python wheel compatibility, build once with Python 3.13 using
-`python -m pip wheel . --no-deps -w .build/dist`. Install that same wheel in
-separate Python 3.11, 3.12 and 3.13 environments. In each environment, run
-`python -I tests/s1/test_python_abi_compat.py` with `MA_LIBRARY` and
-`MA_S1_LIBRARY` unset so the test loads the packaged native library.
+Build the release wheel once with Python 3.13 on Apple Silicon. The isolated
+build uses PyArrow 27 headers and links to the versioned libraries supplied by
+PyArrow at runtime. The core still loads independently of those libraries.
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=26.0 python -m build --wheel --outdir .build/dist
+```
+
+Install that same wheel with PyArrow 27 in separate Python 3.11 through 3.14
+environments. Unset `MA_LIBRARY` and `MA_S1_LIBRARY` so the tests load the
+installed package. In each environment run both checks.
+
+```sh
+python -I tests/s1/test_python_abi_compat.py
+python -I tests/check_parquet_wheel.py
+```
+
+In a separate environment with PyArrow 20, run
+`python -I tests/check_parquet_wheel.py --expect-fallback` to verify that
+the same wheel reads files without loading an incompatible plug-in.
 
 The [mutation runner](docs/s1/mutations.md) checks that the tests notice
 seeded bugs:
@@ -201,8 +216,13 @@ encode/decode match PyArrow 20. See the [factorization contract](docs/s1/factori
 
 ## Direct Parquet reads
 
-An optional reader decodes projected columns into Metal Arrow's own buffers.
-It uses the Arrow C++ and Parquet libraries in a local PyArrow installation.
+The 0.1.3 wheel includes a native reader that decodes projected columns into
+Metal Arrow's own buffers. It loads automatically with PyArrow 27. To request
+that version when installing, use `python -m pip install 'metal-arrow[native-parquet]'`.
+Other supported PyArrow versions use the Python fallback. Check which reader
+is available with `metal_arrow.parquet.native_available()`.
+
+The reader uses the Arrow C++ and Parquet libraries in your PyArrow installation.
 Its own page readers take uncompressed, Snappy and Zstd pages of version 1
 and 2 with plain or dictionary-encoded values, any number of them in a
 column chunk. That covers the files that DuckDB, Polars and PyArrow write by
@@ -217,8 +237,8 @@ leave.
 Set `MA_PARQUET_LIBZSTD=1` to route public Parquet reads through libparquet.
 Do this for files that may be damaged. The GPU decoders are written to refuse
 damaged pages, but this has only been tested on the CPU.
-The core and standard Python wheel keep their existing dependencies.
-To build the reader on Apple Silicon, use the same Python that runs your queries.
+To build against a different PyArrow version on Apple Silicon, use the same
+Python that runs your queries.
 
 ```sh
 cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON \
@@ -244,7 +264,9 @@ air_shipments = items.filter(ma.col("l_shipmode"))
 
 Transforms replace the selected column in place in the output schema.
 For example, `unscaled(2)` returns 1234 for a price of 12.34. `whole(2)`
-returns 12 for 12.00 and rejects fractional values. Both check the scale
+returns 12 for 12.00 and rejects fractional values. When a filter or `isin`
+uses a `whole` column, every input value must be exact. For output-only
+columns, only the retained rows must be exact. Both transforms check the scale
 and accept decimal precision up to 18. `date_days()` returns signed days
 since 1970-01-01, and `year()` returns the int32 calendar year, computed
 once per dictionary entry when the dates are dictionary-encoded.
@@ -259,7 +281,7 @@ signed int32, int64, date32, transformed decimals that are stored as INT64 or
 in up to eight bytes, and transformed UTF-8 strings with up to 64 labels. It
 decodes row groups in parallel and reuses predicate results for repeated
 dictionary values. Other projections use PyArrow. `mp.native_available()`
-checks the local build. Pass `engine="native"` to require a direct scan or
+checks for a compatible reader. Pass `engine="native"` to require a direct scan or
 `engine="pyarrow"` to use the reference path. Rebuild the reader after
 changing Arrow C++ versions.
 

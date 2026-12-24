@@ -4,7 +4,7 @@ Metal Arrow runs selected operations on Apple Silicon GPUs using Metal. It accep
 
 ## Install
 
-Metal Arrow 0.1.2 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. The wheel includes the native library and compiled Metal kernels.
+Metal Arrow 0.1.3 targets macOS 26 or later on Apple Silicon and requires CPython 3.11 or later. The wheel includes the native library, compiled Metal kernels and a Parquet reader built for PyArrow 27.
 
 ```sh
 python -m pip install metal-arrow
@@ -12,17 +12,27 @@ python -m pip install metal-arrow
 
 The distribution name is `metal-arrow` and the Python import name is `metal_arrow`. NumPy, PyArrow and pandas are installed as dependencies.
 
-## What's new in 0.1.2
+## Native Parquet reads in 0.1.3
 
-Use `ma.read_parquet` to select columns and filter rows from a local Parquet file. This release also improves query planning, joins and grouped aggregations.
+Use `ma.read_parquet` to select columns and filter rows from a local file. With PyArrow 27, eligible reads use the native reader automatically. It decodes Snappy and Zstd pages, including multiple pages per column chunk, and can convert fixed-length decimals directly to integer cents.
+
+```sh
+python -m pip install 'metal-arrow[native-parquet]'
+```
 
 ```python
 import metal_arrow as ma
+from metal_arrow import parquet as mp
 
-orders = ma.read_parquet("orders.parquet", ["order_id", "amount"], filter=ma.col("amount") > 0)
+print(mp.native_available())
+orders = ma.read_parquet(
+    "orders.parquet", ["order_id", "amount"],
+    transforms={"amount": mp.unscaled(2)},  # DECIMAL(15, 2) to cents
+    filter=ma.col("amount") > 0,
+)
 ```
 
-The wheel reads Parquet through PyArrow. The optional native reader and the fused TPC-H benchmark plans require a [local build against your installed PyArrow libraries](https://github.com/tabulai/metal-arrow#direct-parquet-reads).
+The extra selects a compatible PyArrow version. The standard install supports PyArrow 20 and newer. With a different Arrow C++ ABI, or for unsupported projections such as columns containing nulls, reads fall back to PyArrow. Use `engine="native"` to require native execution. For potentially damaged files, use `engine="pyarrow"`. See [direct Parquet reads](https://github.com/tabulai/metal-arrow#direct-parquet-reads) for supported types and build instructions.
 
 ## Sort a PyArrow table on the GPU
 

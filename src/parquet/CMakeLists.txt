@@ -1,5 +1,5 @@
-# Keep Arrow C++ outside the core and the portable abi3 wheel. Only load the
-# reader next to its matching core and with its matching Arrow C++ ABI.
+# Only the reader links Arrow C++. Its filename identifies the required
+# Arrow ABI independently of the Python extension's stable ABI.
 find_package(Python 3.11 REQUIRED COMPONENTS Interpreter)
 execute_process(COMMAND "${Python_EXECUTABLE}" -c
   "import pyarrow as pa; print(pa.get_include(), pa.get_library_dirs()[0], pa.cpp_build_info.so_version, sep=';')"

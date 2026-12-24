@@ -1,16 +1,19 @@
 [build-system]
-requires = ["scikit-build-core>=0.10"]
+requires = ["scikit-build-core>=0.10", "pyarrow>=27,<28"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "metal-arrow"
-version = "0.1.2"
+version = "0.1.3"
 description = "Arrow-compatible Metal execution on Apple silicon for pandas and Polars"
 readme = "docs/pypi.md"
 requires-python = ">=3.11"
 dependencies = ["numpy>=2", "pyarrow>=20", "pandas>=2.2,<4"]
 
 [project.optional-dependencies]
+# Match the C++ ABI used by the reader in the published wheel. Other
+# supported PyArrow versions can still use the Python fallback.
+native-parquet = ["pyarrow>=27,<28"]
 test = ["pytest"]
 polars = ["polars>=1.3,<2"]
 polars-engine = ["polars==1.44.2"]
@@ -18,15 +21,16 @@ polars-engine = ["polars==1.44.2"]
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 wheel.packages = ["python/metal_arrow"]
-wheel.license-files = ["third_party/arrow/LICENSE", "third_party/arrow/NOTICE", "third_party/metal-cpp/LICENSE.txt"]
+wheel.license-files = ["third_party/arrow/LICENSE", "third_party/arrow/NOTICE", "third_party/metal-cpp/LICENSE.txt", "third_party/zstd/LICENSE"]
 # Python 3.11+ Stable ABI (abi3): one compiled extension wheel serves Python >= 3.11.
 wheel.py-api = "cp311"
 build-dir = ".build/wheel"
-build.targets = ["macore", "_ma_native"]
+build.targets = ["ma_wheel"]
 install.components = ["python"]
 cmake.build-type = "Release"
 
 [tool.scikit-build.cmake.define]
 MA_ENABLE_METAL = "ON"
+MA_ENABLE_PARQUET = "ON"
 # metal-cpp headers are vendored in third_party/metal-cpp;
 # override with: pip install . -C cmake.define.MA_METAL_CPP_DIR=/path/to/metal-cpp

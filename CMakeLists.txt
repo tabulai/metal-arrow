@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.24)
 if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum supported macOS target")
 endif()
-project(metal_arrow VERSION 0.1.2 LANGUAGES C CXX)
+project(metal_arrow VERSION 0.1.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -448,7 +448,16 @@ endif()
 # Python wheel (scikit-build-core): ship the shared core and abi3 extension
 # inside the metal_arrow package.
 if(SKBUILD)
+  add_custom_target(ma_wheel DEPENDS macore _ma_native)
   install(TARGETS macore LIBRARY DESTINATION metal_arrow/lib COMPONENT python)
+  if(TARGET ma_parquet)
+    add_dependencies(ma_wheel ma_parquet)
+    # Resolve the sibling core and PyArrow's versioned libraries from the
+    # installed packages, independent of the isolated build environment.
+    set_target_properties(ma_parquet PROPERTIES
+      INSTALL_RPATH "@loader_path;@loader_path/../../pyarrow")
+    install(TARGETS ma_parquet LIBRARY DESTINATION metal_arrow/lib COMPONENT python)
+  endif()
   if(MA_PIPELINE_ARCHIVE)
     install(FILES ${MA_PIPELINE_ARCHIVE} DESTINATION metal_arrow/lib COMPONENT python OPTIONAL)
   endif()
