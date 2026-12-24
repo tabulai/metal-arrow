@@ -122,7 +122,7 @@ cmake -S . -B .build/s1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMA_ENABLE_METAL=ON
 cmake --build .build/s1 -j 6
 ctest --test-dir .build/s1 --output-on-failure
 python3 -B -m unittest discover -s tests/s1 -v
-MA_S1_ARROW_STORAGE=metal python3 -B -m unittest discover -s tests/s1 -p "test_native_[aest]*.py" -v
+PYTHONPATH=python MA_S1_ARROW_STORAGE=metal python3 -B -m unittest discover -s tests/s1 -p "test_native_*.py" -v
 ```
 
 The final command uses PyArrow as an independent oracle and ctypes to call

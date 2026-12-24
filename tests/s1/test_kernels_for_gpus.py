@@ -38,12 +38,20 @@ class KernelsForGpusTest(unittest.TestCase):
         # Ask the library itself: builds with the Parquet reader contain more kernels, and macros generate many of the names.
         kernels = re.findall(r" T (\w+)$", xcrun("metal-nm", str(metallib)).stdout, re.MULTILINE)
         self.assertGreater(len(kernels), 500)
-        # The oldest macOS that this build supports (15.0 by default, 26.0 in the wheels), and the version of the SDK.
+        # The oldest macOS that this build supports (15.0 by default, 26.0 in the 0.1.2 wheel), and the version of the SDK.
         oldest = re.search(r"minos (\S+)", xcrun("vtool", "-show-build", str(library)).stdout)[1]
-        versions = dict.fromkeys((oldest, xcrun("--show-sdk-version").stdout.strip()))
+        sdk = xcrun("--show-sdk-version").stdout.strip()
+        versions = dict.fromkeys((oldest, sdk))
+        if int(sdk.split(".")[0]) < 26:
+            with self.subTest(macos="26"):
+                self.skipTest("the compiler of macOS 26 needs Xcode 26 or later")
 
         def refused(version, gpu, names):
-            """The kernels that do not compile, each with the compiler's error. It rarely names the kernel, so halve the list."""
+            """The kernels that do not compile on their own, each with the compiler's error.
+
+            The error rarely names the kernel, so halve the list. The library asks for one kernel at a time. So a list that fails
+            although both halves compile is not a fault of the kernels.
+            """
             with TemporaryDirectory() as folder:
                 script = Path(folder) / "kernels.mtlp-json"
                 script.write_text(json.dumps({
@@ -54,12 +62,12 @@ class KernelsForGpusTest(unittest.TestCase):
             if not result.returncode:
                 return {}
             error = result.stderr[:300].strip() or f"metal-tt ended with status {result.returncode}"
-            if "invalid architecture" in error:
-                self.skipTest("this Xcode does not know the GPU")
+            if "invalid architecture" in error or "not supported for deployment target" in error:
+                self.skipTest("this Xcode cannot compile for this GPU and macOS")
             if len(names) == 1:
                 return {names[0]: error}
             half = len(names) // 2
-            return refused(version, gpu, names[:half]) | refused(version, gpu, names[half:]) or {", ".join(names): error}
+            return refused(version, gpu, names[:half]) | refused(version, gpu, names[half:])
 
         # Eight short lists for each GPU keep all cores busy, and a compiler with a short list needs a quarter of the memory.
         with ThreadPoolExecutor(os.cpu_count()) as pool:
