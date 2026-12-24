@@ -38,13 +38,12 @@ class KernelsForGpusTest(unittest.TestCase):
         # Ask the library itself: builds with the Parquet reader contain more kernels, and macros generate many of the names.
         kernels = re.findall(r" T (\w+)$", xcrun("metal-nm", str(metallib)).stdout, re.MULTILINE)
         self.assertGreater(len(kernels), 500)
-        # The oldest macOS that this build supports (15.0 by default, 26.0 in the 0.1.2 wheel), and the version of the SDK.
+        # The oldest macOS that this build supports (15.0 by default, 26.0 in the 0.1.2 wheel), the version of the SDK, and every
+        # major version between them from 26 on, such as 26.0 with the SDK of macOS 27. There is no macOS 16 to 25.
         oldest = re.search(r"minos (\S+)", xcrun("vtool", "-show-build", str(library)).stdout)[1]
         sdk = xcrun("--show-sdk-version").stdout.strip()
-        versions = dict.fromkeys((oldest, sdk))
-        if int(sdk.split(".")[0]) < 26:
-            with self.subTest(macos="26"):
-                self.skipTest("the compiler of macOS 26 needs Xcode 26 or later")
+        first, last = (int(version.split(".")[0]) for version in (oldest, sdk))
+        versions = dict.fromkeys((oldest, *(f"{major}.0" for major in range(max(26, first + 1), last)), sdk))
 
         def refused(version, gpu, names):
             """The kernels that do not compile on their own, each with the compiler's error.
@@ -80,6 +79,10 @@ class KernelsForGpusTest(unittest.TestCase):
                         found.update(part.result())
                     if found:
                         self.fail("\n".join(f"{name}: {error}" for name, error in sorted(found.items())))
+        # Last, because pytest before version 9 has no subtests. There, this skip ends the whole test.
+        if last < 26:
+            with self.subTest(macos="26"):
+                self.skipTest("the compiler of macOS 26 needs Xcode 26 or later")
 
 
 if __name__ == "__main__":
