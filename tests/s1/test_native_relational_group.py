@@ -99,7 +99,9 @@ class GroupSumTests(NativeTableCase):
         c_key = c.c_int64(0)
         spec = agg_spec(AGG_SUM, 1)
         name = c.c_char_p(b"sum")
-        for dtype, last in [(pa.int8(), 119), (pa.int16(), 255), (pa.int32(), 255)]:
+        # Domains of up to 128 codes and larger ones have kernels of their own for each key width.
+        for dtype, last, domain in [(pa.int8(), 119, 120), (pa.int8(), 119, 256), (pa.int16(), 119, 120),
+                                    (pa.int16(), 255, 256), (pa.int32(), 119, 120), (pa.int32(), 255, 256)]:
             for fragmented in (False, True):
                 keys = ([last, 0, 3, 1] * (n // 4 + 1))[:n]
                 values = [2**31 - 1 if k in (last, 1) else -(2**31) for k in keys]
@@ -115,7 +117,7 @@ class GroupSumTests(NativeTableCase):
                     "v": self.chunked_col(values, pa.int32(), 4095 if fragmented else None),
                 })
                 ntbl = self.native_table(tbl)
-                opts = group_opts(order=0, max_card=last + 1)
+                opts = group_opts(order=0, max_card=domain)
                 for mode in ([CPU, GPU] if self.storage_kind == 2 else [CPU]):
                     out = c.c_void_p()
                     before = self.dispatches()

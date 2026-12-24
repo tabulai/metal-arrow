@@ -21,6 +21,7 @@ are the stable reference, not line numbers.
 | Parameter struct sizes | the `static_assert` list (`src/runtime/metal_compute.cpp:16-22`) |
 | Parameters trivially copyable, a multiple of 8 bytes and at most 4 KiB; at most 30 bound buffers | `Batch` guards, added in X0: `static_assert` in the typed `dispatch` (the `batch_params_*` tests build misuses that must fail with each message), `MA_EBACKEND` before encoding in the raw one (`batch_guards`) |
 | Static threadgroup memory at most 16 KiB; SIMD width; kernel names | `kernel_inventory` (`tests/native/kernel_inventory_test.cpp`, X0): in a plain run over the built metallib, every function is an `ma_*` kernel whose pipeline has 32-lane SIMD groups, admits 256-thread threadgroups and declares at most 16 KiB of static threadgroup memory. `kernel_inventory_rejects_*` run it over a fixture that breaks the naming and memory rules |
+| Every kernel compiles for the GPUs of the M1 to M4 | `tests/s1/test_kernels_for_gpus.py`: offline with `metal-tt`, over the built metallib, for macOS 15.0 and for the version of the SDK, whose GPU compilers differ |
 | Exact IEEE arithmetic | compile flags (`CMakeLists.txt:48-50`) |
 | No out-of-bounds access | `_validated` ctest runs under Metal API and shader validation (`CMakeLists.txt:135-143`) |
 | Every logical output byte written | poisoned runs, where unwritten bytes read 0xA5 (`include/ma_runtime.h:24-27`) |
@@ -196,6 +197,12 @@ The largest allocations today are in the radix sort. `ma_radix_scatter_*` uses
   splits them (`src/kernels/ma_msl.h:8-14`). Wide sums carry a count of carries
   (`MAWide`, `src/kernels/ma_msl.h:16-25`) or use 128-bit two's-complement
   pairs (`ma_add128`, `src/kernels/construction.metal:329-334`).
+- **Join the halves of a threadgroup atomic pair as a vector:**
+  `as_type<ulong>(uint2(lo, hi))`. When each load is widened and shifted
+  instead, the GPU compiler of macOS 26 can refuse the kernel for the M1 and M2,
+  and the route then fails with `MA_EBACKEND`, which `AUTO` does not answer with
+  the CPU route. The M3 and M4 and macOS 15 accept both forms
+  (`ma_code_sum_tile_rep`, `src/kernels/relational_group.metal`).
 - **No required 64-bit atomics.** Apple7 (M1 Ultra) has none. Apple9 (M4 Max)
   has only non-returning `atomic_min` and `atomic_max` on `device atomic_ulong`
   (plan constraints table). Use 32-bit atomics, with a carry into a high word

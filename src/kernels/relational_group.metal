@@ -469,11 +469,13 @@ static inline void ma_code_sum_tile_rep(constant MACodeSumParams& p,
     if (tid < p.cardinality) {
         const uint first = atomic_load_explicit(&local_first[tid], memory_order_relaxed);
         if (first) {
+            // Join the halves as a vector. When they are widened and shifted, the compiler of
+            // macOS 26 for the M1 and M2 turns the threadgroup load into one that it refuses.
             ulong acc = 0ul;
             for (uint r = 0u; r < REPS; ++r) {
                 const uint idx = r * MAX_CARD + tid;
-                acc += (ulong(atomic_load_explicit(&local_hi[idx], memory_order_relaxed)) << 32) |
-                       ulong(atomic_load_explicit(&local_lo[idx], memory_order_relaxed));
+                acc += as_type<ulong>(uint2(atomic_load_explicit(&local_lo[idx], memory_order_relaxed),
+                                            atomic_load_explicit(&local_hi[idx], memory_order_relaxed)));
             }
             device MACodePairSlot& dst = totals[tid];
             ma_guard_max(&dst.first_inv, first);
