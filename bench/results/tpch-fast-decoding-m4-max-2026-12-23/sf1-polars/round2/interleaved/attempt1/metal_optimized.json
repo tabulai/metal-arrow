@@ -1,0 +1,2123 @@
+{
+  "engine": "metal_optimized",
+  "version": "0.1.2",
+  "python": "3.13.3",
+  "pyarrow": "20.0.0",
+  "threads": 16,
+  "repeats": 7,
+  "pause_s": 0.0,
+  "dataset": {
+    "scale": 1,
+    "duckdb": "1.5.5",
+    "rows": {
+      "customer": 150000,
+      "lineitem": 6001215,
+      "nation": 25,
+      "orders": 1500000,
+      "part": 200000,
+      "partsupp": 800000,
+      "region": 5,
+      "supplier": 10000
+    },
+    "rewritten_by": "Polars (python) version 2.2.0 (build 08b2814ce6386c0efe0fea512912353f42a8b7b6)"
+  },
+  "queries": {
+    "1": {
+      "rows": 4,
+      "ms": [
+        20.473083,
+        20.2195,
+        20.370417,
+        20.078125,
+        20.319583,
+        20.003125,
+        20.393625
+      ],
+      "gpu_dispatches": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.312416
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.095083
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.480625
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.053
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.210875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.023375
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.18425
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 41.601667,
+      "median_ms": 20.319583
+    },
+    "2": {
+      "rows": 100,
+      "ms": [
+        17.921875,
+        18.211791,
+        13.149667,
+        13.040917,
+        13.420875,
+        13.357459,
+        12.370625
+      ],
+      "gpu_dispatches": [
+        82,
+        82,
+        82,
+        82,
+        82,
+        82,
+        82
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "input_ms": [
+        {
+          "parquet": 3.781542,
+          "conversion": 0.076541,
+          "import": 0.177917,
+          "scan": 4.301332
+        },
+        {
+          "parquet": 3.84575,
+          "conversion": 0.083958,
+          "import": 0.209291,
+          "scan": 4.3835
+        },
+        {
+          "parquet": 3.677958,
+          "conversion": 0.077875,
+          "import": 0.205834,
+          "scan": 4.267792
+        },
+        {
+          "parquet": 3.391375,
+          "conversion": 0.081833,
+          "import": 0.176208,
+          "scan": 4.334501
+        },
+        {
+          "parquet": 3.570874,
+          "conversion": 0.074751,
+          "import": 0.216874,
+          "scan": 4.333167
+        },
+        {
+          "parquet": 3.418292,
+          "conversion": 0.086416,
+          "import": 0.187834,
+          "scan": 4.228584
+        },
+        {
+          "parquet": 3.48575,
+          "conversion": 0.072875,
+          "import": 0.177458,
+          "scan": 4.163792
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 21.699667,
+      "median_ms": 13.357459
+    },
+    "3": {
+      "rows": 10,
+      "ms": [
+        24.664959,
+        20.107792,
+        25.330791,
+        24.359167,
+        24.466292,
+        25.660875,
+        25.202458
+      ],
+      "gpu_dispatches": [
+        116,
+        116,
+        116,
+        116,
+        116,
+        116,
+        116
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 23.126374
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 22.715
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 23.684624
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 23.524333
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 22.956209
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 23.180792
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 22.967959
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 27.589417,
+      "median_ms": 24.664959
+    },
+    "4": {
+      "rows": 5,
+      "ms": [
+        11.682042,
+        12.460584,
+        11.9245,
+        11.7055,
+        12.064583,
+        12.059708,
+        11.903792
+      ],
+      "gpu_dispatches": [
+        27,
+        27,
+        27,
+        27,
+        27,
+        27,
+        27
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.752334
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 11.13025
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 11.067667
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.834375
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 11.007416
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.81775
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.770625
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 11.947458,
+      "median_ms": 11.9245
+    },
+    "5": {
+      "rows": 5,
+      "ms": [
+        21.666667,
+        20.427375,
+        20.71525,
+        20.817333,
+        21.861417,
+        19.9845,
+        20.846
+      ],
+      "gpu_dispatches": [
+        46,
+        46,
+        46,
+        46,
+        46,
+        46,
+        46
+      ],
+      "native_scans": [
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.334958,
+          "conversion": 0.025125,
+          "import": 0.0475,
+          "scan": 18.915751
+        },
+        {
+          "parquet": 0.313083,
+          "conversion": 0.018292,
+          "import": 0.043666,
+          "scan": 21.127332
+        },
+        {
+          "parquet": 0.306084,
+          "conversion": 0.020666,
+          "import": 0.040542,
+          "scan": 18.404418
+        },
+        {
+          "parquet": 0.326125,
+          "conversion": 0.019875,
+          "import": 0.04175,
+          "scan": 18.396916
+        },
+        {
+          "parquet": 0.319667,
+          "conversion": 0.020208,
+          "import": 0.043875,
+          "scan": 19.374416
+        },
+        {
+          "parquet": 0.341125,
+          "conversion": 0.020125,
+          "import": 0.044333,
+          "scan": 18.876708
+        },
+        {
+          "parquet": 0.356125,
+          "conversion": 0.0235,
+          "import": 0.044459,
+          "scan": 18.86896
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 21.85325,
+      "median_ms": 20.817333
+    },
+    "6": {
+      "rows": 1,
+      "ms": [
+        12.0045,
+        12.581167,
+        12.158625,
+        12.357416,
+        12.18225,
+        12.325334,
+        12.071125
+      ],
+      "gpu_dispatches": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.540209
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.954709
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.656542
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.848958
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.562209
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.793166
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.856458
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 12.372333,
+      "median_ms": 12.18225
+    },
+    "7": {
+      "rows": 4,
+      "ms": [
+        23.237292,
+        26.732,
+        22.253708,
+        23.407,
+        23.127958,
+        25.119208,
+        22.440709
+      ],
+      "gpu_dispatches": [
+        97,
+        97,
+        97,
+        97,
+        97,
+        97,
+        97
+      ],
+      "native_scans": [
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.41125,
+          "conversion": 0.018167,
+          "import": 0.046458,
+          "scan": 25.923542
+        },
+        {
+          "parquet": 0.387583,
+          "conversion": 0.019167,
+          "import": 0.039958,
+          "scan": 17.930083
+        },
+        {
+          "parquet": 0.392458,
+          "conversion": 0.02075,
+          "import": 0.046167,
+          "scan": 23.457
+        },
+        {
+          "parquet": 0.381542,
+          "conversion": 0.018208,
+          "import": 0.036958,
+          "scan": 26.173166
+        },
+        {
+          "parquet": 0.406666,
+          "conversion": 0.02075,
+          "import": 0.047875,
+          "scan": 25.920457
+        },
+        {
+          "parquet": 0.346708,
+          "conversion": 0.0185,
+          "import": 0.039292,
+          "scan": 17.851416
+        },
+        {
+          "parquet": 0.397709,
+          "conversion": 0.020541,
+          "import": 0.049334,
+          "scan": 24.985666
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 27.733167,
+      "median_ms": 23.237292
+    },
+    "8": {
+      "rows": 2,
+      "ms": [
+        28.343583,
+        26.294667,
+        27.699625,
+        25.087166,
+        26.668791,
+        26.909,
+        26.162709
+      ],
+      "gpu_dispatches": [
+        76,
+        76,
+        76,
+        76,
+        76,
+        76,
+        76
+      ],
+      "native_scans": [
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 24.91321
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 30.041624
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 26.657166
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 32.897417
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 34.225041
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 27.582958
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 27.040624
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 28.098375,
+      "median_ms": 26.668791
+    },
+    "9": {
+      "rows": 175,
+      "ms": [
+        37.456959,
+        36.748,
+        36.411334,
+        39.496125,
+        40.887166,
+        42.050625,
+        42.808875
+      ],
+      "gpu_dispatches": [
+        62,
+        62,
+        62,
+        62,
+        62,
+        62,
+        62
+      ],
+      "native_scans": [
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.417625,
+          "conversion": 0.021292,
+          "import": 0.041208,
+          "scan": 50.883873
+        },
+        {
+          "parquet": 0.434833,
+          "conversion": 0.021583,
+          "import": 0.042667,
+          "scan": 47.147167
+        },
+        {
+          "parquet": 0.44425,
+          "conversion": 0.022125,
+          "import": 0.041209,
+          "scan": 35.600667
+        },
+        {
+          "parquet": 0.553125,
+          "conversion": 0.020417,
+          "import": 0.041083,
+          "scan": 46.671626
+        },
+        {
+          "parquet": 0.455167,
+          "conversion": 0.022542,
+          "import": 0.044458,
+          "scan": 65.832541
+        },
+        {
+          "parquet": 0.476,
+          "conversion": 0.021333,
+          "import": 0.04325,
+          "scan": 48.809917
+        },
+        {
+          "parquet": 0.5245,
+          "conversion": 0.029208,
+          "import": 0.060917,
+          "scan": 76.391292
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 40.975458,
+      "median_ms": 39.496125
+    },
+    "10": {
+      "rows": 20,
+      "ms": [
+        32.135208,
+        33.130167,
+        32.93175,
+        33.087042,
+        32.831292,
+        35.170709,
+        33.528791
+      ],
+      "gpu_dispatches": [
+        55,
+        55,
+        55,
+        55,
+        55,
+        55,
+        55
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 11.629,
+          "conversion": 0.098125,
+          "import": 0.125916,
+          "scan": 24.806543
+        },
+        {
+          "parquet": 10.633583,
+          "conversion": 0.10625,
+          "import": 0.139833,
+          "scan": 26.126084
+        },
+        {
+          "parquet": 11.565792,
+          "conversion": 0.093458,
+          "import": 0.123167,
+          "scan": 25.627708
+        },
+        {
+          "parquet": 10.463958,
+          "conversion": 0.089292,
+          "import": 0.12125,
+          "scan": 25.567834
+        },
+        {
+          "parquet": 10.4875,
+          "conversion": 0.098625,
+          "import": 0.132792,
+          "scan": 26.051501
+        },
+        {
+          "parquet": 11.427625,
+          "conversion": 0.099125,
+          "import": 0.126917,
+          "scan": 26.184708
+        },
+        {
+          "parquet": 11.284791,
+          "conversion": 0.088,
+          "import": 0.128958,
+          "scan": 20.63325
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 36.025708,
+      "median_ms": 33.087042
+    },
+    "11": {
+      "rows": 1048,
+      "ms": [
+        6.38325,
+        6.137042,
+        6.285167,
+        6.065792,
+        6.290209,
+        6.137625,
+        5.738542
+      ],
+      "gpu_dispatches": [
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.635208
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.5115
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.575791
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.427417
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.579249
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.474375
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 3.54996
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 5.573167,
+      "median_ms": 6.137625
+    },
+    "12": {
+      "rows": 2,
+      "ms": [
+        13.953625,
+        14.803375,
+        15.061583,
+        12.665625,
+        12.727542,
+        14.761875,
+        15.14675
+      ],
+      "gpu_dispatches": [
+        24,
+        24,
+        24,
+        24,
+        24,
+        24,
+        24
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 13.496667
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 14.371875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 14.051875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.247833
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.011458
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.45325
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.339708
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 15.850875,
+      "median_ms": 14.761875
+    },
+    "13": {
+      "rows": 42,
+      "ms": [
+        9.706334,
+        9.235542,
+        14.96375,
+        10.9815,
+        11.503042,
+        11.448417,
+        9.750208
+      ],
+      "gpu_dispatches": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.18925
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 8.658125
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 14.456125
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.472583
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.981791
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 10.907375
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.199958
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 10.569375,
+      "median_ms": 10.9815
+    },
+    "14": {
+      "rows": 1,
+      "ms": [
+        19.030458,
+        19.236834,
+        18.84825,
+        19.058625,
+        19.008,
+        19.082042,
+        19.432334
+      ],
+      "gpu_dispatches": [
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 20.774041
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 18.219667
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.6765
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.773959
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.452292
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.8045
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.78975
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 19.386625,
+      "median_ms": 19.058625
+    },
+    "15": {
+      "rows": 1,
+      "ms": [
+        19.914833,
+        17.825833,
+        17.18425,
+        16.651375,
+        18.976375,
+        15.170291,
+        18.3315
+      ],
+      "gpu_dispatches": [
+        66,
+        66,
+        66,
+        66,
+        66,
+        66,
+        66
+      ],
+      "native_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 2.322875,
+          "conversion": 0.062959,
+          "import": 0.153333,
+          "scan": 8.950834
+        },
+        {
+          "parquet": 2.238,
+          "conversion": 0.052458,
+          "import": 0.201584,
+          "scan": 9.076125
+        },
+        {
+          "parquet": 2.409875,
+          "conversion": 0.060792,
+          "import": 0.189833,
+          "scan": 9.0515
+        },
+        {
+          "parquet": 1.4665,
+          "conversion": 0.070375,
+          "import": 0.289834,
+          "scan": 8.958167
+        },
+        {
+          "parquet": 2.309667,
+          "conversion": 0.058291,
+          "import": 0.172709,
+          "scan": 8.950208
+        },
+        {
+          "parquet": 2.065042,
+          "conversion": 0.08525,
+          "import": 0.223375,
+          "scan": 8.951583
+        },
+        {
+          "parquet": 2.239625,
+          "conversion": 0.047,
+          "import": 0.189125,
+          "scan": 9.042166
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 20.742916,
+      "median_ms": 17.825833
+    },
+    "16": {
+      "rows": 18314,
+      "ms": [
+        18.51375,
+        14.499333,
+        18.345458,
+        14.46375,
+        16.220375,
+        14.276083,
+        16.143125
+      ],
+      "gpu_dispatches": [
+        165,
+        165,
+        165,
+        165,
+        165,
+        165,
+        165
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 1.431458,
+          "conversion": 0.349084,
+          "import": 0.110083,
+          "scan": 2.120084
+        },
+        {
+          "parquet": 1.365834,
+          "conversion": 0.381458,
+          "import": 0.112417,
+          "scan": 2.155792
+        },
+        {
+          "parquet": 1.385917,
+          "conversion": 0.283458,
+          "import": 0.115583,
+          "scan": 2.0435
+        },
+        {
+          "parquet": 1.466958,
+          "conversion": 0.304709,
+          "import": 0.116333,
+          "scan": 2.145
+        },
+        {
+          "parquet": 1.373583,
+          "conversion": 0.277834,
+          "import": 0.104708,
+          "scan": 2.065917
+        },
+        {
+          "parquet": 1.51225,
+          "conversion": 0.252666,
+          "import": 0.113625,
+          "scan": 2.076251
+        },
+        {
+          "parquet": 1.3935,
+          "conversion": 0.299375,
+          "import": 0.116167,
+          "scan": 2.076458
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 20.519916,
+      "median_ms": 16.143125
+    },
+    "17": {
+      "rows": 1,
+      "ms": [
+        18.963958,
+        18.63425,
+        20.246833,
+        18.608125,
+        19.942833,
+        19.64175,
+        20.469541
+      ],
+      "gpu_dispatches": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.627042
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.459583
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 22.675582
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.565333
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 16.018167
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 19.681208
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 15.556042
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 19.453,
+      "median_ms": 19.64175
+    },
+    "18": {
+      "rows": 57,
+      "ms": [
+        16.784042,
+        16.712083,
+        15.52825,
+        16.806041,
+        16.981041,
+        17.353333,
+        16.64675
+      ],
+      "gpu_dispatches": [
+        18,
+        18,
+        18,
+        18,
+        18,
+        18,
+        18
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 2.427083,
+          "conversion": 0.020834,
+          "import": 0.255583,
+          "scan": 17.957792
+        },
+        {
+          "parquet": 2.405417,
+          "conversion": 0.017875,
+          "import": 0.239375,
+          "scan": 18.157084
+        },
+        {
+          "parquet": 2.365042,
+          "conversion": 0.016792,
+          "import": 0.224166,
+          "scan": 17.371834
+        },
+        {
+          "parquet": 2.401167,
+          "conversion": 0.019416,
+          "import": 0.221375,
+          "scan": 17.877
+        },
+        {
+          "parquet": 2.406291,
+          "conversion": 0.01925,
+          "import": 0.264,
+          "scan": 18.262166
+        },
+        {
+          "parquet": 2.451084,
+          "conversion": 0.021666,
+          "import": 0.254459,
+          "scan": 18.186959
+        },
+        {
+          "parquet": 2.620708,
+          "conversion": 0.019042,
+          "import": 0.222916,
+          "scan": 17.664042
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 17.605417,
+      "median_ms": 16.784042
+    },
+    "19": {
+      "rows": 1,
+      "ms": [
+        22.203083,
+        21.774084,
+        22.076375,
+        21.901,
+        22.2725,
+        21.93675,
+        22.0355
+      ],
+      "gpu_dispatches": [
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 20.142792
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 19.796541
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 19.979875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 19.955542
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 20.103376
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 19.885875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 19.913
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 21.831375,
+      "median_ms": 22.0355
+    },
+    "20": {
+      "rows": 186,
+      "ms": [
+        30.523292,
+        30.677875,
+        30.435833,
+        30.142625,
+        27.247667,
+        30.667917,
+        26.535042
+      ],
+      "gpu_dispatches": [
+        112,
+        112,
+        112,
+        112,
+        112,
+        112,
+        112
+      ],
+      "native_scans": [
+        4,
+        4,
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.91,
+          "conversion": 0.023417,
+          "import": 0.079291,
+          "scan": 21.675916
+        },
+        {
+          "parquet": 0.974833,
+          "conversion": 0.024708,
+          "import": 0.087417,
+          "scan": 18.715749
+        },
+        {
+          "parquet": 0.945542,
+          "conversion": 0.025542,
+          "import": 0.090416,
+          "scan": 18.559833
+        },
+        {
+          "parquet": 0.970417,
+          "conversion": 0.027041,
+          "import": 0.085167,
+          "scan": 18.535208
+        },
+        {
+          "parquet": 0.947333,
+          "conversion": 0.023625,
+          "import": 0.079542,
+          "scan": 19.694042
+        },
+        {
+          "parquet": 0.968875,
+          "conversion": 0.02625,
+          "import": 0.092667,
+          "scan": 21.653249
+        },
+        {
+          "parquet": 0.977916,
+          "conversion": 0.024709,
+          "import": 0.078583,
+          "scan": 23.900667
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 30.373584,
+      "median_ms": 30.435833
+    },
+    "21": {
+      "rows": 100,
+      "ms": [
+        24.362,
+        23.217667,
+        23.102583,
+        16.223833,
+        21.896708,
+        17.300458,
+        24.561417
+      ],
+      "gpu_dispatches": [
+        98,
+        98,
+        98,
+        98,
+        98,
+        98,
+        98
+      ],
+      "native_scans": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "fallback_scans": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.649084,
+          "conversion": 0.026041,
+          "import": 0.067042,
+          "scan": 8.261624
+        },
+        {
+          "parquet": 3.921333,
+          "conversion": 0.036917,
+          "import": 0.088667,
+          "scan": 8.119042
+        },
+        {
+          "parquet": 1.630292,
+          "conversion": 0.035166,
+          "import": 0.087459,
+          "scan": 8.117333
+        },
+        {
+          "parquet": 0.959542,
+          "conversion": 0.055333,
+          "import": 0.157042,
+          "scan": 9.34425
+        },
+        {
+          "parquet": 1.259167,
+          "conversion": 0.062083,
+          "import": 0.173125,
+          "scan": 8.294291
+        },
+        {
+          "parquet": 4.788458,
+          "conversion": 0.026708,
+          "import": 0.074667,
+          "scan": 8.034792
+        },
+        {
+          "parquet": 0.726333,
+          "conversion": 0.032875,
+          "import": 0.06975,
+          "scan": 8.043666
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 26.554084,
+      "median_ms": 23.102583
+    },
+    "22": {
+      "rows": 7,
+      "ms": [
+        12.136542,
+        13.712708,
+        13.200833,
+        12.779333,
+        12.734,
+        13.167167,
+        13.022959
+      ],
+      "gpu_dispatches": [
+        43,
+        43,
+        43,
+        43,
+        43,
+        43,
+        43
+      ],
+      "native_scans": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "fallback_scans": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "input_ms": [
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.312875
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.457792
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.377042
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.398625
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.181791
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.3005
+        },
+        {
+          "parquet": 0.0,
+          "conversion": 0.0,
+          "import": 0.0,
+          "scan": 9.393334
+        }
+      ],
+      "warmup_route": "fallback_unsupported",
+      "routes": [
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported",
+        "fallback_unsupported"
+      ],
+      "warmup_ms": 12.959666,
+      "median_ms": 13.022959
+    }
+  },
+  "memory_limit": "32 GiB",
+  "libraries": {
+    "libmetalarrow.dylib": "b648f5a31b07efdd8f331013222920aa9f167b07f03cce0d74e13e0653896d3d",
+    "libmetalarrow_parquet_2000.dylib": "1585af05005fa41d462b7d8736ab51703e86ceec51e7214232609fdbfaef4dd1"
+  },
+  "schedule": "interleaved",
+  "total_ms": 435.686584
+}

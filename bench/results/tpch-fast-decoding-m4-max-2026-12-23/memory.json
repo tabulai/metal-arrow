@@ -1,0 +1,34 @@
+{
+  "command": "MA_LIBRARY=BUILD/libmetalarrow.dylib /usr/bin/time -l python3 -B -m bench.tpch.run metal_optimized DATA --threads 16 --repeats 1",
+  "memory_limit": "At SF100 also with MA_MEMORY_LIMIT=85899345920. The default limit is a quarter of the memory, too little there for release 0.1.2.",
+  "sf1": {
+    "now": {
+      "footprint_gib": 0.66,
+      "resident_gib": 0.55
+    },
+    "release": {
+      "footprint_gib": 0.78,
+      "resident_gib": 0.66
+    }
+  },
+  "sf10": {
+    "now": {
+      "footprint_gib": 5.33,
+      "resident_gib": 4.29
+    },
+    "release": {
+      "footprint_gib": 9.03,
+      "resident_gib": 5.04
+    }
+  },
+  "sf100": {
+    "now": {
+      "footprint_gib": 30.45,
+      "resident_gib": 27.87
+    },
+    "release": {
+      "footprint_gib": 59.24,
+      "resident_gib": 39.45
+    }
+  }
+}

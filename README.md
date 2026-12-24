@@ -351,6 +351,18 @@ uses exact Q1 totals and supports the 600 million maximum order key. All 22
 queries used fused plans. The sum of medians was 13.18 s for Metal Arrow,
 31.95 s for Quixote's hand-written plans, 35.43 s for Polars and 45.17 s
 for DuckDB on the same M4 Max with warm Parquet files.
+The [comparison after speeding up the page decoders](bench/results/tpch-fast-decoding-m4-max-2026-12-23/README.md)
+repeats the runs at SF1, SF10 and SF100 with new Zstd kernels and more of the
+joins and sums on the CPU cores. At SF10 the sum of pooled per-query medians
+was 0.440 s versus 2.148 s for Quixote's hand-written plans and 0.826 s for
+release 0.1.2 in the same session. Metal Arrow won all 22 queries in each of
+four runs. On small inputs some of these plans finish on the CPU without using
+the GPU. At SF10 these are Q2, Q11, Q16 and Q22. The specialized plans are
+programs for just these 22 queries, and no public function runs them. They
+need Parquet files like those that DuckDB writes with Zstd. At SF1, Quixote
+was faster with files as Polars writes them, and with PyArrow files that use
+Zstd and integer decimals. With PyArrow's default decimals most of these
+queries fail. The page has the details.
 
 ## Pandas GPU examples
 
