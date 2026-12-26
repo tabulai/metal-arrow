@@ -20,11 +20,6 @@ The [0.1.3 benchmark build](bench/results/tpch-parquet-wheel-m4-max-2026-12-24/R
 used the same native reader as the release. The 0.1.2 wheel used PyArrow for
 all reads. All four columns matched PyArrow on each file.
 
-In a [separate TPC-H SF10 benchmark](bench/results/tpch-fast-decoding-m4-max-2026-12-23/README.md),
-faster Zstd decoding and moving small operations to the CPU cut the sum of
-22 query medians by **47%**, from 0.826 s to 0.440 s. These specialized plans
-are private to the benchmark.
-
 Version 0.1.3 also [fixes a grouped-sum error](https://github.com/tabulai/metal-arrow/pull/47)
 that affected M1 and M2 Macs running macOS 26.
 
@@ -41,6 +36,24 @@ python -m pip install --upgrade \
 With other supported PyArrow versions or unsupported column layouts, reads
 automatically fall back to PyArrow. See [direct Parquet reads](#direct-parquet-reads)
 for examples of filtering rows and converting decimal prices to cents.
+
+## TPC-H on M4 Max
+
+Metal Arrow 0.1.3 had the lowest median time for all 22 queries at each scale
+in this run. It used specialized CPU and GPU plans written for TPC-H.
+Quixote used hand-written plans, DuckDB ran SQL and Polars used lazy queries.
+All four engines read the same Zstd Parquet files at each scale.
+
+![Sums of 22 query medians in seconds at SF1, SF10 and SF100 respectively. Metal Arrow 0.283, 1.036, 9.84. Quixote 1.084, 7.609, 64.87. DuckDB 1.346, 10.422, 90.38. Polars 1.347, 8.920, 75.47.](bench/results/tpch-four-engines-m4-max-2026-12-26/comparison.png)
+
+This unofficial comparison ran on a **shared machine**. Other jobs used about
+35% of CPU capacity during SF100, which can affect the engines differently.
+All 1,056 answers passed verification, including warm-ups.
+[See the timings, CPU load and reproduction steps.](bench/results/tpch-four-engines-m4-max-2026-12-26/README.md)
+
+In a [separate SF10 comparison under lighter load](bench/results/tpch-fast-decoding-m4-max-2026-12-23/README.md),
+faster Zstd decoding and moving small operations to the CPU cut the sum of
+22 query medians by **47%** compared with 0.1.2, from 0.826 s to 0.440 s.
 
 ## Run a Polars lazy query on Metal
 
