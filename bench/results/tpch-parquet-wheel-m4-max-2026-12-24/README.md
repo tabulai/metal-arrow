@@ -32,6 +32,9 @@ DuckDB Zstd median for 0.1.3 was 36.1 ms in one run and 29.7 ms in the other.
 [Round one, 0.1.3](projection-0.1.3.json) · [Round one, 0.1.2](projection-0.1.2.json) ·
 [Round two, 0.1.2](projection-0.1.2-repeat.json) · [Round two, 0.1.3](projection-0.1.3-repeat.json)
 
+To regenerate the [four-column chart](projection.png) from these samples,
+run `python plot_projection.py` in this directory with Matplotlib installed.
+
 ## Installed wheel query checks
 
 All 1,144 executions across 12 suites matched the stored DuckDB answers,
@@ -67,8 +70,11 @@ cover the build and installation checks. The same cp311-abi3 wheel passed on
 Python 3.11, 3.12, 3.13 and 3.14 with PyArrow 27. Python 3.13 with PyArrow 20
 passed the fallback checks. The archive passed `twine check --strict`.
 
-* Source revision `5fcdc6d21f735370293527eb2aaf0cf9fda85029`
-* 0.1.3 wheel SHA-256 `9ff54c810e8018a02bc231c3af547b04333d8cc5cd0fd07f3c3d5ae2183e2bf1`
+The measured 0.1.3 candidate predates the [M1/M2 grouped-sum fix](https://github.com/tabulai/metal-arrow/pull/47).
+The [release](https://github.com/tabulai/metal-arrow/releases/tag/v0.1.3) uses the same Parquet reader.
+
+* Candidate source revision `5fcdc6d21f735370293527eb2aaf0cf9fda85029`
+* 0.1.3 candidate wheel SHA-256 `9ff54c810e8018a02bc231c3af547b04333d8cc5cd0fd07f3c3d5ae2183e2bf1`
 * 0.1.2 wheel SHA-256 `ec0ca2ffea8be8e151b7b26c3121a041e0700fd31be49a25a02241270d6efd29`
 
 Prepare the [original tables and query specifications](../../tpch/README.md)

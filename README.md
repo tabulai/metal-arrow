@@ -1,42 +1,51 @@
 # Metal Arrow
 
-An Arrow-compatible Metal backend for pandas, Polars, metal-graph and
-mlx-geospatial. **S1 is in progress** with an experimental native shared library:
-retained CPU/Metal storage, allocation admission, native CPU take/scan,
-[Arrow columns, chunks and native C import/export](docs/s1/arrow-columns.md),
-[schema-preserving column/chunk take and filter](docs/s1/selection.md),
-[tables over independently chunked columns](docs/s1/tables.md),
-[stable sorting and permutation inversion](docs/s1/sorting.md),
-[factorization with dictionary encode/decode](docs/s1/factorization.md), a
-[Metal compute runtime with forced-GPU routes](docs/s1/gpu-execution.md) for the
-raw take, scan, sort and inversion primitives, a
-[per-context Metal buffer cache](docs/s1/buffer-cache.md) that reuses released storage,
-[forced-GPU column, chunk and table routes](docs/s1/gpu-columns.md) for
-selection, sorting and inversion, and
-[construction and segment primitives](docs/s1/construction.md) (histogram,
-stable descending positions, gather, COO symmetrization, stable COO→CSR,
-segment boundaries and integer reductions on both routes; float segment sums on
-the CPU), whose composition reproduces metal-graph's `Graph::build` byte for
-byte.
-Schemas, nested layouts, dictionaries and metadata survive owned snapshot
-imports, independently retained exports, native selection and table streams.
-[Lazy joins and top-K queries](#lazy-joins-and-top-k-queries) can skip
-unused input columns and gather only the leading rows of a stable sort.
-Metal can gather string and list payloads. String sort keys still require CPU execution.
+Metal Arrow runs operations on Apache Arrow tables using Metal and native CPU
+code on Apple silicon. It works with [pandas](#pandas-integration),
+[Polars](#run-a-polars-lazy-query-on-metal), metal-graph and mlx-geospatial.
 
-**S0 is complete for two reference environments**: feasibility contracts,
-native interchange experiments and incumbent application baselines. The
-[closure record](bench/results/s0-closure.md) preserves that evidence and its limits.
+## Native Parquet reads in [0.1.3](https://github.com/tabulai/metal-arrow/releases/tag/v0.1.3)
 
-Read the [implementation plan](docs/implementation-plan-v0.1.md),
-[closure scope](docs/s0/closure-scope.md),
-[capability inventory](bench/workloads/s0-capabilities.json), and
-[S0 decisions](docs/s0/decisions.md).
+The [PyPI wheel](https://pypi.org/project/metal-arrow/0.1.3/) now includes a
+**[native Parquet reader](#direct-parquet-reads)**. Existing `ma.read_parquet` calls
+can decode selected columns from Snappy and Zstd files directly into Metal Arrow buffers.
+
+On an M4 Max, the reader returned four columns from nearly 60 million rows in
+**30–60 ms**. Across three file layouts, warm reads were **16.2× to 22.3× faster**
+than with the 0.1.2 wheel.
+
+![Median warm read times from 0.1.2 to 0.1.3 in milliseconds. DuckDB Zstd fell from 662.5 to 29.7, Polars defaults from 650.7 to 39.8, and PyArrow defaults from 966.2 to 59.6.](bench/results/tpch-parquet-wheel-m4-max-2026-12-24/projection.png)
+
+The [0.1.3 benchmark build](bench/results/tpch-parquet-wheel-m4-max-2026-12-24/README.md#public-parquet-reads)
+used the same native reader as the release. The 0.1.2 wheel used PyArrow for
+all reads. All four columns matched PyArrow on each file.
+
+In a [separate TPC-H SF10 benchmark](bench/results/tpch-fast-decoding-m4-max-2026-12-23/README.md),
+faster Zstd decoding and moving small operations to the CPU cut the sum of
+22 query medians by **47%**, from 0.826 s to 0.440 s. These specialized plans
+are private to the benchmark.
+
+Version 0.1.3 also [fixes a grouped-sum error](https://github.com/tabulai/metal-arrow/pull/47)
+that affected M1 and M2 Macs running macOS 26.
+
+### Install 0.1.3
+
+On Apple silicon with macOS 26+ and CPython 3.11+, install the `native-parquet`
+extra to select PyArrow 27 and enable the reader.
+
+```sh
+python -m pip install --upgrade \
+  'metal-arrow[native-parquet]==0.1.3'
+```
+
+With other supported PyArrow versions or unsupported column layouts, reads
+automatically fall back to PyArrow. See [direct Parquet reads](#direct-parquet-reads)
+for examples of filtering rows and converting decimal prices to cents.
 
 ## Run a Polars lazy query on Metal
 
-On Polars 1.44.2, install with `python -m pip install '.[polars-engine]'` and
-select the engine once before collecting normal lazy queries:
+Install the engine with `python -m pip install 'metal-arrow[polars-engine]'`.
+This selects Polars 1.44.2. Set the engine once before collecting lazy queries.
 
 ```python
 import polars as pl
@@ -106,6 +115,36 @@ fact keys repeat, Metal supports a bare aggregation, an unsorted limit
 pushed into the aggregation, or a direct ascending, nulls-last sort by
 region. Polars handles other endings with repeated keys so the original
 join can enforce `validate=`. [Using MetalEngine](docs/polars-engine.md)
+
+## Project status
+
+**S1 is in progress.** The experimental native shared library manages CPU and
+Metal storage, checks allocation budgets and provides native CPU take and scan.
+
+- [Arrow columns, chunks and native C import/export](docs/s1/arrow-columns.md),
+  [take and filter](docs/s1/selection.md) and [tables](docs/s1/tables.md)
+  preserve schemas, nested layouts, dictionaries and metadata across snapshot
+  imports, independently retained exports, selection and table streams.
+- The library supports [stable sorting and permutation inversion](docs/s1/sorting.md)
+  and [factorization with dictionary encoding and decoding](docs/s1/factorization.md).
+  [Lazy joins and top-K queries](#lazy-joins-and-top-k-queries) can skip unused
+  input columns and gather only the leading rows of a stable sort.
+- The [Metal runtime](docs/s1/gpu-execution.md) can force take, scan, sort and
+  inversion onto the GPU. It reuses released storage through a [per-context
+  buffer cache](docs/s1/buffer-cache.md). [GPU selection, sorting and inversion](docs/s1/gpu-columns.md)
+  work on columns, chunks and tables. Metal can gather strings and lists.
+  String sort keys still require CPU execution.
+- [Construction and segment primitives](docs/s1/construction.md) reproduce
+  metal-graph's `Graph::build` byte for byte. Both CPU and GPU support histograms,
+  stable descending positions, gather, COO symmetrization, stable COO to CSR
+  conversion, segment boundaries and integer reductions. Float segment sums run on the CPU.
+
+**S0 is complete for two reference environments.** The [closure record](bench/results/s0-closure.md)
+covers feasibility contracts, native interchange experiments and application baselines.
+See the [implementation plan](docs/implementation-plan-v0.1.md),
+[closure scope](docs/s0/closure-scope.md),
+[capability inventory](bench/workloads/s0-capabilities.json) and
+[S0 decisions](docs/s0/decisions.md).
 
 ## Build and test the native foundation
 
